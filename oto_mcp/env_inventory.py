@@ -624,6 +624,17 @@ _REGLAGES: tuple[Variable, ...] = (
              "Plafond dur (octets) d'un contenu poussé par jeton de téléversement — "
              "25 Mo, distinct du plafond image S3.",
              ("oto_mcp/upload_tokens.py:67", "oto_mcp/upload_tokens.py:49")),
+    Variable("OTO_MCP_LARGE_UPLOAD_MAX_BYTES", Classe.REGLAGE, "53687091200",
+             "Plafond (octets) d'un GROS fichier de projet déposé par parties directement "
+             "au stockage (`large_uploads`) — 50 Gio, jamais au-delà de 1 000 parties.",
+             ('oto_mcp/large_uploads.py:58',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_PART_BYTES", Classe.REGLAGE, "104857600",
+             "Taille (octets, arrondie au Mio) de chaque partie d'un gros fichier — "
+             "100 Mio, entre 5 Mio et 5 Gio (limites du stockage).",
+             ('oto_mcp/large_uploads.py:49',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_TTL_S", Classe.REGLAGE, "86400",
+             "Durée de vie (s) d'un lien de gros fichier — 24 h, au plus 24 h.",
+             ('oto_mcp/large_uploads.py:66',)),
     Variable("OTO_PENNYLANE_FIRM_UPLOAD_MAX_BYTES", Classe.REGLAGE, "104857600",
              "Plafond (octets) d'un fichier relayé vers la GED Pennylane (cabinet) — "
              "100 Mo, PROVISOIRE : à relever après mesure de la limite de Pennylane. "
