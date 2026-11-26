@@ -269,6 +269,24 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > Avant, HTML/SVG/inconnu étaient rangés neutres en téléchargement (#562) ; ils sont
 > désormais refusés. Les fichiers PRODUITS par une fonction (`functions._ranger_les_fichiers`)
 > ne sont pas des dépôts et restent sous la seule règle de `type_servi`.
+>
+> **Un GROS fichier de projet (une vidéo de plusieurs Go) ne passe pas par ce plafond :
+> il ne passe pas par le backend du tout** (`large_uploads.py`). `oto_upload_url
+> target=project_file large=true` ouvre un dépôt multipart S3 et scelle la clé et
+> l'`UploadId` dans un jeton `typ=upload_large` (24 h). Le client demande l'URL présignée
+> de chaque partie (`GET /api/upload/large/<token>/part/<n>`, en texte) et y `PUT` les
+> octets bruts — `OTO_MCP_LARGE_UPLOAD_PART_BYTES` (100 Mio), 1 000 parties au plus (limite
+> Scaleway), `OTO_MCP_LARGE_UPLOAD_MAX_BYTES` (50 Gio). La clôture (`POST …/complete`)
+> liste les parties CÔTÉ SERVEUR (aucun ETag à renvoyer), refuse un trou ou une partie de
+> mauvaise taille sans consommer le jeton (le même lien reprend), consomme, clôt, relit
+> les 64 premiers Kio (#562 : le type servi se décide à l'ouverture sur le type déclaré,
+> actif ⇒ neutre et téléchargé ; un début actif sous un type passif est RETIRÉ) et range
+> la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
+> la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
+> navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis
+> l'origine du backend). Un dépôt jamais clos est abandonné par le cycle de vie du seau
+> (2 jours). L'extraction de texte saute un fichier au-delà de `max_bytes()`
+> (`unsupported`, sans le télécharger).
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une
