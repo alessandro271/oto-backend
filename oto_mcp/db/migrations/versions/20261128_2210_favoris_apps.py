@@ -14,11 +14,11 @@ retrait et la pose `NOT VALID`. `lock_timeout` 5 s : un échec net, qu'on rejoue
 **Ordre avec le code : la révision d'abord.** Le code d'avant tourne sur le CHECK élargi
 sans rien voir (il n'écrit jamais `app`). ⚠️ Le code neuf sur l'ancien CHECK annonce
 déjà `app` dans `kinds` (les trois routes), mais l'épingle d'une app y lève une violation
-de contrainte (500) : le front, qui remet au serveur les épingles d'app gardées sur
-l'appareil dès que `kinds` nomme `app`, les verrait refusées. D'où un geste `avant`, et
-non le `migrer upgrade head` d'après le tag : `oto-mcp migrer upgrade head` depuis un
-arbre du SHA du tag, juste avant la bascule (trailer `Geste-exploitation` du commit,
-`docs/deploiement.md` §Gestes d'exploitation) — sans effet sur le code d'avant.
+de contrainte (une erreur serveur) : le front, qui remet au serveur les épingles d'app
+gardées sur l'appareil dès que `kinds` nomme `app`, les verrait refusées. D'où un geste
+`avant`, et non le `migrer upgrade head` d'après le tag : `oto-mcp migrer upgrade head`
+depuis un arbre du SHA du tag, juste avant la bascule (trailer `Geste-exploitation` du
+commit, `docs/deploiement.md` §Gestes d'exploitation) — sans effet sur le code d'avant.
 
 Retour arrière : retire les favoris d'app (toutes orgs, toutes portées), puis le CHECK
 retrouve sa forme d'avant.

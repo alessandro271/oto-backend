@@ -50,9 +50,9 @@ Une cible supprimée sort de la liste : ses lignes, toutes portées et toutes or
 dans la transaction de la suppression (`db.delete_doc`, `db.delete_datastore_by_id`) ;
 une ligne morte qui aurait échappé à ces chemins est retirée à la lecture (filet). Une app
 n'a pas de suppression (elle s'archive) : celle qui disparaît quand même (effacement de son
-org) sort par ce filet. Une page ARCHIVÉE, ou dont le projet l'est, et une app archivée
-sortent de la liste sans être retirées. Quitter l'org retire ses favoris personnels
-(`org_store.remove_org_member`).
+org, purge d'un tenant) sort par ce filet. Une page ARCHIVÉE, ou dont le projet l'est, et
+une app archivée sortent de la liste sans être retirées. Quitter l'org retire ses favoris
+personnels (`org_store.remove_org_member`).
 """
 from __future__ import annotations
 

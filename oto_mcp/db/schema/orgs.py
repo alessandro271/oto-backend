@@ -261,7 +261,7 @@ ORG_FAVORITES = """
 -- un favori n'accorde rien. `added_by` = l'auteur du geste (colonne d'AUTEUR). Aucune
 -- FK vers l'objet : supprimer une page ou un tableau retire ses lignes dans la même
 -- transaction (`db/favoris.purger`) ; une ligne morte restée (une app n'a pas de
--- suppression, seul l'effacement de son org en retire) est retirée à la lecture.
+-- suppression : seules les purges d'org ou de tenant en retirent) part à la lecture.
 -- Unicité NULLS NOT DISTINCT : un seul favori partagé par objet et par org.
 CREATE TABLE IF NOT EXISTS org_favorites (
     org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
