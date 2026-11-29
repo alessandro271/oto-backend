@@ -924,6 +924,32 @@ def test_le_lien_d_approbation_servi_par_la_carte(env):
     assert etat.connector == "microsoft"
 
 
+def test_le_lien_d_approbation_d_une_carte_ne_couvre_que_son_service(env):
+    """L'approbation demandée depuis la carte SharePoint (corps `{connector}` du
+    dashboard, sans `services`) ne fait approuver que SharePoint : un annuaire qui a
+    approuvé SharePoint, Outlook, le calendrier et Teams mais jamais OneNote ne doit pas
+    renvoyer vers son administrateur une personne qui ne demande que SharePoint."""
+    from oto_mcp.capabilities.registry import CAPABILITIES
+
+    s = env.coeur.scopes
+    cap = next(c for c in CAPABILITIES if c.key == "me.microsoft_admin_consent")
+    ctx = types.SimpleNamespace(sub=SUB)
+    out = cap.handler(ctx, cap.Input(connector="sharepoint"))
+    assert out["services"] == ["sharepoint"]
+    appel = env.coeur.auth.admin_consent_url.call_args
+    assert set(appel.kwargs["scopes"]) == set(s.IDENTITY + s.FILES)
+    assert not set(s.NOTES) & set(appel.kwargs["scopes"])
+    etat = env.auth.verify_admin_state(appel.args[2])
+    assert etat.services == ("sharepoint",) and etat.connector == "sharepoint"
+    # Chaque carte, son service ; Teams y emporte son palier administrateur.
+    assert cap.handler(ctx, cap.Input(connector="outlook"))["services"] == ["outlook"]
+    assert cap.handler(ctx, cap.Input(connector="teams"))["services"] == ["teams"]
+    assert set(s.TEAMS_ADMIN) <= set(env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    # La carte du compte (`microsoft`) garde l'approbation de tous les services.
+    tous = cap.handler(ctx, cap.Input(connector="microsoft"))["services"]
+    assert tous == ["sharepoint", "outlook", "outlook_calendar", "teams", "onenote"]
+
+
 @pytest.mark.parametrize("entree,motif", [
     ({"services": ["planner"]}, "Unknown Microsoft service"),
     ({"connector": "gmail"}, "not a Microsoft card"),
