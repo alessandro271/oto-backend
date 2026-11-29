@@ -7,8 +7,8 @@ Un seul code pour les trois chemins qui exécutent un outil : l'appel MCP direct
 1. `avant` — AVANT l'appel au connecteur, sur le contexte déjà résolu (org de l'appel,
    axes posés) : refus nommé si l'appel n'est pas DIRECT d'une personne
    (`sensitive_read_direct_only` : recette, fonction, agent hébergé, agent intégré,
-   cascade…), si l'appelant n'est pas administrateur de l'org de l'appel
-   (`sensitive_read_admin_only`), ou si l'argument qui désigne le patient manque
+   cascade…), si l'appelant n'est pas administrateur MEMBRE de l'org de l'appel
+   (`sensitive_read_admin_only`, `admin_membre` : aucun passe-droit plateforme), ou si l'argument qui désigne le patient manque
    (`sensitive_read_patient_required`). Rien n'est écrit pour un refus : on ne trace pas
    les tentatives.
 2. l'appel au connecteur, sous `en_cours(outil)` — ce qui fait taire le contenu chez
@@ -112,10 +112,19 @@ def _indirect() -> Optional[str]:
     return None
 
 
+def admin_membre(sub: str, org_id: int) -> bool:
+    """Administrateur PAR APPARTENANCE de l'org : la ligne `org_members` dit `org_admin`.
+    Jamais `roles.is_org_admin`, qui élève un admin plateforme en admin de toute org : la
+    lecture d'un dossier sensible ne connaît aucun passe-droit (ni plateforme, ni
+    `super_admin`, ni consultation)."""
+    from .. import org_store, roles
+    return org_store.get_org_role(int(org_id), sub) == roles.ORG_ADMIN
+
+
 def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
           token_kind: Optional[str] = None) -> Appel:
     """Sync (threadpool : lit la base). Admet l'appel ou lève `RefusLectureSensible`."""
-    from .. import access, db, roles
+    from .. import access, db
     from ..auth import hooks
     outil = m.outil
     if not direct:
@@ -131,7 +140,7 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
             f"`{outil}` reads a sensitive record: it is not served to {indirect}.")
     sub = hooks.current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or not roles.is_org_admin(sub, org):
+    if not sub or org is None or not admin_membre(sub, org):
         raise RefusLectureSensible(
             ADMIN_SEULEMENT,
             f"`{outil}` reads a sensitive record: it is served only to an administrator "

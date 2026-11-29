@@ -317,7 +317,7 @@ CLASSEMENT: dict[str, Table] = {
     "lectures_sensibles": possedee(ParOrg(), "journal des lectures sensibles : la preuve "
                                    "de l'org, en ajout seul"),
     "lectures_sensibles_conservation": possedee(ParOrg(), "durée de conservation de ce "
-                                                "journal, fixée par l'org"),
+                                                "journal, posée par la plateforme"),
     "journal_archives": instance("registre des mois archivés au froid : les archives "
                                  "mêlent tous les propriétaires, hors base"),
     "embed_sources": instance("file d'indexation sémantique de l'instance : réservations "

@@ -585,8 +585,14 @@ def _arg_names() -> dict[str, frozenset]:
 
 
 def secret_arg_names_by_tool() -> dict:
-    """La table complète `{outil → champs secrets}` — pour la purge rétroactive."""
-    return dict(_arg_names())
+    """La table complète `{outil → champs secrets}` — pour la purge rétroactive. Les
+    arguments des lectures sensibles y sont ajoutés à la LECTURE, hors du cache : une
+    marque se pose au montage de son outil, qui peut suivre le premier appel d'ici."""
+    from .lectures_sensibles import marque
+    table = dict(_arg_names())
+    for outil in marque.outils_marques():
+        table[outil] = table.get(outil, frozenset()) | marque.args_empreintes(outil)
+    return table
 
 
 def secret_arg_names(tool: Optional[str]) -> frozenset:

@@ -1,5 +1,5 @@
 """Le journal des lectures sensibles d'une org, LU par l'outil de cette org — et la durée
-de sa conservation, fixée par l'org (oto-backend#2029, `docs/lectures-sensibles.md`).
+de sa conservation, posée par la plateforme (oto-backend#2029, `docs/lectures-sensibles.md`).
 
 - `GET /api/service/orgs/{id}/connector-reads` : REST seule, identité de SERVICE portant
   le rôle `read_audit` (`auth/service_identity.py`), et l'org dans la liste FERMÉE que
@@ -7,9 +7,13 @@ de sa conservation, fixée par l'org (oto-backend#2029, `docs/lectures-sensibles
   (500 par défaut, 1000 au plus, filtre `connector`), et `curseur_suivant`, OPAQUE, à
   repasser tel quel en `after`. Sans perte : une ligne validée en retard n'est jamais
   sautée (`db/lectures_sensibles.page`).
-- `GET|PUT /api/orgs/{id}/connector-reads/retention` : la durée de conservation, lue et
-  posée par un administrateur de l'org — la décision du responsable de traitement. Sans
-  durée posée, rien n'est purgé.
+- `GET /api/orgs/{id}/connector-reads/retention` : la durée de conservation, LUE par un
+  administrateur de l'org ;
+- `PUT /api/admin/orgs/{id}/connector-reads/retention` : la durée POSÉE par la plateforme
+  (super admin : une écriture sur une org tierce), 180 jours au moins
+  (`retention_below_minimum`). L'org ne règle pas seule la durée de sa propre trace.
+  Chaque changement est un fait du journal d'audit (`tool_calls`, lu par
+  `org.audit_log.export`) : qui, avant, après. Sans durée posée, rien n'est purgé.
 """
 from __future__ import annotations
 
@@ -20,9 +24,10 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from .. import calllog, db
 from ..auth import service_identity
 from ..db import lectures_sensibles as journal
-from ._authz import ORG_ADMIN_OF, SERVICE_ROLE
+from ._authz import ORG_ADMIN_OF, SERVICE_ROLE, SUPER_ADMIN
 from ._org_du_service import ORG_INCONNUE, org_ou_404
 from ._types import (AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding,
                      cap_limit)
@@ -31,10 +36,15 @@ from .registry import CAPABILITIES
 _ID = {"id": "org_id"}
 LIMITE_DEFAUT = 500
 LIMITE_MAX = 1000
-JOURS_MAX = 3650
+JOURS_MIN, JOURS_MAX = journal.JOURS_MIN, journal.JOURS_MAX
+#: Le nom du fait d'audit d'un changement de durée, dans `tool_calls`.
+FAIT_RETENTION = "org.connector_reads.retention.set"
 
 _CURSEUR_ILLISIBLE = DeclaredError(
-    400, "invalid_cursor", "`after` illisible, tronqué, ou pris du journal d'une autre org")
+    400, "invalid_cursor", "`after` illisible, tronqué, pris du journal d'une autre org, "
+                           "ou d'une lecture sous un autre filtre `connector`")
+_TROP_COURT = DeclaredError(
+    400, "retention_below_minimum", f"durée inférieure à {journal.JOURS_MIN} jours")
 _HORS_LISTE = DeclaredError(
     403, "service_org_not_allowed", "le client de service n'est pas lié à cette org")
 
@@ -54,26 +64,38 @@ def exiger_org_liee(org_id: int) -> None:
 
 # ── le curseur : opaque, il nomme son org ────────────────────────────────────
 
-def encoder_curseur(org_id: int, xact_id: str, ligne_id: int) -> str:
-    brut = json.dumps({"o": int(org_id), "x": str(xact_id), "i": int(ligne_id)},
-                      separators=(",", ":")).encode()
+def encoder_curseur(org_id: int, xact_id: str, ligne_id: int,
+                    connecteur: Optional[str] = None) -> str:
+    brut = json.dumps({"o": int(org_id), "x": str(xact_id), "i": int(ligne_id),
+                       "c": connecteur or None}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(brut).decode().rstrip("=")
 
 
-def decoder_curseur(curseur: str, org_id: int) -> tuple[str, int]:
-    """→ `(xact_id, id)`, ou 400 `invalid_cursor` — jamais une panne ni un repli."""
+def decoder_curseur(curseur: str, org_id: int,
+                    connecteur: Optional[str] = None) -> tuple[str, int]:
+    """→ `(xact_id, id)`, ou 400 `invalid_cursor` — jamais une panne ni un repli.
+
+    Le curseur nomme son org ET son filtre `connector` : sous un filtre, la position
+    `(xact_id, id)` est celle de la dernière ligne DU FILTRE, et la reprendre sous un
+    autre filtre (ou sans) sauterait les lignes que le premier écartait. Refusé : un
+    changement de filtre repart du début."""
     try:
         brut = base64.urlsafe_b64decode(curseur + "=" * (-len(curseur) % 4))
         d = json.loads(brut)
-        o, x, i = int(d["o"]), str(d["x"]), int(d["i"])
+        o, x, i, c = int(d["o"]), str(d["x"]), int(d["i"]), d.get("c")
         if not x.isdigit():
             raise ValueError("xact_id")
-    except (binascii.Error, ValueError, TypeError, KeyError, UnicodeDecodeError) as e:
+    except (binascii.Error, ValueError, TypeError, KeyError, UnicodeDecodeError,
+            AttributeError) as e:
         raise AuthzDenied(400, "invalid_cursor",
                           "`after` est illisible : repasse `curseur_suivant` tel quel.") from e
     if o != int(org_id):
         raise AuthzDenied(400, "invalid_cursor",
                           f"`after` vient du journal d'une autre org que #{org_id}.")
+    if (c or None) != (connecteur or None):
+        raise AuthzDenied(400, "invalid_cursor",
+                          "`after` vient d'une lecture sous un autre filtre `connector` : "
+                          "un changement de filtre repart du début (sans `after`).")
     return x, i
 
 
@@ -87,7 +109,8 @@ class ConnectorReadsInput(BaseModel):
     limit: int = Field(default=LIMITE_DEFAUT, description=(
         f"Rows per page: {LIMITE_DEFAUT} by default, at most {LIMITE_MAX} (capped)."))
     connector: Optional[str] = Field(default=None, description=(
-        "Only the reads of this connector."))
+        "Only the reads of this connector. A cursor is bound to its filter: changing "
+        "the filter restarts from the beginning (no `after`)."))
 
     @field_validator("limit")
     @classmethod
@@ -126,18 +149,18 @@ class ConnectorReads(BaseModel):
 def _connector_reads(ctx: ResolvedCtx, inp: ConnectorReadsInput) -> dict:
     exiger_org_liee(inp.org_id)
     org_ou_404(inp.org_id)
-    apres = decoder_curseur(inp.after, inp.org_id) if inp.after else None
-    rows = journal.page(inp.org_id, apres=apres, limite=inp.limit,
-                        connecteur=inp.connector or None)
+    connecteur = inp.connector or None
+    apres = decoder_curseur(inp.after, inp.org_id, connecteur) if inp.after else None
+    rows = journal.page(inp.org_id, apres=apres, limite=inp.limit, connecteur=connecteur)
     suivant = inp.after
     if rows:
         dernier = rows[-1]
-        suivant = encoder_curseur(inp.org_id, dernier["xact_id"], dernier["id"])
+        suivant = encoder_curseur(inp.org_id, dernier["xact_id"], dernier["id"], connecteur)
     return {"lignes": [{k: r[k] for k in journal.COLONNES_SERVIES} for r in rows],
             "curseur_suivant": suivant}
 
 
-# ── la conservation, fixée par l'org ─────────────────────────────────────────
+# ── la conservation, posée par la plateforme ──────────────────────────────────
 
 class RetentionGetInput(BaseModel):
     org_id: int
@@ -145,13 +168,14 @@ class RetentionGetInput(BaseModel):
 
 class RetentionSetInput(BaseModel):
     org_id: int
-    days: int = Field(ge=1, le=JOURS_MAX, description=(
-        "How long a sensitive-read row is kept, in days; older rows are purged daily."))
+    days: int = Field(le=JOURS_MAX, description=(
+        f"How long a sensitive-read row is kept, in days ({JOURS_MIN} to {JOURS_MAX}); "
+        "older rows are purged daily."))
 
 
 class ConnectorReadsRetention(BaseModel):
-    """La durée de conservation du journal des lectures sensibles de l'org. `days` nul :
-    aucune durée fixée, rien n'est purgé."""
+    """La durée de conservation du journal des lectures sensibles de l'org, posée par la
+    plateforme. `days` nul : aucune durée posée, rien n'est purgé."""
     org_id: int
     days: Optional[int] = None
     set_at: Optional[str] = None
@@ -170,10 +194,23 @@ def _retention_get(ctx: ResolvedCtx, inp: RetentionGetInput) -> dict:
 
 
 def _retention_set(ctx: ResolvedCtx, inp: RetentionSetInput) -> dict:
-    return _retention(inp.org_id, journal.poser_conservation(inp.org_id, inp.days, ctx.sub))
+    """Pose la durée ET son fait d'audit, dans UNE transaction : pas de changement sans
+    trace, pas de trace d'un changement qui n'a pas eu lieu."""
+    if inp.days < JOURS_MIN:
+        raise AuthzDenied(400, "retention_below_minimum",
+                          f"La durée de conservation est de {JOURS_MIN} jours au moins.")
+    org_ou_404(inp.org_id)
+    with db.transaction_d_ecriture():
+        r = journal.poser_conservation(inp.org_id, inp.days, ctx.sub)
+        args = {"org_id": inp.org_id, "avant": r["avant"], "apres": r["jours"]}
+        db.insert_tool_call({"kind": "rest", "sub": ctx.sub, "tool": FAIT_RETENTION,
+                             "org_id": inp.org_id, "ok": True,
+                             "args": calllog.truncated_args(args, tool=FAIT_RETENTION)})
+    return _retention(inp.org_id, r)
 
 
 _RETENTION = "/api/orgs/{id}/connector-reads/retention"
+_RETENTION_ADMIN = "/api/admin/orgs/{id}/connector-reads/retention"
 
 CAPABILITIES += [
     Capability(
@@ -189,14 +226,16 @@ CAPABILITIES += [
         key="org.connector_reads.retention.get", handler=_retention_get,
         Input=RetentionGetInput, authz=ORG_ADMIN_OF("org_id"), mcp=None,
         Output=ConnectorReadsRetention,
-        description="How long the org keeps its log of sensitive reads (org admin).",
+        description="How long the org keeps its log of sensitive reads (org admin, read "
+                    "only: the platform sets it).",
         rest=RestBinding("GET", _RETENTION, _ID)),
     Capability(
-        key="org.connector_reads.retention.set", handler=_retention_set,
-        Input=RetentionSetInput, authz=ORG_ADMIN_OF("org_id"), mcp=None,
-        Output=ConnectorReadsRetention,
-        description="Set how long the org keeps its log of sensitive reads, in days "
-                    f"(1 to {JOURS_MAX}; org admin — the data controller's decision). "
-                    "Older rows are purged daily.",
-        rest=RestBinding("PUT", _RETENTION, _ID)),
+        key="platform.org.connector_reads.retention.set", handler=_retention_set,
+        Input=RetentionSetInput, authz=SUPER_ADMIN, mcp=None,
+        Output=ConnectorReadsRetention, errors=(ORG_INCONNUE, _TROP_COURT),
+        description="[super admin] Set how long an org keeps its log of sensitive reads, "
+                    f"in days ({JOURS_MIN} to {JOURS_MAX}). The org itself cannot: it "
+                    "does not set the retention of its own trail. Each change is an audit "
+                    "fact (who, before, after). Older rows are purged daily.",
+        rest=RestBinding("PUT", _RETENTION_ADMIN, _ID)),
 ]

@@ -1020,8 +1020,8 @@ GET,HEAD /api/service/orgs/{id}/connector-reads -> _handler
 OPTIONS /api/service/orgs/{id}/connector-reads -> options_handler
 GET,HEAD /api/orgs/{id}/connector-reads/retention -> _handler
 OPTIONS /api/orgs/{id}/connector-reads/retention -> options_handler
-PUT /api/orgs/{id}/connector-reads/retention -> _handler
-OPTIONS /api/orgs/{id}/connector-reads/retention -> options_handler
+PUT /api/admin/orgs/{id}/connector-reads/retention -> _handler
+OPTIONS /api/admin/orgs/{id}/connector-reads/retention -> options_handler
 POST /api/billing/webhook -> webhook
 OPTIONS /api/billing/webhook -> options_handler
 GET,HEAD /api/me/billing/invoices/{id}/pdf -> invoice_pdf

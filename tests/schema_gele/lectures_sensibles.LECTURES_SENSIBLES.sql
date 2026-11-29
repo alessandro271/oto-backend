@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS idx_lectures_sensibles_age
 ON lectures_sensibles (org_id, lu_le);
 CREATE TABLE IF NOT EXISTS lectures_sensibles_conservation (
 org_id BIGINT PRIMARY KEY,
-jours INTEGER NOT NULL CHECK (jours BETWEEN 1 AND 3650),
+jours INTEGER NOT NULL CHECK (jours BETWEEN 180 AND 3650),
 pose_le TIMESTAMPTZ NOT NULL DEFAULT now(),
 pose_par TEXT NOT NULL
 );
