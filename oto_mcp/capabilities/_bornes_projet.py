@@ -23,11 +23,17 @@ ICON_MAX = 32
 def nom_valide(name: Optional[str]) -> Optional[str]:
     """Le nom à écrire : `None` = champ non fourni ; sinon le nom rogné.
 
-    Refus nommé `name_too_long` au-delà de `NAME_MAX` caractères après rognage, AVANT
-    toute écriture. Le nom vide reste l'affaire de l'appelant (`missing_name`)."""
+    Refus nommés AVANT toute écriture : `name_empty` pour un nom fait seulement de
+    blancs (il effaçait le nom), `name_too_long` au-delà de `NAME_MAX` caractères après
+    rognage. `""` reste « non fourni » à op=update, comme il l'a toujours été ; à create
+    et copy, l'absence de nom est le refus `missing_name` de l'appelant."""
     if name is None:
         return None
     nom = name.strip()
+    if name and not nom:
+        raise AuthzDenied(400, "name_empty",
+                          "`name` ne peut pas être fait seulement d'espaces, et rien "
+                          "n'a été modifié.")
     if len(nom) > NAME_MAX:
         raise AuthzDenied(400, "name_too_long",
                           f"`name` est un nom d'au plus {NAME_MAX} caractères, et rien "

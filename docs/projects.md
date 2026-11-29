@@ -690,7 +690,9 @@ au plus 32 points de code (`icon_too_long`) — de quoi passer tout emoji compos
 (séquence ZWJ, drapeau, teinte de peau) et les noms d'icône en texte que des agents en
 place écrivent déjà (jusqu'à 23 caractères relevés), pas un paragraphe. Jugés AVANT toute écriture par
 chaque geste qui reçoit la valeur : `create`, `update`, `copy` (le nom de la copie) ;
-refus nommés déclarés au document OpenAPI. `icon=""` garde son sens : retirer l'icône.
+refus nommés déclarés au document OpenAPI. `icon=""` garde son sens : retirer l'icône ;
+`name=""` aussi : à `update`, le nom n'est pas touché. Un nom fait SEULEMENT de blancs
+(`"   "`) effaçait le nom : il est refusé (`name_empty`).
 Seule la valeur ÉCRITE se juge : un projet déjà hors borne reste lisible, et modifiable
 tant qu'on ne repasse pas le champ fautif. Les noms posés par le serveur (« Découverte »,
 « Knowledge base ») sont des constantes courtes, hors de ce chemin.

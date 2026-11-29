@@ -486,6 +486,21 @@ def test_update_nom_trop_long(seams):
     assert seams["update"] == []
 
 
+@pytest.mark.parametrize("name", ["   ", "\t", " \n "])
+def test_update_nom_fait_de_blancs_refuse(seams, name):
+    """Un nom fait seulement de blancs effaçait le nom : refusé, rien n'est écrit."""
+    with pytest.raises(AuthzDenied) as e:
+        P._project(CTX, P.ProjectInput(op="update", project_id=7, name=name))
+    assert (e.value.status, e.value.code) == (400, "name_empty")
+    assert seams["update"] == []
+
+
+def test_update_nom_vide_reste_non_fourni(seams):
+    """`""` garde son sens historique à op=update : le nom n'est pas touché."""
+    P._project(CTX, P.ProjectInput(op="update", project_id=7, name="", folder="Clients"))
+    assert seams["update"] == [(7, None, None, None)]
+
+
 def test_update_nom_a_la_borne(seams):
     P._project(CTX, P.ProjectInput(op="update", project_id=7, name="x" * P.NAME_MAX))
     assert seams["update"] == [(7, "x" * P.NAME_MAX, None, None)]
