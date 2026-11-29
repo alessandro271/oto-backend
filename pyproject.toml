@@ -2,7 +2,7 @@
 name = "oto-mcp"
 version = "0.1.0"
 description = "MCP server exposing selected oto-cli connectors as tools (Streamable HTTP, OAuth 2.1)."
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
     # ⚠️ **Plancher ET PLAFOND.** « Plancher = dernier », sans borne haute, s'est
@@ -651,11 +651,10 @@ dependencies = [
     # jsonschema : le lecteur des descriptions (oto_mcp/tools/decrits.py) valide chaque appel contre le schéma
     # d'entrée servi. Tirée jusqu'ici par fastmcp seulement : déclarée parce qu'elle est lue en direct.
     "jsonschema>=4.20,<5",
-    # `oto_mcp/empreinte_deps.py` (#932) lit l'`uv.lock` (TOML) et en évalue les
-    # marqueurs PEP 508 pour dire si l'installé égale le verrou. `tomllib` n'existe
-    # qu'à partir de 3.11 : la box tourne en 3.10, d'où `tomli` sous ce marqueur.
+    # `oto_mcp/empreinte_deps.py` (#932) lit l'`uv.lock` (TOML, par `tomllib` de la
+    # bibliothèque standard) et en évalue les marqueurs PEP 508 pour dire si l'installé
+    # égale le verrou.
     "packaging>=23",
-    "tomli>=2.0; python_version < '3.11'",
     "google-api-python-client>=2.0",
     "google-auth>=2.0",
     # `oto.tools.google.credentials` importe `google_auth_oauthlib` au top-level
