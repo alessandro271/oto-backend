@@ -1330,11 +1330,14 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
             target_ref = str(target_ref).strip()
             if inp.op == "link":
                 trouvee = db.recettes_dans_la_portee(int(inp.project_id), [target_ref]).get(target_ref)
-                _require(trouvee is not None and roles.is_org_member(sub, trouvee["org_id"]),
-                         "unknown_recipe",
-                         f"Aucune recette « {target_ref} » dans l'org du projet. Passe son "
-                         "`slug` tel que `oto_recipe op=list` le rend (les recettes de la "
-                         "plateforme ne se lient pas).", 404)
+                if trouvee is None or not roles.is_org_member(sub, trouvee["org_id"]):
+                    # Levé ici, littéral : le refus déclaré se lit sur son chemin
+                    # (`tests/test_capability_declared_errors.py`).
+                    raise AuthzDenied(
+                        404, "unknown_recipe",
+                        f"Aucune recette « {target_ref} » dans l'org du projet. Passe son "
+                        "`slug` tel que `oto_recipe op=list` le rend (les recettes de la "
+                        "plateforme ne se lient pas).")
         elif inp.target_type == "connecteur":
             # L'identité est la clé du BINDING (#57). Fin du doublon : on la sort de
             # config.identity_id vers `identity_ref`. `identity_ref` explicite (front B4 /
