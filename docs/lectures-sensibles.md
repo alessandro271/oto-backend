@@ -55,6 +55,28 @@ declarer(LectureSensible(
 - `args_empreintes` : ces arguments partent en empreinte dans le journal d'appels
   (`journal_secrets.secret_arg_names`), sur l'appel direct comme sous `oto_call`.
 
+### Deux modes d'accès (`acces`)
+
+| `acces` | qui lit | ce qui n'est jamais gardé |
+| --- | --- | --- |
+| `ACCES_ADMIN_DIRECT` (défaut) | un administrateur MEMBRE de l'org de l'appel, en appel direct | tout ce qui suit sous « Ce qui n'est jamais conservé » |
+| `ACCES_JOURNALISE` | tout appelant que l'outil sert déjà : membre, agent hébergé, recette, agent intégré | journal d'appels et Sentry seulement (empreintes, erreur tue, événement muet) |
+
+`ACCES_JOURNALISE` sert un outil OUVERT dont la décision est de tracer chaque lecture
+sans le fermer (décision du 29/11/2026 : l'identité d'un patient, d'abord). Tout le
+reste est identique : journal écrit et validé AVANT de rendre, journal en échec = rien
+rendu, une ligne par patient servi, références opaques, `patient_exige`. Seules les
+deux gardes d'accès (appel direct, administrateur membre) tombent ; une org d'appel
+résolue reste exigée, sans elle la lecture ne peut pas être journalisée
+(`sensitive_read_journal_failed`). Les exclusions de conservation (agent intégré, fil
+des runs, `data_write(via=…)`) ne valent que pour une marque réservée
+(`marque.est_reservee`) : un outil journalisé reste servi partout où il l'était.
+
+Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : un agent hébergé y
+apparaît sous le compte qui l'a délégué, `token_kind` `delegation`. Une recette ou
+l'agent intégré lancés par une personne sont journalisés sous elle, avec le genre de
+son jeton, sans les distinguer d'un appel direct.
+
 ## L'ordre d'un appel (`oto_mcp/lectures_sensibles/garde.py`)
 
 Un seul code pour les trois chemins qui exécutent un outil :
@@ -129,7 +151,7 @@ run, un document), et l'historique du client MCP de la personne.
 | `lu_le` | horodatage de l'écriture (UTC) |
 | `org_id` | l'org de l'appel |
 | `utilisateur_id`, `courriel` | le sub CANONIQUE et l'adresse du compte, figés à la lecture |
-| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST) |
+| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST), `delegation` (agent hébergé, marque `ACCES_JOURNALISE` seulement) |
 | `outil`, `connecteur`, `nature` | l'outil, son connecteur, ce qui est lu |
 | `dossier`, `patient` | les références opaques |
 | `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |
