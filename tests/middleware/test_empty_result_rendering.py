@@ -441,3 +441,45 @@ def test_la_lecture_se_juge_sur_l_outil_VISE(nom, args, attendu):
 
     from oto_mcp.middleware.empty_result import _lecture_structuree
     assert _lecture_structuree(SimpleNamespace(name=nom, arguments=args)) is attendu
+
+
+# --- Le constat des orphelins sain (`total: 0`) rend son détail ---------------
+
+_CONSTAT_SAIN = {"catalogue": 3, "tables": [{"table": "connector_credentials",
+                 "connecteurs": [{"connecteur": "ancien", "lignes": 2, "renomme_en": "neuf"}]}],
+                 "total": 0, "total_renommes": 2}
+
+
+def _oto_admin_monitoring():
+    def oto_admin_monitoring(op: str = "summary") -> dict:
+        return dict(_CONSTAT_SAIN)
+    return oto_admin_monitoring
+
+
+def test_le_constat_sain_des_orphelins_rend_son_detail_et_ses_renommes():
+    """RED avant le correctif : `total: 0` le rendait en phrase de recherche vide, qui
+    effaçait le détail par table et `total_renommes`."""
+    texte, structure = _servir_avec(
+        _banc(_oto_admin_monitoring(), nom="oto_admin_monitoring"),
+        "oto_admin_monitoring", {"op": "connecteurs_orphelins"})
+    assert structure == _CONSTAT_SAIN
+    assert '"total_renommes"' in texte
+
+
+def test_un_autre_op_du_monitoring_garde_le_rendu_du_vide():
+    texte, _ = _servir_avec(
+        _banc(_oto_admin_monitoring(), nom="oto_admin_monitoring"),
+        "oto_admin_monitoring", {"op": "summary"})
+    assert texte == redaction.empty_message("oto_admin_monitoring")
+
+
+@pytest.mark.parametrize("nom,args,attendu", [
+    ("oto_admin_monitoring", {"op": "connecteurs_orphelins"}, True),
+    ("oto_admin_monitoring", {"op": "calls"}, False),
+    ("oto_admin_signal", {"op": "connecteurs_orphelins"}, False),
+])
+def test_le_constat_se_juge_sur_l_outil_et_l_op(nom, args, attendu):
+    from types import SimpleNamespace
+
+    from oto_mcp.middleware.empty_result import _lecture_structuree
+    assert _lecture_structuree(SimpleNamespace(name=nom, arguments=args)) is attendu

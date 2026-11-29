@@ -258,13 +258,16 @@ def est_un_comptage(tool_name: str, arguments: dict | None) -> bool:
     return v is True or (isinstance(v, str) and v.strip().lower() == "true")
 
 
-#: Les LECTURES de cellules : outil -> (argument, valeur). Une plage lue sans valeur
-#: rend `{"rows": [], "count": 0}`, la MEME forme que toute autre plage : la phrase de
-#: recherche vide n'a pas de sens pour une plage (on lit des cellules, on ne cherche
-#: rien) et obligeait l'agent a gerer deux formes pour un seul appel (signal 1471).
-#: Liste FERMEE, declaree.
+#: Les LECTURES servies telles quelles, vides comprises : outil -> (argument, valeur).
+#: Une plage lue sans valeur rend `{"rows": [], "count": 0}`, la MEME forme que toute
+#: autre plage : la phrase de recherche vide n'a pas de sens pour une plage (on lit des
+#: cellules, on ne cherche rien) et obligeait l'agent a gerer deux formes pour un seul
+#: appel (signal 1471). Le constat des connecteurs orphelins rend `total: 0` dans son
+#: etat SAIN, a cote du detail par table et de `total_renommes` : rendu en phrase de
+#: vide, il effacait justement ces deux-la. Liste FERMEE, declaree.
 LECTURES_STRUCTUREES: dict[str, tuple[str, str]] = {
     "sheets_spreadsheet": ("op", "read"),
+    "oto_admin_monitoring": ("op", "connecteurs_orphelins"),
 }
 
 
