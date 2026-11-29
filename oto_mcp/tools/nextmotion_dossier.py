@@ -18,7 +18,13 @@ direct MCP, `oto_call`, REST: an admin of the call's org only, a direct call by 
 only (never a recipe, a function, a hosted or integrated agent), one log line per patient
 served, written BEFORE the answer leaves, nothing of the answer kept. The tool checks the
 admin role again itself (defence in depth): a path the platform guard would miss tomorrow
-still refuses.
+still refuses. That check reads the caller's MEMBERSHIP of the org, without the
+platform-admin escalation of `roles.is_org_admin`.
+
+`patient_exige` is not declared: the library names the patient on every record (it
+copies the `patient_id` asked for onto the treatments, media and documents, whose
+answer does not name it), and the tool requires `patient_id` for those ops itself. A
+record served without a patient is refused by the platform guard, never returned.
 """
 from __future__ import annotations
 
@@ -95,13 +101,15 @@ declarer(LectureSensible(
 
 
 def _admin_or_refuse() -> None:
-    """Defence in depth: the caller is an admin of the call's org, read here again."""
+    """Defence in depth: the caller is a REAL admin of the call's org — their membership
+    row, never `roles.is_org_admin`, which also answers yes to a platform admin: the
+    platform's staff is not an admin of a clinic and does not read its patients' files."""
     from ..auth.hooks import current_user_sub_from_token
-    from .. import roles
+    from .. import org_store, roles
 
     sub = current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or not roles.is_org_admin(sub, org):
+    if not sub or org is None or org_store.get_org_role(org, sub) != roles.ORG_ADMIN:
         raise _bad("Nextmotion: the patient file is served to the org's admins only.")
 
 

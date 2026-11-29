@@ -27,8 +27,13 @@ def admin(monkeypatch):
     state = {"admin": True}
     monkeypatch.setattr("oto_mcp.auth.hooks.current_user_sub_from_token", lambda: "sub-1")
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 7)
-    monkeypatch.setattr("oto_mcp.roles.is_org_admin",
-                        lambda sub, org: state["admin"] and (sub, org) == ("sub-1", 7))
+    monkeypatch.setattr(
+        "oto_mcp.org_store.get_org_role",
+        lambda org, sub: "org_admin" if state["admin"] and (org, sub) == (7, "sub-1")
+        else ("org_member" if state.get("member") else None))
+    # Un admin PLATEFORME passe `roles.is_org_admin` sur toute org : l'outil ne doit
+    # jamais s'y fier.
+    monkeypatch.setattr("oto_mcp.roles.is_org_admin", lambda sub, org: True)
     return state
 
 
@@ -107,6 +112,21 @@ def test_a_non_admin_is_refused_before_any_call(client, admin):
     assert client.method_calls == []
 
 
+def test_a_platform_admin_who_is_not_a_member_is_refused(client, admin):
+    """`roles.is_org_admin` dit oui (escalade plateforme), l'appartenance dit non."""
+    admin["admin"] = False
+    with pytest.raises(McpError, match="admins only"):
+        _tool()(op="visits", clinic_id=C, patient_id=P)
+    assert client.method_calls == []
+
+
+def test_a_plain_member_is_refused(client, admin):
+    admin.update(admin=False, member=True)
+    with pytest.raises(McpError, match="admins only"):
+        _tool()(op="visits", clinic_id=C, patient_id=P)
+    assert client.method_calls == []
+
+
 def test_a_call_without_an_org_is_refused(client, monkeypatch):
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: None)
     with pytest.raises(McpError, match="admins only"):
@@ -140,6 +160,23 @@ def test_servis_names_one_patient_and_record_per_row():
                        {"data": {"patient": P, "answers": []}})) == [
         Servi(patient=P, dossier=f"medical_history:{P}")]
     assert list(servis({"op": "media"}, {"data": []})) == []
+
+
+def test_a_treatment_served_without_a_patient_is_refused_by_the_guard():
+    """Op de soins : la réponse amont ne nomme pas le patient, la lib le recopie. Si un
+    élément arrivait sans patient, la garde refuse la lecture — rien n'est rendu."""
+    from oto_mcp.lectures_sensibles import garde, marque
+    from oto_mcp.tools import nextmotion_dossier  # noqa: F401
+
+    appel = garde.Appel(marque=marque.marque_de("nextmotion_dossier"), sub="sub-1",
+                        courriel=None, token_kind="oauth", org_id=7,
+                        args={"op": "treatments", "patient_id": P})
+    with pytest.raises(garde.RefusLectureSensible) as e:
+        garde.lignes(appel, {"count": 1, "data": [{"id": X, "notes": "n"}]}, "uid-1")
+    assert e.value.code == garde.PATIENT_INCONNU
+    ok = garde.lignes(appel, {"count": 1, "data": [{"id": X, "patient": P}]}, "uid-1")
+    assert [(r["patient"], r["dossier"], r["nature"]) for r in ok] == [
+        (P, f"treatment:{X}", "treatments")]
 
 
 def test_a_row_without_a_patient_is_left_for_the_guard_to_refuse():
