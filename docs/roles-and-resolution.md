@@ -8,7 +8,7 @@ description: >-
   (quota daily) > McpError actionnable. Détaille les platform_keys en DB uniquement
   (plus de SOPS ; la POSE du secret brut est dashboard-only, le MCP ne porte que les
   droits via oto_admin_key_grant), le gate auth_modes pour
-  les providers platform-éligibles (serper/hunter/sirene/kaspr), les providers byo-only
+  les providers platform-éligibles (serper/sirene/kaspr…), les providers byo-only
   (attio/lemlist/pennylane), le cas Slack (token xoxp per-user), et la règle « la lib
   de connecteurs ne lit aucun secret ». À consulter pour diagnostiquer un accès
   refusé, ajouter un grant, ou comprendre qui peut quoi sur la plateforme.
@@ -312,9 +312,17 @@ REST `POST /api/admin/platform-keys` ou meta-tool `oto_admin_set_platform_key`
 `resolve_api_key` = `env`). Poser ≠ granter : l'admin accorde l'accès au cas
 par cas. Modèle : clé membre (sub, org de contexte — ADR 0033, prio, no quota) OU platform key + grant + quota OU
 erreur. **Seuls les providers `platform`-éligibles au registre (`auth_modes`
-inclut `platform` : `serper/hunter/sirene/kaspr`) peuvent avoir une clé
+inclut `platform` : `serper/sirene/kaspr`…) peuvent avoir une clé
 plateforme** — `resolve_api_key` **gate** le chemin platform-grant sur
 `auth_modes` (audit 2026-06-11).
+**Hunter n'a plus de clé commune** (29/11/2026) : le registre ne lui déclare plus le mode
+`platform`, chaque compte connecte sa clé (ou celle de son équipe, de son org). Une ligne
+plateforme Hunter restée au coffre n'est plus lue par le walker, et le refus sans clé dit
+« Set your own key <carte du connecteur> — oto does not provide a `hunter` platform key. »,
+sans jamais proposer un prêt (`access/indices._poser_ou_accorder` lit le même gate).
+Une raison de plus : le droit d'usage sans plafond (`platform_unmetered`) lève le plafond
+quotidien sur une clé commune, si bien qu'un seul compte qui le portait pouvait épuiser les
+crédits Hunter de tous.
 **Révoquer COUPE, re-poser ne touche pas aux accords (F-046).** `platform_revoke` inscrit
 le scope (`org:<id>` | `user:<sub>`) dans `meta.share_denied` de **chaque** clé
 plateforme du connecteur, et la lecture refuse dès qu'**une** clé porte le refus : une
