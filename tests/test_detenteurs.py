@@ -139,12 +139,12 @@ def test_le_refus_d_une_option_est_dans_une_seule_langue(monkeypatch):
     """Le refus servi quand l'essai d'une option payante est fini : anglais de bout en
     bout (il était cousu d'une suite française), administrateurs nommés, code inchangé."""
     from mcp.types import INVALID_PARAMS
-    from oto_mcp import links
+    from oto_mcp import access, links
     from oto_mcp.access import quotas
     from oto_mcp.mcp_errors import McpError
     monkeypatch.setattr(links, "link_for", lambda kind, sub=None, **p: None)
     monkeypatch.setattr(quotas.heritage, "org_des_cles", lambda sub, org: org)
-    monkeypatch.setattr(quotas.entitlements, "has_right", lambda sub, org, option: False)
+    monkeypatch.setattr(access, "has_right", lambda sub, org, option: False)
     with pytest.raises(McpError) as e:
         quotas.exiger_option_payante("linkedin_unipile", "gestionnaire", _ORG)
     assert e.value.error.code == INVALID_PARAMS
