@@ -21,6 +21,11 @@ admin role again itself (defence in depth): a path the platform guard would miss
 still refuses. That check reads the caller's MEMBERSHIP of the org, without the
 platform-admin escalation of `roles.is_org_admin`.
 
+**The org's key only**: the file is read with the Nextmotion key held by the call's
+org, never a personal or team key that the cascade would put first — the admin of an
+org reads that org's clinic, not one a key of their own opens. An upstream rejection
+never quotes Nextmotion's answer.
+
 `patient_exige` is not declared: the library names the patient on every record (it
 copies the `patient_id` asked for onto the treatments, media and documents, whose
 answer does not name it), and the tool requires `patient_id` for those ops itself. A
@@ -34,7 +39,7 @@ from fastmcp import FastMCP
 
 from .. import access, output_projection
 from ..lectures_sensibles.marque import LectureSensible, Servi, declarer
-from .nextmotion_garde import _bad, _client, _need, _paging, _refuse_ignored, _run
+from .nextmotion_garde import _NAME, _bad, _need, _paging, _refuse_ignored, _run
 
 TOOL = "nextmotion_dossier"
 
@@ -81,15 +86,16 @@ _OPS: Dict[str, _Op] = {
 
 def _servis(args: dict, charge: Any) -> list:
     """One `Servi` per record of the answer: its patient, and `<kind>:<id>` (the medical
-    history has no id of its own: `medical_history:<patient>`)."""
-    spec = _OPS.get((args or {}).get("op") or "visits")
-    data = (charge or {}).get("data") if isinstance(charge, dict) else None
-    if spec is None or data is None:
-        return []
+    history has no id of its own: `medical_history:<patient>`). An answer of another
+    shape raises: the platform guard then refuses the read, nothing is returned."""
+    spec = _OPS[(args or {}).get("op") or "visits"]
+    data = charge.get("data") if isinstance(charge, dict) else None
     rows = data if isinstance(data, list) else [data]
+    if not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"`{TOOL}`: an answer without records as objects.")
     return [Servi(patient=r.get("patient"),
                   dossier=f"{spec['kind']}:{r.get('id') or r.get('patient')}")
-            for r in rows if isinstance(r, dict)]
+            for r in rows]
 
 
 declarer(LectureSensible(
@@ -100,7 +106,7 @@ declarer(LectureSensible(
 ))
 
 
-def _admin_or_refuse() -> None:
+def _admin_or_refuse() -> int:
     """Defence in depth: the caller is a REAL admin of the call's org — their membership
     row, never `roles.is_org_admin`, which also answers yes to a platform admin: the
     platform's staff is not an admin of a clinic and does not read its patients' files."""
@@ -111,6 +117,21 @@ def _admin_or_refuse() -> None:
     org = access.current_org(sub) if sub else None
     if not sub or org is None or org_store.get_org_role(org, sub) != roles.ORG_ADMIN:
         raise _bad("Nextmotion: the patient file is served to the org's admins only.")
+    return org
+
+
+def _org_client(org: int) -> Any:
+    """The client for the Nextmotion key of the call's ORG — refused when the cascade
+    would resolve another one (a personal or team key comes first)."""
+    from oto.tools.nextmotion import NextmotionClient
+
+    rc = access.resolve_credential(_NAME, want="byo")
+    key = rc.key.strip() if isinstance(rc.key, str) else ""
+    if rc.entity_type != "org" or str(rc.entity_id) != str(org) or not key:
+        raise _bad("Nextmotion: the patient file is read with the org's own Nextmotion "
+                   "key only. The key that would serve this call is a personal or team "
+                   "key: remove it, or ask an admin to set the key at the org level.")
+    return NextmotionClient(api_key=key)
 
 
 #: Always kept by `fields`: the record's id, and its patient — what the log reads.
@@ -125,10 +146,10 @@ def _read(op: str, args: Dict[str, Optional[str]], limit: Optional[int],
     _refuse_ignored(op, **{n: v for n, v in args.items() if n not in used})
     if not spec["paged"]:
         _refuse_ignored(op, limit=limit, offset=offset, fields=fields)
-    _admin_or_refuse()
+    org = _admin_or_refuse()
     paging = _paging(limit, offset) if spec["paged"] else {}
     call: Callable[..., Any] = spec["call"]
-    out = _run(lambda: call(_client(), args, paging))
+    out = _run(lambda: call(_org_client(org), args, paging), upstream_body=False)
     if fields is None or output_projection.RAW in fields:
         return out
     # `fields` only REMOVES from what the library kept: never a way around its allow-list.

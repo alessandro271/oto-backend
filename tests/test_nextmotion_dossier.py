@@ -11,6 +11,7 @@ Ce que ce fichier verrouille :
 Toutes les valeurs sont factices.
 """
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,12 +38,24 @@ def admin(monkeypatch):
     return state
 
 
+def _cle(entity_type="org", entity_id="7"):
+    """La clé que la cascade résoudrait : par défaut, celle de l'org 7 de l'appel."""
+    return SimpleNamespace(key="nm-test", mode=entity_type, entity_type=entity_type,
+                           entity_id=entity_id, is_platform=False)
+
+
 @pytest.fixture
-def client(monkeypatch, admin):
+def cle(monkeypatch):
+    state = {"cle": _cle()}
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", **kw: state["cle"])
+    return state
+
+
+@pytest.fixture
+def client(monkeypatch, admin, cle):
     inst = MagicMock()
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("nm-test", False))
     return inst
 
 
@@ -134,6 +147,42 @@ def test_a_call_without_an_org_is_refused(client, monkeypatch):
     assert client.method_calls == []
 
 
+@pytest.mark.parametrize("entity_type,entity_id", [
+    ("member", "sub-1"), ("group", "7"), ("org", "8"), ("tenant", "7")])
+def test_a_key_that_is_not_the_org_s_own_is_refused_before_any_call(
+        client, cle, monkeypatch, entity_type, entity_id):
+    """Clé personnelle, d'équipe, d'une autre org : la cascade la mettrait devant,
+    l'outil la refuse — rien n'est construit ni appelé."""
+    built = []
+    monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient",
+                        lambda **kw: built.append(kw) or client)
+    cle["cle"] = _cle(entity_type, entity_id)
+    with pytest.raises(McpError, match="org's own Nextmotion key"):
+        _tool()(op="medical_history", patient_id=P)
+    assert built == [] and client.method_calls == []
+
+
+def test_the_org_s_key_is_resolved_as_byo_and_used(client, cle, monkeypatch):
+    seen = []
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", **kw: seen.append((provider, want))
+                        or cle["cle"])
+    client.get_medical_history.return_value = {"data": {"patient": P}}
+    _tool()(op="medical_history", patient_id=P)
+    assert seen == [("nextmotion", "byo")]
+
+
+def test_an_upstream_rejection_never_quotes_nextmotion_s_answer(client):
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    err = UpstreamHTTPError.__new__(UpstreamHTTPError)
+    err.status_code, err.body = 400, {"errors": [{"code": "invalid", "detail": S}]}
+    client.get_visit.side_effect = err
+    with pytest.raises(McpError) as e:
+        _tool()(op="visit", item_id=X)
+    assert S not in str(e.value) and "invalid" in str(e.value)
+
+
 def test_the_tool_is_declared_a_sensitive_read():
     from oto_mcp.lectures_sensibles import marque
     from oto_mcp.tools import nextmotion_dossier  # noqa: F401 — la déclaration est à l'import
@@ -160,6 +209,17 @@ def test_servis_names_one_patient_and_record_per_row():
                        {"data": {"patient": P, "answers": []}})) == [
         Servi(patient=P, dossier=f"medical_history:{P}")]
     assert list(servis({"op": "media"}, {"data": []})) == []
+
+
+@pytest.mark.parametrize("charge", [{}, {"data": None}, {"data": ["x"]}, "x", None,
+                                    {"data": [{"id": X, "patient": P}, 3]}])
+def test_servis_raises_on_an_answer_of_another_shape(charge):
+    """La garde traduit l'erreur en refus : rien n'est rendu sans son journal."""
+    from oto_mcp.lectures_sensibles import marque
+    from oto_mcp.tools import nextmotion_dossier  # noqa: F401
+
+    with pytest.raises(ValueError):
+        marque.marque_de("nextmotion_dossier").servis({"op": "visits"}, charge)
 
 
 def test_a_treatment_served_without_a_patient_is_refused_by_the_guard():
@@ -196,13 +256,13 @@ INLINE = "data:image/png;base64,iVBORw0KGgo="
 S = "SENTINELLE-DOSSIER"
 
 
-def _vrai_client(monkeypatch, admin, payload):
+def _vrai_client(monkeypatch, admin, payload, status=200):
     """Le vrai `NextmotionClient`, transport HTTP remplacé : la liste blanche jouée est
     celle de la lib épinglée."""
     import json as _json
 
     class _Resp:
-        status_code = 200
+        status_code = status
         headers = {"Content-Type": "application/json"}
         content = _json.dumps(payload).encode()
         text = content.decode()
@@ -211,8 +271,8 @@ def _vrai_client(monkeypatch, admin, payload):
             return payload
 
     monkeypatch.setattr("requests.Session.request", lambda self, m, u, **kw: _Resp())
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("nm-test", False))
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", **kw: _cle())
 
 
 def test_a_poisoned_visit_leaves_no_url_inline_file_nor_unlisted_field(monkeypatch, admin):
@@ -239,3 +299,86 @@ def test_fields_keeps_the_patient_for_the_log(monkeypatch, admin):
         {"id": X, "patient": {"id": P}, "name": "Bilan"}]})
     out = _tool()(op="consultations", clinic_id=C, patient_id=P, fields=["name"])
     assert out["data"] == [{"id": X, "patient": P, "name": "Bilan"}]
+
+
+def test_a_real_upstream_400_is_reported_without_its_body(monkeypatch, admin):
+    _vrai_client(monkeypatch, admin, {"errors": [{"code": "invalid", "detail": S}]},
+                 status=400)
+    with pytest.raises(McpError) as e:
+        _tool()(op="visit", item_id=X)
+    assert S not in str(e.value) and "HTTP 400" in str(e.value)
+
+
+# --- de bout en bout, par la VRAIE garde du serveur (middleware MCP) -----------------
+
+@pytest.fixture
+def plateforme(monkeypatch, admin):
+    """Ce que la garde lit de l'appel : un admin de l'org 7, appel direct d'une personne."""
+    from oto_mcp import db, verrou_org
+    from oto_mcp.auth import hooks
+
+    monkeypatch.setattr(hooks, "current_token_axes", lambda: {})
+    monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: None)
+    monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
+    monkeypatch.setattr("oto_mcp.roles.is_platform_admin", lambda sub: False)
+    monkeypatch.setattr("oto_mcp.access.is_super_admin", lambda sub: False)
+    monkeypatch.setattr("oto_mcp.access.is_platform_operator", lambda sub: False)
+    monkeypatch.setattr(db, "get_user", lambda sub: {"sub": sub, "email": "a@exemple.test"})
+
+
+def _par_le_serveur(**arguments):
+    from fastmcp import Client, FastMCP
+    from oto_mcp.middleware.lecture_sensible import LectureSensibleMiddleware
+    from oto_mcp.tools import nextmotion_dossier
+
+    m = FastMCP("t")
+    m.add_middleware(LectureSensibleMiddleware())
+    nextmotion_dossier.register(m)
+
+    async def appel():
+        async with Client(m) as c:
+            return await c.call_tool("nextmotion_dossier", arguments)
+    return asyncio.run(appel())
+
+
+_DEUX = {"count": 2, "next": None, "data": [
+    {"id": X, "patient": {"id": P}, "note": "a"}, {"id": C, "patient": {"id": X}, "note": "b"}]}
+
+
+def test_end_to_end_one_log_line_per_patient_before_the_answer(monkeypatch, admin, plateforme):
+    from oto_mcp.db import lectures_sensibles as journal
+
+    ecrit = []
+    monkeypatch.setattr(journal, "ecrire", lambda lignes: ecrit.append(list(lignes)) or len(lignes))
+    _vrai_client(monkeypatch, admin, _DEUX)
+    out = _par_le_serveur(clinic_id=C, visit_date="2026-11-02")
+    assert [r["patient"] for r in out.structured_content["data"]] == [P, X]
+    assert len(ecrit) == 1
+    assert [(l["patient"], l["dossier"], l["nature"], l["org_id"]) for l in ecrit[0]] == [
+        (P, f"visit:{X}", "visits", 7), (X, f"visit:{C}", "visits", 7)]
+    assert len({l["call_uid"] for l in ecrit[0]}) == 1
+
+
+def test_end_to_end_a_failing_log_returns_nothing(monkeypatch, admin, plateforme):
+    from oto_mcp.db import lectures_sensibles as journal
+
+    def panne(lignes):
+        raise OSError("pg")
+    monkeypatch.setattr(journal, "ecrire", panne)
+    _vrai_client(monkeypatch, admin, _DEUX)
+    with pytest.raises(Exception) as e:
+        _par_le_serveur(clinic_id=C, visit_date="2026-11-02")
+    assert "sensitive_read_journal_failed" in repr(e.value) or "logged" in str(e.value)
+    assert "note" not in str(e.value) and P not in str(e.value)
+
+
+def test_end_to_end_a_member_is_refused_before_nextmotion(monkeypatch, admin, plateforme):
+    from oto_mcp.db import lectures_sensibles as journal
+
+    admin.update(admin=False, member=True)
+    monkeypatch.setattr(journal, "ecrire", lambda lignes: pytest.fail("rien à écrire"))
+    monkeypatch.setattr("requests.Session.request",
+                        lambda *a, **k: pytest.fail("Nextmotion ne doit pas être appelé"))
+    with pytest.raises(Exception) as e:
+        _par_le_serveur(op="medical_history", patient_id=P)
+    assert "admin" in str(e.value)
