@@ -639,7 +639,7 @@ oto_disable_tool	-	1149380513abd0af
 oto_doc	archive backlinks bulk_create create delete get list move outline patch revert revisions search set_owner set_public shared_with_me unarchive update verify	dc60ba427302c3d7
 oto_doc_app	-	380bde4997dd0aa4
 oto_enable_tool	-	1149380513abd0af
-oto_fleet	ack_stop beat create get launch list state stop take update	b2bd85379bb31135
+oto_fleet	ack_stop beat create get launch list state stop take update	e7e9a17f0ba8f886
 oto_function	create get list propose publish refuse run test versions	e5de6de16514ec0e
 oto_group	add_member create get invite list list_invites remove_member set_instruction	b28094b32d45870b
 oto_guide	delete list patch read restore revisions write	ffa0ef883e25bb71
