@@ -72,10 +72,20 @@ résolue reste exigée, sans elle la lecture ne peut pas être journalisée
 des runs, `data_write(via=…)`) ne valent que pour une marque réservée
 (`marque.est_reservee`) : un outil journalisé reste servi partout où il l'était.
 
+**Conséquence assumée** (validée le 30/11/2026, dans le sens de la décision : l'usage en
+place ne change pas, on ajoute le journal) : ce qu'un outil `ACCES_JOURNALISE` a servi
+PEUT être conservé ailleurs que dans ce journal. Les fils de l'agent intégré
+(`copilot_threads`, 30 jours) et des runs (`run_messages`, 30 jours) gardent ses
+résultats comme ceux de tout outil, et `data_write(via=<outil>)` écrit dans un tableau.
+Seuls le journal d'appels (empreintes, erreur tue) et Sentry se taisent, comme pour
+toute marque. Un outil qui ne doit rien laisser derrière lui se déclare
+`ACCES_ADMIN_DIRECT`.
+
 Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : un agent hébergé y
 apparaît sous le compte qui l'a délégué, `token_kind` `delegation`. Une recette ou
 l'agent intégré lancés par une personne sont journalisés sous elle, avec le genre de
-son jeton, sans les distinguer d'un appel direct.
+son jeton, sans les distinguer d'un appel direct : **limite connue**, le journal ne
+dit pas si la personne a lu elle-même ou par une recette ou l'agent intégré.
 
 ## L'ordre d'un appel (`oto_mcp/lectures_sensibles/garde.py`)
 
