@@ -18,6 +18,8 @@ import asyncio
 import json
 from unittest.mock import MagicMock
 
+from types import SimpleNamespace
+
 import pytest
 
 from oto_mcp.mcp_errors import McpError
@@ -43,12 +45,22 @@ def _tool(name):
     return asyncio.run(_mcp().get_tool(name)).fn
 
 
+def _cle_dans_l_org(monkeypatch):
+    """`nextmotion_patient` : la clé d'un membre DANS l'org de l'appel."""
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
+    monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 7)
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", **kw: SimpleNamespace(
+                            key="nm-test", entity_type="member", entity_id="7:sub-1"))
+
+
 @pytest.fixture
 def client(monkeypatch):
     inst = MagicMock()
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
                         lambda provider, account=None: ("nm-test", False))
+    _cle_dans_l_org(monkeypatch)
     return inst
 
 
@@ -351,6 +363,7 @@ def test_aucune_sentinelle_ne_sort(monkeypatch, tool, kwargs, sans):
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: faux)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
                         lambda provider, account=None: ("nm-test", False))
+    _cle_dans_l_org(monkeypatch)
     out = _tool(tool)(**kwargs)
     assert faux.appels, "l'outil n'a pas appelé le client"
     assert S not in json.dumps(out), json.dumps(out)[:600]

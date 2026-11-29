@@ -25,6 +25,8 @@ import asyncio
 import json
 from unittest.mock import MagicMock
 
+from types import SimpleNamespace
+
 import pytest
 
 from oto_mcp.mcp_errors import McpError
@@ -57,6 +59,12 @@ def client(monkeypatch):
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
                         lambda provider, account=None: ("nm-test", False))
+    # `nextmotion_patient` : la clé d'un membre DANS l'org de l'appel.
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
+    monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 7)
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", **kw: SimpleNamespace(
+                            key="nm-test", entity_type="member", entity_id="7:sub-1"))
     return inst
 
 
