@@ -26,6 +26,7 @@ from ..datastore.errors import est_un_nom_de_tableau
 from .datastore.common import refus_nom_de_tableau
 from ._authz import SUB_ONLY, refus_hors_vue
 from . import _liens_prives, _portee, _publication
+from ._bornes_projet import ICON_MAX, NAME_MAX, icone_valide, nom_valide
 from ._dossier import FOLDER_MAX, dossier_valide
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
@@ -62,9 +63,13 @@ class ProjectInput(BaseModel):
         "OMIT it on op=runs and you get YOUR OWN still-open runs instead, across every "
         "org, each with its `run_id` — that is how you find a run whose id you lost."))
     stale_days: Optional[int] = None   # lint : seuil « pas retouché depuis » (défaut 90)
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, description=(
+        f"create / update / copy: the project's name (≤ {NAME_MAX} characters once "
+        "trimmed)."))
     icon: Optional[str] = Field(default=None, description=(
-        "update: emoji shown in lists and headers. `\"\"` clears it."))
+        f"update: emoji (or short icon name) shown in lists and headers "
+        f"(≤ {ICON_MAX} code points). "
+        "`\"\"` clears it."))
     folder: Optional[str] = Field(default=None, description=(
         "update: the folder the project is shown under in lists — a free label "
         f"(≤ {FOLDER_MAX} characters), shared by every project that carries the "
@@ -826,6 +831,8 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
 
     if inp.op == "create":
         _require(inp.name and inp.name.strip(), "missing_name", "`name` requis.")
+        nom_valide(inp.name)
+        icone_valide(inp.icon)
         # `context_org` = l'org de CONTEXTE d'un projet PERSO (owner='user') : sépare la
         # propriété (la personne) du contexte de travail (ADR 0030 amendé). NULL pour un
         # projet non-perso (org/group/platform), dont le contexte se dérive de l'owner.
@@ -1183,6 +1190,8 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
         # Avant toute écriture, comme les refus au-dessus : le périmètre d'URL plus bas
         # s'écrit seul, et « rien n'a été modifié » doit rester vrai.
         folder = dossier_valide(inp.folder)
+        nom = nom_valide(inp.name)
+        icone = icone_valide(inp.icon)
         _rang_valide(inp.position, inp.clear_position)
         # Ranger la sidebar n'est pas modifier le projet : le rang seul ne s'inscrit pas
         # au fil d'activité (un glisser en écrirait une ligne à chaque fois). « Seul » se
@@ -1210,9 +1219,9 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
                                   f"`excluded_url_prefixes` : {e.message}")
             db.set_project_excluded_url_prefixes(int(inp.project_id), prefixes)
         db.update_project(int(inp.project_id),
-                          name=(inp.name.strip() if inp.name else None),
+                          name=(nom if inp.name else None),
                           brief_md=inp.brief_md, is_template=inp.is_template,
-                          icon=inp.icon, folder=folder, position=inp.position,
+                          icon=icone, folder=folder, position=inp.position,
                           clear_position=bool(inp.clear_position))
         if not rang_seul:
             db.log_project_activity(int(inp.project_id), sub, "project.update", inp.name or None)
@@ -1232,6 +1241,7 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
         # copier un MODÈLE pour l'équipe — se dit maintenant : `owner_type='org'`.
         _require(ownership.can_access(sub, RTYPE, rid, "read"), "forbidden", "Accès refusé.", 403)
         _require(inp.name and inp.name.strip(), "missing_name", "`name` (cible) requis.")
+        nom_valide(inp.name)
         _require(ctx.org_id is not None, "no_active_org", "Aucune org active.", 400)
         if inp.owner_type == "org":
             _require(inp.owner_id, "missing_owner",
@@ -2030,6 +2040,17 @@ CAPABILITIES += [
                               "procédure liée, sans `confirm=true` — rien n'a été "
                               "archivé ; `details.unreachable` dit ce qui l'aurait été"),
                 _publication.REFUS_HORS_ORG,
+                DeclaredError(400, "name_too_long",
+                              f"op=create, update ou copy avec un `name` de plus de "
+                              f"{NAME_MAX} caractères une fois rogné — rien n'a été "
+                              "modifié"),
+                DeclaredError(400, "name_empty",
+                              "op=update avec un `name` fait seulement d'espaces — "
+                              "rien n'a été modifié"),
+                DeclaredError(400, "icon_too_long",
+                              f"op=create ou update avec une `icon` de plus de "
+                              f"{ICON_MAX} points de code — un emoji ou un nom d'icône court ; "
+                              "rien n'a été modifié"),
                 DeclaredError(400, "datastore_by_name",
                               "op=link ou op=unlink d'un tableau désigné par son NOM "
                               "(refusé depuis le 08/11/2026) : `target_ref` est son "
