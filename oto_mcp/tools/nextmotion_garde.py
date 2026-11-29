@@ -77,10 +77,15 @@ def _paging(limit: Optional[int], offset: Optional[int]) -> dict:
     return {"limit": 50 if limit is None else limit, "offset": 0 if offset is None else offset}
 
 
+#: A Nextmotion error code, as quoted back: anything else is dropped.
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
+
+
 def _error_codes(body: Any) -> set:
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
         return set()
-    return {e.get("code") for e in body.get("errors") or [] if isinstance(e, dict)}
+    return {e["code"] for e in body["errors"] if isinstance(e, dict)
+            and isinstance(e.get("code"), str) and _CODE.fullmatch(e["code"])}
 
 
 def _upstream_message(e: Any, *, body: bool = True) -> str:

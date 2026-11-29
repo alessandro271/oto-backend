@@ -382,3 +382,63 @@ def test_end_to_end_a_member_is_refused_before_nextmotion(monkeypatch, admin, pl
     with pytest.raises(Exception) as e:
         _par_le_serveur(op="medical_history", patient_id=P)
     assert "admin" in str(e.value)
+
+
+def test_an_upstream_code_is_quoted_only_when_it_looks_like_one(client):
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    err = UpstreamHTTPError.__new__(UpstreamHTTPError)
+    err.status_code, err.body = 400, {"errors": [{"code": "invalid_date"},
+                                                 {"code": f"x {S}"}, {"code": "A" * 65}]}
+    client.get_visit.side_effect = err
+    with pytest.raises(McpError) as e:
+        _tool()(op="visit", item_id=X)
+    assert "invalid_date" in str(e.value) and S not in str(e.value) and "AAAA" not in str(e.value)
+
+
+# --- la VRAIE cascade `resolve_credential` : seul le coffre est simulé ----------------
+
+@pytest.fixture
+def coffre(monkeypatch, admin):
+    """Les clés Nextmotion posées, par niveau : membre (sub-1 dans l'org 7), équipe 3,
+    org 7. La cascade réelle choisit ; l'outil juge ce qu'elle a choisi."""
+    from oto_mcp import credentials_store, db, group_store, org_store
+
+    state = {"member": None, "group": None, "org": None, "groupe_courant": None}
+    monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: state["groupe_courant"])
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
+    monkeypatch.setattr(db, "get_member_api_key",
+                        lambda sub, org, prov, account="": state["member"]
+                        if (sub, org, prov) == ("sub-1", 7, "nextmotion") else None)
+    monkeypatch.setattr(db, "member_instance_suspended", lambda *a, **k: False)
+    monkeypatch.setattr(db, "insert_tool_call", lambda payload: None)
+    monkeypatch.setattr(credentials_store, "list_accounts", lambda *a, **k: [])
+    monkeypatch.setattr(group_store, "get_group_secret",
+                        lambda g, p, account="": state["group"] if (g, p) == (3, "nextmotion")
+                        else None)
+    monkeypatch.setattr(group_store, "has_group_secret",
+                        lambda g, p, *a, **k: bool(state["group"]) and (g, p) == (3, "nextmotion"))
+    monkeypatch.setattr(org_store, "get_org_secret",
+                        lambda o, p, account="": state["org"] if (o, p) == (7, "nextmotion")
+                        else None)
+    built = []
+    monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient",
+                        lambda **kw: built.append(kw["api_key"]) or MagicMock(**{
+                            "get_medical_history.return_value": {"data": {"patient": P}}}))
+    state["built"] = built
+    return state
+
+
+def test_real_cascade_the_org_key_serves(coffre):
+    coffre["org"] = "K-ORG"
+    _tool()(op="medical_history", patient_id=P)
+    assert coffre["built"] == ["K-ORG"]
+
+
+@pytest.mark.parametrize("niveau", ["member", "group"])
+def test_real_cascade_a_member_or_team_key_put_first_is_refused(coffre, niveau):
+    coffre.update(org="K-ORG", groupe_courant=3 if niveau == "group" else None)
+    coffre[niveau] = "K-AUTRE"
+    with pytest.raises(McpError, match="org's own Nextmotion key"):
+        _tool()(op="medical_history", patient_id=P)
+    assert coffre["built"] == []
