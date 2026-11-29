@@ -484,16 +484,16 @@ def service(monkeypatch):
     service_identity.set_current(None)
 
 
-def _regle():
-    from oto_mcp.capabilities import registry
-    return next(c for c in registry.CAPABILITIES
-                if c.key == "service.org.connector_reads").authz
-
-
 def _juger(sub, org_id):
+    """La règle (le rôle), puis le handler jusqu'au journal (l'org liée)."""
     from oto_mcp.capabilities import lectures_sensibles as cap
+    from oto_mcp.capabilities import registry
     from oto_mcp.capabilities._types import RawCtx
-    return _regle()(RawCtx(sub=sub), cap.ConnectorReadsInput(org_id=org_id))
+    regle = next(c for c in registry.CAPABILITIES
+                 if c.key == "service.org.connector_reads").authz
+    ctx = regle(RawCtx(sub=sub), cap.ConnectorReadsInput(org_id=org_id))
+    cap.exiger_org_liee(org_id)
+    return ctx
 
 
 def test_route_le_client_lie_a_l_org_passe(service):
@@ -541,6 +541,7 @@ def test_route_page_bornee_et_curseur_suivant(monkeypatch):
         return [{**{k: None for k in journal.COLONNES_SERVIES}, "id": 7, "xact_id": "900"}]
     monkeypatch.setattr(cap.journal, "page", page)
     monkeypatch.setattr(cap, "org_ou_404", lambda org_id: None)
+    monkeypatch.setattr(cap, "exiger_org_liee", lambda org_id: None)
     assert cap.ConnectorReadsInput(org_id=ORG).limit == 500
     assert cap.ConnectorReadsInput(org_id=ORG, limit=5000).limit == 1000
     out = cap._connector_reads(None, cap.ConnectorReadsInput(org_id=ORG, connector="fictif"))

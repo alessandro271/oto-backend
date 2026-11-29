@@ -29,6 +29,13 @@ def _ligne(org_id: int, patient: str, call_uid: str = "c") -> dict:
             "nature": "visits", "dossier": None, "patient": patient, "call_uid": call_uid}
 
 
+def _ecrivain(dsn):
+    """Une transaction d'écriture comme `journal.ecrire` les ouvre : annoncée d'abord."""
+    conn = psycopg.connect(dsn)
+    journal.annoncer_ecriture(conn)
+    return conn
+
+
 def _inserer(conn, org_id: int, patient: str) -> None:
     conn.execute(journal._INSERT, _ligne(org_id, patient))
 
@@ -56,9 +63,13 @@ def test_ecrire_une_transaction_par_appel_et_lire(org):
 
 def test_la_ligne_validee_en_retard_n_est_jamais_sautee(pg_module_dsn, org):
     """T_q obtient son xid APRÈS T_p, mais tire son `id` AVANT lui, et valide APRÈS.
-    Un lecteur passe entre les deux validations."""
-    t_p = psycopg.connect(pg_module_dsn)
-    t_q = psycopg.connect(pg_module_dsn)
+    Un lecteur passe entre les deux validations.
+
+    Pendant que Q est ouverte, l'horizon est le `xmin` du cluster : la ligne de P peut y
+    être servie ou retenue (une transaction d'ailleurs peut tenir le `xmin` plus bas) ;
+    celle de Q, jamais. Une fois tout validé, chaque ligne a été servie UNE fois."""
+    t_p = _ecrivain(pg_module_dsn)
+    t_q = _ecrivain(pg_module_dsn)
     try:
         t_p.execute("SELECT pg_current_xact_id()")      # xid P
         t_q.execute("SELECT pg_current_xact_id()")      # xid Q > P
@@ -66,8 +77,8 @@ def test_la_ligne_validee_en_retard_n_est_jamais_sautee(pg_module_dsn, org):
         _inserer(t_p, org, "p-tard")                    # id plus GRAND, xid P
         t_p.commit()
 
-        servis, curseur = _tout_lire(org)
-        assert servis == ["p-tard"]                    # Q, encore ouverte, est retenue
+        avant, curseur = _tout_lire(org)
+        assert avant in ([], ["p-tard"])               # Q, encore ouverte, est retenue
 
         # Ce que verrait un curseur à l'`id` seul : il a déjà dépassé la ligne de Q.
         with psycopg.connect(pg_module_dsn) as c:
@@ -79,8 +90,8 @@ def test_la_ligne_validee_en_retard_n_est_jamais_sautee(pg_module_dsn, org):
                              "AND patient = 'q-tot'", (org,)).fetchone()[0]
         assert id_q < id_servi, "le scénario doit croiser les id et les validations"
 
-        servis, _ = _tout_lire(org, curseur)
-        assert servis == ["q-tot"]                     # servie à la page suivante
+        apres, _ = _tout_lire(org, curseur)
+        assert avant + apres == ["p-tard", "q-tot"]    # rien de sauté, rien de doublé
     finally:
         t_p.close()
         t_q.close()
@@ -89,8 +100,8 @@ def test_la_ligne_validee_en_retard_n_est_jamais_sautee(pg_module_dsn, org):
 def test_une_transaction_ouverte_retient_les_suivantes(pg_module_dsn, org):
     """La première ouverte, la seconde validée d'abord : rien n'est servi avant que la
     première ne soit close, puis les deux dans l'ordre des transactions."""
-    t1 = psycopg.connect(pg_module_dsn)
-    t2 = psycopg.connect(pg_module_dsn)
+    t1 = _ecrivain(pg_module_dsn)
+    t2 = _ecrivain(pg_module_dsn)
     try:
         _inserer(t1, org, "a")
         _inserer(t2, org, "b")
@@ -121,6 +132,18 @@ def test_le_filtre_connecteur(org):
     journal.ecrire([_ligne(org, "p1"), autre])
     rows = journal.page(org, apres=None, limite=10, connecteur="autre")
     assert [r["patient"] for r in rows] == ["x"]
+
+
+def test_une_transaction_longue_d_ailleurs_ne_gele_pas_la_lecture(pg_module_dsn, org):
+    """Une transaction qui n'écrit pas dans le journal (une autre table, une autre base du
+    cluster) tient le `xmin` : elle ne doit pas retenir ce qui est validé."""
+    ailleurs = psycopg.connect(pg_module_dsn)
+    try:
+        ailleurs.execute("SELECT pg_current_xact_id()")
+        journal.ecrire([_ligne(org, "p1")])
+        assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["p1"]
+    finally:
+        ailleurs.close()
 
 
 def test_la_purge_suit_la_duree_de_l_org(pg_module_dsn, org):

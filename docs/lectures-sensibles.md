@@ -144,7 +144,8 @@ cluster ; une ligne importée est servie d'emblée.
   commerce), portant le rôle `read_audit` du catalogue (`auth/service_identity.ROLES`).
   Sans ce rôle : `service_role_missing`. Le rôle seul n'ouvre rien : l'instance LIE
   chaque client à une liste fermée d'orgs (`OTO_SERVICE_READ_AUDIT_ORGS`, objet JSON
-  `{"<client_id>": [<org_id>, …]}`) ; hors liste : `service_org_not_allowed`.
+  `{"<client_id>": [<org_id>, …]}`) ; hors liste : `service_org_not_allowed`, jugé
+  avant l'existence de l'org (aucun oracle).
 - **Page** : 500 lignes par défaut, 1000 au plus (écrêté). Réponse
   `{lignes, curseur_suivant}`. `curseur_suivant` est OPAQUE et à repasser tel quel en
   `after`, même sur une page vide (il vaut alors celui reçu) : une page vide dit « rien
@@ -162,18 +163,37 @@ Filtrer « `id` des transactions sous l'horizon » ne suffit pas non plus : l'or
 xid n'est pas celui des `id` (une transaction peut obtenir son xid avant une autre et
 son `id` après). La règle retenue ordonne par la TRANSACTION :
 
-- une ligne n'est servie que si `xact_id < pg_snapshot_xmin(pg_current_snapshot())` :
-  toute transaction de xid inférieur à l'horizon est close, aucune ligne ne naîtra plus
-  sous lui ;
 - l'ordre est `(xact_id, id)`, et le curseur encode le couple de la dernière ligne
   servie (avec son org) ;
-- toute ligne qui deviendra visible plus tard appartient à une transaction encore
-  ouverte (xid ≥ horizon), ou pas encore commencée (xid plus grand encore) : son couple
-  est donc toujours au-delà du curseur.
+- une ligne n'est servie que si son `xact_id` est sous un HORIZON en deçà duquel aucune
+  ligne ne naîtra plus : toute ligne qui deviendra visible plus tard a donc un couple
+  au-delà du curseur.
 
-Testé contre PostgreSQL (`tests/test_lectures_sensibles_live.py`) : deux transactions
-dont la seconde valide avant la première, avec des `id` et des xid croisés ; la ligne
-validée en retard est servie à la page suivante, jamais sautée.
+**L'horizon** (`db/lectures_sensibles.horizon`). Le `xmin` de l'instantané
+(`pg_snapshot_xmin(pg_current_snapshot())`) serait juste, mais il est celui de tout le
+cluster : la base est partagée, et la moindre transaction longue d'une autre base
+gèlerait la route sans rien protéger — c'est ce que la CI a montré au premier essai. On
+ne retient donc que les transactions qui ÉCRIVENT ce journal :
+
+- chaque écriture s'annonce, premier geste de sa transaction, par un verrou consultatif
+  PARTAGÉ (`annoncer_ecriture`, `pg_advisory_xact_lock_shared`) — que personne ne prend
+  exclusif : il ne bloque rien, il se voit dans `pg_locks` ;
+- le lecteur, dans une première requête (instantané `S1`), regarde si une écriture est
+  annoncée : aucune → l'horizon est `xmax(S1)` ; au moins une → `xmin(S1)`, qui la
+  retient ;
+- la page se lit par une SECONDE requête, sous un instantané plus tardif.
+
+Pourquoi c'est juste : une écriture d'identifiant `X < xmax(S1)` a reçu `X` avant `S1`,
+donc après son annonce. Quand `pg_locks` est lu, soit elle tient encore le verrou — et
+l'horizon `xmin(S1) ≤ X` la retient —, soit elle est close, et la seconde requête voit
+ses lignes. Une écriture annoncée après la lecture de `pg_locks` reçoit un identifiant
+`≥ xmax(S1)`. Le pire cas n'est qu'un retard : pendant qu'une écriture est en vol (une
+transaction de quelques millisecondes), la page attend le `xmin` du cluster.
+
+Testé contre PostgreSQL (`tests/test_lectures_sensibles_live.py`) : deux écritures dont
+la seconde obtient son xid après la première, tire son `id` avant elle et valide après ;
+lues entre les deux validations puis après, chaque ligne est servie une fois, aucune
+sautée. Et une transaction longue étrangère au journal ne retient rien.
 
 ## Refus nommés
 

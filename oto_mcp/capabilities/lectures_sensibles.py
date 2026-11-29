@@ -20,8 +20,9 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..auth import service_identity
 from ..db import lectures_sensibles as journal
-from ._authz import ORG_ADMIN_OF, READ_AUDIT_SERVICE_OF
+from ._authz import ORG_ADMIN_OF, SERVICE_ROLE
 from ._org_du_service import ORG_INCONNUE, org_ou_404
 from ._types import (AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding,
                      cap_limit)
@@ -36,6 +37,19 @@ _CURSEUR_ILLISIBLE = DeclaredError(
     400, "invalid_cursor", "`after` illisible, tronqué, ou pris du journal d'une autre org")
 _HORS_LISTE = DeclaredError(
     403, "service_org_not_allowed", "le client de service n'est pas lié à cette org")
+
+#: Le rôle seul : l'org se juge ensuite, dans le handler, contre la liste que l'instance lie
+#: au client (`exiger_org_liee`).
+READ_AUDIT_SERVICE = SERVICE_ROLE(service_identity.READ_AUDIT)
+
+
+def exiger_org_liee(org_id: int) -> None:
+    """403 `service_org_not_allowed` si l'instance ne lie pas `org_id` au client de service
+    courant — jugé AVANT d'examiner l'org (aucun oracle d'existence hors liste)."""
+    client = (service_identity.current() or {}).get("client_id")
+    if not client or int(org_id) not in service_identity.orgs_liees(client):
+        raise AuthzDenied(403, "service_org_not_allowed",
+                          f"Ce client de service n'est pas lié à l'org #{org_id}.")
 
 
 # ── le curseur : opaque, il nomme son org ────────────────────────────────────
@@ -110,6 +124,7 @@ class ConnectorReads(BaseModel):
 
 
 def _connector_reads(ctx: ResolvedCtx, inp: ConnectorReadsInput) -> dict:
+    exiger_org_liee(inp.org_id)
     org_ou_404(inp.org_id)
     apres = decoder_curseur(inp.after, inp.org_id) if inp.after else None
     rows = journal.page(inp.org_id, apres=apres, limite=inp.limit,
@@ -163,7 +178,7 @@ _RETENTION = "/api/orgs/{id}/connector-reads/retention"
 CAPABILITIES += [
     Capability(
         key="service.org.connector_reads", handler=_connector_reads,
-        Input=ConnectorReadsInput, authz=READ_AUDIT_SERVICE_OF, mcp=None,
+        Input=ConnectorReadsInput, authz=READ_AUDIT_SERVICE, mcp=None,
         Output=ConnectorReads, errors=(ORG_INCONNUE, _CURSEUR_ILLISIBLE, _HORS_LISTE),
         description="[service read_audit] The org's log of SENSITIVE READS: one row per "
                     "patient served by a marked connector tool — who, when, which tool, "

@@ -11,10 +11,15 @@ l'appelant : une `transaction_d_ecriture()` englobante validerait plus tard (ou 
 et la lecture serait rendue sans ligne écrite ; une portée `reuse_connection()` est en
 lecture seule. Les lignes d'un même appel partent dans UNE transaction.
 
-**Le curseur sans perte** (`page`) : voir `docs/lectures-sensibles.md` §Curseur. Une
-ligne n'est servie que si la transaction qui l'a écrite est sous l'horizon
-`pg_snapshot_xmin(pg_current_snapshot())`, et l'ordre est `(xact_id, id)` — jamais
-l'`id` seul : deux transactions concurrentes valident dans le désordre de leurs `id`.
+**Le curseur sans perte** (`page`) : voir `docs/lectures-sensibles.md` §Curseur. L'ordre
+est `(xact_id, id)` — jamais l'`id` seul : deux transactions concurrentes valident dans le
+désordre de leurs `id`. Une ligne n'est servie que si la transaction qui l'a écrite est
+sous un HORIZON en deçà duquel aucune ligne ne naîtra plus. Chaque écriture s'annonce
+(`annoncer_ecriture` : un verrou consultatif PARTAGÉ, premier geste de sa transaction) ;
+le lecteur regarde d'abord si une écriture est en vol : aucune → l'horizon est le
+`xmax` de son instantané ; une au moins → le `xmin`, qui la retient. Le `xmin` seul
+suffirait, mais il est celui de TOUT le cluster : la moindre transaction longue d'une
+autre base (la base est partagée) gèlerait la route sans rien protéger.
 """
 from __future__ import annotations
 
@@ -41,6 +46,17 @@ _INSERT = ("INSERT INTO lectures_sensibles (org_id, utilisateur_id, courriel, to
 #: L'écriture se fait sur le chemin d'un appel d'outil : bornée, jamais une attente.
 _DELAI_ECRITURE_MS = 5000
 
+#: Le verrou consultatif qu'une écriture tient, PARTAGÉ, le temps de sa transaction (deux
+#: entiers : `classid`, `objid` dans `pg_locks`). Personne ne le prend exclusif : il ne
+#: bloque rien, il se VOIT.
+VERROU_ECRITURE = (2029, 1)
+
+
+def annoncer_ecriture(conn) -> None:
+    """PREMIER geste de toute transaction qui écrit dans le journal : avant lui, aucun
+    identifiant de transaction ne doit être attribué (le lecteur en dépend)."""
+    conn.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", VERROU_ECRITURE)
+
 
 def ecrire(lignes: list[dict]) -> int:
     """Écrit les lignes d'UN appel dans une seule transaction, VALIDÉE au retour. Lève
@@ -50,37 +66,65 @@ def ecrire(lignes: list[dict]) -> int:
     _hors_boucle.verifier()
     with _get_pool().connection() as conn:
         with conn.transaction():
+            annoncer_ecriture(conn)
             conn.execute(f"SET LOCAL statement_timeout = {_DELAI_ECRITURE_MS}")
             with conn.cursor() as cur:
                 cur.executemany(_INSERT, lignes)
     return len(lignes)
 
 
+_HORIZON = (
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+    "AND classid = %s AND objid = %s AND objsubid = 2) "
+    "THEN pg_snapshot_xmin(s) ELSE pg_snapshot_xmax(s) END::text AS horizon "
+    "FROM pg_current_snapshot() s")
+
+
+def horizon(conn) -> str:
+    """L'horizon de lecture (`xid8`, en texte) : toute ligne d'une transaction en deçà est
+    validée et VISIBLE de toute requête qui suit sur `conn`.
+
+    Pourquoi c'est vrai. L'instantané `S1` de cette requête est pris AVANT qu'elle ne lise
+    `pg_locks`. Une transaction d'écriture d'identifiant `X < xmax(S1)` a reçu `X` avant
+    `S1`, donc après son annonce (premier geste) : au moment où `pg_locks` est lu, soit
+    elle tient encore le verrou — l'horizon est alors `xmin(S1) ≤ X` —, soit elle est
+    close, et une requête SUIVANTE (instantané plus tardif) voit ses lignes. Une écriture
+    qui s'annonce après la lecture de `pg_locks` reçoit un identifiant `≥ xmax(S1)`."""
+    return conn.execute(_HORIZON, VERROU_ECRITURE).fetchone()["horizon"]
+
+
 def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
          connecteur: Optional[str] = None) -> list[dict]:
     """Les lignes de `org_id` après le curseur `(xact_id, id)`, dans l'ordre
     `(xact_id, id)`, limitées à celles dont la transaction d'écriture est sous l'horizon
-    (toutes les transactions plus anciennes sont closes : aucune ligne ne naîtra plus
-    avant elles). Une ligne importée d'une autre instance (`xact_id` NULL, colonne
-    dérivée de l'export de périmètre) vaut l'origine : servie d'emblée.
+    (`horizon` : aucune ligne ne naîtra plus en deçà). Une ligne importée d'une autre
+    instance (`xact_id` NULL, colonne dérivée de l'export de périmètre) vaut l'origine :
+    servie d'emblée.
 
-    Chaque ligne rend aussi `xact_id` (texte) : de quoi poser le curseur suivant."""
+    Deux requêtes, sur une connexion à elle et en `READ COMMITTED` : l'horizon d'abord, la
+    page ensuite, sous un instantané plus tardif. Chaque ligne rend aussi `xact_id`
+    (texte) : de quoi poser le curseur suivant."""
     x, i = apres if apres is not None else ("0", 0)
     filtre = "AND connecteur = %(connecteur)s " if connecteur else ""
-    with _connect() as conn:
-        return conn.execute(
-            "SELECT id, to_char(lu_le AT TIME ZONE 'UTC', "
-            "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS lu_le, utilisateur_id, courriel, "
-            "token_kind, outil, connecteur, nature, dossier, patient, call_uid, "
-            "COALESCE(xact_id, '0'::xid8)::text AS xact_id "
-            "FROM lectures_sensibles "
-            "WHERE org_id = %(org)s "
-            "AND (COALESCE(xact_id, '0'::xid8), id) > (%(x)s::xid8, %(i)s) "
-            "AND COALESCE(xact_id, '0'::xid8) < pg_snapshot_xmin(pg_current_snapshot()) "
-            + filtre +
-            "ORDER BY COALESCE(xact_id, '0'::xid8), id LIMIT %(n)s",
-            {"org": org_id, "x": str(x), "i": int(i), "n": int(limite),
-             "connecteur": connecteur}).fetchall()
+    _hors_boucle.verifier()
+    with _get_pool().connection() as conn:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            borne = horizon(conn)
+            return conn.execute(
+                "SELECT id, to_char(lu_le AT TIME ZONE 'UTC', "
+                "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS lu_le, utilisateur_id, courriel, "
+                "token_kind, outil, connecteur, nature, dossier, patient, call_uid, "
+                "COALESCE(xact_id, '0'::xid8)::text AS xact_id "
+                "FROM lectures_sensibles "
+                "WHERE org_id = %(org)s "
+                "AND (COALESCE(xact_id, '0'::xid8), id) > (%(x)s::xid8, %(i)s) "
+                "AND COALESCE(xact_id, '0'::xid8) < %(borne)s::xid8 "
+                + filtre +
+                "ORDER BY COALESCE(xact_id, '0'::xid8), id LIMIT %(n)s",
+                {"org": org_id, "x": str(x), "i": int(i), "n": int(limite),
+                 "borne": borne, "connecteur": connecteur}).fetchall()
 
 
 # ── conservation : la durée fixée par l'org ────────────────────────────────────
