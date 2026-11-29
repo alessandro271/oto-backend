@@ -13,10 +13,11 @@ from ._types import AuthzDenied
 
 # Un nom, pas un paragraphe.
 NAME_MAX = 200
-# Un emoji, pas une phrase. Compté en points de code : un emoji composé (séquence ZWJ,
-# drapeau, teinte de peau) en porte plusieurs, la plus longue séquence courante en
-# compte une dizaine — 16 les laisse toutes passer sans laisser passer un mot.
-ICON_MAX = 16
+# Un emoji ou un nom d'icône court, pas une phrase. Compté en points de code : un emoji
+# composé (séquence ZWJ, drapeau, teinte de peau) en porte plusieurs, la plus longue
+# séquence courante une dizaine ; des agents en place écrivent aussi des noms d'icône
+# en texte, jusqu'à 23 caractères relevés — 32 les laisse passer, pas un paragraphe.
+ICON_MAX = 32
 
 
 def nom_valide(name: Optional[str]) -> Optional[str]:
@@ -42,6 +43,7 @@ def icone_valide(icon: Optional[str]) -> Optional[str]:
     écriture."""
     if icon is not None and len(icon) > ICON_MAX:
         raise AuthzDenied(400, "icon_too_long",
-                          f"`icon` est un emoji, au plus {ICON_MAX} points de code, et "
+                          f"`icon` est un emoji ou un nom d'icône court, au plus {ICON_MAX} "
+                          "points de code, et "
                           "rien n'a été modifié.")
     return icon

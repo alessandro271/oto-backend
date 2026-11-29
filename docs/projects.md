@@ -686,8 +686,9 @@ la barre.
 
 **La forme.** Même modèle que le dossier (`capabilities/_bornes_projet.py`, voisin de
 `_dossier.py`) : `name` au plus 200 caractères une fois rogné (`name_too_long`), `icon`
-au plus 16 points de code (`icon_too_long`) — de quoi passer tout emoji composé
-(séquence ZWJ, drapeau, teinte de peau), pas un mot. Jugés AVANT toute écriture par
+au plus 32 points de code (`icon_too_long`) — de quoi passer tout emoji composé
+(séquence ZWJ, drapeau, teinte de peau) et les noms d'icône en texte que des agents en
+place écrivent déjà (jusqu'à 23 caractères relevés), pas un paragraphe. Jugés AVANT toute écriture par
 chaque geste qui reçoit la valeur : `create`, `update`, `copy` (le nom de la copie) ;
 refus nommés déclarés au document OpenAPI. `icon=""` garde son sens : retirer l'icône.
 Seule la valeur ÉCRITE se juge : un projet déjà hors borne reste lisible, et modifiable

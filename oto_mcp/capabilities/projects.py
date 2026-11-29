@@ -67,7 +67,8 @@ class ProjectInput(BaseModel):
         f"create / update / copy: the project's name (≤ {NAME_MAX} characters once "
         "trimmed)."))
     icon: Optional[str] = Field(default=None, description=(
-        f"update: emoji shown in lists and headers (≤ {ICON_MAX} code points). "
+        f"update: emoji (or short icon name) shown in lists and headers "
+        f"(≤ {ICON_MAX} code points). "
         "`\"\"` clears it."))
     folder: Optional[str] = Field(default=None, description=(
         "update: the folder the project is shown under in lists — a free label "
@@ -2044,7 +2045,7 @@ CAPABILITIES += [
                               "modifié"),
                 DeclaredError(400, "icon_too_long",
                               f"op=create ou update avec une `icon` de plus de "
-                              f"{ICON_MAX} points de code — un emoji, pas un texte ; "
+                              f"{ICON_MAX} points de code — un emoji ou un nom d'icône court ; "
                               "rien n'a été modifié"),
                 DeclaredError(400, "datastore_by_name",
                               "op=link ou op=unlink d'un tableau désigné par son NOM "

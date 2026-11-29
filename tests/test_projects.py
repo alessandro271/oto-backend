@@ -506,7 +506,8 @@ def test_update_icone_trop_longue(seams):
     "🇫🇷",                         # drapeau (2 indicateurs régionaux)
     "🏴󠁧󠁢󠁳󠁣󠁴󠁿",                   # drapeau de sous-division (7 points de code)
     "🧑🏽‍🤝‍🧑🏻",                  # ZWJ + teintes de peau
-    "x" * 16,                      # la borne elle-même
+    "mdi-folder-open-outline",     # un nom d'icône en texte (23), comme en écrivent des agents
+    "x" * 32,                      # la borne elle-même
 ])
 def test_update_icone_acceptee(seams, icon):
     assert len(icon) <= P.ICON_MAX
