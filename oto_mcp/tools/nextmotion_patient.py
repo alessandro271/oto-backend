@@ -13,7 +13,8 @@ number, archived. What does not come out, even here: the practitioner's comments
 go in: `doctor_comments` (refused by name, `nextmotion_entrees._IN_PATIENT`).
 
 The medical record around the patient (history, media, prescriptions, treatments,
-consultations, visits) stays outside the connector, as does deleting a patient.
+consultations, visits) is served by `nextmotion_dossier` alone, read only, to the org's
+admins; deleting a patient stays outside the connector.
 """
 from __future__ import annotations
 
@@ -62,7 +63,8 @@ def register(mcp: FastMCP) -> None:
         consents, patient number, archived flag. This tool resolves the patient id
         served by appointments, quotes, invoices, payments and journeys.
         Never served, even here: the practitioner's comments, the photograph, GPS
-        coordinates, the medical file. A patient cannot be deleted.
+        coordinates, the medical file (`nextmotion_dossier`, admins only). A patient
+        cannot be deleted.
 
         `op`: "list" (default, `clinic_id`; filters `search` — part of the name, birth
         date, phone or id —, `birth_date` YYYY-MM-DD or MM-DD, `phone_number`,

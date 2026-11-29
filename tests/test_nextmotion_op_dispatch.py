@@ -1,7 +1,7 @@
 """Connecteur Nextmotion — dispatch `op=`, projection des données de santé, sonde.
 
 Ce que ce fichier verrouille :
-- la SURFACE (19 tools, sur les sept modules du connecteur) et le routage de chaque op
+- la SURFACE (21 outils, sur les huit modules du connecteur) et le routage de chaque op
   vers la bonne méthode du client — les ressources ajoutées le 2026-09-17 ont leur
   propre fichier, `test_nextmotion_administratif.py`, les écritures et l'identité du
   patient (2026-10-01) le leur, `test_nextmotion_ecritures.py` ;
@@ -61,11 +61,11 @@ def _tool(name: str):
     return asyncio.run(_mcp().get_tool(name)).fn
 
 
-def test_the_surface_is_exactly_twenty_tools(client):
+def test_the_surface_is_exactly_twenty_one_tools(client):
     assert sorted(t.name for t in asyncio.run(_mcp().list_tools())) == [
         "nextmotion_appointment", "nextmotion_availability", "nextmotion_calendar",
         "nextmotion_catalog", "nextmotion_clinic", "nextmotion_communication",
-        "nextmotion_device_usage", "nextmotion_invoice", "nextmotion_journey",
+        "nextmotion_device_usage", "nextmotion_dossier", "nextmotion_invoice", "nextmotion_journey",
         "nextmotion_lead", "nextmotion_package_usage", "nextmotion_patient",
         "nextmotion_patient_demographics", "nextmotion_patient_stats", "nextmotion_payment",
         "nextmotion_practitioner",
