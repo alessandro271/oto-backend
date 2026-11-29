@@ -245,7 +245,6 @@ def SERVICE_ROLE(role: str):
 COMMERCE_SERVICE = SERVICE_ROLE("commerce")
 
 
-
 def SERVICE_OU(role: str, regle):
     """Une identité de SERVICE portant `role`, OU la règle `regle` d'un compte — pour
     ouvrir une route d'administration existante au service sans dupliquer sa capacité.
