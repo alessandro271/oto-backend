@@ -678,6 +678,22 @@ continue de répondre là-bas. La colonne d'avant `public_token` n'est plus écr
 `oto-mcp maintenance jetons-de-lien` scelle ce qu'elle porte encore et la vide
 (`docs/commands.md`), une révision la retirera.
 
+## Nom et icône d'un projet — leurs bornes (2026-11-29)
+
+**Le besoin.** Le nom et l'icône s'affichent dans les listes et dans la barre du haut de
+chaque écran de projet, et le serveur n'en bornait aucun : une icône longue débordait de
+la barre.
+
+**La forme.** Même modèle que le dossier (`capabilities/_bornes_projet.py`, voisin de
+`_dossier.py`) : `name` au plus 200 caractères une fois rogné (`name_too_long`), `icon`
+au plus 16 points de code (`icon_too_long`) — de quoi passer tout emoji composé
+(séquence ZWJ, drapeau, teinte de peau), pas un mot. Jugés AVANT toute écriture par
+chaque geste qui reçoit la valeur : `create`, `update`, `copy` (le nom de la copie) ;
+refus nommés déclarés au document OpenAPI. `icon=""` garde son sens : retirer l'icône.
+Seule la valeur ÉCRITE se juge : un projet déjà hors borne reste lisible, et modifiable
+tant qu'on ne repasse pas le champ fautif. Les noms posés par le serveur (« Découverte »,
+« Knowledge base ») sont des constantes courtes, hors de ce chemin.
+
 ## Dossier d'affichage d'un projet — `folder` (2026-10-16)
 
 **Le besoin.** Une org de conseil tient un projet par client ; à quinze projets, la
