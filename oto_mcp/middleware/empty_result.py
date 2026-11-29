@@ -68,5 +68,5 @@ def _comptage_demande(message) -> bool:
 
 
 def _lecture_structuree(message) -> bool:
-    """L'appel lit-il des cellules (`LECTURES_STRUCTUREES`) ? Signal 1471."""
+    """L'appel est-il une lecture servie telle quelle (`LECTURES_STRUCTUREES`) ?"""
     return redaction.est_une_lecture_structuree(*_cible_et_arguments(message))
