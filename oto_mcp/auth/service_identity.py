@@ -23,6 +23,8 @@ qui exige un compte le refuse (`_authz._require_sub`). Deux verrous : une route
 from __future__ import annotations
 
 import contextvars
+import json
+import logging
 import os
 from functools import lru_cache
 from typing import Optional
@@ -35,7 +37,18 @@ from ..config import public_base_url, require_env
 # Le catalogue FERMÉ des rôles de service. Un rôle est une permission de la
 # ressource des services, accordée au client machine par l'annuaire.
 COMMERCE = "commerce"
-ROLES: frozenset[str] = frozenset({COMMERCE})
+# La LECTURE du journal des lectures sensibles d'une org (#2029,
+# `docs/lectures-sensibles.md`), depuis l'outil de cette org. Un client qui le porte
+# n'atteint que les orgs que l'instance lui LIE (`orgs_liees`) : le rôle seul n'ouvre rien.
+READ_AUDIT = "read_audit"
+ROLES: frozenset[str] = frozenset({COMMERCE, READ_AUDIT})
+
+#: La liste FERMÉE des orgs de chaque client `read_audit` : un objet JSON
+#: `{"<client_id>": [<org_id>, …]}`, déclaré par l'instance. Absente ou vide = aucun client
+#: n'atteint aucune org.
+ENV_ORGS_READ_AUDIT = "OTO_SERVICE_READ_AUDIT_ORGS"
+
+logger = logging.getLogger(__name__)
 
 # Préfixe du principal publié : le journal distingue un service d'un compte d'un coup
 # d'œil. Le `client_id` qui suit reste OPAQUE — jamais relu pour décider.
@@ -98,6 +111,25 @@ def verifier(token: str) -> Optional[JWTVerifier]:
     vérification : le verifier revalide tout (signature, émetteur, audience)."""
     iss = tenancy.unverified_claims(token).get("iss")
     return _verifier_pour(iss, audience()) if iss in emetteurs() else None
+
+
+def orgs_liees(client_id: str) -> frozenset[int]:
+    """Les orgs que l'instance lie au client `read_audit` `client_id` (`ENV_ORGS_READ_AUDIT`).
+    Une déclaration illisible ne lie RIEN, et le dit : un refus vaut mieux qu'une liste
+    devinée."""
+    brut = (os.environ.get("OTO_SERVICE_READ_AUDIT_ORGS") or "").strip()
+    if not brut:
+        return frozenset()
+    try:
+        table = json.loads(brut)
+        orgs = table.get(client_id) or [] if isinstance(table, dict) else None
+        if orgs is None or not isinstance(orgs, list):
+            raise ValueError("attendu un objet {client_id: [org_id, …]}")
+        return frozenset(int(o) for o in orgs)
+    except (ValueError, TypeError) as e:
+        logger.error("%s illisible (%s) : aucune org liée au client %s",
+                     ENV_ORGS_READ_AUDIT, e, client_id)
+        return frozenset()
 
 
 async def verifier_jeton(token: str) -> dict:

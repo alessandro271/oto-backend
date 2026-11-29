@@ -245,6 +245,28 @@ def SERVICE_ROLE(role: str):
 COMMERCE_SERVICE = SERVICE_ROLE("commerce")
 
 
+def SERVICE_ROLE_OF_ORG(role: str, field: str):
+    """`SERVICE_ROLE(role)`, PLUS l'org désignée par `input.<field>` dans la liste FERMÉE
+    que l'instance lie à ce client (`service_identity.orgs_liees`) — sinon 403
+    `service_org_not_allowed`. Le rôle seul n'ouvre aucune org (#2029, `read_audit`)."""
+    base = SERVICE_ROLE(role)
+
+    def rule(raw: RawCtx, inp: Optional[BaseModel] = None) -> ResolvedCtx:
+        from ..auth import service_identity
+        ctx = base(raw, inp)
+        org_id = _field_int(inp, field, "missing_org", field)
+        client = service_identity.current()["client_id"]
+        if org_id not in service_identity.orgs_liees(client):
+            raise AuthzDenied(403, "service_org_not_allowed",
+                              f"Ce client de service n'est pas lié à l'org #{org_id}.")
+        return ctx
+    rule.accepts_service = True
+    return rule
+
+
+READ_AUDIT_SERVICE_OF = SERVICE_ROLE_OF_ORG("read_audit", "org_id")
+
+
 def SERVICE_OU(role: str, regle):
     """Une identité de SERVICE portant `role`, OU la règle `regle` d'un compte — pour
     ouvrir une route d'administration existante au service sans dupliquer sa capacité.

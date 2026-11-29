@@ -301,6 +301,9 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `monitoring.md` — enquête, rétention, Sentry
 - `event-loop-perf.md` — les gels mono-loop, et la garde « pas de SQL dans la boucle » (`db/_hors_boucle.py`, stock gelé qui ne fait que rétrécir)
 - `silences-2026-08-27.md` — `except` muets, `# noqa: SILENT`
+- `lectures-sensibles.md` — un outil marqué lecture sensible : réservé à l'admin de l'org de l'appel,
+  appel direct seulement, une ligne par patient servi écrite et validée AVANT de rendre ; journal en
+  ajout seul, lu par la route de service `read_audit` au curseur sans perte `(xact_id, id)` (#2029)
 - `redaction.md` — rédaction de champs, résultat servi, **un seul canal** (le structuré se mérite)
 - `live-migrations.md` — migrations vivantes, base partagée ; un ordre de boot sans rien à faire ne part pas (`db/_ddl_garde.py`, zéro verrou fort sur base à jour)
 - `migrations-versionnees.md` — ce que le boot exécute ; une base neuve naît estampillée à la tête du registre Alembic, jamais une base existante (`db/_version_alembic.py`, §5.2), sur des prérequis vérifiés (`db/_prerequis.py`) et sous le tenant primaire que l'instance DÉCLARE (`OTO_TENANT_PRIMAIRE_SLUG`, `docs/tenants.md`) ; un retrait (DROP, non additif) passe toujours par une révision, jamais par un geste manuel (§5.3) ; le registre part d'une RÉFÉRENCE vide et ne garde que les révisions sur lesquelles une base vivante est en retard — une base plus ancienne est refusée en nommant le tag qui la monte (§5.4)

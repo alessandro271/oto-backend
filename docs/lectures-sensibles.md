@@ -1,0 +1,189 @@
+---
+title: Lectures sensibles d'un connecteur
+type: reference
+description: >-
+  Un outil qui rend le contenu d'un dossier sensible (un dossier patient) est MARQUÉ :
+  réservé à un administrateur de l'org de l'appel, appelé directement par une personne,
+  et journalisé une ligne par patient servi, écrite et validée AVANT de rendre. Le
+  journal, en ajout seul, se lit par une route de service (`read_audit`) au curseur sans
+  perte, et se purge à la durée fixée par l'org. oto-backend#2029, premier temps.
+---
+
+# Lectures sensibles d'un connecteur (#2029)
+
+**Le besoin.** Certains connecteurs ouvrent des dossiers sensibles (des dossiers
+patients). L'org qui les ouvre exige une trace de CHAQUE lecture, consultable ensuite
+dans son propre outil pour un contrôle après coup ; et rien de ce qui a été lu ne doit
+être conservé chez nous.
+
+**Premier temps (ce lot) : le mécanisme, sans aucun outil marqué.** Le registre des
+marques est vide sur l'instance : aucun outil servi ne change de comportement. Le second
+temps marque des outils réels, en remplissant la déclaration ci-dessous.
+
+## La marque (`oto_mcp/lectures_sensibles/marque.py`)
+
+Un outil marqué se déclare une fois, par son nom canonique :
+
+```python
+from oto_mcp.lectures_sensibles.marque import LectureSensible, Servi, declarer
+
+declarer(LectureSensible(
+    outil="<connecteur>_<outil>",          # nom CANONIQUE de l'outil servi
+    connecteur="<connecteur>",
+    nature=lambda args: args.get("op", "<défaut>"),   # ce qui est lu (texte court)
+    servis=lambda args, charge: [                    # UNE entrée par patient servi
+        Servi(patient=str(v["patient"]["id"]), dossier=f"visit:{v['id']}")
+        for v in (charge or {}).get("data", [])],
+    patient_exige=None,          # ou "patient_id" : l'argument qui désigne le patient
+    args_empreintes=frozenset({"search"}),  # jamais en clair dans `tool_calls`
+))
+```
+
+- `servis(args, charge)` lit la RÉPONSE (`charge` = le résultat déballé : le canal
+  structuré, sans l'enveloppe `{"result": …}` d'une sortie non-objet ; l'objet rendu sur
+  la face REST). Une liste de N patients rend N entrées ; une liste vide n'écrit rien.
+- `patient_exige` : quand la réponse ne nomme pas le patient, l'argument qui le désigne
+  est EXIGÉ avant l'appel au connecteur (`sensitive_read_patient_required`), et un
+  `Servi(patient=None, …)` prend sa valeur. Sans lui, une entrée sans patient refuse la
+  lecture (`sensitive_read_patient_unknown`) : une lecture qu'on ne sait pas
+  journaliser ne se rend pas.
+- Les références (`patient`, `dossier`, `nature`) sont **opaques** : un identifiant de
+  l'outil de l'org, jamais un nom, une adresse ni un texte. Le code refuse ce qui ne
+  ressemble pas à un identifiant (vide, plus de 128 caractères, un blanc) ; il ne peut
+  pas refuser un nom écrit sans espace — c'est la règle d'écriture de la déclaration.
+- `args_empreintes` : ces arguments partent en empreinte dans le journal d'appels
+  (`journal_secrets.secret_arg_names`), sur l'appel direct comme sous `oto_call`.
+
+## L'ordre d'un appel (`oto_mcp/lectures_sensibles/garde.py`)
+
+Un seul code pour les trois chemins qui exécutent un outil :
+
+| Chemin | Où |
+| --- | --- |
+| MCP direct | `middleware/lecture_sensible.py`, sous `ToolCallLogger` et le tampon de compatibilité, au-dessus du délai d'outil et de Sentry |
+| `oto_call` (et tout ce qui passe par `executer_cible`) | `tools/meta.executer_cible`, après les gardes d'activation et de niveau d'accès |
+| REST (`POST /api/me/tools/{name}/call`) | `capabilities/tools_me._call`, avant tout le reste |
+
+1. **Garde, avant le connecteur**, sur le contexte résolu (org de l'appel, axes posés) :
+   - l'appel doit être DIRECT d'une personne : `executer_cible` ne l'admet que sous
+     `direct=True`, que seul `oto_call` passe — recettes, fonctions, cascades, agent
+     intégré le laissent à `False` (et tout appelant ajouté demain aussi). Un jeton de
+     délégation ou le travail d'un agent hébergé est refusé sur tous les chemins. Refus
+     `sensitive_read_direct_only`. `data_write(via=<outil marqué>)` refuse aussi
+     l'écriture entière : ce qu'une lecture sensible a servi ne s'écrit pas dans un
+     tableau ;
+   - l'appelant doit être administrateur de l'org de l'appel (`roles.is_org_admin`) :
+     refus `sensitive_read_admin_only`. C'est une garde à l'APPEL : la visibilité n'est
+     pas une barrière (ADR 0031) ;
+   - l'argument `patient_exige`, s'il est déclaré, doit être présent :
+     `sensitive_read_patient_required`.
+   Un refus n'écrit rien au journal des lectures (on ne trace pas les tentatives) ; le
+   journal d'appels garde sa ligne de refus, avec son code.
+2. **L'appel au connecteur**, sous `garde.en_cours(outil)`. En échec : rien n'est écrit.
+3. **Le journal, avant de rendre** : une ligne par patient servi, toutes dans UNE
+   transaction, sur une connexion à elle (jamais une transaction englobante, qui
+   validerait plus tard), VALIDÉE avant que le résultat ne reparte. En échec : refus
+   `sensitive_read_journal_failed`, et rien n'est rendu.
+
+## Ce qui n'est jamais conservé
+
+- **Journal d'appels (`tool_calls`)** : il ne garde jamais un résultat. Pour un outil
+  marqué, les `args_empreintes` partent en empreinte, et le texte d'une erreur est
+  remplacé par sa nature (code nommé ou type d'exception) — direct, cible d'`oto_call`
+  et ligne d'enveloppe d'`oto_call` (`calllog.erreur_journalisable`).
+- **Sentry** : un événement né sous `en_cours` (ou tagué d'un outil marqué) part sans
+  message, miette, extra ni corps de requête (`sentry_setup._taire_lecture_sensible`) ;
+  les variables locales ne partent déjà jamais.
+- **Agent intégré (`copilot_threads`, 30 jours)** : un outil marqué est dans ses
+  interdits (`copilot/classement.interdit`), dérivé du registre des marques.
+- **Fil des runs (`run_messages`, 30 jours)** : un agent hébergé ne peut pas appeler un
+  outil marqué (jeton de délégation) ; et l'apposition d'un tour d'outils portant un
+  appel réussi d'un outil marqué est refusée (`sensitive_read_not_kept`).
+- **Cache, stockage objet** : aucun outil marqué n'y dépose rien ; la déclaration ne
+  prévoit aucun chemin pour le faire.
+
+Ce qui reste hors de portée du serveur : ce que l'agent recopie lui-même (un résumé de
+run, un document), et l'historique du client MCP de la personne.
+
+## Le journal (`lectures_sensibles`)
+
+| colonne | |
+| --- | --- |
+| `id` | séquence d'insertion |
+| `lu_le` | horodatage de l'écriture (UTC) |
+| `org_id` | l'org de l'appel |
+| `utilisateur_id`, `courriel` | le sub CANONIQUE et l'adresse du compte, figés à la lecture |
+| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST) |
+| `outil`, `connecteur`, `nature` | l'outil, son connecteur, ce qui est lu |
+| `dossier`, `patient` | les références opaques |
+| `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |
+| `xact_id` | la transaction d'écriture (`xid8`), pour le curseur |
+
+**Ajout seul.** `db/lectures_sensibles.py` est le seul écrivain ; il n'y fait qu'un INSERT
+et une purge. Aucun UPDATE, et pas dans `_SUB_COLUMNS` de `migrate_sub` (qui réécrirait
+le sub). Tenu par `tests/test_lectures_sensibles.py::test_ajout_seul`, qui lit chaque
+requête du dépôt nommant la table. L'effacement d'une org (RGPD art. 17,
+`effacement/`) efface ses lignes comme toute table exportée : c'est une demande du
+responsable de traitement lui-même.
+
+**Conservation.** La durée est fixée par l'org (décision du responsable de traitement) :
+`GET|PUT /api/orgs/{id}/connector-reads/retention` (administrateur de l'org, 1 à 3 650
+jours). Sans durée fixée, rien n'est purgé. La purge est le travail de maintenance
+`lectures-sensibles` (timer quotidien, prod seulement : la préprod partage la base).
+
+**Export de périmètre.** Les deux tables sont `possedee(ParOrg())` : le journal part avec
+l'org. `xact_id` part VIDE (`transformation.DERIVEES`) : un xid n'a de sens que dans son
+cluster ; une ligne importée est servie d'emblée.
+
+## La route de service
+
+`GET /api/service/orgs/{org_id}/connector-reads?after=<curseur>&limit=<n>&connector=<c>`
+— capacité REST seule (`capabilities/lectures_sensibles.py`).
+
+- **Identité** : un client machine de l'annuaire (identité de service, comme le
+  commerce), portant le rôle `read_audit` du catalogue (`auth/service_identity.ROLES`).
+  Sans ce rôle : `service_role_missing`. Le rôle seul n'ouvre rien : l'instance LIE
+  chaque client à une liste fermée d'orgs (`OTO_SERVICE_READ_AUDIT_ORGS`, objet JSON
+  `{"<client_id>": [<org_id>, …]}`) ; hors liste : `service_org_not_allowed`.
+- **Page** : 500 lignes par défaut, 1000 au plus (écrêté). Réponse
+  `{lignes, curseur_suivant}`. `curseur_suivant` est OPAQUE et à repasser tel quel en
+  `after`, même sur une page vide (il vaut alors celui reçu) : une page vide dit « rien
+  de neuf », pas « fin du journal ». Un curseur illisible ou pris d'une autre org :
+  `invalid_cursor`.
+
+### Curseur sans perte
+
+Une séquence seule ne suffit pas : deux transactions concurrentes tirent leurs `id`
+dans un ordre et valident dans l'autre. Le lecteur qui servirait « tout `id` > curseur »
+verrait la ligne 11 validée, avancerait au-delà, et ne servirait jamais la ligne 10
+validée une seconde plus tard.
+
+Filtrer « `id` des transactions sous l'horizon » ne suffit pas non plus : l'ordre des
+xid n'est pas celui des `id` (une transaction peut obtenir son xid avant une autre et
+son `id` après). La règle retenue ordonne par la TRANSACTION :
+
+- une ligne n'est servie que si `xact_id < pg_snapshot_xmin(pg_current_snapshot())` :
+  toute transaction de xid inférieur à l'horizon est close, aucune ligne ne naîtra plus
+  sous lui ;
+- l'ordre est `(xact_id, id)`, et le curseur encode le couple de la dernière ligne
+  servie (avec son org) ;
+- toute ligne qui deviendra visible plus tard appartient à une transaction encore
+  ouverte (xid ≥ horizon), ou pas encore commencée (xid plus grand encore) : son couple
+  est donc toujours au-delà du curseur.
+
+Testé contre PostgreSQL (`tests/test_lectures_sensibles_live.py`) : deux transactions
+dont la seconde valide avant la première, avec des `id` et des xid croisés ; la ligne
+validée en retard est servie à la page suivante, jamais sautée.
+
+## Refus nommés
+
+| code | où | quand |
+| --- | --- | --- |
+| `sensitive_read_direct_only` | trois chemins, `data_write(via=…)` | recette, fonction, agent hébergé ou intégré, cascade, écriture dans un tableau |
+| `sensitive_read_admin_only` | trois chemins | l'appelant n'administre pas l'org de l'appel |
+| `sensitive_read_patient_required` | trois chemins | l'argument qui désigne le patient manque |
+| `sensitive_read_patient_unknown` | trois chemins | la réponse sert un dossier sans patient nommable |
+| `sensitive_read_journal_failed` | trois chemins | le journal n'a pas pu être écrit : rien n'est rendu |
+| `sensitive_read_not_kept` | `oto_run_thread op=append` | un tour d'outils porte le résultat d'un outil marqué |
+| `service_org_not_allowed` | route de service | l'org n'est pas liée au client |
+| `invalid_cursor` | route de service | `after` illisible ou d'une autre org |

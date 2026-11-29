@@ -77,6 +77,25 @@ def _head_or_404(ctx: ResolvedCtx, run_id: str) -> dict:
     return head
 
 
+def _refuser_lecture_sensible(role: Optional[str], content: Optional[dict]) -> None:
+    """Le fil garde les résultats d'outils des jours durant : celui d'un outil marqué
+    LECTURE SENSIBLE (#2029) n'y entre jamais. Un agent hébergé ne peut déjà pas l'appeler
+    (`lectures_sensibles/garde.py`, refus au jeton de délégation) ; cette exclusion tient
+    même si ce refus manquait. Un tour d'outils porte ses appels sous `tool_calls`
+    (`{name, ok}`, la projection neutre du runner) : un appel RÉUSSI d'un outil marqué
+    refuse le tour entier."""
+    from ..lectures_sensibles import marque
+    if role != "tool" or not isinstance(content, dict):
+        return
+    for appel in content.get("tool_calls") or ():
+        if isinstance(appel, dict) and appel.get("ok") is not False \
+                and marque.est_marque(appel.get("name")):
+            raise AuthzDenied(
+                422, "sensitive_read_not_kept",
+                f"`{appel.get('name')}` is a sensitive read: its result is never kept in "
+                f"a run's thread.")
+
+
 def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
     head = _head_or_404(ctx, inp.run_id)
     # Vue bornée (oto#270) : un run d'une autre org n'existe pas ici — même 404 que
@@ -101,6 +120,7 @@ def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
                 400, "message_too_large",
                 f"tour de {taille} caractères pour un plafond de {_MAX_MESSAGE_CHARS} — "
                 "tronque le résultat d'outil À LA SOURCE, le fil n'est pas un déversoir")
+        _refuser_lecture_sensible(inp.role, inp.content)
         res = db.append_run_message(inp.run_id, inp.role, inp.content, inp.provider_raw)
         return {"run_id": inp.run_id, "seq": res["seq"]}
 
@@ -308,6 +328,9 @@ CAPABILITIES += [
         Output=ThreadOut,
         authz=ORG_MEMBER,
         mcp="oto_run_thread",
+        errors=(DeclaredError(422, "sensitive_read_not_kept",
+                              "un tour d'outils porte le résultat d'un outil marqué "
+                              "lecture sensible, que le fil ne garde jamais"),),
         rest=RestBinding(verb="POST", path="/api/me/runs/thread"),
         description=(
             "The THREAD of a hosted run — its execution state, not its journal. "

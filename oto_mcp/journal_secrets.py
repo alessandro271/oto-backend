@@ -590,10 +590,14 @@ def secret_arg_names_by_tool() -> dict:
 
 
 def secret_arg_names(tool: Optional[str]) -> frozenset:
-    """Noms d'arguments qu'un outil ne doit pas laisser passer en clair."""
+    """Noms d'arguments qu'un outil ne doit pas laisser passer en clair — dont ceux qu'une
+    LECTURE SENSIBLE déclare (`lectures_sensibles.marque`, `args_empreintes` : une
+    recherche par nom, par exemple). Lus à chaque appel, hors de la table mise en cache :
+    une marque se pose à l'import de son outil."""
     if not tool:
         return frozenset()
-    return _arg_names().get(tool, frozenset())
+    from .lectures_sensibles import marque
+    return _arg_names().get(tool, frozenset()) | marque.args_empreintes(tool)
 
 
 # --------------------------------------------------------------------------- #

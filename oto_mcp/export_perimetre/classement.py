@@ -310,6 +310,14 @@ CLASSEMENT: dict[str, Table] = {
     "tool_calls": possedee(_ORG_OU_COMPTE, "tout l'historique (décision du 28/09/2026) ; "
                            "ses mois archivés au froid ne partent pas ; au jour J, il "
                            "voyage à part, par tranches (`JOURNAL`)"),
+    # Le journal des lectures sensibles (#2029) est la preuve du responsable de
+    # traitement : il part avec l'org. `utilisateur_id` trace l'AUTEUR d'une lecture, pas
+    # un compte dans l'org : pas une colonne-compte. `xact_id` est dérivé (vidé à
+    # l'import, `transformation.DERIVEES`) : un xid n'a de sens que dans son cluster.
+    "lectures_sensibles": possedee(ParOrg(), "journal des lectures sensibles : la preuve "
+                                   "de l'org, en ajout seul"),
+    "lectures_sensibles_conservation": possedee(ParOrg(), "durée de conservation de ce "
+                                                "journal, fixée par l'org"),
     "journal_archives": instance("registre des mois archivés au froid : les archives "
                                  "mêlent tous les propriétaires, hors base"),
     "embed_sources": instance("file d'indexation sémantique de l'instance : réservations "
