@@ -84,9 +84,14 @@ logger = logging.getLogger(__name__)
 # devient vraie, c'est le but). Restent dehors : `unipile` (son mode plateforme est
 # gouverné par option comp + comptes opérés, pas par share_down), `searchapi` (pas
 # de clé plateforme) et `sirene` (idem).
+#
+# **`hunter` est sorti de la chaîne** (29/11/2026, décision d'Alexis : plus de clé
+# Hunter commune, chaque compte connecte la sienne) : le registre ne lui déclare plus
+# le mode `platform`, le walker ne lit donc plus aucune clé plateforme Hunter — une
+# arête n'y aurait rien à gouverner. Les lignes et arêtes déjà en base restent, inertes.
 CHAIN_CONNECTORS = frozenset({
     "fullenrich",                                     # pilote (12/08), flag éteint
-    "serper", "hunter", "apollo", "serpapi", "kaspr", # vague 2 — flag intact
+    "serper", "apollo", "serpapi", "kaspr",           # vague 2 — flag intact
     "reddit",                                         # vague 2 — 0 arête, no-op prouvé
 })
 

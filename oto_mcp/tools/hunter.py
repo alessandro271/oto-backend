@@ -1,7 +1,8 @@
 """Hunter.io — emails by domain + email finder + verifier.
 
-Key resolved per call: user key (`/account`) first, otherwise platform
-key + daily quota (member). A guest must set their own key.
+Key resolved per call: the caller's own key first, then their team's or their
+org's. oto holds no shared Hunter key: without one of these, the call is refused
+with the link to the connector's card.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from fastmcp import FastMCP
 
 from ..connectors import verify as connector_verify
 
-from .. import access, output_projection, session_org
+from .. import access, output_projection
 
 
 def _verify(fields: dict, config: dict | None = None) -> dict:
@@ -82,9 +83,9 @@ def register(mcp: FastMCP) -> None:
     connector_verify.register("hunter", _verify,
                               couvre=connector_verify.AUTH_QUOTA)
 
-    def _client() -> tuple[HunterClient, bool]:
-        key, is_platform = access.resolve_api_key("hunter")
-        return HunterClient(api_key=key), is_platform
+    def _client() -> HunterClient:
+        key, _ = access.resolve_api_key("hunter")
+        return HunterClient(api_key=key)
 
     @mcp.tool()
     def hunter_domain_search(domain: str, limit: int = 10,
@@ -103,10 +104,8 @@ def register(mcp: FastMCP) -> None:
                 default; ask for them when you must justify WHERE an address comes
                 from (a real need under GDPR).
         """
-        client, is_platform = _client()
+        client = _client()
         result = client.domain_search(domain=domain, limit=limit)
-        if is_platform:
-            session_org.note_call_trace(units=1)
         # Tightened default (#36): a saving that has to be asked for serves no one
         # — measured, no agent ever passed the old `compact=True`.
         if not full:
@@ -127,12 +126,10 @@ def register(mcp: FastMCP) -> None:
         Provide either (`first_name` + `last_name`) or `full_name`.
         Cost: 1 Hunter credit per call.
         """
-        client, is_platform = _client()
+        client = _client()
         result = client.email_finder(
             domain=domain, first_name=first_name, last_name=last_name, full_name=full_name,
         )
-        if is_platform:
-            session_org.note_call_trace(units=1)
         return result
 
     @mcp.tool()
@@ -141,8 +138,6 @@ def register(mcp: FastMCP) -> None:
 
         Cost: 1 Hunter credit per call.
         """
-        client, is_platform = _client()
+        client = _client()
         result = client.email_verifier(email=email)
-        if is_platform:
-            session_org.note_call_trace(units=1)
         return result
