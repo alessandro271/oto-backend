@@ -226,8 +226,9 @@ def _upload_url(ctx: ResolvedCtx, inp: UploadUrlInput) -> dict:
     elif target["kind"] == "image":
         repli = ("a FILE has no inline path — never base64 it into an argument. If it "
                  "already lives somewhere reachable (a link, a Drive file, a Gmail "
-                 "attachment), `oto_import` makes the server fetch it; otherwise report "
-                 "the URL to a human and stop.")
+                 "attachment), `oto_import(source={kind:\"url\", url}, target=\"image\")` "
+                 "makes the server fetch it and returns the same public URL; otherwise "
+                 "report the URL to a human and stop.")
     else:
         repli = ("if the file already lives somewhere reachable (a link, a Drive file, a "
                  "Gmail or messaging attachment), `oto_import` makes the server fetch it; "
@@ -266,7 +267,8 @@ CAPABILITIES += [
             f"file you produced up to {_EN_LIGNE_KO} KB (`{{kind:\"content\"}}`). Targets: "
             "`datastore` (CSV or NDJSON rows; `key` designates rows by that column), `doc`, "
             "`project_file`, "
-            "`image` (public permanent URL, 2 MB). With neither a shell nor a user, send "
+            "`image` (public permanent URL, 2 MB; an image at a link: `oto_import "
+            "target=\"image\"`). With neither a shell nor a user, send "
             "rows inline with `data_write`. The URL is signed, not encrypted: keep "
             "confidential names out of it."
         ),
@@ -302,8 +304,9 @@ class ImportInput(BaseModel):
         "\"unipile\", channel, url}`), a recording's `source` as read (`{kind:"
         "\"transit\", ref}`), or a file YOU produced: `{kind:\"content\", "
         f"filename, base64}}` (or `text` instead of `base64`), {_EN_LIGNE_KO} KB at most. With "
-        "`target=\"project_file\"`, the file is filed in the project as is."))
-    target: Literal["datastore", "project_file"] = "datastore"
+        "`target=\"project_file\"`, the file is filed in the project as is; with "
+        "`target=\"image\"`, a png/jpeg/gif/webp image becomes a public permanent URL."))
+    target: Literal["datastore", "project_file", "image"] = "datastore"
     datastore: Optional[str] = None
     format: Optional[Literal["csv", "ndjson"]] = Field(
         default=None, description="Default: from the file name or type.")
@@ -337,13 +340,16 @@ class ImportOutput(BaseModel):
     """The receipt — never the content."""
     model_config = ConfigDict(extra="allow")
     ok: bool
-    kind: Literal["datastore", "project_file"]
+    kind: Literal["datastore", "project_file", "image"]
     source: dict = Field(description=(
         "`{kind, name, mime, bytes, sha256, url?}` — `url` without its query string"))
     datastore: Optional[str] = None
     file_id: Optional[int] = Field(default=None, description=(
         "project_file only: the file created, as `oto_project_files` lists it"))
     project_id: Optional[int] = Field(default=None, description="project_file only")
+    url: Optional[str] = Field(default=None, description=(
+        "image only: the image's public permanent URL — what an app page or an email "
+        "shows (`<img src>`)"))
     inserted: Optional[int] = None
     updated: Optional[int] = None
     count: Optional[int] = Field(default=None, description="rows written by this call")
@@ -405,12 +411,69 @@ def _refuse_html(rf, source: dict) -> None:
         raise AuthzDenied(400, "not_a_data_file", hint)
 
 
+#: A logo read where a site serves one as a PNG — the tip given when the link is an
+#: SVG or an `.ico` (neither is kept: an SVG can carry a script, an `.ico` shows
+#: nowhere reliably).
+_LOGO_PNG = "https://www.google.com/s2/favicons?domain=<site>&sz=128"
+
+
+def _not_an_image(data: bytes) -> str:
+    head = data[:512].lstrip().lower()
+    if head.startswith((b"<!doctype html", b"<html")):
+        return ("The link returned a web page, not an image: pass the image's own "
+                "address (a page's cover is its `og:image`, which `web_read` with "
+                "`as_html=true` shows).")
+    if head.startswith((b"<svg", b"<?xml")) or b"<svg" in head:
+        return ("SVG is not kept (it can carry a script). For a site's logo, take its "
+                f"PNG icon: `{_LOGO_PNG}`.")
+    if data[:4] == b"\x00\x00\x01\x00":
+        return f"An .ico is not kept. For a site's logo, take its PNG icon: `{_LOGO_PNG}`."
+    return "Not a png, jpeg, gif or webp image (format read from the bytes)."
+
+
+def _import_image(sub: str, inp: "ImportInput", deadline: float) -> dict:
+    """The server fetches an image and keeps it in the public image store — the path
+    a run with no shell has to the `image` target of `oto_upload_url` (the PUT is
+    not open to it). Same store, same key (content hash), same URL as that PUT: the
+    image belongs to its depositor alone, as an avatar does, so there is no target to
+    authorise."""
+    from .. import media_store  # lazy : boto3 n'est chargé qu'à l'upload
+    limite = media_store.max_image_bytes()
+    source = dict(inp.source or {})
+    try:
+        # Read up to the generic bound, judged against the image bound below: an
+        # image too big is then named as such, with what to do.
+        rf = file_source.resolve(source, max_bytes=max(limite, upload_tokens.max_bytes()),
+                                 follow_redirects=True, deadline=deadline)
+    except file_source.FileSourceError as e:
+        raise AuthzDenied(400, "source_unreadable", str(e))
+    if len(rf.data) > limite:
+        raise AuthzDenied(413, "image_too_large", (
+            f"The image is {len(rf.data)} bytes, over the {limite // (1024 * 1024)} MB an "
+            "image is kept at (never cut, no resizing): take a smaller rendition of it "
+            "(a thumbnail URL, the page's `srcset`)."))
+    if media_store._sniff_content_type(rf.data) is None:
+        raise AuthzDenied(400, "not_an_image", _not_an_image(rf.data))
+    try:
+        url = media_store.upload_image("images", sub, rf.data, "")
+    except media_store.MediaError as e:
+        raise AuthzDenied(e.status, e.code, str(e))
+    src_info = {"kind": source.get("kind"), "name": rf.filename, "mime": rf.mime,
+                "bytes": len(rf.data), "sha256": hashlib.sha256(rf.data).hexdigest()}
+    if source.get("kind") == "url":
+        src_info["url"] = _public_url(str(source.get("url")))
+    return {"ok": True, "kind": "image", "url": url, "bytes": len(rf.data),
+            "source": src_info}
+
+
 def _import(ctx: ResolvedCtx, inp: ImportInput) -> dict:
     sub = ctx.sub
     deadline = time.monotonic() + IMPORT_BUDGET_S
     if inp.resume_from and not inp.source_sha256:
         raise AuthzDenied(400, "missing_source_sha256",
                           "`resume_from` needs the `source_sha256` of the first receipt.")
+    if inp.target == "image":
+        return _import_image(sub, inp, deadline)
     # Authz before the fetch: nothing is downloaded for a target the caller can't write.
     if inp.target == "project_file":
         target = _project_file_target(inp, inp.filename or "file")
@@ -496,6 +559,12 @@ CAPABILITIES += [
             DeclaredError(400, "source_unreadable",
                           "the source can't be read (link, redirect, size, private host)"),
             DeclaredError(409, "source_changed", "the file changed between two calls"),
+            DeclaredError(400, "not_an_image",
+                          "`target=image`: not a png/jpeg/gif/webp (a web page, an SVG, "
+                          "an .ico) — the message says where to find one"),
+            DeclaredError(413, "image_too_large",
+                          "`target=image`: over the image bound (2 MB), never resized"),
+            DeclaredError(500, "upload_failed", "`target=image`: the image store failed"),
             DeclaredError(400, "unknown_format", "the format can't be told: pass `format`"),
             DeclaredError(400, "not_a_data_file",
                           "the link returned a web page (a private Google Sheet, a login)"),
@@ -519,9 +588,13 @@ CAPABILITIES += [
                           "not declare it: `details.colonnes` names it, nothing written"),
         ),
         description=(
-            "Load a file the server can reach into a table or a project — the content "
-            "never goes through the conversation. Use it instead of `data_write` rows for "
-            "any file (CSV export, Google Sheet, Clay export, attachment). CSV: `,` `;` or "
+            "Load a file the server can reach into a table or a project, or keep an image "
+            "— the content never goes through the conversation. Use it instead of "
+            "`data_write` rows for any file (CSV export, Google Sheet, Clay export, "
+            "attachment). `target=\"image\"` keeps a png/jpeg/gif/webp (2 MB) from a link "
+            "and returns its public permanent `url`, the one an app page or an email can "
+            "show (a site's logo as PNG: `{kind:\"url\", url:\"" + _LOGO_PNG + "\"}`). "
+            "CSV: `,` `;` or "
             "tab, UTF-8 / UTF-16 / cp1252, headers matched to column keys or labels; new "
             "headers become text columns. Pass `key` so a re-run updates instead of "
             "appending. A big file stops after ~40 s with `resume_from`: call again with "
