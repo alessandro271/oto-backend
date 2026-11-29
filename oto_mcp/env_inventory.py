@@ -428,6 +428,14 @@ _REGLAGES: tuple[Variable, ...] = (
              "`off` le coupe. Une valeur inconnue vaut `enforce`. Indépendant "
              "d'`OTO_VERROU_ORG_DELEGATION`.",
              ("oto_mcp/verrou_org.py:227",)),
+    Variable("OTO_SERVICE_READ_AUDIT_ORGS", Classe.REGLAGE, "",
+             "Les orgs que chaque client de service `read_audit` peut lire (journal des "
+             "lectures sensibles, `GET /api/service/orgs/{id}/connector-reads`, "
+             "docs/lectures-sensibles.md) : un objet JSON `{\"<client_id>\": [<org_id>, "
+             "…]}`. Vide (défaut) = aucun client n'atteint aucune org (403 "
+             "`service_org_not_allowed`) ; illisible = de même, journalisé. Lu à chaque "
+             "requête.",
+             ("oto_mcp/auth/service_identity.py:120",)),
     Variable("OTO_COPILOT_SUBS", Classe.REGLAGE, "",
              "L'agent intégré à l'application (`capabilities/copilot`, docs/copilot.md) : "
              "les `sub` autorisés, séparés par des virgules. Vide (défaut) = personne — les "

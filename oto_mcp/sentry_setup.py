@@ -171,7 +171,40 @@ def _before_send(event, hint):
     _redact_sensitive_query(event)
     _redact_hook_request(event)
     _redact_urls_in_messages(event)
+    _taire_lecture_sensible(event)
     return event
+
+
+#: Ce qui remplace tout texte d'un événement né pendant une lecture sensible.
+TU = "[sensitive read: withheld]"
+
+
+def _taire_lecture_sensible(event) -> None:
+    """Un événement né PENDANT l'appel d'un outil marqué lecture sensible (#2029,
+    `lectures_sensibles/garde.en_cours`, ou le tag `mcp.tool` d'un outil marqué) ne
+    part qu'avec sa FORME : le type de l'exception et la pile (les variables locales
+    ne partent déjà jamais), sans aucun message, miette, extra ni corps de requête —
+    le message d'un amont peut recopier le contenu d'un dossier."""
+    from .lectures_sensibles import garde, marque
+    if not isinstance(event, dict):
+        return
+    outil = (event.get("tags") or {}).get("mcp.tool") if isinstance(
+        event.get("tags"), dict) else None
+    if garde.outil_en_cours() is None and not marque.est_marque(outil):
+        return
+    for exc in ((event.get("exception") or {}).get("values") or []):
+        if isinstance(exc, dict) and exc.get("value"):
+            exc["value"] = TU
+    if isinstance(event.get("logentry"), dict):
+        event["logentry"] = {"message": TU}
+    if event.get("message"):
+        event["message"] = TU
+    event.pop("breadcrumbs", None)
+    event.pop("extra", None)
+    req = event.get("request")
+    if isinstance(req, dict):
+        for champ in ("data", "query_string"):
+            req.pop(champ, None)
 
 
 def _redact_urls_in_messages(event) -> None:

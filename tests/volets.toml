@@ -866,3 +866,16 @@ nom = "waterfalls"
 sources = ["oto_mcp/waterfall/**", "oto_mcp/tools/waterfall.py",
            "oto_mcp/tools/waterfall_lignes.py"]
 tests = ["tests/**/test_waterfall*.py"]
+
+[[volet]]
+nom = "lectures sensibles"
+# Un outil marqué lecture sensible (#2029) : la marque, la garde à l'appel, le journal en
+# ajout seul et sa route de service. Les trois chemins qui l'appellent (`tools/meta.py`,
+# `capabilities/tools_me.py`, le middleware) sont dans leurs propres volets.
+sources = [
+  "oto_mcp/lectures_sensibles/**",
+  "oto_mcp/capabilities/lectures_sensibles.py",
+  "oto_mcp/db/lectures_sensibles.py",
+  "oto_mcp/db/schema/lectures_sensibles.py",
+]
+tests = ["tests/**/test_lectures_sensibles*.py"]

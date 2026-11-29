@@ -741,6 +741,17 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
     return {"purged": db_posts.purger()}
 
 
+def lectures_sensibles(*, dry_run: bool = False) -> dict:
+    """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
+    de la durée posée pour CHAQUE org — la seule suppression de ce journal en ajout seul.
+    Une org sans durée posée ne perd rien. Timer quotidien, prod seulement : la préprod
+    partage la base."""
+    from .db import lectures_sensibles as journal
+    if dry_run:
+        return {"purgeables": journal.compter_purgeables()}
+    return {"purged": journal.purger()}
+
+
 #: Ce que l'agent intégré garde d'une conversation sans vie, et de sa dépense d'un jour.
 COPILOT_RETENTION_JOURS = 30
 
@@ -859,6 +870,7 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "apify-runs": apify_runs,
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
+    "lectures-sensibles": lectures_sensibles,
 }
 # Travaux dont l'écriture est un ACTE, pas une routine : à blanc par défaut, et
 # c'est `--apply` qui écrit. Ils ne sont dans aucun timer et jamais dans `all`.
@@ -884,7 +896,8 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "apollo-phones", "activation", "digest-lecteurs", "copilot",
-        "app-files", "slack-agent-posts", "apify-runs", "higgsfield-jobs", "effacements")
+        "app-files", "slack-agent-posts", "apify-runs", "higgsfield-jobs", "effacements",
+        "lectures-sensibles")
 
 
 def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
