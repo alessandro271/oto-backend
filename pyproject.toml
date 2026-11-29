@@ -59,10 +59,10 @@ dependencies = [
     # branche : on n'écrit pas dans le dépôt d'autrui (l'API Contents rend 404 dessus).
     # Le mainteneur bump ici, puis `update-branch` la PR. L'atomicité du revert cède
     # devant ça. Cf. docs/contributions-forks.md (amendement du 2026-09-01).
-    # v1.256.0 = nextmotion 1.3.0 (connectors #318) : lectures du dossier patient par listes
-    #   blanches (`oto.tools.nextmotion.records`), servies ici par `nextmotion_dossier` seul ;
-    #   hunter 1.0.1 (#316 : un 429 lève `HunterQuotaExhausted`) et kaspr (#317 : un 429 rejoué
-    #   une fois après Retry-After, puis `KasprRateLimited`).
+    # v1.256.0 = hunter : un 429 lève `HunterQuotaExhausted` (connectors #316), au message
+    # neutre — `tools/hunter.py` dit qui agit (le titulaire de la clé : recharger ou monter
+    # d'offre) ; kaspr : `KasprRateLimited` porte `retry_after` après un rejeu borné
+    # (connectors #317), repris tel quel par `tools/kaspr.py` ; nextmotion 1.3.0.
     # v1.255.0 = microsoft : `MailClient.get_attachment_content` (connectors #312 : une pièce
     # jointe lue en flux, bornée par `max_bytes`, refusée d'avance trop grosse ou non fichier)
     # et `session=` sur tous les clients Graph, le jeton envoyé à chaque requête — la session

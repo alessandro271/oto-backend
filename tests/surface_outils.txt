@@ -643,7 +643,7 @@ oto_group	add_member create get invite list list_invites remove_member set_instr
 oto_guide	delete list patch read restore revisions write	ffa0ef883e25bb71
 oto_guide_v2	delete list patch read restore revisions write	ffa0ef883e25bb71
 oto_identity	list rename set	5ced87ca0bed9998
-oto_import	-	bdc12ef2ef8ad14d
+oto_import	-	3c8e8a55c4adffbf
 oto_instance	lend list verify	f58c6973774aaad8
 oto_list_my_tools	list search	7aa93f784a089f4a
 oto_list_orgs	-	fd3168d48576c83d
