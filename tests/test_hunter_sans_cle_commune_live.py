@@ -47,13 +47,30 @@ def _resoudre(provider: str):
 
 
 def _cle_plateforme_ouverte_et_accordee(provider: str) -> None:
-    """La ligne telle qu'une ancienne pose l'a laissée : ouverte (défaut de la colonne)
-    ET accordée à l'org."""
+    """La ligne telle qu'une ancienne pose l'a laissée : ouverte ET accordée à l'org.
+
+    Écrite EN BRUT : le coffre refuse désormais de poser une clé plateforme `hunter`
+    (`providers.require_credential`), mais une ligne posée avant reste en base."""
+    from psycopg.types.json import Jsonb
+
+    from oto_mcp import credentials_store, crypto
+    from oto_mcp.db._conn import _connect
+
+    aad = credentials_store._aad(credentials_store.PLATFORM, "env", provider, "")
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO connector_credentials (entity_type, entity_id, connector, account, "
+            "secret_enc, share_mode, share_down) VALUES (%s, 'env', %s, '', %s, 'open', %s)",
+            (credentials_store.PLATFORM, provider, crypto.encrypt("cle-commune", aad),
+             Jsonb([f"org:{ORG}"])))
+
+
+def test_le_coffre_refuse_de_poser_une_cle_plateforme_hunter(base):
     from oto_mcp import credentials_store
 
-    credentials_store.set_credential(credentials_store.PLATFORM, "env", provider,
-                                     "cle-commune", set_by="system")
-    credentials_store.platform_grant(provider, f"org:{ORG}")
+    with pytest.raises(ValueError, match="does not accept a platform credential"):
+        credentials_store.set_credential(credentials_store.PLATFORM, "env", "hunter",
+                                         "cle-commune", set_by="system")
 
 
 def test_le_registre_ne_declare_plus_de_cle_commune_hunter():
