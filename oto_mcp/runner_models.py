@@ -114,8 +114,13 @@ MODELES: tuple[Modele, ...] = (
     # ne sert, ce qui la réserve aux orgs nommées par `OTO_RUNNER_ORGS` de ce worker.
     # Plafond de complétion : le modèle raisonne, et ce raisonnement partage le plafond
     # avec la réponse (au banc, ~750 jetons de réflexion par réponse courte).
+    # `effort="none"` : sans lui, le serveur applique le défaut du modèle (niveau 0,9 :
+    # il raisonne longuement, ~750 jetons par réponse courte) ; le runner envoie
+    # `reasoning_effort` tel quel à un hôte qui n'est pas un routeur, `none` compris
+    # (vérifié par le rendu du gabarit du serveur llama.cpp). L'adaptateur interne a
+    # été entraîné à ce niveau.
     Modele("thinkingmachines/inkling-2-mini:self-hosted", "Inkling 2 Mini (GPU de l'instance)",
-           "self_hosted", max_output_tokens=8192),
+           "self_hosted", effort="none", max_output_tokens=8192),
     # ⚠️ L'ABONNEMENT de la personne (OTO-130), pas une clé : ces travaux tournent
     # dans SON sandbox, sur le programme Claude Code officiel où elle s'est
     # connectée elle-même. La famille est donc un dépôt qu'AUCUNE org ne dépose et

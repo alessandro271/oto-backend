@@ -52,3 +52,4 @@ def test_charge_du_travail_porte_famille_et_plafond():
     c = rm.charge(ID)
     assert c["model"] == ID and c["model_family"] == "self_hosted"
     assert rm._PAR_ID[ID].max_output_tokens == 8192
+    assert rm._PAR_ID[ID].effort == "none"   # sans lui, le serveur raisonne au niveau 0,9
