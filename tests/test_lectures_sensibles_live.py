@@ -146,17 +146,62 @@ def test_une_transaction_longue_d_ailleurs_ne_gele_pas_la_lecture(pg_module_dsn,
         ailleurs.close()
 
 
+def _vieille(dsn, org_id: int, patient: str, jours: int) -> None:
+    """Une ligne écrite il y a `jours` jours — par INSERT : la table refuse tout UPDATE."""
+    with _ecrivain(dsn) as c:
+        c.execute("INSERT INTO lectures_sensibles (org_id, utilisateur_id, token_kind, outil, "
+                  "connecteur, nature, patient, call_uid, lu_le) VALUES (%s, 'u-admin', "
+                  "'oauth', 'fictif_dossier', 'fictif', 'visits', %s, 'c', "
+                  "now() - make_interval(days => %s))", (org_id, patient, jours))
+
+
 def test_la_purge_suit_la_duree_de_l_org(pg_module_dsn, org):
     sans_duree = org + 1
-    journal.ecrire([_ligne(org, "vieux"), _ligne(sans_duree, "vieux")])
+    _vieille(pg_module_dsn, org, "vieux", 200)
+    _vieille(pg_module_dsn, sans_duree, "vieux", 200)
     journal.ecrire([_ligne(org, "recent")])
-    with psycopg.connect(pg_module_dsn) as c:
-        c.execute("UPDATE lectures_sensibles SET lu_le = now() - interval '40 days' "
-                  "WHERE org_id IN (%s, %s) AND patient = 'vieux'", (org, sans_duree))
-    journal.poser_conservation(org, 30, "u-admin")
-    assert journal.conservation(org)["jours"] == 30
+    r = journal.poser_conservation(org, 180, "u-plateforme")
+    assert (r["avant"], r["jours"]) == (None, 180)
+    assert journal.poser_conservation(org, 190, "u-plateforme")["avant"] == 180
     assert journal.compter_purgeables() >= 1
     journal.purger()
     assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["recent"]
-    # Une org qui n'a rien fixé ne perd rien.
+    # Une org sans durée posée ne perd rien.
     assert [r["patient"] for r in journal.page(sans_duree, apres=None, limite=10)] == ["vieux"]
+
+
+def test_une_duree_sous_180_jours_est_refusee_par_la_base(org):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        journal.poser_conservation(org, 179, "u-plateforme")
+
+
+# ── l'ajout seul, tenu par la base ───────────────────────────────────────────
+
+def test_la_base_refuse_un_update(pg_module_dsn, org):
+    journal.ecrire([_ligne(org, "p1")])
+    with psycopg.connect(pg_module_dsn) as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("UPDATE lectures_sensibles SET patient = 'autre' WHERE org_id = %s",
+                      (org,))
+
+
+def test_la_base_refuse_un_delete_hors_purge(pg_module_dsn, org):
+    journal.ecrire([_ligne(org, "p1")])
+    with psycopg.connect(pg_module_dsn) as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("DELETE FROM lectures_sensibles WHERE org_id = %s", (org,))
+    # Le drapeau n'ouvre rien hors de SA transaction : posé en session, il est local.
+    with psycopg.connect(pg_module_dsn, autocommit=True) as c:
+        c.execute("SELECT set_config('oto.purge_lectures_sensibles', 'on', true)")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("DELETE FROM lectures_sensibles WHERE org_id = %s", (org,))
+    assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["p1"]
+
+
+def test_le_declencheur_se_pose_une_fois(pg_module_dsn):
+    """Le démarrage le repose sans rien faire : il existe déjà (aucun verrou pris)."""
+    with psycopg.connect(pg_module_dsn, row_factory=psycopg.rows.dict_row) as c:
+        assert journal.poser_ajout_seul(c) is False
+        n = c.execute("SELECT count(*) AS n FROM pg_trigger WHERE tgrelid = "
+                      "'lectures_sensibles'::regclass AND NOT tgisinternal").fetchone()["n"]
+    assert n == 1

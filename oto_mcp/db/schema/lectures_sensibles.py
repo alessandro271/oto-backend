@@ -7,8 +7,11 @@ ne porte QUE du DDL ; la révision `20261129_1200_lectures_sensibles` l'exécute
 from __future__ import annotations
 
 # Une ligne par PATIENT servi par un appel d'outil marqué. AUCUN contenu : qui, quand,
-# quel outil, quelle référence opaque. En AJOUT SEUL : le seul DELETE est la purge à la
-# durée fixée par l'org (`db/lectures_sensibles.purger`), aucun UPDATE.
+# quel outil, quelle référence opaque. En AJOUT SEUL, tenu par la BASE : un déclencheur
+# refuse tout UPDATE et tout DELETE, sauf le DELETE de la purge datée, qui pose le drapeau
+# de transaction `oto.purge_lectures_sensibles` (`db/lectures_sensibles.purger`). Ce
+# déclencheur vit avec son module (`db/lectures_sensibles.FONCTION_AJOUT_SEUL`) : un bloc
+# `DO $$ … $$` n'a pas sa place dans l'assemblage.
 #
 # `utilisateur_id` est le sub CANONIQUE au moment de la lecture, `courriel` l'adresse du
 # compte à ce moment : figés, jamais réécrits (pas dans `_SUB_COLUMNS` de `migrate_sub`,
@@ -38,12 +41,13 @@ CREATE INDEX IF NOT EXISTS idx_lectures_sensibles_curseur
     ON lectures_sensibles (org_id, xact_id, id);
 CREATE INDEX IF NOT EXISTS idx_lectures_sensibles_age
     ON lectures_sensibles (org_id, lu_le);
--- La durée de conservation fixée par l'org (décision du responsable de traitement). Sans
--- ligne, rien n'est purgé.
+-- La durée de conservation de chaque org, posée par la PLATEFORME (180 jours au moins) :
+-- l'org ne règle pas seule la durée de sa propre trace. Sans ligne, rien n'est purgé.
 CREATE TABLE IF NOT EXISTS lectures_sensibles_conservation (
     org_id BIGINT PRIMARY KEY,
-    jours INTEGER NOT NULL CHECK (jours BETWEEN 1 AND 3650),
+    jours INTEGER NOT NULL CHECK (jours BETWEEN 180 AND 3650),
     pose_le TIMESTAMPTZ NOT NULL DEFAULT now(),
     pose_par TEXT NOT NULL
 );
 """
+

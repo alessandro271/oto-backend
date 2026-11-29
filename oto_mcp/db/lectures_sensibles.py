@@ -1,9 +1,11 @@
 """Le journal des lectures sensibles (`lectures_sensibles`) et sa conservation par org.
 
-**Ajout seul.** Ce module est le seul écrivain de la table, et il n'y fait que deux
-gestes : `ecrire` (INSERT) et `purger` (DELETE au-delà de la durée fixée par l'org, la
-seule exception). Aucun UPDATE, aucun autre DELETE : `tests/test_lectures_sensibles.py`
-(`test_ajout_seul`) lit toutes les requêtes du dépôt qui nomment la table et refuse le reste.
+**Ajout seul, tenu par la base.** Ce module est le seul écrivain de la table, et il n'y
+fait que deux gestes : `ecrire` (INSERT) et `purger` (DELETE au-delà de la durée posée
+pour l'org, la seule exception). Un déclencheur (`poser_ajout_seul`) refuse tout UPDATE
+et tout DELETE, sauf dans la transaction où la purge a posé `DRAPEAU_PURGE`. Le code est
+tenu en plus par `tests/test_lectures_sensibles.py` (`test_ajout_seul`), qui lit toutes
+les requêtes du dépôt nommant la table.
 
 **Écrit sur SA connexion, validé avant de rendre.** `ecrire` emprunte une connexion au
 pool et valide sa transaction avant de rendre la main, quelle que soit la portée de
@@ -27,6 +29,59 @@ from typing import Optional
 
 from . import _hors_boucle
 from ._conn import _connect, _get_pool
+
+# ── l'ajout seul, tenu par la base ────────────────────────────────────────────
+#
+# Hors du `_SCHEMA` assemblé (un bloc `DO $$ … $$` n'y a pas sa place) : la révision
+# l'exécute, et le démarrage le pose par `poser_ajout_seul`, le
+# déclencheur seulement s'il MANQUE (un `CREATE TRIGGER` prend un verrou `SHARE ROW
+# EXCLUSIVE`, un `DROP TRIGGER` un `ACCESS EXCLUSIVE` — jamais pour rien, base partagée).
+# La fonction, elle, se repose sans verrou de table.
+NOM_FONCTION_AJOUT_SEUL = "lectures_sensibles_ajout_seul"
+NOM_DECLENCHEUR_AJOUT_SEUL = "lectures_sensibles_ajout_seul"
+#: Le drapeau de TRANSACTION que seule la purge datée pose (`set_config(…, true)`).
+DRAPEAU_PURGE = "oto.purge_lectures_sensibles"
+
+FONCTION_AJOUT_SEUL = f"""
+CREATE OR REPLACE FUNCTION {NOM_FONCTION_AJOUT_SEUL}() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE'
+       AND current_setting('{DRAPEAU_PURGE}', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'lectures_sensibles is append-only: % refused', TG_OP
+        USING ERRCODE = 'insufficient_privilege';
+END
+$$
+"""
+
+DECLENCHEUR_AJOUT_SEUL = (
+    f"CREATE TRIGGER {NOM_DECLENCHEUR_AJOUT_SEUL} BEFORE UPDATE OR DELETE "
+    f"ON lectures_sensibles FOR EACH ROW EXECUTE FUNCTION {NOM_FONCTION_AJOUT_SEUL}()")
+
+#: Le même, sous garde de catalogue, en une instruction (la révision).
+DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = (
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = "
+    f"'lectures_sensibles'::regclass AND tgname = '{NOM_DECLENCHEUR_AJOUT_SEUL}') "
+    f"THEN EXECUTE '{DECLENCHEUR_AJOUT_SEUL}'; END IF; END $$")
+
+
+#: La durée de conservation la plus courte que la plateforme peut poser.
+JOURS_MIN = 180
+JOURS_MAX = 3650
+
+
+def poser_ajout_seul(conn) -> bool:
+    """Au démarrage, après `_SCHEMA` : la fonction (reposée, sans verrou de table) et le
+    déclencheur, posé seulement s'il MANQUE. Rend True s'il vient d'être créé."""
+    conn.execute(FONCTION_AJOUT_SEUL)
+    if conn.execute("SELECT 1 AS ok FROM pg_trigger WHERE tgrelid = "
+                    "'lectures_sensibles'::regclass AND tgname = %s",
+                    (NOM_DECLENCHEUR_AJOUT_SEUL,)).fetchone():
+        return False
+    conn.execute(DECLENCHEUR_AJOUT_SEUL)
+    return True
 
 TABLE = "lectures_sensibles"
 TABLE_CONSERVATION = "lectures_sensibles_conservation"
@@ -53,8 +108,9 @@ VERROU_ECRITURE = (2029, 1)
 
 
 def annoncer_ecriture(conn) -> None:
-    """PREMIER geste de toute transaction qui écrit dans le journal : avant lui, aucun
-    identifiant de transaction ne doit être attribué (le lecteur en dépend)."""
+    """Avant toute écriture de la transaction dans le journal : avant lui, aucun
+    identifiant de transaction ne doit être attribué (le lecteur en dépend ; un
+    `SET LOCAL` n'en attribue pas)."""
     conn.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", VERROU_ECRITURE)
 
 
@@ -66,8 +122,9 @@ def ecrire(lignes: list[dict]) -> int:
     _hors_boucle.verifier()
     with _get_pool().connection() as conn:
         with conn.transaction():
-            annoncer_ecriture(conn)
+            # La borne d'abord : elle couvre aussi l'attente du verrou consultatif.
             conn.execute(f"SET LOCAL statement_timeout = {_DELAI_ECRITURE_MS}")
+            annoncer_ecriture(conn)
             with conn.cursor() as cur:
                 cur.executemany(_INSERT, lignes)
     return len(lignes)
@@ -127,7 +184,7 @@ def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
                  "borne": borne, "connecteur": connecteur}).fetchall()
 
 
-# ── conservation : la durée fixée par l'org ────────────────────────────────────
+# ── conservation : la durée posée par la plateforme pour chaque org ─────────────
 
 def conservation(org_id: int) -> Optional[dict]:
     """`{jours, pose_le, pose_par}` posé par l'org, ou None (rien n'est purgé)."""
@@ -138,12 +195,19 @@ def conservation(org_id: int) -> Optional[dict]:
 
 
 def poser_conservation(org_id: int, jours: int, pose_par: str) -> dict:
+    """Pose la durée et rend `{avant, jours, pose_le, pose_par}` — `avant` la durée
+    remplacée (None s'il n'y en avait pas), lue sous le verrou de la ligne."""
     with _connect() as conn:
-        return conn.execute(
-            "INSERT INTO lectures_sensibles_conservation (org_id, jours, pose_par) "
-            "VALUES (%s, %s, %s) ON CONFLICT (org_id) DO UPDATE SET "
-            "jours = EXCLUDED.jours, pose_le = now(), pose_par = EXCLUDED.pose_par "
-            "RETURNING jours, pose_le, pose_par", (org_id, jours, pose_par)).fetchone()
+        with conn.transaction():
+            avant = conn.execute(
+                "SELECT jours FROM lectures_sensibles_conservation WHERE org_id = %s "
+                "FOR UPDATE", (org_id,)).fetchone()
+            r = conn.execute(
+                "INSERT INTO lectures_sensibles_conservation (org_id, jours, pose_par) "
+                "VALUES (%s, %s, %s) ON CONFLICT (org_id) DO UPDATE SET "
+                "jours = EXCLUDED.jours, pose_le = now(), pose_par = EXCLUDED.pose_par "
+                "RETURNING jours, pose_le, pose_par", (org_id, jours, pose_par)).fetchone()
+    return {**r, "avant": avant["jours"] if avant else None}
 
 
 _ECHUE = ("l.org_id = c.org_id AND l.lu_le < now() - make_interval(days => c.jours)")
@@ -157,9 +221,13 @@ def compter_purgeables() -> int:
 
 
 def purger() -> int:
-    """La SEULE suppression du journal : les lignes plus anciennes que la durée fixée
-    par leur org. Une org qui n'a rien fixé ne perd rien."""
+    """La SEULE suppression du journal : les lignes plus anciennes que la durée posée
+    pour leur org. Une org sans durée posée ne perd rien."""
     with _connect() as conn:
-        return conn.execute(
-            "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation c "
-            f"WHERE {_ECHUE}").rowcount
+        with conn.transaction():
+            # Le seul DELETE que le déclencheur d'ajout seul laisse passer : drapeau LOCAL
+            # à cette transaction, rien d'autre ne le pose.
+            conn.execute("SELECT set_config(%s, 'on', true)", (DRAPEAU_PURGE,))
+            return conn.execute(
+                "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation c "
+                f"WHERE {_ECHUE}").rowcount

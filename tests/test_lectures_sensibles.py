@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from oto_mcp import access, db, roles, verrou_org
+from oto_mcp import access, db, org_store, roles, verrou_org
 from oto_mcp.auth import hooks
 from oto_mcp.db import lectures_sensibles as journal
 from oto_mcp.lectures_sensibles import garde, marque
@@ -37,6 +37,10 @@ OUTIL_EXIGE = "fictif_notes"
 ORG = 41
 ADMIN = "u-admin"
 MEMBRE = "u-membre"
+#: Deux admins PLATEFORME (super admin) : l'un hors de l'org, l'autre simple membre.
+PLAT_HORS = "u-plateforme-hors"
+PLAT_MEMBRE = "u-plateforme-membre"
+_PLATEFORME = {PLAT_HORS, PLAT_MEMBRE}
 
 
 def _servis_liste(args, charge):
@@ -76,14 +80,23 @@ def ecrit(monkeypatch):
 
 @pytest.fixture
 def identite(monkeypatch):
-    """Qui appelle, sous quelle org : `identite.sub = …` ; ADMIN administre ORG."""
+    """Qui appelle, sous quelle org : `identite.sub = …`. Appartenances RÉELLES à ORG :
+    ADMIN `org_admin`, MEMBRE et PLAT_MEMBRE `org_member`. Les deux PLAT_* sont super
+    admins : l'escalade de `roles` les ferait admins de toute org — la garde ne la suit
+    pas."""
     etat = SimpleNamespace(sub=ADMIN, axes={}, travail=None)
+    membres = {ADMIN: roles.ORG_ADMIN, MEMBRE: roles.ORG_MEMBER, PLAT_MEMBRE: roles.ORG_MEMBER}
     monkeypatch.setattr(hooks, "current_user_sub_from_token",
                         lambda: hooks._sub_override.get() or etat.sub)
     monkeypatch.setattr(hooks, "current_token_axes", lambda: dict(etat.axes))
     monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: etat.travail)
+    monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
     monkeypatch.setattr(access, "current_org", lambda sub: ORG)
-    monkeypatch.setattr(roles, "is_org_admin", lambda sub, org: sub == ADMIN and org == ORG)
+    monkeypatch.setattr(org_store, "get_org_role",
+                        lambda org, sub: membres.get(sub) if org == ORG else None)
+    monkeypatch.setattr(roles, "is_platform_admin", lambda sub: sub in _PLATEFORME)
+    monkeypatch.setattr(access, "is_super_admin", lambda sub: sub in _PLATEFORME)
+    monkeypatch.setattr(access, "is_platform_operator", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(db, "get_user", lambda sub: {"sub": sub, "email": f"{sub}@exemple.test"})
     return etat
 
@@ -101,6 +114,29 @@ def _liste(*patients):
 def test_le_registre_de_l_instance_est_vide():
     """Premier temps : aucun outil servi n'est marqué, donc aucun ne change."""
     assert marque.outils_marques() == frozenset()
+
+
+def test_le_registre_se_lit_a_chaque_appel():
+    """Une marque se pose au MONTAGE de son outil (`tools/__init__.register_all`) : aucun
+    lecteur ne doit en garder une image prise avant. Chacun est d'abord interrogé à
+    registre vide, puis la marque est posée, puis il est réinterrogé."""
+    from oto_mcp import calllog, journal_secrets
+    from oto_mcp.capabilities.copilot import classement
+    e = RuntimeError("Jeanne")
+    avant = (journal_secrets.secret_arg_names(OUTIL),
+             OUTIL in journal_secrets.secret_arg_names_by_tool(),
+             classement.interdit(OUTIL), calllog.erreur_journalisable(OUTIL, e))
+    assert avant == (frozenset(), False, False, "Jeanne")
+    marque.declarer(LectureSensible(outil=OUTIL, connecteur="fictif", nature=lambda a: "x",
+                                    servis=lambda a, c: [],
+                                    args_empreintes=frozenset({"search"})))
+    try:
+        assert "search" in journal_secrets.secret_arg_names(OUTIL)
+        assert "search" in journal_secrets.secret_arg_names_by_tool()[OUTIL]
+        assert classement.interdit(OUTIL)
+        assert "Jeanne" not in calllog.erreur_journalisable(OUTIL, e)
+    finally:
+        marque.retirer(OUTIL)
 
 
 def test_une_marque_ne_se_pose_qu_une_fois(marques):
@@ -126,6 +162,17 @@ def test_admis_pour_l_admin_de_l_org_de_l_appel(marques, identite):
 
 def test_refuse_a_un_membre_qui_n_administre_pas(marques, identite):
     identite.sub = MEMBRE
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.ADMIN_SEULEMENT
+
+
+@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
+def test_aucun_passe_droit_plateforme(marques, identite, sub):
+    """Un admin plateforme, hors de l'org ou simple membre, n'est pas admin de l'org :
+    l'escalade de `roles` le dirait, la garde lit l'appartenance réelle."""
+    assert roles.is_org_admin(sub, ORG)     # ce que l'escalade dirait
+    identite.sub = sub
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
     assert r.value.code == garde.ADMIN_SEULEMENT
@@ -242,6 +289,17 @@ def test_mcp_direct_refuse_le_membre_sans_toucher_le_connecteur(marques, identit
     assert _code(r.value) == garde.ADMIN_SEULEMENT and ecrit == []
 
 
+@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
+def test_mcp_direct_refuse_l_admin_plateforme(marques, identite, ecrit, sub):
+    identite.sub = sub
+
+    async def connecteur(ctx):
+        raise AssertionError("le connecteur ne doit pas être appelé")
+    with pytest.raises(McpError) as r:
+        asyncio.run(_mw().on_call_tool(_contexte(OUTIL, {}), connecteur))
+    assert _code(r.value) == garde.ADMIN_SEULEMENT and ecrit == []
+
+
 def test_mcp_direct_connecteur_en_echec_n_ecrit_rien(marques, identite, ecrit):
     async def connecteur(ctx):
         raise RuntimeError("amont indisponible")
@@ -320,6 +378,15 @@ def test_oto_call_refuse_le_membre_avant_le_connecteur(marques, cible, identite,
     assert cible.appels == [] and ecrit == []
 
 
+@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
+def test_oto_call_refuse_l_admin_plateforme(marques, cible, identite, ecrit, sub):
+    identite.sub = sub
+    with pytest.raises(McpError) as r:
+        cible(OUTIL, direct=True)
+    assert _code(r.value) == garde.ADMIN_SEULEMENT
+    assert cible.appels == [] and ecrit == []
+
+
 def test_recette_fonction_cascade_refusees(marques, cible, ecrit):
     """Tout appelant d'`executer_cible` autre qu'`oto_call` laisse `direct` à False."""
     with pytest.raises(McpError) as r:
@@ -371,6 +438,15 @@ def test_rest_refuse_le_membre(marques, rest, ecrit):
     from oto_mcp.capabilities._types import AuthzDenied
     with pytest.raises(AuthzDenied) as r:
         rest(MEMBRE)
+    assert (r.value.status, r.value.code) == (403, garde.ADMIN_SEULEMENT)
+    assert rest.appels == [] and ecrit == []
+
+
+@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
+def test_rest_refuse_l_admin_plateforme(marques, rest, ecrit, sub):
+    from oto_mcp.capabilities._types import AuthzDenied
+    with pytest.raises(AuthzDenied) as r:
+        rest(sub)
     assert (r.value.status, r.value.code) == (403, garde.ADMIN_SEULEMENT)
     assert rest.appels == [] and ecrit == []
 
@@ -545,10 +621,110 @@ def test_route_page_bornee_et_curseur_suivant(monkeypatch):
     assert cap.ConnectorReadsInput(org_id=ORG).limit == 500
     assert cap.ConnectorReadsInput(org_id=ORG, limit=5000).limit == 1000
     out = cap._connector_reads(None, cap.ConnectorReadsInput(org_id=ORG, connector="fictif"))
-    assert cap.decoder_curseur(out["curseur_suivant"], ORG) == ("900", 7)
+    assert cap.decoder_curseur(out["curseur_suivant"], ORG, "fictif") == ("900", 7)
     assert "xact_id" not in out["lignes"][0] and vu["connecteur"] == "fictif"
     # Une page vide rend le curseur reçu, jamais null.
     monkeypatch.setattr(cap.journal, "page", lambda *a, **k: [])
     suite = cap._connector_reads(None, cap.ConnectorReadsInput(
-        org_id=ORG, after=out["curseur_suivant"]))
+        org_id=ORG, after=out["curseur_suivant"], connector="fictif"))
     assert suite == {"lignes": [], "curseur_suivant": out["curseur_suivant"]}
+
+
+
+def test_route_le_curseur_est_lie_a_son_filtre():
+    """Le filtre `connector` décale la position : un curseur pris sous un filtre ne se
+    reprend ni sous un autre, ni sans filtre (et inversement)."""
+    from oto_mcp.capabilities import lectures_sensibles as cap
+    from oto_mcp.capabilities._types import AuthzDenied
+    sous_filtre = cap.encoder_curseur(ORG, "900", 7, "fictif")
+    assert cap.decoder_curseur(sous_filtre, ORG, "fictif") == ("900", 7)
+    for autre in (None, "autre"):
+        with pytest.raises(AuthzDenied) as r:
+            cap.decoder_curseur(sous_filtre, ORG, autre)
+        assert r.value.code == "invalid_cursor"
+    with pytest.raises(AuthzDenied):
+        cap.decoder_curseur(cap.encoder_curseur(ORG, "900", 7), ORG, "fictif")
+
+
+# ── la conservation : posée par la plateforme, 180 jours au moins, auditée ──
+
+def _cap(cle):
+    from oto_mcp.capabilities import registry
+    return next(c for c in registry.CAPABILITIES if c.key == cle)
+
+
+def test_la_duree_se_pose_par_la_plateforme_seule():
+    from oto_mcp.capabilities._authz import ORG_ADMIN_OF, SUPER_ADMIN
+    pose = _cap("platform.org.connector_reads.retention.set")
+    assert pose.authz is SUPER_ADMIN
+    assert [(b.verb, b.path) for b in pose.rest_bindings()] == [
+        ("PUT", "/api/admin/orgs/{id}/connector-reads/retention")]
+    lue = _cap("org.connector_reads.retention.get")
+    assert [(b.verb, b.path) for b in lue.rest_bindings()] == [
+        ("GET", "/api/orgs/{id}/connector-reads/retention")]
+    # Aucune autre capacité n'écrit la durée : l'admin d'org n'a pas de PUT.
+    from oto_mcp.capabilities import registry
+    assert not [c.key for c in registry.CAPABILITIES
+                if c.key.endswith("connector_reads.retention.set") and c is not pose]
+
+
+@pytest.fixture
+def pose(monkeypatch):
+    from contextlib import nullcontext
+    from oto_mcp.capabilities import lectures_sensibles as cap
+    faits = []
+    monkeypatch.setattr(cap, "org_ou_404", lambda org_id: None)
+    monkeypatch.setattr(cap.db, "transaction_d_ecriture", nullcontext)
+    monkeypatch.setattr(cap.db, "insert_tool_call", faits.append)
+    monkeypatch.setattr(cap.journal, "poser_conservation",
+                        lambda org, jours, par: {"avant": 365, "jours": jours,
+                                                 "pose_le": "2026-11-29", "pose_par": par})
+
+    def jouer(jours):
+        from oto_mcp.capabilities._types import ResolvedCtx
+        return cap._retention_set(ResolvedCtx(sub=PLAT_HORS),
+                                  cap.RetentionSetInput(org_id=ORG, days=jours))
+    jouer.faits = faits
+    return jouer
+
+
+def test_moins_de_180_jours_est_refuse(pose):
+    from oto_mcp.capabilities._types import AuthzDenied
+    with pytest.raises(AuthzDenied) as r:
+        pose(179)
+    assert (r.value.status, r.value.code) == (400, "retention_below_minimum")
+    assert pose.faits == []
+
+
+def test_chaque_changement_est_un_fait_d_audit(pose):
+    out = pose(400)
+    assert out["days"] == 400
+    (fait,) = pose.faits
+    assert (fait["tool"], fait["sub"], fait["org_id"]) == (
+        "org.connector_reads.retention.set", PLAT_HORS, ORG)
+    assert (fait["args"]["avant"], fait["args"]["apres"]) == (365, 400)
+
+
+# ── l'effacement d'une org garde le journal ─────────────────────────────────
+
+def test_l_effacement_d_une_org_garde_le_journal_et_sa_duree():
+    from oto_mcp.effacement import disposition as dp
+    for table in (journal.TABLE, journal.TABLE_CONSERVATION):
+        d = dp.decision(table, dp.CLASSEMENT[table])
+        assert d.action == dp.CONSERVER and d.action not in dp.ECRIVENT, table
+
+
+
+@pytest.mark.parametrize("brut", ['{"m2m": [true]}', '{"m2m": ["41"]}', '{"m2m": [41.0]}',
+                                  '{"m2m": 41}', '[41]', 'pas du json'])
+def test_route_une_liste_d_orgs_douteuse_ne_lie_rien(monkeypatch, brut):
+    from oto_mcp.auth import service_identity
+    monkeypatch.setenv(service_identity.ENV_ORGS_READ_AUDIT, brut)
+    assert service_identity.orgs_liees("m2m") == frozenset()
+
+
+def test_route_une_liste_d_entiers_lie_ses_orgs(monkeypatch):
+    from oto_mcp.auth import service_identity
+    monkeypatch.setenv(service_identity.ENV_ORGS_READ_AUDIT, '{"m2m": [41, 42]}')
+    assert service_identity.orgs_liees("m2m") == frozenset({41, 42})
+    assert service_identity.orgs_liees("autre") == frozenset()

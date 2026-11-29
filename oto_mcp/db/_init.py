@@ -18,6 +18,7 @@ from . import (_prerequis, org_d_inscription, slack_reglage, regions_de_modeles,
 from ._conn import _connect
 from ._ddl_garde import GardeDdl, ddl_a_faire
 from ._schema import _SCHEMA
+from . import lectures_sensibles
 from .invitations_ressource import DDL_INDEX_RESSOURCE_ATTENTE
 
 logger = logging.getLogger(__name__)
@@ -968,6 +969,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # QUI A TROUVÉ chaque case (en-tête des colonnes) : sa table et son déclencheur à
     # part, APRÈS le journal dont il lit l'interrupteur — cf. `db/attribution_cellules.py`.
     attribution_cellules.poser_attribution(conn)
+    # L'AJOUT SEUL du journal des lectures sensibles (#2029), tenu par la base : après
+    # `_SCHEMA`, qui crée la table ; déclencheur posé seulement s'il manque — cf.
+    # `db/lectures_sensibles.poser_ajout_seul`.
+    lectures_sensibles.poser_ajout_seul(conn)
     # Le journal et la garde des RÈGLES de comptes (#1499) : après `_SCHEMA`, qui crée
     # leurs tables ; déclencheurs posés seulement s'ils manquent — cf.
     # `db/regles_de_comptes.py`.

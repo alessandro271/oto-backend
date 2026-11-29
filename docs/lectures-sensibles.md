@@ -3,10 +3,11 @@ title: Lectures sensibles d'un connecteur
 type: reference
 description: >-
   Un outil qui rend le contenu d'un dossier sensible (un dossier patient) est MARQUÉ :
-  réservé à un administrateur de l'org de l'appel, appelé directement par une personne,
-  et journalisé une ligne par patient servi, écrite et validée AVANT de rendre. Le
-  journal, en ajout seul, se lit par une route de service (`read_audit`) au curseur sans
-  perte, et se purge à la durée fixée par l'org. oto-backend#2029, premier temps.
+  réservé à un administrateur MEMBRE de l'org de l'appel (aucun passe-droit plateforme),
+  appelé directement par une personne, et journalisé une ligne par patient servi, écrite
+  et validée AVANT de rendre. Le journal, en ajout seul tenu par la base, se lit par une
+  route de service (`read_audit`) au curseur sans perte, et se purge à la durée posée par
+  la plateforme (180 jours au moins). oto-backend#2029, premier temps.
 ---
 
 # Lectures sensibles d'un connecteur (#2029)
@@ -72,11 +73,18 @@ Un seul code pour les trois chemins qui exécutent un outil :
      `sensitive_read_direct_only`. `data_write(via=<outil marqué>)` refuse aussi
      l'écriture entière : ce qu'une lecture sensible a servi ne s'écrit pas dans un
      tableau ;
-   - l'appelant doit être administrateur de l'org de l'appel (`roles.is_org_admin`) :
-     refus `sensitive_read_admin_only`. C'est une garde à l'APPEL : la visibilité n'est
+   - l'appelant doit être administrateur de l'org de l'appel PAR APPARTENANCE : sa
+     ligne `org_members` dit `org_admin` (`garde.admin_membre`). Jamais
+     `roles.is_org_admin`, qui élève un admin plateforme ou un super admin en admin de
+     toute org : un admin plateforme hors de l'org, ou simple membre, est refusé.
+     Refus `sensitive_read_admin_only`. C'est une garde à l'APPEL : la visibilité n'est
      pas une barrière (ADR 0031) ;
    - l'argument `patient_exige`, s'il est déclaré, doit être présent :
      `sensitive_read_patient_required`.
+   **Choix assumé en V1** : un jeton d'API NOMMÉ de la personne (`token_kind` `user`)
+   compte comme un appel direct, au même titre qu'une session interactive ; seul le
+   jeton de délégation d'un agent hébergé est refusé. Le journal nomme le genre du
+   jeton de chaque lecture.
    Un refus n'écrit rien au journal des lectures (on ne trace pas les tentatives) ; le
    journal d'appels garde sa ligne de refus, avec son code.
 2. **L'appel au connecteur**, sous `garde.en_cours(outil)`. En échec : rien n'est écrit.
@@ -84,6 +92,14 @@ Un seul code pour les trois chemins qui exécutent un outil :
    transaction, sur une connexion à elle (jamais une transaction englobante, qui
    validerait plus tard), VALIDÉE avant que le résultat ne reparte. En échec : refus
    `sensitive_read_journal_failed`, et rien n'est rendu.
+
+**Le registre se lit à chaque appel.** Une marque se pose au montage de son outil
+(`tools/__init__.register_all`, au démarrage du serveur) ; aucun lecteur n'en garde
+d'image : la garde des trois chemins, l'agent intégré, le fil des runs, Sentry, le
+journal d'appels (`journal_secrets.secret_arg_names` et sa table complète) interrogent
+le registre au moment où ils servent (`test_le_registre_se_lit_a_chaque_appel`). Un
+processus qui ne monte pas les outils (maintenance, worker) voit un registre vide — il
+n'exécute pas non plus d'outil.
 
 ## Ce qui n'est jamais conservé
 
@@ -119,17 +135,35 @@ run, un document), et l'historique du client MCP de la personne.
 | `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |
 | `xact_id` | la transaction d'écriture (`xid8`), pour le curseur |
 
-**Ajout seul.** `db/lectures_sensibles.py` est le seul écrivain ; il n'y fait qu'un INSERT
-et une purge. Aucun UPDATE, et pas dans `_SUB_COLUMNS` de `migrate_sub` (qui réécrirait
-le sub). Tenu par `tests/test_lectures_sensibles.py::test_ajout_seul`, qui lit chaque
-requête du dépôt nommant la table. L'effacement d'une org (RGPD art. 17,
-`effacement/`) efface ses lignes comme toute table exportée : c'est une demande du
-responsable de traitement lui-même.
+**Ajout seul, tenu par la base.** Un déclencheur `BEFORE UPDATE OR DELETE`
+(`lectures_sensibles_ajout_seul`) refuse tout UPDATE et tout DELETE
+(`insufficient_privilege`), sauf un DELETE dans la transaction où la purge a posé le
+drapeau LOCAL `oto.purge_lectures_sensibles = 'on'` (`set_config(…, true)` : il meurt
+avec la transaction). Il est posé par la révision et par le démarrage
+(`db/lectures_sensibles.poser_ajout_seul`), seulement s'il manque : un `CREATE TRIGGER`
+verrouille la table, on ne le reprend pas à chaque boot. Le code est tenu en plus par
+`tests/test_lectures_sensibles.py::test_ajout_seul` (seul `purger` nomme un DELETE, aucun
+UPDATE, la table hors de `_SUB_COLUMNS` de `migrate_sub`). Testé contre PostgreSQL :
+UPDATE refusé, DELETE hors purge refusé (drapeau posé hors transaction compris), purge
+passée.
 
-**Conservation.** La durée est fixée par l'org (décision du responsable de traitement) :
-`GET|PUT /api/orgs/{id}/connector-reads/retention` (administrateur de l'org, 1 à 3 650
-jours). Sans durée fixée, rien n'est purgé. La purge est le travail de maintenance
+**Conservation, posée par la plateforme.** L'org ne règle pas seule la durée de sa
+propre trace. `PUT /api/admin/orgs/{id}/connector-reads/retention` (super admin : une
+écriture sur une org tierce) pose la durée, de 180 à 3 650 jours ; en dessous, refus
+`retention_below_minimum` (et la base le refuse aussi, `CHECK`). Chaque changement est
+un fait du journal d'audit de l'org (`tool_calls`, outil
+`org.connector_reads.retention.set`, `args` = `{org_id, avant, apres}`, `sub` = qui), écrit
+dans la même transaction que la durée, donc lisible par `org.audit_log.export`.
+L'administrateur de l'org garde la lecture : `GET /api/orgs/{id}/connector-reads/retention`.
+Sans durée posée, rien n'est purgé. La purge est le travail de maintenance
 `lectures-sensibles` (timer quotidien, prod seulement : la préprod partage la base).
+
+**Effacement d'une org : le journal reste.** `org_id` n'a ni clé étrangère ni cascade ;
+l'archivage d'une org ne touche pas la table. L'effacement (RGPD art. 17, `effacement/`)
+la CONSERVE (`disposition.EXCEPTIONS`) : c'est la preuve de qui a lu quel dossier, elle
+suit sa purge datée — et le déclencheur refuserait de toute façon son DELETE. La table de
+conservation est conservée aussi : sans sa durée, les lignes gardées ne seraient plus
+jamais purgées.
 
 **Export de périmètre.** Les deux tables sont `possedee(ParOrg())` : le journal part avec
 l'org. `xact_id` part VIDE (`transformation.DERIVEES`) : un xid n'a de sens que dans son
@@ -151,6 +185,10 @@ cluster ; une ligne importée est servie d'emblée.
   `after`, même sur une page vide (il vaut alors celui reçu) : une page vide dit « rien
   de neuf », pas « fin du journal ». Un curseur illisible ou pris d'une autre org :
   `invalid_cursor`.
+- **Filtre `connector`** : sous un filtre, la position du curseur est celle de la
+  dernière ligne DU FILTRE ; la reprendre sous un autre filtre (ou sans) sauterait les
+  lignes que le premier écartait. Le curseur encode donc son filtre, et un `after` repris
+  sous un autre filtre est refusé (`invalid_cursor`) : changer de filtre repart du début.
 
 ### Curseur sans perte
 
@@ -200,10 +238,11 @@ sautée. Et une transaction longue étrangère au journal ne retient rien.
 | code | où | quand |
 | --- | --- | --- |
 | `sensitive_read_direct_only` | trois chemins, `data_write(via=…)` | recette, fonction, agent hébergé ou intégré, cascade, écriture dans un tableau |
-| `sensitive_read_admin_only` | trois chemins | l'appelant n'administre pas l'org de l'appel |
+| `sensitive_read_admin_only` | trois chemins | l'appelant n'est pas `org_admin` membre de l'org de l'appel (admin plateforme compris) |
 | `sensitive_read_patient_required` | trois chemins | l'argument qui désigne le patient manque |
 | `sensitive_read_patient_unknown` | trois chemins | la réponse sert un dossier sans patient nommable |
 | `sensitive_read_journal_failed` | trois chemins | le journal n'a pas pu être écrit : rien n'est rendu |
 | `sensitive_read_not_kept` | `oto_run_thread op=append` | un tour d'outils porte le résultat d'un outil marqué |
 | `service_org_not_allowed` | route de service | l'org n'est pas liée au client |
-| `invalid_cursor` | route de service | `after` illisible ou d'une autre org |
+| `invalid_cursor` | route de service | `after` illisible, d'une autre org, ou d'un autre filtre `connector` |
+| `retention_below_minimum` | pose de la durée | moins de 180 jours |

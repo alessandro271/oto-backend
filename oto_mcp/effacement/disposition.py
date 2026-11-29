@@ -88,6 +88,17 @@ PIERRE_TOMBALE_NOM = "org effacée"
 EXCEPTIONS: dict[str, Decision] = {
     "orgs": Decision(PIERRE_TOMBALE, "la ligne reste, sans rien de personnel : les pièces "
                      "comptables conservées la désignent"),
+    # Le journal des lectures sensibles (#2029) : la preuve de qui a lu quel dossier.
+    # L'effacement de l'org ne l'efface pas — le déclencheur d'ajout seul le refuserait
+    # d'ailleurs — : il suit sa purge datée, à la durée posée par la plateforme. La durée
+    # reste avec lui : sans elle, ces lignes ne seraient plus jamais purgées.
+    "lectures_sensibles": conserver("preuve des lectures de dossiers sensibles, en ajout "
+                                    "seul : purgée à la durée posée par la plateforme "
+                                    "pour l'org (180 jours au moins), jamais par "
+                                    "l'effacement"),
+    "lectures_sensibles_conservation": conserver(
+        "la durée de conservation de ce journal : sans elle, ses lignes gardées ne "
+        "seraient plus jamais purgées"),
 }
 
 # Chaque table NON exportée, tranchée.

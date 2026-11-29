@@ -122,11 +122,16 @@ def orgs_liees(client_id: str) -> frozenset[int]:
         return frozenset()
     try:
         table = json.loads(brut)
-        orgs = table.get(client_id) or [] if isinstance(table, dict) else None
-        if orgs is None or not isinstance(orgs, list):
+        if not isinstance(table, dict):
             raise ValueError("attendu un objet {client_id: [org_id, …]}")
-        return frozenset(int(o) for o in orgs)
-    except (ValueError, TypeError) as e:
+        orgs = table.get(client_id, [])
+        # Des entiers JSON, et rien d'autre : ni booléen (`true` vaudrait 1), ni texte, ni
+        # flottant — une liste douteuse ne lie rien.
+        if not isinstance(orgs, list) or any(
+                isinstance(o, bool) or not isinstance(o, int) for o in orgs):
+            raise ValueError(f"les orgs de {client_id} ne sont pas une liste d'entiers")
+        return frozenset(orgs)
+    except ValueError as e:
         logger.error("%s illisible (%s) : aucune org liée au client %s",
                      ENV_ORGS_READ_AUDIT, e, client_id)
         return frozenset()
