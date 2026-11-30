@@ -718,6 +718,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # kind="message" sends an email/SMS/WhatsApp to the patient.
     "nextmotion_communication": {"envoyer": "create"},
     "nextmotion_device_usage": "lire",
+    # the patient's file, read only — a sensitive read (lectures_sensibles), admins only.
+    "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},
     # pay may fire send_reminder_on_invoice_paid; credit_note voids/refunds (payments, do_validate).
     "nextmotion_invoice": {"lire": "list get", "ecrire": "update validate", "envoyer": "pay", "detruire": "credit_note"},
     "nextmotion_journey": "lire",
@@ -1616,6 +1618,7 @@ PAS_UN_LOT: dict[str, str] = {
     "nextmotion_appointment": "fields",
     "nextmotion_calendar": "fields",
     "nextmotion_catalog": "fields",
+    "nextmotion_dossier": "fields",
     "nextmotion_invoice": "fields",
     "nextmotion_lead": "fields",
     "nextmotion_patient": "fields",

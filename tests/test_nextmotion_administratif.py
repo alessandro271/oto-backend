@@ -376,7 +376,10 @@ def test_chaque_outil_est_couvert_par_le_poison():
                 # agrégats : leur poison vit dans test_nextmotion_analyse.py
                 "nextmotion_patient_demographics", "nextmotion_device_usage",
                 # ses lignes de soin arrivent RÉDUITES par la lib : poison dédié plus bas
-                "nextmotion_package_usage"}
+                "nextmotion_package_usage",
+                # il SERT le contenu du dossier, réduit par la lib : sa liste blanche se
+                # joue contre le vrai client dans test_nextmotion_dossier.py
+                "nextmotion_dossier"}
     assert outils - exemptes - {t for t, _, _ in _APPELS} == set()
 
 

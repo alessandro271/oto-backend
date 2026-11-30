@@ -111,10 +111,12 @@ def _liste(*patients):
 
 # ── le registre ──────────────────────────────────────────────────────────────
 
-def test_le_registre_de_l_instance_est_vide():
-    """Les outils servis qui sont marqués, et eux seuls : en ajouter un se décide."""
-    import oto_mcp.tools.nextmotion_patient  # noqa: F401 — la déclaration est à l'import
-    assert marque.outils_marques() == frozenset({"nextmotion_patient"})
+def test_le_registre_de_l_instance_ne_marque_que_les_outils_voulus():
+    """Les outils marqués : le dossier patient Nextmotion (admins, appel direct) et
+    l'identité d'un patient (journalisée). Un outil marqué de plus se décide et s'écrit
+    ici, pas en silence."""
+    from oto_mcp.tools import nextmotion_dossier, nextmotion_patient  # noqa: F401
+    assert marque.outils_marques() == frozenset({"nextmotion_dossier", "nextmotion_patient"})
 
 
 def test_le_registre_se_lit_a_chaque_appel():

@@ -87,6 +87,26 @@ def register(mcp: FastMCP) -> None:
         key, _ = access.resolve_api_key("hunter")
         return HunterClient(api_key=key)
 
+    def _appel(fn, **kwargs) -> dict:
+        """Run a Hunter call; a 429 (the plan's credits are used up) names who acts.
+
+        oto-core raises `HunterQuotaExhausted` with a NEUTRAL message: it does not know
+        whose key it is. Here it is always the caller's own, their team's or their
+        org's (oto holds no shared Hunter key), so the gesture is the account holder's:
+        top up or upgrade at Hunter. Re-raised as a `HunterError` 429 that keeps
+        `retryable=False`, so the error taxonomy still says `quota_exhausted`."""
+        from oto.tools.hunter.client import HunterError, HunterQuotaExhausted
+        try:
+            return fn(**kwargs)
+        except HunterQuotaExhausted as e:
+            attente = (f" Hunter says the quota frees up in {e.retry_after:g} s."
+                       if e.retry_after is not None else "")
+            raise HunterError(
+                "Hunter: the account behind this key (yours, your team's or your org's) "
+                "has used its plan's credits for the period. Top up the account or "
+                "upgrade its plan at Hunter; retrying changes nothing until then."
+                + attente, status_code=429, retryable=False) from e
+
     @mcp.tool()
     def hunter_domain_search(domain: str, limit: int = 10,
                              full: bool = False) -> dict:
@@ -104,8 +124,7 @@ def register(mcp: FastMCP) -> None:
                 default; ask for them when you must justify WHERE an address comes
                 from (a real need under GDPR).
         """
-        client = _client()
-        result = client.domain_search(domain=domain, limit=limit)
+        result = _appel(_client().domain_search, domain=domain, limit=limit)
         # Tightened default (#36): a saving that has to be asked for serves no one
         # — measured, no agent ever passed the old `compact=True`.
         if not full:
@@ -126,9 +145,9 @@ def register(mcp: FastMCP) -> None:
         Provide either (`first_name` + `last_name`) or `full_name`.
         Cost: 1 Hunter credit per call.
         """
-        client = _client()
-        result = client.email_finder(
-            domain=domain, first_name=first_name, last_name=last_name, full_name=full_name,
+        result = _appel(
+            _client().email_finder, domain=domain, first_name=first_name,
+            last_name=last_name, full_name=full_name,
         )
         return result
 
@@ -138,6 +157,5 @@ def register(mcp: FastMCP) -> None:
 
         Cost: 1 Hunter credit per call.
         """
-        client = _client()
-        result = client.email_verifier(email=email)
+        result = _appel(_client().email_verifier, email=email)
         return result

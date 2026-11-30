@@ -14,26 +14,27 @@ from ._model import _c
 # user of the application that generated it, on the clinics where they are
 # employed — a platform key would make no sense.
 #
-# ⚠️ Vendor of software that HOSTS HEALTH DATA. Medical content
-# (history, photos, prescriptions, signed consents, treatments, consultations,
-# visits, questionnaire answers) is NOT served; everything that goes out passes
-# through an allowlist, so does everything that comes in, and every write is a preview
-# (`dry_run`) unless told otherwise. The patient's identity is served
-# only by `nextmotion_patient`; elsewhere the patient is just an id — see
-# `tools/nextmotion.py`.
+# ⚠️ Vendor of software that HOSTS HEALTH DATA. Medical content (visits,
+# consultations, treatments, prescriptions, history, consent signatures) is served by
+# `nextmotion_dossier` ONLY, read only, to the org's admins, each read logged per
+# patient (`lectures_sensibles`); photos, recordings and documents as metadata only.
+# Everything that goes out passes through an allowlist, so does everything that comes
+# in, and every write is a preview (`dry_run`) unless told otherwise. The patient's
+# identity is served only by `nextmotion_patient`; elsewhere the patient is just an
+# id — see `tools/nextmotion.py`.
 #
-# Seven modules, one key: the tools of `nextmotion.py` and its siblings, mounted
+# Eight modules, one key: the tools of `nextmotion.py` and its siblings, mounted
 # together by `modules`.
 CONNECTOR = _c(
     "nextmotion", ["nextmotion"], auth_modes={"byo_user", "byo_org"}, keyed=True,
     secret_kind="api_key", label="Nextmotion",
     help="aesthetic clinic: calendar, catalogue, quotes, invoices, payments, leads, "
-         "statistics, stock, settings, patient identity — read and write "
-         "(without the medical record)",
+         "statistics, stock, settings, patient identity — read and write; "
+         "the medical record read only, for the org's admins",
     href="https://www.nextmotion.net",
     modules=("nextmotion", "nextmotion_catalogue", "nextmotion_agenda",
              "nextmotion_ventes", "nextmotion_crm", "nextmotion_patient",
-             "nextmotion_analyse"),
+             "nextmotion_analyse", "nextmotion_dossier"),
 )
 
 CATEGORY = "Custom & industry apps"
@@ -48,6 +49,7 @@ DESCRIPTION = (
     "messages, revenue statistics, stock, templates and settings; "
     "patient identity (record, search, creation, modification); patient base "
     "and device utilization as aggregates. Every write is a preview first. "
-    "The medical record is not served: no history, no photos, no prescriptions, "
-    "no treatments, no consultations."
+    "The medical record (visits, consultations, treatments, prescriptions, "
+    "history, consent signatures) is read only, by the org's admins, each read "
+    "logged per patient; photos and recordings as metadata only."
 )
