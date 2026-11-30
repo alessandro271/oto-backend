@@ -38,6 +38,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - "validate this quote, collect this invoice, make a credit note" → `nextmotion_quote(op="validate", quote_id=…)`, `nextmotion_invoice(op="pay", invoice_id=…, data={"card": "100.00"})`, `nextmotion_invoice(op="credit_note", clinic_id=…, data={"patient": …, "items": [...]})`
 - "add this prospect, convert them into a patient" → `nextmotion_lead(op="create", clinic_id=…, data={…})`, `nextmotion_lead(op="convert", lead_id=…)`
 - "log this call, send the quote by email" → `nextmotion_communication(kind="call"|"message", clinic_id=…, data={…})`
+- "what was noted at this patient's visits, which treatments, which prescriptions?" (org admins only) → `nextmotion_dossier(op="visits", clinic_id=…, patient_id=…)`, `op="treatments"|"prescriptions"|"medical_history"|"media"|"documents", patient_id=…`; one visit or prescription → `op="visit"|"prescription", item_id=…`; consent signatures → `op="consents", clinic_id=…, consent_form_id=<a treatment's consent_form>`
 
 ## note — invoices by period: a complete, bounded walk
 
@@ -58,9 +59,15 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - age comes out as a band (0-17, 18-24, 25-34, 35-44, 45-54, 55-64, 65+), never as a date of birth; the department is deduced from a French postal code, "étranger" if the country is not France
 - `nextmotion_device_usage` counts, per device, the appointments held, their minutes and those not held, by reading the calendar day by day: it is the **booked** usage, not the machine's real usage (shots, actual duration), which Nextmotion does not know; no occupancy rate, the API does not give a device's capacity
 
-## note — health data: what is not served
+## note — health data: the medical record, for the org's admins only
 
-- **no medical content**: history, photos and media, prescriptions and their signature, signed consents, treatments performed, consultations, visits and their notes, questionnaire answers stay outside the connector, like the chat with patients; neither quotes nor invoices are created here (Nextmotion only creates them under a consultation)
+- **`nextmotion_dossier` alone serves medical content**, read only: visits (notes, BoltNote answers, transcription), consultations, treatments (notes, zone, free text, `is_copilot_ai`), prescriptions, medical-history answers, consent signatures (status and dates)
+- **only an admin of the org, calling directly**: a recipe, a function, a hosted agent or the integrated agent are refused; **every read is logged, one line per patient served**, before the answer is returned, and nothing of the answer is kept by oto — do not copy it into a document, a table or a run summary
+- **photos, recordings and documents: metadata only** (count, type, size, date) — never a link, a preview nor the file; an image pasted in a note or an answer is replaced by a marker
+- **nothing of the record is written**, and the chat with patients stays outside the connector; neither quotes nor invoices are created here (Nextmotion only creates them under a consultation)
+
+## note — health data: what is not served elsewhere
+
 - **cannot be deleted**: a patient, an invoice, a payment (an accounting document is corrected by a credit note or an update)
 - **everything that goes out passes through an allowlist** written from the spec: a field Nextmotion adds tomorrow does not come out, and `fields=["*"]` returns the default view, never the raw
 - **the patient's identity comes out through `nextmotion_patient` alone**: last name, first name, email, phone, date of birth, age, gender, address, postal code, city, country, contact consents, patient number, archived — **never** the practitioner's comments, the photo or the GPS coordinates, and `doctor_comments` is refused on write

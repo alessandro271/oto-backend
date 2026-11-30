@@ -549,6 +549,7 @@ nextmotion_catalog	add_item assign_distribution create delete distributions get 
 nextmotion_clinic	-	ec102bea5662706f
 nextmotion_communication	create	e61fde62502ba442
 nextmotion_device_usage	-	a03e697a2963b2b2
+nextmotion_dossier	consents consultation consultations documents media medical_history prescription prescriptions treatments visit visits	2379a3794f2212a9
 nextmotion_invoice	credit_note get list pay update validate	54959824a9953001
 nextmotion_journey	-	775927e40813c446
 nextmotion_lead	convert create delete get list update	274392d11b8c2c7a
