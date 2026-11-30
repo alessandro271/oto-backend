@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import logging
 
@@ -158,6 +158,32 @@ class OrgSecretEntry(BaseModel):
     base_url: Optional[str] = None
 
 
+class OrgBilling(BaseModel):
+    """DÉPRÉCIÉ (#1104) : le bloc `billing` de la fiche d'un MEMBRE, hérité de la
+    facturation du cœur, retirée. Même forme qu'avant, servi tant que des fronts
+    l'épinglent (`docs/alias-deprecies.md`, « Champs de réponse de la facturation du
+    cœur »). Ce qui reste servi vient de l'état POUSSÉ par le commerce : `subscribed`
+    (`active` ou `past_due`), `status`, `current_period_end`, `grace_until`,
+    `canceled_at` ; rien de poussé = `subscribed: false` seul. Les autres champs sont
+    déclarés, jamais servis : le cœur ne connaît plus ni plan, ni montant, ni moyen."""
+    subscribed: bool
+    plans: Optional[list[dict]] = None
+    plan: Optional[str] = None
+    label: Optional[str] = None
+    amount: Optional[int] = None
+    currency: Optional[str] = None
+    interval: Optional[str] = None
+    status: Optional[str] = None
+    method: Optional[str] = None
+    provider: Optional[str] = None
+    comp: Optional[bool] = None
+    contract: Optional[dict] = None
+    current_period_end: Optional[str] = None
+    next_billing_at: Optional[str] = None
+    grace_until: Optional[str] = None
+    canceled_at: Optional[str] = None
+
+
 class OrgAdminBilling(BaseModel):
     """Le bloc `billing` de la fiche d'ADMIN : l'état d'abonnement POUSSÉ par le commerce
     (`service.org.subscription_state`), jamais la table de facturation du cœur. Deux
@@ -240,6 +266,9 @@ class OrgDetail(BaseModel):
     # Les drapeaux posés sur l'org (`beta`…), par nom d'option. Jamais une clé du
     # catalogue des droits : ce qui est ouvert se lit dans les droits déclarés.
     option_comps: list[str]
+    billing: OrgBilling = Field(
+        deprecated="Hérité de la facturation du cœur, retirée : l'état d'abonnement "
+                   "vient du commerce.")
 
 
 class OrgAdminDetail(OrgDetail):
@@ -341,8 +370,8 @@ def _list_all_orgs(ctx: ResolvedCtx, inp: NoInput) -> dict:
 
 
 def _fiche(ctx: ResolvedCtx, inp: OrgIdInput) -> dict:
-    """La fiche d'org commune aux deux faces ; celle de l'admin y ajoute `billing` et
-    les droits (`_org_admin_detail`)."""
+    """La fiche d'org commune aux deux faces, SANS le bloc `billing` : chaque face
+    pose le sien (`_org_detail`, `_org_admin_detail`)."""
     org = org_store.get_org(inp.org_id)
     if not org:
         from .._types import AuthzDenied
@@ -383,8 +412,16 @@ def _fiche(ctx: ResolvedCtx, inp: OrgIdInput) -> dict:
     }
 
 
+_BILLING_MEMBRE = ("subscribed", "status", "current_period_end", "grace_until",
+                   "canceled_at")
+
+
 def _org_detail(ctx: ResolvedCtx, inp: OrgIdInput) -> dict:
-    return _fiche(ctx, inp)
+    """La fiche d'un membre, avec le bloc `billing` DÉPRÉCIÉ (`OrgBilling`), réduit à
+    ce que le commerce a poussé."""
+    etat = _billing_du_commerce(inp.org_id)
+    billing = {k: etat[k] for k in _BILLING_MEMBRE if k in etat}
+    return {**_fiche(ctx, inp), "billing": billing}
 
 
 def _billing_du_commerce(org_id: int) -> dict:
@@ -444,6 +481,6 @@ CAPABILITIES += [
     # secrets via la fiche org (org.admin.get → _org_detail). Pose = dashboard-only.
     # org.entitlement.list (MCP-only) fusionné dans oto_admin_namespace_access(op=list, scope=org).
     # La fiche org d'un MEMBRE (`_org_detail`) ne porte PAS de droits : org, members,
-    # secrets, option_comps (#437). La fiche ADMIN y ajoute `billing` et les droits
-    # (`_org_admin_detail`, oto-app#13).
+    # secrets, option_comps (#437), et le `billing` DÉPRÉCIÉ (`OrgBilling`). La fiche
+    # ADMIN porte son propre `billing` et les droits (`_org_admin_detail`, oto-app#13).
 ]

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from .. import access, db, group_store, org_store, session_org
 from . import _abonnement
@@ -95,6 +95,14 @@ class ActivitySummaryInput(BaseModel):
 
 
 # --- Sorties ----------------------------------------------------------------
+
+class MeFeatures(BaseModel):
+    """DÉPRÉCIÉ (#1104) : l'ancien drapeau de la facturation du cœur, retirée. Servi
+    `billing: false`, sa valeur réelle depuis le retrait, tant que des fronts épinglent
+    ce champ (`docs/alias-deprecies.md`, « Champs de réponse de la facturation du
+    cœur ») ; il part quand leurs contrats ne le lisent plus."""
+    billing: bool
+
 
 class MeView(BaseModel):
     """Le compte tel que le voit le porteur du jeton.
@@ -163,6 +171,8 @@ class MeView(BaseModel):
     group_role: Optional[str] = None
     home_group: Optional[int] = None
     home_group_name: Optional[str] = None
+    features: MeFeatures = Field(
+        deprecated="Retiré avec la facturation du cœur : toujours `billing: false`.")
     # Accès effectif par connecteur. ⚠️ Les CLÉS restent ouvertes — c'était l'objet
     # de la réserve d'origine (« une énumération mentirait au premier connecteur
     # ajouté ») et elle tient. La VALEUR, elle, est stable et se déclare depuis le
@@ -356,6 +366,8 @@ def _me(ctx: ResolvedCtx, inp: MeInput) -> dict:
         "group_role": group_role,
         "home_group": home_group,
         "home_group_name": home_group_name,
+        # Déprécié (#1104) : la facturation du cœur n'existe plus.
+        "features": {"billing": False},
         # crunchbase = connecteur `personal_session` standard → exposé dans
         # `providers` (comme brevo), plus de bloc dédié (ADR 0026).
         "providers": status["providers"],
