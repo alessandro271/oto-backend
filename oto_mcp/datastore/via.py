@@ -63,8 +63,8 @@ def verifier(via: Optional[str]) -> Optional[str]:
     if not nom:
         return None
     from ..lectures_sensibles import garde, marque
-    if marque.est_marque(nom):
-        # Écrire dans un tableau ce qu'une LECTURE SENSIBLE a servi (#2029) : refusé, et
+    if marque.est_reservee(nom):
+        # Écrire dans un tableau ce qu'une LECTURE SENSIBLE RÉSERVÉE a servi (#2029) : refusé, et
         # l'écriture ne se fait pas — l'attribution n'est pas ici une étiquette, elle
         # désigne une conservation que la lecture interdit.
         raise garde.vers_mcp(garde.RefusLectureSensible(

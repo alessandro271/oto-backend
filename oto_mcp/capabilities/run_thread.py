@@ -79,7 +79,8 @@ def _head_or_404(ctx: ResolvedCtx, run_id: str) -> dict:
 
 def _refuser_lecture_sensible(role: Optional[str], content: Optional[dict]) -> None:
     """Le fil garde les résultats d'outils des jours durant : celui d'un outil marqué
-    LECTURE SENSIBLE (#2029) n'y entre jamais. Un agent hébergé ne peut déjà pas l'appeler
+    LECTURE SENSIBLE RÉSERVÉE (#2029) n'y entre jamais ; une lecture `ACCES_JOURNALISE`
+    reste servie aux agents hébergés, journalisée, et son tour s'appose. Un agent hébergé ne peut déjà pas l'appeler
     (`lectures_sensibles/garde.py`, refus au jeton de délégation) ; cette exclusion tient
     même si ce refus manquait. Un tour d'outils porte ses appels sous `tool_calls`
     (`{name, ok}`, la projection neutre du runner) : un appel RÉUSSI d'un outil marqué
@@ -89,7 +90,7 @@ def _refuser_lecture_sensible(role: Optional[str], content: Optional[dict]) -> N
         return
     for appel in content.get("tool_calls") or ():
         if isinstance(appel, dict) and appel.get("ok") is not False \
-                and marque.est_marque(appel.get("name")):
+                and marque.est_reservee(appel.get("name")):
             raise AuthzDenied(
                 422, "sensitive_read_not_kept",
                 f"`{appel.get('name')}` is a sensitive read: its result is never kept in "
