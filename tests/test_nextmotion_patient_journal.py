@@ -2,7 +2,7 @@
 
 Ce que ce fichier verrouille :
 - la déclaration : `ACCES_JOURNALISE` (servi à qui l'outil sert déjà), `nature` par op,
-  filtres de recherche empreintés ;
+  filtres de recherche et charge d'une écriture empreintés ;
 - `servis` : une entrée par patient rendu (page, fiche, réponse d'une écriture, fiche
   courante d'un aperçu), aucune pour un aperçu de création ou un 204, une erreur pour
   une autre forme ;
@@ -43,8 +43,24 @@ def test_declared_a_logged_read_open_to_whoever_it_served():
     assert m.connecteur == "nextmotion" and m.patient_exige is None
     assert {m.nature({}), m.nature({"op": "get"}), m.nature({"op": "update"})} == {
         "patient_list", "patient_get", "patient_update"}
-    assert {"search", "birth_date", "phone_number"} <= set(m.args_empreintes)
+    assert {"search", "birth_date", "phone_number", "data"} <= set(m.args_empreintes)
 
+
+
+@pytest.mark.parametrize("outil,arguments", [
+    ("nextmotion_patient", {"op": "update", "patient_id": P,
+                            "data": {"first_name": "Jeanne", "email": "j@exemple.test",
+                                     "address": "1 rue Fictive"}}),
+    ("oto_call", {"name": "nextmotion_patient", "arguments": {
+        "op": "create", "clinic_id": C, "data": {"last_name": "Jeanne"}}}),
+])
+def test_the_identity_a_write_carries_never_reaches_the_call_log(outil, arguments):
+    from oto_mcp import calllog
+
+    _marque()
+    texte = json.dumps(calllog.truncated_args(arguments, tool=outil), default=str)
+    assert "Jeanne" not in texte and "exemple.test" not in texte and "Fictive" not in texte
+    assert P in texte or C in texte
 
 @pytest.mark.parametrize("charge,patients", [
     ({"count": 2, "has_more": False, "patients": [{"id": P}, {"id": Q}]}, [P, Q]),

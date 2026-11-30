@@ -82,7 +82,9 @@ declarer(LectureSensible(
     connecteur="nextmotion",
     nature=lambda args: f"patient_{(args or {}).get('op') or 'list'}",
     servis=_servis,
-    args_empreintes=frozenset({"search", "birth_date", "phone_number"}),
+    # What names a person never reaches the call log in clear: the search filters, and the
+    # identity a write carries (`data`: name, email, address...).
+    args_empreintes=frozenset({"search", "birth_date", "phone_number", "data"}),
     acces=ACCES_JOURNALISE,
 ))
 
