@@ -500,16 +500,11 @@ tests = [
 [[volet]]
 nom = "facturation"
 sources = [
-  "oto_mcp/billing*.py",
-  "oto_mcp/billing_invoices/**",
-  "oto_mcp/mollie_client.py",
-  "oto_mcp/capabilities/billing*.py",
   "oto_mcp/capabilities/service_commerce.py",
-  "oto_mcp/db/billing*.py",
+  "oto_mcp/db/billing.py",
   "oto_mcp/db/schema/billing.py",
-  "oto_mcp/api/billing.py",
 ]
-tests = ["tests/**/test_billing*.py", "tests/**/test_*factur*.py"]
+tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.py"]
 
 [[volet]]
 nom = "runner et automatisations"

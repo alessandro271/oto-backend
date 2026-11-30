@@ -20,7 +20,7 @@ Les handlers vivent par DOMAINE, chacun une fonction de module appelable seule :
 | `api/pennylane_firm.py` | relais d'upload vers la GED Pennylane (`/api/relay/{token}`, manifeste d'un lot `/api/relay/batch/{token}`) |
 | `api/wttj.py` | lien DURABLE vers le CV d'un candidat WTTJ (`/api/wttj/resume/{token}`, 302 vers une URL fraîchement signée) |
 
-Les modules ANTÉRIEURS à la découpe gardent leur forme : sirene, accords, billing —
+Les modules ANTÉRIEURS à la découpe gardent leur forme : sirene, accords —
 ils exposent un `make_routes(...)` qui reçoit les primitives en paramètres. Les retours
 de consentement des connecteurs vivent dans `api/oauth_returns.py` (un par
 fournisseur, un seul code, oto-backend#1908). (`api/connectors.py` a
@@ -59,7 +59,6 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import db, journal_secrets, session_org, tenancy
 from . import (accords as api_routes_accords,
-               billing as api_routes_billing,
                hooks as api_routes_hooks,
                slack as api_routes_slack,
                logto_webhook as api_routes_logto_webhook,
@@ -216,7 +215,7 @@ async def _peek_op(receive):
 # Chaque entrée est une lecture VÉRIFIÉE bornée à O. Les absences sont voulues :
 # jetons API, grants de comptes connecteurs, tableaux partagés « avec moi »,
 # abonnements de modèles, instances de connecteurs (elles portent les clés membre des
-# AUTRES orgs), facturation, légal, bibliothèques, gouvernance de ressources, alias
+# AUTRES orgs), légal, bibliothèques, gouvernance de ressources, alias
 # `/api/datastore/namespaces/*`, admin — toutes « compte entier » ou hors du sujet.
 _LECTURES_VUE_BORNEE: dict[tuple[str, str], frozenset | None] = {
     # Surfaces sans donnée de compte.
@@ -224,7 +223,6 @@ _LECTURES_VUE_BORNEE: dict[tuple[str, str], frozenset | None] = {
     ("GET", "/api/mcp/catalog"): None,
     ("GET", "/api/connectors"): None,
     ("GET", "/api/openapi.json"): None,
-    ("GET", "/api/billing/plans"): None,
     # Les recettes de la plateforme : les mêmes pour tout compte, aucune donnée d'org.
     ("GET", "/api/platform/recipes"): None,
     # Le compte, vu dans O.
@@ -850,15 +848,7 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
         _cap_registry.CAPABILITIES, stream_response=_file_stream,
     )
 
-    # Billing écrit à la main (ADR 0043, #488) : le webhook Mollie (non authentifié)
-    # et le téléchargement du PDF d'une facture (authentifié — un octet n'est pas du
-    # JSON, il ne peut donc pas passer par la couche capacité).
-    billing_webhook_routes = api_routes_billing.make_routes(
-        options_handler, verifier=verifier, authenticate=_authenticate,
-        json_error=_json_error)
-
-    # Le webhook des AGENTS (12/09/2026), à la main pour la même raison que celui
-    # de Mollie : il accepte un corps JSON LIBRE, que l'adaptateur de capacité
+    # Le webhook des AGENTS (12/09/2026), à la main : il accepte un corps JSON LIBRE, que l'adaptateur de capacité
     # refuserait champ par champ (`unknown_fields`). Il porte sa propre
     # authentification — un secret par déclencheur, `Authorization: Bearer otoh_…`
     # — et ne passe donc pas par `_authenticate`.
@@ -870,8 +860,7 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
     receveur_routes = api_routes_receveurs.make_routes(options_handler)
 
     # Le webhook LOGTO (10/11/2026) : un mot de passe changé révoque les jetons `oto_`
-    # du compte et ferme ses sessions Logto. À la main pour la raison de celui de
-    # Mollie : la preuve est un HMAC du corps BRUT (`logto-signature-sha-256`), aucun
+    # du compte et ferme ses sessions Logto. À la main : la preuve est un HMAC du corps BRUT (`logto-signature-sha-256`), aucun
     # JWT (`auth/revocation_mot_de_passe.py`).
     logto_webhook_routes = api_routes_logto_webhook.make_routes()
 
@@ -964,7 +953,6 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
         *accords_routes,
         *slack_routes,
         *capability_routes,
-        *billing_webhook_routes,
         *hook_routes,
         *receveur_routes,
         *logto_webhook_routes,

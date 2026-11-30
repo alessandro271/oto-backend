@@ -81,8 +81,8 @@ def test_un_secret_introuvable_refuse_en_le_nommant(tmp_path):
 
 
 def test_un_facultatif_declare_mais_absent_refuse(tmp_path):
-    with pytest.raises(lanceur.Refus, match="MOLLIE_API_KEY introuvable"):
-        lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="MOLLIE_API_KEY"),
+    with pytest.raises(lanceur.Refus, match="MISTRAL_API_KEY introuvable"):
+        lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="MISTRAL_API_KEY"),
                          _gestionnaire(_tous_requis(), []))
 
 
@@ -110,8 +110,8 @@ def test_les_facultatifs_doivent_etre_declares_meme_vides(tmp_path):
 
 
 def test_un_secret_venu_du_env_refuse(tmp_path):
-    with pytest.raises(lanceur.Refus, match="déjà dans l'environnement.*MOLLIE_API_KEY"):
-        lanceur.preparer(_env(tmp_path, MOLLIE_API_KEY="x"), _gestionnaire({}, []))
+    with pytest.raises(lanceur.Refus, match="déjà dans l'environnement.*MISTRAL_API_KEY"):
+        lanceur.preparer(_env(tmp_path, MISTRAL_API_KEY="x"), _gestionnaire({}, []))
 
 
 @pytest.mark.parametrize("retire", ["OTO_SECRETS_REGION", "OTO_SECRETS_PROJET",
