@@ -88,8 +88,10 @@ def test_les_cles_de_api_me_sont_exactement_celles_servies(monkeypatch, socle):
         "home_org", "home_org_name",
         "active_group", "active_group_name", "group_role",
         "home_group", "home_group_name",
-        "providers",
+        "features", "providers",
     ])
+    # Déprécié (#1104) : servi tant que des fronts l'épinglent, toujours `false`.
+    assert out["features"] == {"billing": False}
     assert out["providers"] == {"serper": {"mode": "platform"}}
 
 
