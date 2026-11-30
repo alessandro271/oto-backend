@@ -1640,7 +1640,7 @@ PAS_UN_LOT: dict[str, str] = {
     "payfit_contract": "fields",
     "payfit_insurance": "insurance_contract_ids fields",
     "pennylane_bank": "bank_ids categories",
-    "pennylane_invoice": "lines categories",
+    "pennylane_invoice": "lines categories installments",
     "pennylane_ledger_entry": "clauses lines categories",
     "pennylane_ledger_lettering": "line_ids",
     "pennylane_quote": "lines",
