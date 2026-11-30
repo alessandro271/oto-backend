@@ -214,8 +214,8 @@ def test_materialize_project_file_receipt_ne_fuite_aucun_identifiant_interne(mon
     monkeypatch.setattr(db, "log_project_activity", lambda *a, **k: None)
     target = {"kind": "project_file", "project_id": 5, "filename": "r.pdf",
               "title": None, "description": None, "content_type": "application/pdf"}
-    res = ut.materialize("u1", target, b"%PDF", "application/pdf")
-    assert res == {"ok": True, "kind": "project_file", "filename": "r.pdf", "bytes": 4}, (
+    res = ut.materialize("u1", target, b"%PDF-", "application/pdf")
+    assert res == {"ok": True, "kind": "project_file", "filename": "r.pdf", "bytes": 5}, (
         f"l'accusé sert un champ de plus que ok/kind/filename/bytes — oto#86 : {res!r}")
 
 

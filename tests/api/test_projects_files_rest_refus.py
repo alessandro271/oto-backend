@@ -273,7 +273,7 @@ def test_un_fichier_de_3_mo_passe_le_plafond_d_un_fichier_de_projet(client, monk
     monkeypatch.setattr(media_store, "_bucket", lambda: "media-test")
     monkeypatch.delenv("OTO_MCP_S3_MAX_IMAGE_BYTES", raising=False)
     monkeypatch.delenv("OTO_MCP_UPLOAD_MAX_BYTES", raising=False)
-    trois_mo = b"%PDF" + b"x" * (3 * 1024 * 1024)
+    trois_mo = b"%PDF-" + b"x" * (3 * 1024 * 1024)
 
     r = client.post(f"/api/me/projects/{PID}/files",
                     files={"file": ("gros.pdf", trois_mo, "application/pdf")},

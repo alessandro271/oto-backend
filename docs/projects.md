@@ -257,6 +257,18 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `media_store.upload_object`/`fetch_object` retombent sur le plafond d'une IMAGE (2 Mo) —
 > jusqu'au 21/09/2026, un fichier de plus de 2 Mo était refusé au dépôt du tableau de bord
 > et finissait `object_too_large` à l'extraction (ADR 0074, étape 0).
+> ⚠️ **Une seule liste de types pour un fichier de projet** (CASA 5.2.1) :
+> `media_store.PROJECT_FILE_TYPES` — PDF, Word/Excel/PowerPoint (OOXML et 97-2003),
+> OpenDocument, texte/CSV/TSV/Markdown/JSON/NDJSON, images png/jpeg/gif/webp/heic/avif,
+> audio mp3/wav/ogg/flac/m4a/webm, vidéo mp4/mov/webm. Jugée sur les OCTETS par
+> `media_store.type_de_fichier_projet` (signature, structure du conteneur ZIP — lecture
+> bornée —, indice de flux OLE, texte UTF-8, UTF-16 à BOM ou cp1252 sans balisage actif ni
+> contrôle) ; le type déclaré puis l'extension ne font que départager.
+> Hors liste : **415 `file_type`**, sur les trois chemins — dépôt du tableau de bord, lien
+> signé (jugé AVANT de consommer le jeton) et `oto_import` (`deposer_fichier_projet`).
+> Avant, HTML/SVG/inconnu étaient rangés neutres en téléchargement (#562) ; ils sont
+> désormais refusés. Les fichiers PRODUITS par une fonction (`functions._ranger_les_fichiers`)
+> ne sont pas des dépôts et restent sous la seule règle de `type_servi`.
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une

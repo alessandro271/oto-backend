@@ -218,6 +218,186 @@ def type_servi(data: bytes, declare: str | None) -> TypeServi:
     return TypeServi(_NEUTRE, attachment=True)
 
 
+# --- Les types qu'un FICHIER DE PROJET accepte (CASA 5.2.1) ----------------------
+# `type_servi` ne refuse rien : il neutralise. Un fichier de projet — déposé depuis le
+# tableau de bord (`POST /api/me/projects/{id}/files`), par un lien signé
+# (`oto_upload_url` target=project_file, `PUT|POST /api/upload/{token}`) ou importé
+# depuis une source (`oto_import` target=project_file) — doit en plus être d'un type
+# ATTENDU, jugé sur ses OCTETS : tout le reste est refusé 415 `file_type`, comme les
+# fichiers d'une app (`apps_appel.FILE_TYPES`). La liste est la seule source de vérité,
+# auditable ici.
+#
+# Ce que portent les projets : documents (PDF, Office, OpenDocument), données (texte,
+# CSV, TSV, Markdown, JSON, NDJSON), images (captures, visuels), et enregistrements
+# audio/vidéo (appels, réunions, films). Jamais : HTML, SVG, XML, JavaScript,
+# exécutables, archives (zip, gzip), ni rien que les octets n'attestent pas.
+PROJECT_FILE_TYPES = frozenset({
+    # Documents
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+    # Texte passif (UTF-8, sans balisage actif)
+    "text/plain", "text/csv", "text/markdown", "text/x-markdown",
+    "text/tab-separated-values", "application/json", "application/x-ndjson",
+    # Images
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/avif",
+    # Audio
+    "audio/mpeg", "audio/wav", "audio/ogg", "audio/flac", "audio/webm",
+    "audio/mp4", "audio/x-m4a", "audio/m4a",
+    # Vidéo
+    "video/mp4", "video/quicktime", "video/webm",
+})
+
+# L'extension du nom ne fait que DÉPARTAGER, jamais preuve : un `curl --data-binary`
+# sans type déclaré au mint arrive en `application/x-www-form-urlencoded` (ignoré), un
+# navigateur déclare souvent `application/octet-stream` pour un `.md`. Le type qu'elle
+# suggère est rejugé par `type_servi` sur les octets — un `evil.csv` qui porte du HTML,
+# un `x.pdf` qui est un ELF restent refusés.
+_EXTENSION_TYPE = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".doc": "application/msword", ".xls": "application/vnd.ms-excel",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".txt": "text/plain", ".text": "text/plain", ".log": "text/plain",
+    ".csv": "text/csv", ".tsv": "text/tab-separated-values",
+    ".md": "text/markdown", ".markdown": "text/markdown",
+    ".json": "application/json", ".ndjson": "application/x-ndjson",
+    ".jsonl": "application/x-ndjson",
+    ".m4a": "audio/mp4", ".mp4": "video/mp4", ".mov": "video/quicktime",
+    ".heic": "image/heic", ".avif": "image/avif",
+    ".webm": "video/webm", ".weba": "audio/webm",
+}
+
+# Un conteneur ZIP ou OLE ne dit pas son format par sa signature : `_signature` y
+# reprend le type DÉCLARÉ. Un JAR/APK déclaré docx, un MSI (OLE aussi) déclaré
+# `application/msword` passeraient la liste. Pour un fichier de projet, la STRUCTURE
+# du conteneur doit en plus attester le format.
+_OOXML_RACINE = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "word/",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xl/",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "ppt/",
+}
+_ODF = frozenset({"application/vnd.oasis.opendocument.text",
+                  "application/vnd.oasis.opendocument.spreadsheet",
+                  "application/vnd.oasis.opendocument.presentation"})
+# Le flux principal qu'un document Office 97-2003 porte dans son répertoire OLE (nom
+# en UTF-16LE). INDICE structurel, pas une preuve : on cherche le nom dans le fichier,
+# on ne parse pas le répertoire OLE — un MSI ordinaire n'en porte aucun, un OLE forgé
+# pour le porter passerait (servi alors en `application/msword`, jamais exécuté).
+_OLE_FLUX = {
+    "application/msword": ("WordDocument",),
+    "application/vnd.ms-excel": ("Workbook", "Book"),
+    "application/vnd.ms-powerpoint": ("PowerPoint Document",),
+}
+# Une trame MP3 (MPEG-1/2/2.5 couche III) : `FF` puis l'un de ces octets. Le test
+# générique de `_signature` (`FF` + trois bits) prend aussi le BOM UTF-16LE `FF FE`.
+_MP3_TRAME = frozenset({0xFB, 0xFA, 0xF3, 0xF2, 0xE3, 0xE2})
+
+
+def _conteneur_atteste(data: bytes, ctype: str) -> bool:
+    """La structure du conteneur confirme-t-elle `ctype` ? Vrai pour tout type qui
+    n'est pas un conteneur ambigu (la signature a déjà parlé)."""
+    if ctype in _OOXML_RACINE or ctype in _ODF:
+        import io
+        import zipfile
+        import zlib
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                noms = z.namelist()
+                if ctype in _ODF:
+                    if "mimetype" not in noms:
+                        return False
+                    # Lecture BORNÉE : une entrée `mimetype` gonflée (bombe de
+                    # décompression) ne se lit jamais en entier.
+                    with z.open("mimetype") as f:
+                        lu = f.read(len(ctype) + 2)
+                    return lu.strip().decode("ascii", "replace") == ctype
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, ValueError,
+                KeyError, OSError, RuntimeError, NotImplementedError):
+            return False
+        racine = _OOXML_RACINE[ctype]
+        return "[Content_Types].xml" in noms and any(n.startswith(racine) for n in noms)
+    if ctype in _OLE_FLUX:
+        return any(nom.encode("utf-16-le") in data for nom in _OLE_FLUX[ctype])
+    if ctype == "audio/mpeg":
+        return data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF
+                                      and data[1] in _MP3_TRAME)
+    return True
+
+
+# Contrôles C0 qu'un texte ne porte pas (hors tabulation, saut de ligne, retour, saut
+# de page) : un binaire sans octet nul se lit « en cp1252 », pas en texte propre.
+_CONTROLES = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
+
+
+def _texte_non_utf8(data: bytes) -> str | None:
+    """Un texte en UTF-16 (avec BOM) ou cp1252 (l'export Excel sous Windows), décodé —
+    les encodages qu'`oto_import` lit déjà (`csv_tolerant.decode`). None si ce n'est
+    pas un texte propre."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            texte = data.decode("utf-16")
+        except UnicodeDecodeError:
+            return None
+    else:
+        if b"\x00" in data:
+            return None
+        try:
+            texte = data.decode("cp1252")
+        except UnicodeDecodeError:
+            return None
+    return None if _CONTROLES.search(texte.lstrip("\ufeff")) else texte
+
+
+def _type_de_projet_ou_none(data: bytes, declare: str | None) -> str | None:
+    servi = type_servi(data, declare)
+    if (not servi.attachment and servi.content_type in PROJECT_FILE_TYPES
+            and _conteneur_atteste(data, servi.content_type)):
+        return servi.content_type
+    base = (declare or "").split(";")[0].strip().lower()
+    if base in _TEXTE_PASSIF and base in PROJECT_FILE_TYPES:
+        # Texte passif hors UTF-8 : accepté s'il se décode proprement et ne porte pas
+        # de balisage actif (jugé sur le TEXTE décodé : un HTML en UTF-16 reste refusé).
+        # Le stockage le sert neutre et en téléchargement (`type_servi`, #562).
+        texte = _texte_non_utf8(data)
+        if texte is None:
+            return None
+        tete = texte[:1024].lstrip("\ufeff \t\r\n").lower().encode("utf-8", "replace")
+        return None if any(b in tete for b in _BALISES_ACTIVES) else base
+    return None
+
+
+def type_de_fichier_projet(data: bytes, declare: str | None,
+                           filename: str | None = None) -> str:
+    """Le type sous lequel un fichier de projet est rangé et servi — s'il est de ceux
+    de `PROJECT_FILE_TYPES`, ATTESTÉ par ses octets ; sinon `MediaError(415,
+    "file_type")`. Le type déclaré, puis l'extension du nom, ne font que départager
+    ce que les octets permettent (`type_servi`) : aucun des deux ne fait foi seul."""
+    ctype = _type_de_projet_ou_none(data, declare)
+    if ctype is None:
+        ext = os.path.splitext(filename or "")[1].lower()
+        suggere = _EXTENSION_TYPE.get(ext)
+        if suggere:
+            ctype = _type_de_projet_ou_none(data, suggere)
+    if ctype is None:
+        raise MediaError(415, "file_type", (
+            "This file type isn't accepted in a project (judged on its bytes): PDF, "
+            "Word, Excel, PowerPoint, OpenDocument, text, CSV, TSV, Markdown, JSON, "
+            "PNG/JPEG/GIF/WebP/HEIC/AVIF images, MP3/WAV/OGG/FLAC/M4A audio, "
+            "MP4/MOV/WebM video."))
+    return ctype
+
+
 def public_base() -> str:
     """La base publique de CETTE instance, sans `/` final : celle sous laquelle
     `public_url` sert chaque clé. L'export par périmètre la relit pour réécrire, à

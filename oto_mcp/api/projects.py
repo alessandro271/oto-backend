@@ -6,7 +6,7 @@ document » (ADR 0032 §3).
 - `POST     /api/me/projects/{project_id}/files/{file_id}/public` → bascule le partage
 - `GET      /api/me/projects/{id}/export`                       → ZIP markdown de la KB
 
-Upload multipart (PDF/HTML…) → hors couche capacité (corps binaire, pas JSON).
+Upload multipart (PDF, Office, texte, images, audio/vidéo — `media_store.PROJECT_FILE_TYPES`, jugé sur les octets) → hors couche capacité (corps binaire, pas JSON).
 Blob DURABLE + privé en Object Storage ; accès par presigned à la lecture. Le
 RESTE du domaine projet est déjà en capacités (`POST /api/me/projects` sert tout le
 métier en `op=`) — ces quatre chemins-là ne le sont pas encore.
@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .. import access, db, doc_export, ownership
-from ..capabilities._types import ContratDeRoute
+from ..capabilities._types import ContratDeRoute, DeclaredError
 from .base import _authenticate, _file, _json, _json_error
 from .uploads import CorpsRefuse, lire_multipart_borne
 
@@ -75,9 +75,16 @@ async def project_files_upload(request: Request, *, verifier: JWTVerifier) -> JS
         return _json_error(request, e.status,
                            "file_too_large" if e.status == 413 else e.code)
     filename = getattr(upload, "filename", None) or "file"
-    # Le type SERVI, décidé sur le contenu : le déclaré du navigateur ne fait que
-    # départager (#562).
-    content_type = media_store.type_servi(data, getattr(upload, "content_type", None)).content_type
+    # Le type décidé sur le contenu (#562) — le déclaré du navigateur, puis l'extension,
+    # ne font que départager — et ATTENDU : hors `media_store.PROJECT_FILE_TYPES`, 415
+    # `file_type` (CASA 5.2.1), avant toute écriture.
+    try:
+        content_type = await run_in_threadpool(
+            media_store.type_de_fichier_projet, data,
+            getattr(upload, "content_type", None), filename)
+    except media_store.MediaError:
+        # Le seul refus de ce juge : 415 `file_type`.
+        return _json_error(request, 415, "file_type")
     title = (str(form.get("title") or "")).strip() or None
     description = (str(form.get("description") or "")).strip() or None
     try:
@@ -133,9 +140,17 @@ async def me_project_export(request: Request, *, verifier: JWTVerifier) -> Respo
 project_files_upload.contrat = ContratDeRoute(
     description=(
         "Dépose un fichier brut dans un projet (droit d'écriture requis). Corps "
-        "multipart : une partie `file` (le fichier, son type est jugé sur les octets), "
+        "multipart : une partie `file` (le fichier, son type est jugé sur les octets : "
+        "PDF, Word, Excel, PowerPoint, OpenDocument, texte, CSV, TSV, Markdown, JSON, "
+        "images, audio, vidéo — autre chose est refusé 415 `file_type`), "
         "et en option `title` et `description`. Rend la fiche du fichier, avec une "
         "adresse de téléchargement signée."),
+    errors=(
+        DeclaredError(415, "file_type",
+                      "type non accepté, jugé sur les octets "
+                      "(`media_store.PROJECT_FILE_TYPES`) : HTML, SVG, XML, script, "
+                      "exécutable, archive, ou octets qui ne sont pas ce qu'ils disent"),
+    ),
     corps={"POST": {"multipart/form-data": {
         "type": "object", "required": ["file"],
         "properties": {"file": {"type": "string", "format": "binary"},

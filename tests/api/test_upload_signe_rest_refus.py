@@ -43,7 +43,10 @@ from oto_mcp import db, upload_tokens
 from oto_mcp.api import uploads
 
 SECRET = "secret-de-banc-assez-long-pour-etre-credible"
-CIBLE = {"kind": "project_file", "project_id": 42, "filename": "rapport.pdf"}
+# Un `.txt` : les corps de ce banc sont du texte court (`b"charge utile"`, `b"o" * 64`),
+# et un fichier de projet doit être d'un type attendu, jugé sur ses octets (CASA 5.2.1,
+# `tests/test_project_file_types.py`) — un « PDF » sans `%PDF-` serait refusé 415.
+CIBLE = {"kind": "project_file", "project_id": 42, "filename": "notes.txt"}
 
 
 @pytest.fixture
