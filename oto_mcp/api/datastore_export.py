@@ -1,13 +1,13 @@
 """`GET /api/datastores/{datastore}/rows/export.csv` — un tableau entier, en CSV.
 
-Écrit à la main pour la raison STRUCTURELLE que `api/billing.py` (le PDF d'une
-facture) et `api/projects.py` (l'export ZIP d'un projet) portent déjà : un
+Écrit à la main pour la raison STRUCTURELLE que `api/projects.py` (l'export ZIP
+d'un projet) porte déjà : un
 handler de capacité rend un `dict` que l'adaptateur emballe en `JSONResponse` —
 il ne peut pas servir `text/csv`. Même précédent, même exception, déclarée dans
 `tests/test_rest_modules_are_capabilities.py::_KNOWN`.
 
-Diffère des deux par la TAILLE : un tableau peut porter des dizaines de milliers
-de lignes, là où une facture ou un export projet tiennent en mémoire d'un bloc.
+Diffère de lui par la TAILLE : un tableau peut porter des dizaines de milliers
+de lignes, là où un export projet tient en mémoire d'un bloc.
 STREAMER est le point de ce fichier, pas un détail — c'est ce qui remplace la
 pagination CLIENT (tulina-app-front, `fetchAllRows` en pages de 500, plafonnée à
 `MAX_SELECT_ALL=5000`) par une seule requête dont le serveur ne matérialise

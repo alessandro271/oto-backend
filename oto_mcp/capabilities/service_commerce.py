@@ -245,11 +245,12 @@ class ServiceEntitlementPutInput(ServiceEntitlementKey):
     expires_at: Optional[datetime] = None
 
 
-_SOURCE_INCONNUE = DeclaredError(
-    400, "unknown_source", f"`source` hors de la liste fermée ({', '.join(catalogue.SOURCES)})")
+_SOURCE_INVALIDE = DeclaredError(
+    400, "invalid_source", "`source` n'est pas une étiquette (vide, bordée de blancs, "
+                           f"plus de {catalogue.SOURCE_MAX} caractères)")
 _ERREURS_CLE = (
     _ORG_INCONNUE,
-    _SOURCE_INCONNUE,
+    _SOURCE_INVALIDE,
     DeclaredError(404, "not_a_member", "la personne `sub` n'est pas membre de l'org"),
 )
 _CLE_INCONNUE = DeclaredError(400, "entitlement_unknown_key", "clé hors catalogue")
@@ -262,10 +263,10 @@ _AUCUNE_LIGNE = DeclaredError(404, "unknown_entitlement", "aucune ligne à retir
 
 
 def _source_valide(source: str) -> None:
-    if source not in catalogue.SOURCES:
-        raise AuthzDenied(400, "unknown_source",
-                          f"Source {source!r} inconnue (attendu l'une de "
-                          f"{', '.join(catalogue.SOURCES)}).")
+    try:
+        catalogue.source_valide(source)
+    except ValueError as e:
+        raise AuthzDenied(400, "invalid_source", str(e))
 
 
 def _cle_valide(inp: ServiceEntitlementKey) -> None:
@@ -476,7 +477,7 @@ class ServiceOk(BaseModel):
 # L'état de facturation que porte encore le cœur, pour que oto-commerce le reprenne
 # par l'API (conception, Q4 : il ne lit pas la base du cœur). Répété d'abord à blanc :
 # le commerce dérive les droits de cet état et les compare à ceux que le cœur porte.
-# ⚠️ Part avec le code de facturation du cœur (retrait, lot 6).
+# ⚠️ Part quand le commerce n'appelle plus sa reprise (`reprise`, `Coeur.export_facturation`).
 
 class ServiceBillingExport(BaseModel):
     """L'état de facturation entier, en un instantané. Dates en ISO 8601 UTC explicite.
@@ -496,12 +497,19 @@ class ServiceNoInput(BaseModel):
     pass
 
 
+# La grille des anciens paliers, FIGÉE telle que le cœur la vendait (prix HT mensuel en
+# centimes, droits ouverts) : le code de facturation qui la portait est sorti du cœur
+# (#1104), seul l'export la sert encore.
+_PALIERS_HERITES: dict[str, int] = {
+    "standard": 1900, "premium": 9900, "business": 24900, "enterprise": 49900}
+
+
 def _billing_export(ctx: ResolvedCtx, inp: ServiceNoInput) -> dict:
-    from .. import billing
     from ..db import billing as db_billing
-    return {"plans": {cle: {"amount_ht": p["amount"], "currency": p["currency"],
-                            "interval": p["interval"], "rights": list(billing.plan_rights(cle))}
-                      for cle, p in billing.PLANS.items()},
+    droits = [catalogue.UNIPILE, catalogue.PLATFORM_UNMETERED]
+    return {"plans": {cle: {"amount_ht": montant, "currency": "eur", "interval": "month",
+                            "rights": list(droits)}
+                      for cle, montant in _PALIERS_HERITES.items()},
             **db_billing.export_commerce()}
 
 
@@ -598,7 +606,7 @@ CAPABILITIES += [
     Capability(key="service.user.entitlement.put", handler=_user_put,
                Input=ServiceUserEntitlementPutInput, authz=COMMERCE_SERVICE, mcp=None,
                Output=ServiceEntitlementRow,
-               errors=(_COMPTE_INCONNU, _SOURCE_INCONNUE) + _ERREURS_POSE,
+               errors=(_COMPTE_INCONNU, _SOURCE_INVALIDE) + _ERREURS_POSE,
                description="[service commerce] Set (idempotent upsert) one entitlement "
                            "that belongs to a person whatever the org: one row per "
                            "(person, right, source). Returns the stored row.",
@@ -606,7 +614,7 @@ CAPABILITIES += [
     Capability(key="service.user.entitlement.delete", handler=_user_delete,
                Input=ServiceUserEntitlementKey, authz=COMMERCE_SERVICE, mcp=None,
                Output=ServiceOk,
-               errors=(_COMPTE_INCONNU, _SOURCE_INCONNUE, _AUCUNE_LIGNE),
+               errors=(_COMPTE_INCONNU, _SOURCE_INVALIDE, _AUCUNE_LIGNE),
                description="[service commerce] Remove one person-wide entitlement row "
                            "(person, right, source); org rows and the person's rows "
                            "within an org stay.",
@@ -626,6 +634,7 @@ CAPABILITIES += [
                description="[service commerce, temporary] The core's billing state "
                            "(subscriptions, contracts, option comps, identities, payments, "
                            "purchase acceptances, legacy plan grid), for the takeover by "
-                           "the commerce service. Removed with the core's billing code.",
+                           "the commerce service. Removed once the commerce service no longer "
+                           "calls it.",
                rest=RestBinding("GET", "/api/service/billing/export")),
 ]

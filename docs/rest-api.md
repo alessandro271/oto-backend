@@ -49,7 +49,7 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
 | `POST /api/me/projects/{id}/transcriptions/upload` (audio à transcrire) | `api/transcription.py` | **multipart** → hors du moule (classé `NATURE`) ; la forme par référence est une capacité |
 | `/api/upload/{token}` (PUT/POST/GET) | `api/uploads.py` | **pas de JWT** : le jeton de l'URL fait foi |
 | `POST /api/logto/webhook` | `api/logto_webhook.py` | **pas de JWT** : HMAC-SHA256 du corps brut (`logto-signature-sha-256`, clé `OTO_LOGTO_WEBHOOK_SIGNING_KEY`) ; un mot de passe changé révoque les jetons `oto_` et ferme les sessions Logto (classé `NATURE`, `docs/auth-logto.md` §Mot de passe changé) |
-| SIRENE (`api/sirene.py`), accords (`api/accords.py`), webhook Mollie (`api/billing.py`) | `api/<nom>.py` (antérieurs à la découpe) | gardent leur patron : `make_routes(...)` reçoit les primitives en paramètres. ⚠️ `api/atlassian.py` et `api/folk.py` ont porté les deux callbacks fédérés jusqu'au **2026-09-09** : partis avec la fédération MCP (**ADR 0069**). ⚠️ **Le datastore n'y est plus** depuis le 2026-08-12 (#302) : ses 24 chemins sont des capacités (bloc ci-dessous) |
+| SIRENE (`api/sirene.py`), accords (`api/accords.py`) | `api/<nom>.py` (antérieurs à la découpe) | gardent leur patron : `make_routes(...)` reçoit les primitives en paramètres. ⚠️ `api/atlassian.py` et `api/folk.py` ont porté les deux callbacks fédérés jusqu'au **2026-09-09** : partis avec la fédération MCP (**ADR 0069**). ⚠️ **Le datastore n'y est plus** depuis le 2026-08-12 (#302) : ses 24 chemins sont des capacités (bloc ci-dessous) |
 | **callbacks OAuth** des connecteurs (`…/oauth/callback`, `/api/wordpress/connect/callback`) | `api/oauth_returns.py` | une route par fournisseur, un seul code (`auth/flow.py::callback_url`), déclarée par chaque `auth/<x>.py` (`oauth_flow.declare_return`) depuis oto-backend#1908 ; les modules `api/{datastore,zoho,salesforce,microsoft,hubspot,meta_ads,instagram_meta,ubersuggest,jefacture,linkedin_ads,wordpress}.py` ont disparu avec |
 
 - `GET /api/me` + `GET /api/me/calls` + `GET /api/me/activity-summary` — **le compte**,
@@ -57,7 +57,7 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   (`capabilities/me_account.py` ; `api_routes_account.py` supprimé). **Pas de face MCP** —
   l'identité d'une session MCP est `oto_whoami`, l'activité se lit par les lentilles de
   monitoring. `GET /api/me` rend profil + rôle plateforme + `providers` (accès effectif
-  par connecteur : mode/clé/quota) + `features.billing` + le couple **`active_*` / `home_*`** :
+  par connecteur : mode/clé/quota) + le couple **`active_*` / `home_*`** :
   `active_org`/`active_group` sont les valeurs EFFECTIVES de la requête (seam `current_org`,
   ADR 0023 — la consultation `X-Oto-Org` l'emporte), `home_*` le défaut persistant. Un front
   qui scope ses vues sur `home_org` affiche les données d'une autre org que celle qu'il
@@ -1312,8 +1312,7 @@ déploiement : **`docs/version-servie.md`**.
   `DELETE /api/orgs/{id}` et `DELETE /api/admin/orgs/{id}` (archiver une org),
   `POST|DELETE /api/orgs/{id}/members/{sub}` et leurs miroirs `/api/admin/…` (rôle,
   retrait), `POST|DELETE /api/groups/{id}/members/{sub}`, `PUT /api/orgs/{id}/mfa`,
-  `POST /api/admin/users/{sub}/role`, `POST /api/admin/users/{sub}/reset-mfa`, les six
-  gestes de paiement `POST /api/me/billing/{subscribe,confirm,cancel,resume,method,method/confirm}`
+  `POST /api/admin/users/{sub}/role`, `POST /api/admin/users/{sub}/reset-mfa`
   — en plus des jetons et clés ci-dessus. **Sur la face MCP** (qui accepte un jeton `oto_`
   non porté) et pour les gestes CONDITIONNELS, la même garde vit dans le handler, même code :
   `oto_org op=archive`, `oto_admin_org op=archive`, `oto_admin_org_member op=remove|set_role`,
@@ -1333,12 +1332,9 @@ déploiement : **`docs/version-servie.md`**.
   (le sous-chemin `…/grants` n'est pas concerné), `PUT|DELETE /api/admin/tenants/{slug}/apps/{connector}`,
   `POST /api/admin/editor-apps` et `DELETE /api/admin/editor-apps/{connector}/{data_center}`,
   `POST /api/admin/platform-keys` et `DELETE /api/admin/platform-keys/{provider}/{label}`,
-  `POST /api/admin/runner/workers`, `POST /api/admin/option-comps`,
-  `POST /api/admin/orgs/{id}/plan`, `PUT /api/admin/orgs/{id}/contract`,
-  `POST /api/admin/orgs/{id}/contract/cancel`, `PUT /api/admin/orgs/{id}/billing-identity`.
+  `POST /api/admin/runner/workers`, `POST /api/admin/option-comps`.
   Garde de handler, face MCP comprise : `oto_admin_tenant op=admin_add|admin_remove|disable|enable|key_clear`,
-  `oto_admin_account`, `oto_admin_set_option`, `oto_admin_set_plan`,
-  `oto_admin_set_contract`, `oto_admin_cancel_contract`. Création d'org par l'admin
+  `oto_admin_account`, `oto_admin_set_option`. Création d'org par l'admin
   plateforme, qui nomme un org_admin : `POST /api/admin/orgs` et `oto_admin_org op=create`
   (la création en libre-service `POST /api/me/orgs` reste ouverte). Clé plateforme d'une
   équipe et accès plateforme à un connecteur : `POST|DELETE /api/admin/groups/{id}/grants/{provider}`
@@ -1473,7 +1469,7 @@ lire en base, et lui fait payer un seau à jetons (débit régulier, rafale = la
 |---|---|---|---|
 | `jeton` | la requête porte `Authorization` | empreinte du jeton | 1 200 |
 | `sensible` | sans jeton : secret dans le chemin (`/api/invitations/*`, `/api/public/*`, `/p/d/*`, `/o/{u,d,r}/*`) ou geste d'auth interactif (`/api/mcp/auth_callback`, `*/oauth/callback`) | adresse | 60 |
-| `webhook` | `/api/hooks/*`, `/api/receivers/*`, `/api/billing/webhook`, `/api/logto/webhook` | (adresse, chemin), plus un plafond par adresse à 10 × ce débit (`webhook_adresse`) | 300 |
+| `webhook` | `/api/hooks/*`, `/api/receivers/*`, `/api/logto/webhook` | (adresse, chemin), plus un plafond par adresse à 10 × ce débit (`webhook_adresse`) | 300 |
 | `anonyme` | tout le reste sans jeton (`/.well-known/*`, inscription du shim anonyme d'un projet publié — un client hébergé s'inscrit à chaque connexion, depuis sa sortie partagée —, `/mcp` avant connexion, upload signé, relais) | adresse | 600 |
 | `echecs` | chaque 401/403 (et 404 sur `sensible`) en consomme un ; épuisé, l'adresse voit refuser ses jetons **inconnus** et ses requêtes `sensible` | adresse | 120 |
 

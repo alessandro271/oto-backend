@@ -268,7 +268,9 @@ def test_le_retrait_ne_touche_que_sa_ligne(live):
 
 
 @pytest.mark.parametrize("champs, code", [
-    (dict(right_key="unipile", source="gratuit", value=1), "unknown_source"),
+    (dict(right_key="unipile", source="", value=1), "invalid_source"),
+    (dict(right_key="unipile", source=" trial", value=1), "invalid_source"),
+    (dict(right_key="unipile", source="x" * 65, value=1), "invalid_source"),
     (dict(right_key="inconnu", source="trial", value=1), "entitlement_unknown_key"),
     (dict(right_key="unipile", source="trial", value=7), "entitlement_value_invalid"),
     (dict(right_key="unipile", source="trial", value=1, sub="u-etranger"), "not_a_member"),
@@ -279,6 +281,14 @@ def test_une_pose_refusee_dit_pourquoi_et_n_ecrit_rien(live, champs, code):
     org = _org()
     assert _refus("service.org.entitlement.put", org_id=org, **champs).code == code
     assert _appel("service.org.entitlements.list", org_id=org)["entitlements"] == []
+
+
+def test_la_source_est_une_etiquette_libre_du_producteur(live):
+    """Plus de liste fermée (#1104) : le producteur nomme sa source, le cœur la garde."""
+    org = _org()
+    ligne = _appel("service.org.entitlement.put", org_id=org, right_key="unipile",
+                   source="campagne-automne", value=1)
+    assert ligne["source"] == "campagne-automne"
 
 
 # ── la portée « personne, toutes orgs » ──────────────────────────────────────
@@ -326,7 +336,9 @@ def test_la_personne_partout_n_a_pas_besoin_d_etre_membre(live):
 
 
 @pytest.mark.parametrize("champs, code", [
-    (dict(right_key="unipile", source="gratuit", value=1), "unknown_source"),
+    (dict(right_key="unipile", source="", value=1), "invalid_source"),
+    (dict(right_key="unipile", source=" trial", value=1), "invalid_source"),
+    (dict(right_key="unipile", source="x" * 65, value=1), "invalid_source"),
     (dict(right_key="inconnu", source="trial", value=1), "entitlement_unknown_key"),
     (dict(right_key="unipile", source="trial", value=7), "entitlement_value_invalid"),
     (dict(right_key="unipile", source="trial", value=1,

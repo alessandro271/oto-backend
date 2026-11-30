@@ -1022,10 +1022,6 @@ GET,HEAD /api/orgs/{id}/connector-reads/retention -> _handler
 OPTIONS /api/orgs/{id}/connector-reads/retention -> options_handler
 PUT /api/admin/orgs/{id}/connector-reads/retention -> _handler
 OPTIONS /api/admin/orgs/{id}/connector-reads/retention -> options_handler
-POST /api/billing/webhook -> webhook
-OPTIONS /api/billing/webhook -> options_handler
-GET,HEAD /api/me/billing/invoices/{id}/pdf -> invoice_pdf
-OPTIONS /api/me/billing/invoices/{id}/pdf -> options_handler
 POST /api/hooks/{trigger_id} -> fire
 OPTIONS /api/hooks/{trigger_id} -> options_handler
 POST /api/receivers/apollo/phones/{token} -> apollo_phones
