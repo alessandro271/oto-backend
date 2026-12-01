@@ -49,20 +49,26 @@ def test_declared_a_reserved_read_for_the_org_admins():
 
 
 
-@pytest.mark.parametrize("outil,arguments", [
+@pytest.mark.parametrize("outil,arguments,en_clair", [
     ("nextmotion_patient", {"op": "update", "patient_id": P,
                             "data": {"first_name": "Jeanne", "email": "j@exemple.test",
-                                     "address": "1 rue Fictive"}}),
+                                     "address": "1 rue Fictive"}}, None),
     ("oto_call", {"name": "nextmotion_patient", "arguments": {
-        "op": "create", "clinic_id": C, "data": {"last_name": "Jeanne"}}}),
+        "op": "create", "clinic_id": C, "data": {"last_name": "Jeanne"}}}, C),
 ])
-def test_the_identity_a_write_carries_never_reaches_the_call_log(outil, arguments):
+def test_the_identity_a_write_carries_never_reaches_the_call_log(outil, arguments, en_clair):
+    """La charge et le `patient_id` partent en empreinte (le second, pour tout le
+    connecteur) ; la clinique reste en clair."""
     from oto_mcp import calllog
 
     _marque()
     texte = json.dumps(calllog.truncated_args(arguments, tool=outil), default=str)
     assert "Jeanne" not in texte and "exemple.test" not in texte and "Fictive" not in texte
-    assert P in texte or C in texte
+    assert P not in texte
+    if en_clair is not None:
+        assert en_clair in texte
+    else:
+        assert json.loads(texte)["patient_id"].startswith("#")
 
 @pytest.mark.parametrize("charge,patients", [
     ({"count": 2, "has_more": False, "patients": [{"id": P}, {"id": Q}]}, [P, Q]),
