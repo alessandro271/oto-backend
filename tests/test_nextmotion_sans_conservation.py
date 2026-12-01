@@ -34,12 +34,6 @@ HORS_DU_MODE = {"nextmotion_statistics", "nextmotion_catalog", "nextmotion_produ
                 "nextmotion_clinic", "nextmotion_practitioner", "nextmotion_setting"}
 
 
-@pytest.fixture(autouse=True)
-def _socle():
-    from oto_mcp.tools import nextmotion_garde  # noqa: F401 — la déclaration est à l'import
-    return nextmotion_garde
-
-
 def _outils_servis():
     lignes = RELEVE.read_text(encoding="utf-8").splitlines()
     return sorted(l.split("\t")[0] for l in lignes if l.startswith("nextmotion_"))
@@ -48,11 +42,13 @@ def _outils_servis():
 # ── classement ──────────────────────────────────────────────────────────────────
 
 def test_every_served_tool_is_classified():
-    from oto_mcp.lectures_sensibles import garde, marque
+    from oto_mcp import providers
+    from oto_mcp.lectures_sensibles import garde
 
     servis = _outils_servis()
-    d = marque.sans_conservation_de("nextmotion")
-    assert d is not None and d.sauf == HORS_DU_MODE
+    con = providers.connector_for_namespace("nextmotion")
+    assert con.sans_conservation and con.conserves == HORS_DU_MODE
+    assert con.args_empreintes == {"search", "data", "patient_id"}
     assert HORS_DU_MODE <= set(servis)
     dans = {o for o in servis if garde.sans_conservation(o)}
     assert dans == set(servis) - HORS_DU_MODE

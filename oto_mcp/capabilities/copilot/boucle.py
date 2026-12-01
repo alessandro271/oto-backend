@@ -6,6 +6,7 @@ conversation's state is written back to the base after every step, so a leg that
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import uuid
@@ -15,6 +16,7 @@ import anyio
 from starlette.concurrency import run_in_threadpool
 
 from ... import geste
+from ...lectures_sensibles import garde
 from ...db import copilot as store
 from . import annulation, carte, classement, cle as cles, depense, modele, palier, pieces
 from .outils import Boite, a_la_demande, executer
@@ -123,12 +125,17 @@ async def _lancer_outil(fil: dict, b: Boite, bloc: dict) -> AsyncIterator[dict]:
             logger.warning("copilot : préparation de l'annulation impossible — l'appel "
                            "part sans annulation, et l'étape le dit", exc_info=True)
             sans_annulation = annulation.annulable(target)
-    try:
-        issue = await executer(b, fil["sub"], name, args, org=fil["org_id"],
-                               projet=fil["project_id"], run_id=fil["run_id"], geste_id=gid)
-    except Exception:
-        logger.exception("copilot : outil %s en échec inattendu", target)
-        issue = None
+    # A tool whose errors are withheld (`garde.erreur_tue`) runs, and fails, under
+    # `en_cours`: Sentry then takes neither its message nor its HTTP breadcrumbs.
+    taire = garde.en_cours(target) if garde.erreur_tue(target) else contextlib.nullcontext()
+    with taire:
+        try:
+            issue = await executer(b, fil["sub"], name, args, org=fil["org_id"],
+                                   projet=fil["project_id"], run_id=fil["run_id"],
+                                   geste_id=gid)
+        except Exception:
+            logger.exception("copilot : outil %s en échec inattendu", target)
+            issue = None
     if issue is None:
         texte, ok = f"Tool error: `{target}` failed unexpectedly.", False
     else:

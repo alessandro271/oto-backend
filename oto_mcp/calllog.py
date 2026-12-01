@@ -254,7 +254,7 @@ def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
 
 def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
     """L'outil visé ne laisse pas son message d'erreur : lecture sensible, ou connecteur
-    déclaré `taire_les_erreurs` (`lectures_sensibles.garde.erreur_tue`)."""
+    déclaré `erreurs_tues` (`lectures_sensibles.garde.erreur_tue`)."""
     from .lectures_sensibles import garde
     return garde.erreur_tue(_outil_vise(tool, arguments))
 
