@@ -16,7 +16,7 @@ The medical record around the patient (history, media, prescriptions, treatments
 consultations, visits) is served by `nextmotion_dossier` alone, read only, to the org's
 admins; deleting a patient stays outside the connector.
 
-**A reserved sensitive read** (`lectures_sensibles`, `ACCES_ADMIN_DIRECT`; owner's
+**A reserved sensitive read** (`lectures_sensibles`; owner's
 decision, 2026-12-01): served to an admin of the call's org, on a direct call by a
 person only — never a recipe, a function, a hosted or the built-in agent — and nothing
 it returns is kept (a run's thread, a table). The platform writes one log line per
@@ -35,7 +35,7 @@ from typing import Any, Literal, Optional
 from fastmcp import FastMCP
 
 from .. import access, credentials_store, group_store
-from ..lectures_sensibles.marque import ACCES_ADMIN_DIRECT, LectureSensible, Servi, declarer
+from ..lectures_sensibles.marque import LectureSensible, Servi, declarer
 from .nextmotion_entrees import _IN_PATIENT, _REQUIRED_PATIENT
 from .nextmotion_garde import _NAME, Kind, _bad, _crud, _serve
 from .nextmotion_socle import _IDENTITE, _PATIENT_IDENTITY, _shape
@@ -87,7 +87,6 @@ declarer(LectureSensible(
     # What names a person never reaches the call log in clear: the search filters, and the
     # identity a write carries (`data`: name, email, address...).
     args_empreintes=frozenset({"search", "birth_date", "phone_number", "data"}),
-    acces=ACCES_ADMIN_DIRECT,
 ))
 
 

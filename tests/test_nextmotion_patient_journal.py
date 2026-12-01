@@ -2,7 +2,7 @@
 après la lecture journalisée du 29/11).
 
 Ce que ce fichier verrouille :
-- la déclaration : `ACCES_ADMIN_DIRECT` (un admin de l'org, en appel direct), `nature` par op,
+- la déclaration : réservée (un admin de l'org, en appel direct), `nature` par op,
   filtres de recherche et charge d'une écriture empreintés ;
 - `servis` : une entrée par patient rendu (page, fiche, réponse d'une écriture, fiche
   courante d'un aperçu), aucune pour un aperçu de création ou un 204, une erreur pour
@@ -41,7 +41,7 @@ def test_declared_a_reserved_read_for_the_org_admins():
     from oto_mcp.lectures_sensibles import marque
 
     m = _marque()
-    assert m.acces == marque.ACCES_ADMIN_DIRECT and marque.est_reservee("nextmotion_patient")
+    assert marque.est_reservee("nextmotion_patient")
     assert m.connecteur == "nextmotion" and m.patient_exige is None
     assert {m.nature({}), m.nature({"op": "get"}), m.nature({"op": "update"})} == {
         "patient_list", "patient_get", "patient_update"}

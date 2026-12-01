@@ -185,7 +185,8 @@ def register(mcp: FastMCP) -> None:
         sent and signed dates). Photos, recordings and documents: METADATA only
         (count, type, size, date) — never a link, a preview nor the file. An image
         pasted in a note or an answer is replaced by a marker. Each record names its
-        patient by id: resolve the identity with `nextmotion_patient(op="get")`.
+        patient by id; the identity is read with `nextmotion_patient(op="get")`, served
+        under the same rule (the org's admins, on a direct call).
 
         `op`: "visits" (default; `clinic_id` + `patient_id` and/or `visit_date`
         YYYY-MM-DD) | "visit" (`item_id`) | "consultations" (`clinic_id` +

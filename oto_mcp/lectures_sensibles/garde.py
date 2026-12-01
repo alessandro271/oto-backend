@@ -5,15 +5,12 @@ Un seul code pour les trois chemins qui exécutent un outil : l'appel MCP direct
 `tools/meta.executer_cible`, et la face REST (`capabilities/tools_me._call`). Chacun fait :
 
 1. `avant` — AVANT l'appel au connecteur, sur le contexte déjà résolu (org de l'appel,
-   axes posés). Pour une marque RÉSERVÉE (`ACCES_ADMIN_DIRECT`, le défaut) : refus
-   nommé si l'appel n'est pas DIRECT d'une personne
+   axes posés). Refus nommé si l'appel n'est pas DIRECT d'une personne
    (`sensitive_read_direct_only` : recette, fonction, agent hébergé, agent intégré,
    cascade…), si l'appelant n'est pas administrateur MEMBRE de l'org de l'appel
    (`sensitive_read_admin_only`, `admin_membre` : aucun passe-droit plateforme), ou si l'argument qui désigne le patient manque
-   (`sensitive_read_patient_required`). Pour une marque `ACCES_JOURNALISE`, ni la garde
-   d'appel direct ni celle d'administrateur : seul l'argument patient reste exigé, et
-   une org d'appel résolue (sans elle la lecture ne peut pas être journalisée). Rien
-   n'est écrit pour un refus : on ne trace pas les tentatives.
+   (`sensitive_read_patient_required`). Rien n'est écrit pour un refus : on ne trace pas
+   les tentatives.
 2. l'appel au connecteur, sous `en_cours(outil)` — ce qui fait taire le contenu chez
    Sentry (`sentry_setup._before_send`). Un appel en échec n'écrit rien.
 3. `apres` — une ligne par patient servi, toutes dans UNE transaction VALIDÉE avant de
@@ -79,7 +76,8 @@ def vers_rest(e: RefusLectureSensible):
 
 @contextlib.contextmanager
 def en_cours(outil: str) -> Iterator[None]:
-    """L'outil marqué dont l'appel s'exécute — lu par Sentry pour ne rien emporter."""
+    """L'outil marqué, ou dont les erreurs sont tues, dont l'appel s'exécute — lu par
+    Sentry pour ne rien emporter (ni message, ni miette)."""
     jeton = _EN_COURS.set(outil)
     try:
         yield
@@ -89,16 +87,16 @@ def en_cours(outil: str) -> Iterator[None]:
 
 def erreur_tue(outil: Optional[str]) -> bool:
     """Le message d'erreur de `outil` ne se garde pas (journal d'appels, Sentry) : une
-    lecture sensible, ou un outil d'un connecteur déclaré `taire_les_erreurs`."""
+    lecture sensible, ou un outil d'un connecteur déclaré `erreurs_tues` dans son entrée
+    du registre (`providers/<nom>.py`)."""
     if marques.est_marque(outil):
         return True
-    tus = marques.connecteurs_tus()
-    if not outil or not tus:
+    if not outil:
         return False
     from .. import providers
     from ..tool_visibility import namespace_of
     con = providers.connector_for_namespace(namespace_of(outil))
-    return con is not None and con.name in tus
+    return con is not None and con.erreurs_tues
 
 
 def outil_en_cours() -> Optional[str]:
@@ -144,8 +142,6 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
     from .. import access, db
     from ..auth import hooks
     outil = m.outil
-    if not m.reservee:
-        return _juger_journalise(m, args, token_kind=token_kind)
     if not direct:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
@@ -165,27 +161,6 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
             f"`{outil}` reads a sensitive record: it is served only to an administrator "
             f"of the organization the call runs under"
             + (f" (#{org})." if org is not None else "."))
-    _exiger_patient(m, args)
-    user = db.get_user(sub) or {}
-    kind = token_kind or hooks.current_token_axes().get("token_kind") or SESSION_OAUTH
-    return Appel(m, sub, user.get("email"), str(kind), int(org), dict(args))
-
-
-def _juger_journalise(m: marques.LectureSensible, args: dict, *,
-                      token_kind: Optional[str]) -> Appel:
-    """Une marque `ACCES_JOURNALISE` : l'outil reste servi à qui il l'était (membre,
-    agent hébergé, recette, agent intégré) ; l'appel est admis dès qu'on sait le
-    journaliser — un appelant, l'org de l'appel, le patient s'il est exigé."""
-    from .. import access, db
-    from ..auth import hooks
-    outil = m.outil
-    sub = hooks.current_user_sub_from_token()
-    org = access.current_org(sub) if sub else None
-    if not sub or org is None:
-        raise RefusLectureSensible(
-            JOURNAL_EN_ECHEC,
-            f"`{outil}` reads a sensitive record, and every read is logged under the "
-            f"organization of the call: none resolves here, nothing is read.")
     _exiger_patient(m, args)
     user = db.get_user(sub) or {}
     kind = token_kind or hooks.current_token_axes().get("token_kind") or SESSION_OAUTH
