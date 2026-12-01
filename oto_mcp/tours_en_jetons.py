@@ -1,0 +1,62 @@
+"""Anthropic model calls on a SHARED key, counted IN TOKENS in the common call journal.
+
+A model call of the hosted agents' runner (`capabilities/runner_jobs._regler_un_tour`)
+or of the in-app agent (`capabilities/copilot/boucle._un_appel`), paid by a re-billed
+key (the platform's, or the primary tenant's — `access/credits.rang_refacture`), is
+written down as ONE journal line per turn, whatever the units budget does with it
+(`access/credits_tours`, in `enforce`, `report` or `off`): the journal is where model
+calls are counted, the budget only charges them. `oto_admin_model_spend` reads them
+here (`jetons_du_jour`).
+
+The line (`tool_calls`, `kind='settlement'`, `journal_jour.KIND_RELEVE`, like the
+OpenRouter turns of `tours_au_cout`): tool = `anthropic`, `key_mode` = the rung of the
+key that paid, `sub` = the account the call ran for, `org_id`, `run_id` when the call
+belongs to a run, `call_uid` = the turn's key (`credits_tours.cle_du_tour`,
+`copilot/cle.uid_du_tour`), `quantity` NULL (one turn), and in `args` the four token
+counts under the provider's own names (`credits_tours.UNITES_DU_MODELE`), the model
+(without its snapshot date, `credits_tours.cle_du_modele`) and what identifies the turn
+(job, attempt and turn; or the in-app conversation). No price, no money: what a token
+costs is the commerce's.
+
+A turn reported twice (the runner's worker replays a report it got no answer to) is
+written once (`usage.inserer_tour_en_jetons`).
+
+What this does NOT count: a turn on the org's OWN key (the org pays its provider, and
+the runner's worker does not report it), nor a turn the worker never reported (it died
+between the call and the report).
+"""
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from .access import credits_tours as tours
+from .calllog import truncated_args
+from .db import usage
+from .db.journal_jour import KIND_RELEVE
+
+#: The tool of a model turn's journal line: the provider, as the units scale names it.
+OUTIL = tours.MODELE_CONNECTOR
+
+
+def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,
+                     run_id: Optional[str], tokens: dict, key_mode: str,
+                     meta: dict) -> bool:
+    """Writes the journal line of one Anthropic call. `tokens` maps the four units to
+    their counts (a missing one reads 0). Returns False when that turn is already
+    written. Raises when the journal cannot be written."""
+    jetons = {u: int(tokens.get(u) or 0) for u in tours.UNITES_DU_MODELE}
+    ligne = {
+        "kind": KIND_RELEVE, "tool": OUTIL, "sub": sub, "org_id": int(org),
+        "run_id": run_id, "ok": True, "duration_ms": 0, "call_uid": uid,
+        "key_mode": key_mode,
+        # À plat : `truncated_args` rend un objet imbriqué en texte.
+        "args": truncated_args({**meta, **jetons,
+                                "model": tours.cle_du_modele(model) if model else None}),
+    }
+    return usage.inserer_tour_en_jetons(ligne)
+
+
+def jetons_du_jour(key_mode: str, jour: date) -> dict[Optional[str], dict[str, int]]:
+    """Per model, the tokens the journal counted for one UTC day under a key rung."""
+    return usage.jetons_des_tours_du_jour(OUTIL, key_mode, jour, tours.UNITES_DU_MODELE)

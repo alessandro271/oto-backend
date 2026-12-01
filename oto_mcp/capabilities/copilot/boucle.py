@@ -291,6 +291,9 @@ async def _un_appel(fil: dict, b: Boite, cle: cles.Cle, sortie: dict) -> AsyncIt
         # The daily ceiling counts what the provider reported, the call finished or cut.
         with anyio.CancelScope(shield=True):
             await run_in_threadpool(_noter_depense, fil, nom, releve.get("usage") or {})
+            await run_in_threadpool(cles.journaliser, cle, uid, fil["sub"], fil["org_id"],
+                                    nom, releve.get("usage") or {}, fil["id"],
+                                    fil.get("run_id"))
             if not regle:
                 await run_in_threadpool(cles.clore, cle, uid)
 

@@ -161,6 +161,61 @@ def inserer_tour_au_cout(row: dict) -> bool:
     return ecrit is not None
 
 
+#: Jusqu'où remonte la recherche d'un tour déjà journalisé en jetons
+#: (`inserer_tour_en_jetons`). Un rapport rejoué l'est pendant sa tentative, dans les
+#: minutes qui suivent ; un jour borne la lecture aux tours récents de l'org.
+FENETRE_DE_REJEU_JOURS = 1
+
+
+def inserer_tour_en_jetons(row: dict) -> bool:
+    """Écrit la ligne de relevé d'UN tour de modèle compté en jetons (`tours_en_jetons`),
+    une seule fois par `(org_id, tool, call_uid)` : `True` si elle est écrite, `False` si
+    ce tour l'était déjà. ATOMIQUE sans clé unique : un verrou consultatif par tour,
+    tenu jusqu'à la fin de la transaction, puis la recherche du tour parmi les relevés
+    récents de l'org (`FENETRE_DE_REJEU_JOURS`), que sert `idx_tool_calls_org_tool_ok`
+    — deux rapports simultanés du même tour n'en écrivent qu'un.
+
+    Lève `ValueError` sur une ligne qui ne se dédoublonne pas ainsi (autre nature, sans
+    `call_uid`, sans org, en échec)."""
+    if (row.get("kind") != journal_jour.KIND_RELEVE or not row.get("tool")
+            or not row.get("call_uid") or row.get("org_id") is None or not row.get("ok")):
+        raise ValueError(f"not a token-journaled turn: kind={row.get('kind')!r}, "
+                         f"tool={row.get('tool')!r}, call_uid={row.get('call_uid')!r}, "
+                         f"org_id={row.get('org_id')!r}, ok={row.get('ok')!r}")
+    with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                     (f"tour:{row['tool']}:{row['call_uid']}",))
+        deja = conn.execute(
+            "SELECT 1 FROM tool_calls WHERE org_id = %s AND tool = %s AND ok "
+            "AND created_at >= now() - make_interval(days => %s) "
+            "AND kind = %s AND call_uid = %s LIMIT 1",
+            (int(row["org_id"]), row["tool"], FENETRE_DE_REJEU_JOURS,
+             journal_jour.KIND_RELEVE, row["call_uid"])).fetchone()
+        if deja is not None:
+            return False
+        conn.execute(_INSERT_TOOL_CALL, _valeurs_tool_call(row))
+    return True
+
+
+def jetons_des_tours_du_jour(tool: str, key_mode: str, jour: date,
+                             unites: tuple[str, ...]) -> dict[Optional[str], dict[str, int]]:
+    """Par modèle (`args.model`), la somme, par unité, des jetons que portent les relevés
+    de tours de `tool` (`inserer_tour_en_jetons`) d'un jour UTC, sous un rang de clé.
+    Servie par `idx_tool_calls_kind` : les relevés d'un jour, pas le journal entier."""
+    from datetime import time as heure, timedelta
+    debut = datetime.combine(jour, heure(0), tzinfo=timezone.utc)
+    colonnes = ", ".join(f"COALESCE(SUM((args->>'{u}')::bigint), 0) AS \"{u}\""
+                         for u in unites)
+    with _agregat("jetons des tours de modèle d'un jour") as conn:
+        rows = conn.execute(
+            f"SELECT args->>'model' AS model, {colonnes} FROM tool_calls "
+            "WHERE kind = %s AND tool = %s AND key_mode = %s AND ok "
+            "AND created_at >= %s AND created_at < %s GROUP BY 1",
+            (journal_jour.KIND_RELEVE, tool, key_mode, debut,
+             debut + timedelta(days=1))).fetchall()
+    return {r["model"]: {u: int(r[u]) for u in unites} for r in rows}
+
+
 # ── Le run : UNE source, et c'est le JOURNAL ─────────────────────────────────
 #
 # Verdict du 12/08 (chantier du run, arbitrage J-a ; #289) : **la table `runs` n'est

@@ -296,6 +296,9 @@ différence d'un agent hébergé ; seul le mode `off`, choix explicite de l'opé
 passer. Une erreur HTTP du fournisseur libère la réservation ; un flux coupé la règle au
 montant réservé. La config de la clé partagée illisible (son workspace) REFUSE l'appel
 (`model_key_unreadable`), jamais un appel parti hors de son workspace.
+Chaque appel sur une clé refacturée s'écrit aussi au journal d'appels, EN JETONS, à ce que
+le fournisseur a rendu, appel fini ou coupé, quel que soit le mode du budget
+(`cle.journaliser`, `tours_en_jetons` ; `docs/credits-au-moment-de-l-appel.md`).
 
 ## Le plafond de dépense (`depense.py`)
 
