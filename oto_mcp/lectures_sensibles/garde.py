@@ -87,6 +87,20 @@ def en_cours(outil: str) -> Iterator[None]:
         _EN_COURS.reset(jeton)
 
 
+def erreur_tue(outil: Optional[str]) -> bool:
+    """Le message d'erreur de `outil` ne se garde pas (journal d'appels, Sentry) : une
+    lecture sensible, ou un outil d'un connecteur déclaré `taire_les_erreurs`."""
+    if marques.est_marque(outil):
+        return True
+    tus = marques.connecteurs_tus()
+    if not outil or not tus:
+        return False
+    from .. import providers
+    from ..tool_visibility import namespace_of
+    con = providers.connector_for_namespace(namespace_of(outil))
+    return con is not None and con.name in tus
+
+
 def outil_en_cours() -> Optional[str]:
     return _EN_COURS.get()
 

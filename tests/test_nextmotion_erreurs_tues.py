@@ -1,0 +1,123 @@
+"""Nextmotion — aucun outil du connecteur ne laisse son message d'erreur au journal
+d'appels ni à Sentry : seul le code en reste (R52).
+
+Ce que ce fichier verrouille :
+- le connecteur est déclaré `taire_les_erreurs` à l'import de son socle, et chacun de
+  ses outils servis en relève, marqué lecture sensible ou non ;
+- le journal d'appels garde le CODE (`nextmotion_http_<statut>`,
+  `nextmotion_invalid_input`, `nextmotion_bad_request`), jamais le message, en appel
+  direct comme via `oto_call` ; un outil d'un autre connecteur garde son message ;
+- Sentry n'emporte ni message, ni miette, ni extra d'un outil Nextmotion ;
+- le refus servi à l'appelant garde son message entier, et porte désormais son code.
+
+Toutes les valeurs sont factices.
+"""
+import pathlib
+
+import pytest
+
+from oto_mcp.mcp_errors import McpError
+
+NOM = "Jeanne Exemple"
+RELEVE = pathlib.Path(__file__).resolve().parent / "surface_outils.txt"
+
+
+@pytest.fixture(autouse=True)
+def _socle():
+    from oto_mcp.tools import nextmotion_garde  # noqa: F401 — la déclaration est à l'import
+    return nextmotion_garde
+
+
+def _outils_servis():
+    lignes = RELEVE.read_text(encoding="utf-8").splitlines()
+    return sorted(l.split("\t")[0] for l in lignes if l.startswith("nextmotion_"))
+
+
+def test_the_connector_is_declared_and_every_served_tool_falls_under_it():
+    from oto_mcp.lectures_sensibles import garde, marque
+
+    assert "nextmotion" in marque.connecteurs_tus()
+    outils = _outils_servis()
+    assert len(outils) > 10 and "nextmotion_appointment" in outils
+    assert [o for o in outils if not garde.erreur_tue(o)] == []
+
+
+@pytest.mark.parametrize("outil", ["serper_search", "hunter_email", "", None])
+def test_a_tool_of_another_connector_keeps_its_message(outil):
+    from oto_mcp.lectures_sensibles import garde
+
+    assert not garde.erreur_tue(outil)
+
+
+def _refus_amont(statut=400, corps=None):
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp.tools.nextmotion_garde import _run
+
+    def appel():
+        raise UpstreamHTTPError(statut, corps if corps is not None else {"email": [NOM]})
+
+    with pytest.raises(McpError) as e:
+        _run(appel)
+    return e.value
+
+
+def test_the_served_refusal_keeps_its_message_and_carries_its_code():
+    e = _refus_amont()
+    assert NOM in e.error.message
+    assert e.error.data == {"code": "nextmotion_http_400"}
+
+
+@pytest.mark.parametrize("outil,arguments", [
+    ("nextmotion_lead", None), ("nextmotion_appointment", None),
+    ("oto_call", {"name": "nextmotion_lead", "arguments": {}}),
+])
+def test_the_call_log_keeps_the_code_never_the_message(outil, arguments):
+    from oto_mcp import calllog
+
+    texte = calllog.erreur_journalisable(outil, _refus_amont(), arguments)
+    assert NOM not in texte and "nextmotion_http_400" in texte
+
+
+def test_an_input_error_and_an_argument_error_keep_their_code_only():
+    from oto_mcp import calllog
+    from oto_mcp.tools.nextmotion_garde import _need, _run
+
+    def appel():
+        raise ValueError(f"unknown field for {NOM}")
+
+    with pytest.raises(McpError) as e:
+        _run(appel)
+    assert calllog.erreur_journalisable("nextmotion_quote", e.value) == \
+        "withheld: nextmotion_invalid_input (message withheld)"
+    with pytest.raises(McpError) as e:
+        _need("get", patient_id=None)
+    assert calllog.erreur_journalisable("nextmotion_quote", e.value) == \
+        "withheld: nextmotion_bad_request (message withheld)"
+
+
+def test_an_unexpected_error_keeps_its_type_only():
+    from oto_mcp import calllog
+
+    texte = calllog.erreur_journalisable("nextmotion_invoice", RuntimeError(NOM))
+    assert texte == "withheld: RuntimeError (message withheld)"
+    assert NOM in calllog.erreur_journalisable("serper_search", RuntimeError(NOM))
+
+
+def test_sentry_takes_nothing_of_a_nextmotion_error():
+    from oto_mcp import sentry_setup
+
+    evenement = {"tags": {"mcp.tool": "nextmotion_lead"},
+                 "exception": {"values": [{"type": "RuntimeError", "value": NOM}]},
+                 "breadcrumbs": {"values": [{"message": NOM}]},
+                 "extra": {"x": NOM}, "logentry": {"message": NOM}}
+    sorti = sentry_setup._before_send(evenement, {})
+    assert sorti is not None and NOM not in repr(sorti)
+
+
+def test_sentry_keeps_the_message_of_another_connector():
+    from oto_mcp import sentry_setup
+
+    evenement = {"tags": {"mcp.tool": "serper_search"},
+                 "exception": {"values": [{"type": "RuntimeError", "value": "boom"}]}}
+    sorti = sentry_setup._before_send(evenement, {})
+    assert sorti is not None and "boom" in repr(sorti)

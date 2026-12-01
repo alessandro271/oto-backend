@@ -252,21 +252,26 @@ def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
 
 
 def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
-    from .lectures_sensibles import marque
-    return marque.est_marque(_outil_vise(tool, arguments))
+    """L'outil visé ne laisse pas son message d'erreur : lecture sensible, ou connecteur
+    déclaré `taire_les_erreurs` (`lectures_sensibles.garde.erreur_tue`)."""
+    from .lectures_sensibles import garde
+    return garde.erreur_tue(_outil_vise(tool, arguments))
 
 
 def erreur_journalisable(tool: Optional[str], e: BaseException,
                          arguments: Any = None) -> str:
     """Le texte d'erreur que le journal garde d'un appel : le message, borné — sauf pour
-    une LECTURE SENSIBLE (#2029), dont le journal ne garde que la NATURE de l'erreur
-    (son code nommé, ou le type de l'exception) : le message d'un amont peut recopier
-    le contenu d'un dossier."""
+    une LECTURE SENSIBLE (#2029) ou un outil d'un connecteur qui tait ses erreurs, dont le
+    journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
+    l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
+    d'une personne."""
     if not _cible_sensible(tool, arguments):
         return str(e)[:MAX_ERROR_CHARS]
     data = getattr(getattr(e, "error", None), "data", None)
     code = data.get("code") if isinstance(data, dict) else None
-    return f"sensitive_read: {code or type(e).__name__} (message withheld)"
+    from .lectures_sensibles import marque
+    nature = "sensitive_read" if marque.est_marque(_outil_vise(tool, arguments)) else "withheld"
+    return f"{nature}: {code or type(e).__name__} (message withheld)"
 
 
 def _fields_list(fields: Any) -> list[str]:
@@ -639,7 +644,7 @@ class ToolCallLogger(Middleware):
             ok, error = _oto_call_outcome(result)
             if error and _cible_sensible("oto_call", context.message.arguments):
                 # La cible est une LECTURE SENSIBLE : son message ne se garde pas.
-                error = "sensitive_read: target error (message withheld)"
+                error = "withheld: target error (message withheld)"
         self._record({**row, "ok": ok, "error": error,
                       "result_size": taille_servie(result),
                       "result_shape": forme_servie(result)}, t0)

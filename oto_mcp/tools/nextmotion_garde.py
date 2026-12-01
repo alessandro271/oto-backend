@@ -21,6 +21,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access
 from ..connectors import verify as connector_verify
+from ..lectures_sensibles import marque
 from ..mcp_errors import McpError
 
 if TYPE_CHECKING:
@@ -28,9 +29,14 @@ if TYPE_CHECKING:
 
 _NAME = "nextmotion"
 
+# No tool of the connector leaves its error MESSAGE in the call log nor in Sentry: an
+# upstream answer quoted in it may name a patient. The code below is what is kept.
+marque.taire_les_erreurs(_NAME)
 
-def _bad(msg: str) -> McpError:
-    return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
+
+def _bad(msg: str, code: str = "nextmotion_bad_request") -> McpError:
+    """A refusal, with the CODE that the call log and Sentry keep in place of `msg`."""
+    return McpError(ErrorData(code=INVALID_PARAMS, message=msg, data={"code": code}))
 
 
 def _client() -> NextmotionClient:
@@ -54,9 +60,10 @@ def _run(fn: Callable[[], Any], *, upstream_body: bool = True) -> Any:
     try:
         return fn()
     except ValueError as e:
-        raise _bad(str(e)) from None
+        raise _bad(str(e), "nextmotion_invalid_input") from None
     except UpstreamHTTPError as e:
-        raise _bad(_upstream_message(e, body=upstream_body)) from None
+        raise _bad(_upstream_message(e, body=upstream_body),
+                   f"nextmotion_http_{e.status_code}") from None
 
 
 def _need(op: str, **required: Any) -> None:
