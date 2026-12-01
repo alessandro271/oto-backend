@@ -261,7 +261,7 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `media_store.PROJECT_FILE_EXTENSIONS`, extension → type rangé, contrôle des octets, service.
 > Documents (pdf, docx/xlsx/pptx, odt/ods/odp, doc/xls/ppt, dwg), messages (msg, eml),
 > texte, données et code (txt, text, log, csv, tsv, md, markdown, json, ndjson, jsonl, xml,
-> html, htm, py, sql, ps1, js, sh, patch), archives (zip, gz, tgz), images (png, jpg, jpeg,
+> html, htm, py, sql, ps1, sh, patch), archives (zip, gz, tgz), images (png, jpg, jpeg,
 > gif, webp, heic, heif, avif), audio (mp3, aac, wav, ogg, oga, opus, flac, m4a, weba),
 > vidéo (mp4, m4v, mov, webm). `media_store.type_de_fichier_projet` juge l'EXTENSION du nom
 > puis les OCTETS qu'elle exige (signature ; structure du conteneur ZIP, lecture bornée ;
@@ -272,8 +272,8 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > ceux de l'extension : **415 `file_type`**, rien n'est écrit, sur les trois chemins —
 > dépôt du tableau de bord, lien signé (jugé AVANT de consommer le jeton) et `oto_import`
 > (`deposer_fichier_projet`). Refus de principe (`EXTENSIONS_REFUSEES`) : ce qu'un
-> double-clic lance sous Windows (exe, msi, bat, cmd, com, scr, hta, vbs, vbe, jse, wsf,
-> lnk, reg, jar, cpl, msc) et le SVG.
+> double-clic lance sous Windows (exe, msi, bat, cmd, com, scr, hta, vbs, vbe, js, jse,
+> wsf, wsh, pif, lnk, reg, jar, cpl, msc) et le SVG.
 > **Service** : une image, un PDF, un audio ou une vidéo de la table est servi sous son
 > type ; tout le reste est écrit et signé `application/octet-stream` en téléchargement
 > (`upload_fichier_projet`, `presign_fichier_projet` : `ResponseContentType` et

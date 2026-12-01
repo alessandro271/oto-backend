@@ -121,7 +121,6 @@ def test_un_fichier_attendu_passe(data, declare, nom, attendu):
     (b"import os\nprint(os.getcwd())\n", "outil.py", "text/x-python"),
     (b"SELECT 1;\n", "requete.sql", "application/sql"),
     (b"Get-ChildItem | Select-Object Name\r\n", "liste.ps1", "text/x-powershell"),
-    (b"console.log('x');\n", "app.js", "text/javascript"),
     (b"#!/bin/sh\necho ok\n", "x.sh", "application/x-sh"),
     (b"--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", "x.patch", "text/x-diff"),
     ("é".encode("utf-8") * 10, "accents.txt", "text/plain"),
@@ -196,6 +195,7 @@ def test_un_office_declare_zip_passe_par_son_extension_et_ses_octets(data, nom, 
     (PDF, "application/pdf", "rapport.pdf."),
     (PDF, "application/pdf", "rapport.pdf "),
     (CSV, "text/csv", "t.csv.exe"),
+    (b"console.log('x');\n", "text/javascript", "app.js"),  # lancé par Windows Script Host
 ])
 def test_un_fichier_non_attendu_est_refuse_415(data, declare, nom):
     with pytest.raises(media_store.MediaError) as e:
@@ -210,11 +210,16 @@ def test_un_executable_windows_est_refuse_quels_que_soient_ses_octets(ext):
     assert (e.value.status, e.value.code) == (415, "file_type")
 
 
-def test_les_refus_de_principe_n_entrent_pas_dans_la_table():
+def test_aucune_extension_refusee_n_est_aussi_admise():
     assert not (media_store.EXTENSIONS_REFUSEES & set(media_store.PROJECT_FILE_EXTENSIONS))
-    assert {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".jse",
-            ".wsf", ".lnk", ".reg", ".jar", ".cpl", ".msc", ".svg"} <= \
-        media_store.EXTENSIONS_REFUSEES
+
+
+def test_les_refus_de_principe_couvrent_ce_qu_un_double_clic_lance_sous_windows():
+    assert {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".js",
+            ".jse", ".wsf", ".wsh", ".pif", ".lnk", ".reg", ".jar", ".cpl", ".msc",
+            ".svg"} <= media_store.EXTENSIONS_REFUSEES
+    # Les scripts texte qu'un double-clic ouvre dans un éditeur restent admis.
+    assert {".py", ".sh", ".ps1", ".sql"} <= set(media_store.PROJECT_FILE_EXTENSIONS)
 
 
 def test_la_table_est_explicite_et_seuls_image_pdf_audio_video_sont_en_ligne():

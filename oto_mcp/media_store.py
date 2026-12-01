@@ -510,7 +510,6 @@ PROJECT_FILE_EXTENSIONS: dict[str, FichierAdmis] = {
     ".py": FichierAdmis("text/x-python", _texte),
     ".sql": FichierAdmis("application/sql", _texte),
     ".ps1": FichierAdmis("text/x-powershell", _texte),
-    ".js": FichierAdmis("text/javascript", _texte),
     ".sh": FichierAdmis("application/x-sh", _texte),
     ".patch": FichierAdmis("text/x-diff", _texte),
     # Archives
@@ -549,8 +548,8 @@ _TYPES_EN_LIGNE = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values() if 
 # Refus de principe, quels que soient les octets : ce qu'un double-clic lance sous
 # Windows, et le SVG. Aucune ne peut entrer dans la table (garde de test).
 EXTENSIONS_REFUSEES = frozenset({
-    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".jse",
-    ".wsf", ".lnk", ".reg", ".jar", ".cpl", ".msc", ".svg",
+    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".js",
+    ".jse", ".wsf", ".wsh", ".pif", ".lnk", ".reg", ".jar", ".cpl", ".msc", ".svg",
 })
 
 
