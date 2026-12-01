@@ -113,7 +113,7 @@ def _liste(*patients):
 
 def test_le_registre_de_l_instance_ne_marque_que_les_outils_voulus():
     """Les outils marqués : le dossier patient Nextmotion (admins, appel direct) et
-    l'identité d'un patient (journalisée). Un outil marqué de plus se décide et s'écrit
+    l'identité d'un patient (réservée elle aussi). Un outil marqué de plus se décide et s'écrit
     ici, pas en silence."""
     from oto_mcp.tools import nextmotion_dossier, nextmotion_patient  # noqa: F401
     assert marque.outils_marques() == frozenset({"nextmotion_dossier", "nextmotion_patient"})
