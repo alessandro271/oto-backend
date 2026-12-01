@@ -11,8 +11,10 @@ Trois chemins rangent un fichier dans un projet ; tous passent par
 3. `oto_import` target=project_file, par `upload_tokens.deposer_fichier_projet`.
 
 Ce qui est tenu : un type attendu passe sur chaque surface ; un HTML, un SVG à script,
-un exécutable (ELF, PE), un ZIP quelconque déguisé en docx, un OLE sans flux Word sont
-refusés MÊME quand le type déclaré ou l'extension mentent.
+un exécutable (ELF, PE), un ZIP quelconque déclaré docx, un OLE sans flux Word sont
+refusés MÊME quand le type déclaré ou l'extension disent autre chose ; et le nom du
+fichier doit porter une extension admise pour le type attesté
+(`media_store.PROJECT_FILE_EXTENSIONS`), sinon 415 aussi, sans rien écrire.
 """
 from __future__ import annotations
 
@@ -44,6 +46,9 @@ def _zip(entrees: dict) -> bytes:
 
 VRAI_DOCX = _zip({"[Content_Types].xml": "<Types/>", "word/document.xml": "<w:document/>"})
 VRAI_XLSX = _zip({"[Content_Types].xml": "<Types/>", "xl/workbook.xml": "<workbook/>"})
+VRAI_PPTX = _zip({"[Content_Types].xml": "<Types/>",
+                  "ppt/presentation.xml": "<p:presentation/>"})
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 VRAI_ODT = _zip({"mimetype": "application/vnd.oasis.opendocument.text",
                  "content.xml": "<office:document-content/>"})
 JAR_DEGUISE = _zip({"META-INF/MANIFEST.MF": "Main-Class: X\n", "X.class": b"\xca\xfe\xba\xbe"})
@@ -51,6 +56,13 @@ ZIP_AVEC_EXE = _zip({"setup.exe": b"MZ\x90\x00" + b"\x00" * 60})
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 VRAI_DOC = OLE + b"\x00" * 64 + "WordDocument".encode("utf-16-le") + b"\x00" * 32
 MSI = OLE + b"\x00" * 64 + "SummaryInformation".encode("utf-16-le") + b"\x00" * 32
+
+MSG = OLE + b"\x00" * 64 + "__properties_version1.0".encode("utf-16-le") + b"\x00" * 32
+EML = (b"Return-Path: <a@exemple.invalid>\r\nFrom: A <a@exemple.invalid>\r\n"
+       b"To: b@exemple.invalid\r\nSubject: Compte rendu\r\n\tde la reunion\r\n"
+       b"Date: Tue, 1 Dec 2026 10:00:00 +0100\r\nMIME-Version: 1.0\r\n"
+       b"Content-Type: text/html; charset=utf-8\r\n\r\n<html><body>Bonjour</body></html>\r\n")
+AAC = b"\xff\xf1\x50\x80\x02\x1f\xfc" + b"\x00" * 32  # trame ADTS
 
 PDF = b"%PDF-1.7\n1 0 obj\n"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -78,7 +90,11 @@ HTML_UTF16 = "﻿<html><script>alert(1)</script></html>".encode("utf-16-le")
     (VRAI_XLSX, XLSX, "c.xlsx", XLSX),
     (VRAI_ODT, None, "c.odt", "application/vnd.oasis.opendocument.text"),
     (VRAI_DOC, "application/msword", "c.doc", "application/msword"),
-    (PNG, "application/octet-stream", "x.bin", "image/png"),
+    (PNG, "application/octet-stream", "capture.png", "image/png"),
+    (PNG, "application/octet-stream", "capture.PNG", "image/png"),
+    (PDF, "application/pdf", "rapport", "application/pdf"),   # sans extension
+    (MP4, "application/octet-stream", "film.mov", "video/quicktime"),
+    (b"a,b\n1,2\n", "text/plain", "t.csv", "text/plain"),   # un texte, une extension texte
     (MP4, "video/mp4", "film.mp4", "video/mp4"),
     (MP3, None, "appel.mp3", "audio/mpeg"),
     # Les encodages qu'`oto_import` lit déjà (`csv_tolerant.decode`) : export Excel
@@ -111,11 +127,125 @@ def test_un_type_attendu_passe(data, declare, nom, attendu):
     (b"a,b\n\xe9\x01\x02\x03\x04binaire\x7f", "text/csv", "x.csv"),  # ni UTF-8 ni texte propre
     (b"\x1f\x8b\x08\x00", "application/gzip", "a.gz"),
     (b"#!/bin/sh\nrm -rf /\n", "application/x-sh", "x.sh"),
+    (HTML, "message/rfc822", "page.eml"),       # un HTML n'est pas un message
+    (SVG, "application/vnd.ms-outlook", "logo.msg"),
+    (VRAI_DOC, "application/vnd.ms-outlook", "m.msg"),  # OLE sans flux de message
+    (b"Bonjour\n", "message/rfc822", "m.eml"),     # aucun en-tete
 ])
 def test_un_type_non_attendu_est_refuse_415(data, declare, nom):
     with pytest.raises(media_store.MediaError) as e:
         media_store.type_de_fichier_projet(data, declare, nom)
     assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+# ── le nom confronté au type attesté ────────────────────────────────────────────
+
+@pytest.mark.parametrize("data,declare,nom", [
+    (PDF, "application/pdf", "rapport.html"),
+    (PDF, "application/pdf", "rapport.exe"),
+    (PDF, None, "rapport.svg"),
+    (PNG, "image/png", "logo.svg"),
+    (PNG, "application/octet-stream", "x.bin"),
+    (b"a,b\n1,2\n", "text/csv", "t.html"),
+    (b"a,b\n1,2\n", "text/plain", "t.js"),
+    (VRAI_DOCX, DOCX, "c.xlsx"),
+    (VRAI_DOCX, DOCX, "c.docm"),
+    (MP4, "video/mp4", "film.mp3"),
+    (MSG, "application/vnd.ms-outlook", "m.doc"),
+    (EML, "message/rfc822", "m.txt"),
+    (PDF, "application/pdf", "rapport.pdf."),
+    (PDF, "application/pdf", "rapport.pdf "),
+])
+def test_une_extension_incoherente_avec_le_type_atteste_est_refusee_415(data, declare, nom):
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(data, declare, nom)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+def test_le_refus_d_extension_nomme_celles_du_type():
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(PDF, "application/pdf", "rapport.html")
+    assert ".html" in str(e.value) and ".pdf" in str(e.value)
+
+
+def test_chaque_type_admis_a_ses_extensions_et_chaque_proposition_est_admise():
+    assert media_store.PROJECT_FILE_TYPES == frozenset(media_store.PROJECT_FILE_EXTENSIONS)
+    for ctype, extensions in media_store.PROJECT_FILE_EXTENSIONS.items():
+        assert extensions and all(x.startswith(".") and x == x.lower() for x in extensions)
+    for ext, ctype in media_store._EXTENSION_TYPE.items():
+        assert ext in media_store.PROJECT_FILE_EXTENSIONS[ctype], (ext, ctype)
+
+
+# ── messages et AAC ─────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("data,declare,nom,attendu", [
+    (MSG, "application/vnd.ms-outlook", "m.msg", "application/vnd.ms-outlook"),
+    (MSG, "application/octet-stream", "m.msg", "application/vnd.ms-outlook"),
+    (MSG, None, "M.MSG", "application/vnd.ms-outlook"),
+    (EML, "message/rfc822", "m.eml", "message/rfc822"),
+    (EML, None, "m.eml", "message/rfc822"),
+    (EML, "text/plain", "m.eml", "message/rfc822"),
+    (b"From - Tue Dec 01 10:00:00 2026\n" + EML.replace(b"\r\n", b"\n"), None, "m.eml",
+     "message/rfc822"),
+    (AAC, "audio/aac", "a.aac", "audio/aac"),
+    (AAC, None, "a.aac", "audio/aac"),
+])
+def test_les_messages_et_l_aac_passent(data, declare, nom, attendu):
+    assert media_store.type_de_fichier_projet(data, declare, nom) == attendu
+
+
+# ── Office déclaré `application/zip` ────────────────────────────────────────────
+
+@pytest.mark.parametrize("data,nom,attendu", [
+    (VRAI_PPTX, "deck.pptx", PPTX),
+    (VRAI_DOCX, "contrat.docx", DOCX),
+    (VRAI_XLSX, "budget.xlsx", XLSX),
+])
+def test_un_office_declare_zip_est_juge_sur_ses_octets_et_admis(data, nom, attendu):
+    """Des navigateurs et des outils déclarent un .pptx/.docx/.xlsx `application/zip` :
+    l'extension propose le type, la structure du conteneur l'atteste."""
+    assert media_store.type_de_fichier_projet(data, "application/zip", nom) == attendu
+
+
+@pytest.mark.parametrize("data,nom", [
+    (JAR_DEGUISE, "deck.pptx"),
+    (VRAI_DOCX, "deck.pptx"),       # un docx nommé pptx
+    (ZIP_AVEC_EXE, "budget.xlsx"),
+])
+def test_un_zip_declare_zip_qui_n_est_pas_le_format_du_nom_est_refuse(data, nom):
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(data, "application/zip", nom)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+def test_lien_signe_accepte_un_pptx_declare_zip(lien_signe, ecrits):
+    r = lien_signe.put(f"/api/upload/{_jeton('deck.pptx')}", content=VRAI_PPTX,
+                       headers={"Content-Type": "application/zip"})
+    assert r.status_code == 200, r.text
+    assert ecrits["objets"] == [PPTX]
+
+
+def test_un_type_servi_neutre_n_est_jamais_retenu_par_type_servi():
+    """La part « servis neutres » de la table ne contient que des types que `type_servi`
+    ne retient pas : un ajout là reste servi en `application/octet-stream`."""
+    retenus = (media_store._TEXTE_PASSIF | media_store._FAMILLE_ZIP
+               | media_store._FAMILLE_OLE | media_store._FAMILLE_ISO)
+    for ctype in media_store._SERVIS_NEUTRES:
+        assert ctype not in retenus and ctype not in media_store._SERVIS_TELS_QUELS
+
+
+@pytest.mark.parametrize("data,declare", [
+    (MSG, "application/vnd.ms-outlook"),
+    (EML, "message/rfc822"),
+])
+def test_un_message_est_servi_neutre_en_telechargement(data, declare):
+    assert media_store.type_servi(data, declare) == media_store.TypeServi(
+        "application/octet-stream", attachment=True)
+
+
+def test_l_aac_est_servi_en_audio_aac_et_n_est_plus_pris_pour_du_mp3():
+    assert media_store.type_servi(AAC, None) == media_store.TypeServi("audio/aac", False)
+    assert media_store.type_servi(MP3, None).content_type == "audio/mpeg"
 
 
 def test_la_liste_est_une_constante_nommee_sans_type_actif():
@@ -176,6 +306,20 @@ def tableau_de_bord(ecrits):
         base.bind(projects.project_files_upload, verifier=v), methods=["POST"])]))
 
 
+@pytest.mark.parametrize("nom,data,declare,attendu", [
+    ("m.msg", MSG, "application/vnd.ms-outlook", "application/vnd.ms-outlook"),
+    ("m.eml", EML, "message/rfc822", "message/rfc822"),
+    ("a.aac", AAC, "audio/aac", "audio/aac"),
+])
+def test_tableau_de_bord_accepte_messages_et_aac(tableau_de_bord, ecrits, nom, data,
+                                                 declare, attendu):
+    r = tableau_de_bord.post("/api/me/projects/42/files",
+                             files={"file": (nom, data, declare)},
+                             headers={"Authorization": "Bearer u1"})
+    assert r.status_code == 200, r.text
+    assert ecrits["objets"] == [attendu]
+
+
 def test_tableau_de_bord_accepte_un_pdf(tableau_de_bord, ecrits):
     r = tableau_de_bord.post("/api/me/projects/42/files",
                              files={"file": ("r.pdf", PDF, "application/pdf")},
@@ -191,6 +335,8 @@ def test_tableau_de_bord_accepte_un_pdf(tableau_de_bord, ecrits):
     ("rapport.pdf", ELF, "application/pdf"),
     ("facture.pdf", PE, "application/pdf"),
     ("contrat.docx", JAR_DEGUISE, DOCX),
+    ("rapport.html", PDF, "application/pdf"),   # extension incohérente
+    ("logo.svg", PNG, "image/png"),
 ])
 def test_tableau_de_bord_refuse_415_sans_rien_ecrire(tableau_de_bord, ecrits, nom, data,
                                                      declare):
@@ -239,6 +385,7 @@ def test_lien_signe_accepte_un_docx_en_multipart(lien_signe, ecrits):
     ("rapport.pdf", "application/pdf", ELF, "application/pdf"),
     ("setup.exe", None, PE, "application/octet-stream"),
     ("contrat.docx", DOCX, ZIP_AVEC_EXE, DOCX),
+    ("rapport.html", "application/pdf", PDF, "application/pdf"),  # extension incohérente
 ])
 def test_lien_signe_refuse_415_avant_de_bruler_le_jeton(lien_signe, ecrits, nom, mint_ct,
                                                         data, ct):
@@ -267,6 +414,14 @@ def test_deposer_fichier_projet_refuse_meme_appele_directement(ecrits):
     assert ecrits["objets"] == []
     row = ut.deposer_fichier_projet("u1", target, PDF, "application/pdf")
     assert row["mime"] == "application/pdf"
+
+
+def test_deposer_fichier_projet_refuse_un_nom_incoherent(ecrits):
+    target = {"kind": "project_file", "project_id": 42, "filename": "r.html"}
+    with pytest.raises(ut.UploadError) as e:
+        ut.deposer_fichier_projet("u1", target, PDF, "application/pdf")
+    assert (e.value.status, e.value.code) == (415, "file_type")
+    assert ecrits["objets"] == [] and ecrits["lignes"] == []
 
 
 def _zip_compresse(entrees: dict) -> bytes:

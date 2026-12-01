@@ -279,8 +279,9 @@ _REFUS_DE_LA_RECEPTION = (
     DeclaredError(413, "image_too_large", "`image` : au-delà de 2 Mo"),
     DeclaredError(415, "file_type",
                   "`project_file` : type non accepté, jugé sur les octets "
-                  "(`media_store.PROJECT_FILE_TYPES` : PDF, Office, OpenDocument, texte, "
-                  "CSV, TSV, Markdown, JSON, images, audio, vidéo) — le jeton n'est pas "
+                  "(`media_store.PROJECT_FILE_EXTENSIONS` : PDF, Office, OpenDocument, "
+                  "texte, CSV, TSV, Markdown, JSON, messages Outlook, images, audio, vidéo), "
+                  "ou nom dont l'extension n'est pas celle du type — le jeton n'est pas "
                   "consommé"),
     DeclaredError(400, "unsupported_type",
                   "`image` : ni png, ni jpeg, ni gif, ni webp (jugé sur les octets)"),

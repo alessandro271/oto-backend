@@ -258,12 +258,18 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > jusqu'au 21/09/2026, un fichier de plus de 2 Mo était refusé au dépôt du tableau de bord
 > et finissait `object_too_large` à l'extraction (ADR 0074, étape 0).
 > ⚠️ **Une seule liste de types pour un fichier de projet** (CASA 5.2.1) :
-> `media_store.PROJECT_FILE_TYPES` — PDF, Word/Excel/PowerPoint (OOXML et 97-2003),
-> OpenDocument, texte/CSV/TSV/Markdown/JSON/NDJSON, images png/jpeg/gif/webp/heic/avif,
-> audio mp3/wav/ogg/flac/m4a/webm, vidéo mp4/mov/webm. Jugée sur les OCTETS par
-> `media_store.type_de_fichier_projet` (signature, structure du conteneur ZIP — lecture
-> bornée —, indice de flux OLE, texte UTF-8, UTF-16 à BOM ou cp1252 sans balisage actif ni
-> contrôle) ; le type déclaré puis l'extension ne font que départager.
+> `media_store.PROJECT_FILE_EXTENSIONS` (type → extensions admises ; `PROJECT_FILE_TYPES`
+> en est la liste des clés) — PDF, Word/Excel/PowerPoint (OOXML et 97-2003), OpenDocument,
+> texte/CSV/TSV/Markdown/JSON/NDJSON, messages Outlook (.msg) et RFC 822 (.eml), images
+> png/jpeg/gif/webp/heic/avif, audio mp3/aac/wav/ogg/flac/m4a/webm, vidéo mp4/mov/webm.
+> Jugée sur les OCTETS par `media_store.type_de_fichier_projet` (signature, structure du
+> conteneur ZIP — lecture bornée —, flux du répertoire OLE, en-tête d'un message, texte
+> UTF-8, UTF-16 à BOM ou cp1252 sans balisage actif ni contrôle) ; le type déclaré puis
+> celui que propose l'extension sont rejugés sur les octets. Le NOM doit ensuite porter
+> une extension admise pour le type attesté (un nom sans extension est accepté) : sinon
+> 415, rien n'est écrit — le nom rangé, et celui du téléchargement, disent donc le type.
+> Les messages (.msg, .eml) sont servis neutres, `application/octet-stream` en
+> téléchargement (`type_servi`).
 > Hors liste : **415 `file_type`**, sur les trois chemins — dépôt du tableau de bord, lien
 > signé (jugé AVANT de consommer le jeton) et `oto_import` (`deposer_fichier_projet`).
 > Avant, HTML/SVG/inconnu étaient rangés neutres en téléchargement (#562) ; ils sont

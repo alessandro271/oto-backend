@@ -142,14 +142,16 @@ project_files_upload.contrat = ContratDeRoute(
         "Dépose un fichier brut dans un projet (droit d'écriture requis). Corps "
         "multipart : une partie `file` (le fichier, son type est jugé sur les octets : "
         "PDF, Word, Excel, PowerPoint, OpenDocument, texte, CSV, TSV, Markdown, JSON, "
-        "images, audio, vidéo — autre chose est refusé 415 `file_type`), "
+        "messages Outlook (.msg, .eml), images, audio, vidéo, chacun sous son extension "
+        "usuelle — autre chose est refusé 415 `file_type`), "
         "et en option `title` et `description`. Rend la fiche du fichier, avec une "
         "adresse de téléchargement signée."),
     errors=(
         DeclaredError(415, "file_type",
                       "type non accepté, jugé sur les octets "
-                      "(`media_store.PROJECT_FILE_TYPES`) : HTML, SVG, XML, script, "
-                      "exécutable, archive, ou octets qui ne sont pas ce qu'ils disent"),
+                      "(`media_store.PROJECT_FILE_EXTENSIONS`) : HTML, SVG, XML, script, "
+                      "exécutable, archive, octets qui ne sont pas ce qu'ils disent, ou nom "
+                      "dont l'extension n'est pas celle du type ; rien n'est écrit"),
     ),
     corps={"POST": {"multipart/form-data": {
         "type": "object", "required": ["file"],

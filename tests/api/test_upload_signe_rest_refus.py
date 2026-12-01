@@ -348,7 +348,8 @@ def test_un_champ_file_textuel_est_un_400_pas_un_500(client, journal):
 
 def test_le_type_declare_par_la_partie_multipart_atteint_la_materialisation(client,
                                                                            journal):
-    r = client.post(f"/api/upload/{_jeton()}",
+    # Le nom rangé est celui du jeton : il porte l'extension du type attesté (CASA 5.2.1).
+    r = client.post(f"/api/upload/{_jeton(target={**CIBLE, 'filename': 'rapport.pdf'})}",
                     files={"file": ("rapport.pdf", b"%PDF-1.4 x", "application/pdf")})
     assert r.status_code == 200
     assert journal["materialises"][0][3] == "application/pdf"

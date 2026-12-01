@@ -189,9 +189,11 @@ refused on a reply; `attachments` (inline images included) are accepted.
 **The body — exactly one of three.** `body` is markdown, rendered as HTML (the `gmail`
 rendering): the choice for an ordinary message. `html` is an HTML body sent AS IS — no
 markdown pass, no rewriting, no cleanup: use it when the layout matters (a branded email,
-a newsletter, styled tables), or to send an HTML file someone prepared. `html_source` is
-the same, read from a file: a `source` ref (same kinds as `attachments`) whose content is
-the HTML, UTF-8, up to 1 MB. ⚠️ Outlook renders HTML with Word's engine, which ignores
+a newsletter, styled tables), or to send HTML someone prepared — pass that HTML itself in
+`html`. `html_source` is the same, read from a file kept elsewhere: a `source` ref to a
+Drive file, a URL or a mail attachment whose content is the HTML, UTF-8, up to 1 MB. A
+project does not hold HTML files: give the HTML in `html`, not as a project file.
+⚠️ Outlook renders HTML with Word's engine, which ignores
 much modern CSS: before writing HTML for Outlook, read the oto guide "Mails HTML
 compatibles Outlook" (`oto_guide op=read slug=outlook-html`).
 
@@ -208,9 +210,9 @@ _COMPOSITION_ARGS = """\
     body: the message, in markdown — or `html` / `html_source`, not several.
     html: the message as HTML, sent exactly as given (a reply too: it goes above the
         quoted message).
-    html_source: a `source` ref to the HTML file (`{"kind":"project_file",
-        "project_id":…,"file_id":…}`, `{"kind":"url","url":…}`, drive, gmail), UTF-8,
-        ≤ 1 MB, sent exactly as read.
+    html_source: a `source` ref to an HTML file kept elsewhere (`{"kind":"drive",
+        "file_id":…}`, `{"kind":"url","url":…}`, gmail), UTF-8, ≤ 1 MB, sent exactly
+        as read. A project holds no HTML file: pass the HTML itself in `html`.
     to: recipient addresses — a new message only.
     cc: carbon-copy addresses — a new message only.
     bcc: blind-copy addresses — a new message only.
