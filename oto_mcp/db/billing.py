@@ -3,23 +3,13 @@
 La facturation est tenue par oto-commerce depuis la coupure du cœur (#1097), et son code
 est sorti du cœur (#1104). Les tables (`org_subscriptions`, `billing_payments`,
 `billing_identities`, `billing_invoices`, `billing_contracts`, `option_comps`) restent
-en base jusqu'à leur export puis leur retrait, deux gestes d'exploitation. Deux lecteurs
-demeurent : l'export de reprise du commerce (`export_commerce`, tant que le commerce
-l'appelle) et la garde d'effacement d'org (`ABONNEMENT_QUI_PRELEVE`).
+en base jusqu'à leur export puis leur retrait, deux gestes d'exploitation. Un seul lecteur
+demeure : l'export de reprise du commerce (`export_commerce`, tant que le commerce
+l'appelle).
 """
 from __future__ import annotations
 
 from ._conn import _connect
-
-# Un abonnement qui PRÉLÈVE (ou prélèvera) au sens de la table figée : `active`/`past_due`,
-# ni résilié à fin de période (`canceled_at` posé), ni offert (`comp`), ni réglé hors
-# plateforme (`contract`). Lu par la garde d'effacement d'org (`effacement/perimetre.py`).
-# Préfixe d'alias `s.` : posé dans un `FROM org_subscriptions s`.
-ABONNEMENT_QUI_PRELEVE = (
-    "s.status IN ('active', 'past_due') AND s.canceled_at IS NULL "
-    "AND s.provider NOT IN ('comp', 'contract')"
-)
-
 
 # ── l'export pour la reprise par oto-commerce (#1085) ────────────────────────
 #

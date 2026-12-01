@@ -1,10 +1,11 @@
-"""Le cycle d'un effacement, de la demande au reçu (docs/effacement-d-org.md).
+"""Le cycle d'un effacement, de la commande au reçu (docs/effacement-d-org.md).
 
-Sur une vraie base : la demande part chez le titulaire (le mail est capturé, le lien
-en est tiré), seul le titulaire confirme, la confirmation suspend l'org, l'annulation
-la rouvre ; puis le travail de fond, au terme du délai, purge, écrit le reçu et retire
-de la demande ce qui était personnel. Les gestes HORS base (stockage, Unipile, Logto,
-archives du journal) sont remplacés : chacun a son banc.
+Sur une vraie base : le back de l'exploitant commande l'effacement par la route de
+service (une ligne d'abonnement « active » ne le retient pas : le cœur ne connaît ni plan
+ni paiement), la commande suspend l'org, l'annulation la rouvre ; puis le travail de fond,
+au terme du délai, purge, écrit le reçu et retire de la demande ce qui était personnel.
+Les gestes HORS base (stockage, Unipile, Logto, archives du journal) sont remplacés :
+chacun a son banc.
 """
 from __future__ import annotations
 
@@ -13,12 +14,13 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 from psycopg.rows import dict_row  # noqa: E402
 
-from oto_mcp import config, org_store  # noqa: E402
+from oto_mcp import org_store  # noqa: E402
 from oto_mcp.capabilities import org_erasure as cap  # noqa: E402
-from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx  # noqa: E402
+from oto_mcp.capabilities._types import AuthzDenied, RawCtx, ResolvedCtx  # noqa: E402
 from oto_mcp.effacement import demandes, externes, travail  # noqa: E402
 
 TITULAIRE, MEMBRE, AUTRE = "cycle-titulaire", "cycle-membre", "cycle-autre"
+SERVICE = ResolvedCtx(sub="service:exploitant", org_id=None, role="service:commerce")
 
 
 @pytest.fixture(scope="module")
@@ -34,121 +36,65 @@ def base(live, pg_module_dsn):
                   (o, TITULAIRE, o, MEMBRE, autre, AUTRE))
         c.execute("INSERT INTO projects (owner_type, owner_id, name) VALUES ('org', %s, 'p')",
                   (str(o),))
+        # Une ligne de la table de facturation figée : elle ne retient plus rien.
+        c.execute("INSERT INTO org_subscriptions (org_id, plan, status) VALUES (%s, 'pro', "
+                  "'active')", (o,))
     yield {"dsn": pg_module_dsn, "org": o}
 
 
-# Partagé par les tests du module : ils se suivent comme les temps d'un même cycle.
-_ENVOYES: list[dict] = []
-
-
 @pytest.fixture
-def mails(monkeypatch):
-    # Une instance qui purge : sans l'interrupteur, demander et confirmer sont refusés.
+def ouvert(monkeypatch):
+    # Une instance qui purge : sans l'interrupteur, la commande est refusée.
     monkeypatch.setenv(travail.ENV_ACTIF, "1")
-    envoyes = _ENVOYES
-    monkeypatch.setattr(cap, "send_org_erasure_confirm_email",
-                        lambda to, **kw: envoyes.append({"to": to, **kw}) or True)
-    monkeypatch.setattr(travail, "_prevenir", lambda d, m: envoyes.append({"fin": d["id"]}))
-    monkeypatch.setattr(config, "invite_base_url", lambda: "https://app.exemple.test")
-    return envoyes
 
 
-def _ctx(sub, org_id=None):
-    return ResolvedCtx(sub=sub, org_id=org_id, role="member")
+def _op(op, org_id, **kw):
+    return cap._org_erasure(SERVICE, cap.OrgErasureInput(op=op, org_id=org_id, **kw))
 
 
-def _demander(org_id, sub=TITULAIRE, **kw):
-    return cap._org_erasure(_ctx(sub, org_id), cap.OrgErasureInput(op="request", org_id=org_id, **kw))
-
-
-def _jeton(mails) -> str:
-    return mails[-1]["confirm_url"].rsplit("/", 1)[1]
-
-
-def _confirmer(sub, jeton, op="confirm"):
-    return cap._org_erasure_confirm(_ctx(sub), cap.ErasureConfirmInput(op=op, token=jeton))
-
-
-def test_une_instance_qui_ne_purge_pas_refuse_la_demande(base, mails, monkeypatch):
-    monkeypatch.delenv(travail.ENV_ACTIF)
+def test_une_instance_qui_ne_purge_pas_refuse_la_commande(base, monkeypatch):
+    monkeypatch.delenv(travail.ENV_ACTIF, raising=False)
     with pytest.raises(AuthzDenied) as e:
-        _demander(base["org"])
+        _op("request", base["org"])
     assert e.value.code == "erasure_disabled"
 
 
-def test_le_lien_part_chez_le_titulaire_et_lui_seul_confirme(base, mails):
-    out = _demander(base["org"])
-    assert out["erasure"]["state"] == "requested" and out["emailed"] is True
-    assert mails[-1]["to"] == f"{TITULAIRE}@exemple.test"
-    assert out["erasure"]["confirm_to"] == "c***@exemple.test"
-    jeton = _jeton(mails)
-    assert _confirmer(AUTRE, jeton, "preview")["is_recipient"] is False
-    with pytest.raises(AuthzDenied) as e:
-        _confirmer(AUTRE, jeton)
-    assert e.value.status == 403
-    with pytest.raises(AuthzDenied) as e:
-        _demander(base["org"])
-    assert e.value.code == "erasure_pending"
-    # Ni en « voir en tant que » (un super admin sous l'identité du titulaire)…
-    from oto_mcp import session_org
-    vue = session_org.set_view_user(TITULAIRE)
-    try:
-        with pytest.raises(AuthzDenied) as e:
-            _confirmer(TITULAIRE, jeton)
-        assert e.value.code == "not_recipient"
-    finally:
-        session_org.reset_view_user(vue)
-    # … ni par un titulaire qui n'est plus admin de l'org.
-    with psycopg.connect(base["dsn"], autocommit=True) as c:
-        c.execute("UPDATE org_members SET org_role = 'org_member' WHERE org_id = %s AND sub = %s",
-                  (base["org"], TITULAIRE))
-    try:
-        with pytest.raises(AuthzDenied) as e:
-            _confirmer(TITULAIRE, jeton)
-        assert e.value.code == "not_recipient"
-    finally:
-        with psycopg.connect(base["dsn"], autocommit=True) as c:
-            c.execute("UPDATE org_members SET org_role = 'org_admin' "
-                      "WHERE org_id = %s AND sub = %s", (base["org"], TITULAIRE))
-    fait = _confirmer(TITULAIRE, jeton)
-    assert fait["erasure"]["state"] == "scheduled"
+def test_la_commande_suspend_l_org_et_fixe_la_purge(base, ouvert):
+    assert _op("plan", base["org"])["plan"]
+    out = _op("request", base["org"], reason="demande RGPD n° 42")
+    d = out["erasure"]
+    assert d["state"] == "scheduled" and d["reason"] == "demande RGPD n° 42"
+    assert d["scheduled_for"] is not None and d["plan"]
     assert org_store.get_org_suspension(base["org"]) is not None
-    # Usage unique : le même lien ne sert plus.
+    assert _op("status", base["org"])["erasure"]["id"] == d["id"]
     with pytest.raises(AuthzDenied) as e:
-        _confirmer(TITULAIRE, jeton)
-    assert e.value.code == "invalid_link"
+        _op("request", base["org"])
+    assert e.value.code == "erasure_pending"
 
 
-def test_annuler_rouvre_l_org(base, mails):
-    out = cap._org_erasure(_ctx(TITULAIRE, base["org"]),
-                           cap.OrgErasureInput(op="cancel", org_id=base["org"]))
+def test_annuler_rouvre_l_org(base, ouvert):
+    out = _op("cancel", base["org"])
     assert out["erasure"]["state"] == "cancelled"
     assert org_store.get_org_suspension(base["org"]) is None
-
-
-def test_un_super_admin_non_membre_doit_donner_un_motif(base, mails):
     with pytest.raises(AuthzDenied) as e:
-        _demander(base["org"], sub=AUTRE)
-    assert e.value.code == "missing_reason"
-    out = _demander(base["org"], sub=AUTRE, reason="demande RGPD reçue par mail")
-    assert out["erasure"]["via"] == "operator"
-    assert mails[-1]["par_operateur"] is True
+        _op("cancel", base["org"])
+    assert e.value.code == "no_pending_erasure"
 
 
-def test_l_org_reste_suspendue_tant_que_l_effacement_est_confirme(base, mails):
+def test_l_org_reste_suspendue_tant_que_l_effacement_est_commande(base, ouvert):
     from oto_mcp.capabilities import org_suspension as susp
-    _confirmer(TITULAIRE, _jeton(mails))
+    _op("request", base["org"])
     with pytest.raises(AuthzDenied) as e:
-        susp._org_suspension(_ctx("operateur"), susp.OrgSuspensionInput(op="resume",
-                                                                        org_id=base["org"]))
+        susp._org_suspension(ResolvedCtx(sub="operateur", org_id=None, role="member"),
+                             susp.OrgSuspensionInput(op="resume", org_id=base["org"]))
     assert e.value.code == "erasure_scheduled"
     assert org_store.get_org_suspension(base["org"]) is not None
-    # Le message servi aux membres dit « restaurer », pas « prendre un plan ».
+    # Le message servi aux membres dit « suppression », pas « prendre un plan ».
     from oto_mcp import org_suspension as garde
-    assert "restaurer" in garde.message(base["org"])
+    assert "en cours de suppression" in garde.message(base["org"])
 
 
-def test_sans_l_interrupteur_le_travail_n_ecrit_rien(base, mails, monkeypatch):
+def test_sans_l_interrupteur_le_travail_n_ecrit_rien(base, monkeypatch):
     monkeypatch.delenv(travail.ENV_ACTIF, raising=False)
     d = demandes.vivante(base["org"])
     with psycopg.connect(base["dsn"], autocommit=True) as c:
@@ -161,7 +107,7 @@ def test_sans_l_interrupteur_le_travail_n_ecrit_rien(base, mails, monkeypatch):
                   "WHERE id = %s", (d["id"],))
 
 
-def test_le_travail_purge_au_terme_du_delai_puis_retire_le_personnel(base, mails, monkeypatch):
+def test_le_travail_purge_au_terme_du_delai_puis_retire_le_personnel(base, monkeypatch):
     monkeypatch.setenv(travail.ENV_ACTIF, "1")
     d = demandes.vivante(base["org"])
     # Avant le terme : rien ne bouge.
@@ -190,11 +136,9 @@ def test_le_travail_purge_au_terme_du_delai_puis_retire_le_personnel(base, mails
     assert travail.passer()["terminees"] == 1
     fin = demandes.lire(d["id"])
     assert fin["state"] == "done"
-    assert fin["org_name"] is None and fin["confirm_email"] is None and fin["snapshot"] is None
-    assert fin["confirm_sub"] is None
+    assert fin["snapshot"] is None
     assert fin["receipt"]["repetition"]["lignes"] > 0
     assert fin["receipt"]["base"]["total"] > 0
-    assert {"fin": d["id"]} in mails
     with psycopg.connect(base["dsn"], row_factory=dict_row) as c:
         assert c.execute("SELECT count(*) AS n FROM projects WHERE owner_type = 'org' "
                          "AND owner_id = %s", (str(base["org"]),)).fetchone()["n"] == 0
@@ -204,19 +148,25 @@ def test_le_travail_purge_au_terme_du_delai_puis_retire_le_personnel(base, mails
                          (AUTRE,)).fetchone()["n"] == 1
     # Le commerce voit l'effacement fini, l'acquitte, et ne le revoit plus.
     assert [e["id"] for e in demandes.pour_le_commerce()] == [d["id"]]
-    assert cap._acquitter(_ctx("commerce"), cap.CommerceAckInput(erasure_id=d["id"]))
+    assert cap._acquitter(SERVICE, cap.CommerceAckInput(erasure_id=d["id"]))
     assert demandes.pour_le_commerce() == []
     with pytest.raises(AuthzDenied) as e:
-        _demander(base["org"], sub=AUTRE, reason="encore")
+        _op("request", base["org"])
     assert e.value.code == "already_erased"
 
 
-def test_aucun_jeton_ni_agent_n_atteint_l_effacement():
-    """Un geste de personne : aucune face MCP, et la face REST refuse tout jeton `oto_`
-    (délégation d'un agent hébergé comprise) — session interactive seule."""
+def test_seul_le_service_commande_l_effacement():
+    """Un geste de service : aucune face MCP, une seule route, sous `/api/service/`, à
+    l'identité de service seule. Le parcours par lien (demande d'un admin, confirmation
+    du titulaire) n'existe plus."""
     from oto_mcp.capabilities import registry
-    for cle in ("org.erasure", "org.erasure_confirm"):
-        c = next(c for c in registry.CAPABILITIES if c.key == cle)
-        assert c.mcp is None, cle
-        assert all(not b.allow_api_token and not b.allow_issuer_token
-                   for b in c.rest_bindings()), cle
+    from oto_mcp.capabilities._authz import accepts_service
+    cles = {c.key for c in registry.CAPABILITIES}
+    assert not cles & {"org.erasure", "org.erasure_confirm"}
+    c = next(c for c in registry.CAPABILITIES if c.key == "service.org.erasure")
+    assert c.mcp is None and accepts_service(c.authz)
+    assert [(b.verb, b.path) for b in c.rest_bindings()] == [
+        ("POST", "/api/service/orgs/{id}/erasure")]
+    with pytest.raises(AuthzDenied) as e:
+        c.authz(RawCtx(sub="un-compte"), None)
+    assert e.value.code == "service_required"

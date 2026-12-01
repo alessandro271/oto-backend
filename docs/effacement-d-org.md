@@ -1,25 +1,28 @@
 ---
-title: Effacer une org — entière, confirmée, vérifiée
+title: Effacer une org — entière, commandée par le back de l'exploitant, vérifiée
 type: reference
 description: >-
-  L'effacement définitif d'une org (RGPD art. 17) : demandé par un admin de l'org ou
-  par un super admin pour le compte du client, confirmé par le titulaire depuis un lien
-  à usage unique, suspendu sur-le-champ, purgé au terme d'un délai de grâce de 7 jours
-  par le travail de fond `oto-mcp maintenance effacements`. Ce qui part (chaque table
-  du classement de l'export, plus une décision écrite pour chacune de celles qu'il
-  laisse), ce qui reste et pourquoi (pièces comptables, preuve d'acceptation des CGU
-  sans IP), les comptes qui partent avec l'org (ceux dont c'était la seule), les
-  gestes hors base (stockage, Unipile, Logto, archives froides du journal), le reçu, et
-  la face du commerce.
+  L'effacement définitif d'une org (RGPD art. 17) : commandé par le back de
+  l'exploitant, après résiliation, par une seule route de service
+  (`service.org.erasure`) ; l'org est suspendue sur-le-champ et purgée au terme d'un
+  délai de grâce de 7 jours par le travail de fond `oto-mcp maintenance effacements`.
+  Ce qui part (chaque table du classement de l'export, plus une décision écrite pour
+  chacune de celles qu'il laisse), ce qui reste et pourquoi (pièces comptables, preuve
+  d'acceptation des CGU sans IP), les comptes qui partent avec l'org (ceux dont c'était
+  la seule), les gestes hors base (stockage, Unipile, Logto, archives froides du
+  journal), le reçu, et le suivi par le service.
 ---
 
 # Effacer une org
 
-`oto_mcp/effacement/`, capacité `org.erasure` (`capabilities/org_erasure.py`). Décisions
-du 12/11/2026 : déclenché par un admin de l'org **ou** par un super admin pour le compte du
-client ; confirmé par le titulaire, par mail ; **7 jours** de grâce ; un compte dont c'était
-la **seule** org part avec elle ; l'effacement d'une PERSONNE seule (ADR 0062-D2) est un
-autre geste, à venir.
+`oto_mcp/effacement/`, capacité `service.org.erasure` (`capabilities/org_erasure.py`).
+Décisions du 12/11/2026 : **7 jours** de grâce ; un compte dont c'était la **seule** org
+part avec elle ; l'effacement d'une PERSONNE seule (ADR 0062-D2) est un autre geste, à
+venir. Décision du 01/12/2026 : **une seule route, un seul geste**. Le cœur ne connaît ni
+plan ni paiement : le back de l'exploitant recueille la demande de son client, **résilie**
+son abonnement, **puis** commande l'effacement. Il n'y a plus de parcours dans le cœur
+(ni demande d'un admin, ni lien de confirmation, ni mail) ; une instance qui veut un
+parcours pour ses clients le branche, chez elle, sur cette route.
 
 ⚠️ Ce geste **renverse** la règle « aucun hard-delete, les FK restent pour l'audit » —
 pour ce seul chemin, et sous ses gardes. Archiver (`org.archive`), suspendre
@@ -30,32 +33,33 @@ restent des gestes qui ne détruisent rien.
 
 | état | qui | ce qui se passe |
 |---|---|---|
-| `requested` | admin de l'org (`via=owner`) ou super admin (`via=operator`, `reason` exigé) | le périmètre est vérifié, un lien `/erasure/<jeton>` (72 h, usage unique, seule l'EMPREINTE est gardée) part chez le **titulaire** : le créateur de l'org s'il en est admin, sinon l'admin le plus ancien. Rien n'est suspendu. |
-| `scheduled` | le titulaire, connecté sous SON compte | il voit le plan (`op=preview`), confirme (`op=confirm`) : les refus se rejouent, le périmètre est **figé**, l'org est **suspendue**, la purge est fixée à `confirmed_at + 7 j`. |
-| `cancelled` | admin de l'org ou super admin | possible jusqu'au début de la purge ; la suspension posée par la confirmation est levée (et elle seule : une suspension d'une autre origine reste). |
-| `expired` | — | lien non utilisé en 72 h. |
-| `running` | `oto-mcp maintenance effacements` | les étapes ci-dessous, chacune notée au reçu ; un échec garde l'état et rejoue au passage suivant. |
+| `scheduled` | le back de l'exploitant (`op=request`, `reason` facultatif : la référence de la demande chez lui) | les refus sont vérifiés, le périmètre est **figé**, l'org est **suspendue**, la purge est fixée à `requested_at + 7 j`. Encore annulable. |
+| `cancelled` | le back de l'exploitant (`op=cancel`) | possible jusqu'au début de la purge ; la suspension posée par la commande est levée (et elle seule : une suspension d'une autre origine reste). |
+| `running` | `oto-mcp maintenance effacements` | la purge a commencé, plus d'annulation : les étapes ci-dessous, chacune notée au reçu ; un échec garde l'état et rejoue au passage suivant. |
 | `failed` | — | 5 échecs : un opérateur lit `last_error`. |
-| `done` | — | reçu écrit ; nom de l'org, adresse de confirmation et périmètre retirés de la demande ; mail « c'est fait ». |
+| `done` | — | reçu écrit ; périmètre figé (des comptes) retiré de la demande. |
 
-Surfaces (REST seule — le jeton est un secret porteur, aucune face MCP ne le reçoit) :
-`POST /api/orgs/{id}/erasure` (`op=plan|request|cancel|status`),
-`POST /api/org-erasures/confirmation` (`op=preview|confirm`, jeton dans le CORPS),
+Les états `requested` et `expired`, et les colonnes `token_hash`, `token_expires_at`,
+`confirm_sub`, `confirm_email`, `org_name` et `confirmed_at` de `org_erasures`, sont
+ceux de l'ancien parcours par lien : le schéma les garde jusqu'à la révision qui les
+retirera, plus rien ne les écrit. Une demande `requested` restée en base échoit au
+passage du travail (son lien ne se confirme plus) ; une demande posée avant le retrait
+voit ce qu'elle portait de personnel vidé à sa clôture.
+
+Surfaces (REST seule, identité de service `commerce`, sous `/api/service/`) :
+`POST /api/service/orgs/{id}/erasure` (`op=plan|request|cancel|status`),
 `GET /api/service/org-erasures`, `POST /api/service/org-erasures/{id}/commerce-erased`.
-**Un geste de personne** : les deux premières routes refusent tout jeton `oto_`
-(`allow_api_token=False`), délégation d'un agent hébergé comprise — session interactive
-seule. La confirmation refuse aussi le « voir en tant que » et un titulaire qui n'est plus
-admin de l'org (`not_recipient`). Un partant fusionné dans un autre compte pendant le
-délai (`sub_aliases`) ne part pas : il n'est plus un compte à lui.
-`org.erasure` et `org.erasure_confirm` restent servies à une org **suspendue**
-(`org_suspension.OUVERTES`) : c'est suspendue qu'on suit ou annule, et une org arrêtée en
-fin d'essai est la première à vouloir partir.
+**Un geste de service** : aucun compte, fût-il super admin, ni jeton `oto_`, ni agent
+n'atteint ces routes (`COMMERCE_SERVICE`). C'est au back de l'exploitant de vérifier que
+la demande vient bien de son client.
 
-## Refus (avant le lien, et rejoués à la confirmation)
+## Refus (à la commande, et rejoués au début de la purge pour les comptes)
 
-`subscription_active` (un abonnement qui prélève : résilier d'abord), `operator_account`
-(un compte d'opérateur n'a que cette org), `tenant_admin_account` (un admin de tenant n'a
-que cette org), `no_owner` (aucun admin joignable), `already_erased`, `erasure_pending`.
+`operator_account` (un compte d'opérateur n'a que cette org), `tenant_admin_account` (un
+admin de tenant n'a que cette org), `already_erased`, `erasure_pending`,
+`erasure_disabled` (l'instance ne purge pas : `OTO_EFFACEMENTS` absente). **Aucune garde
+d'abonnement** : un abonnement qui prélève encore est l'affaire du back de l'exploitant,
+qui résilie avant de commander.
 
 ## Le périmètre (`effacement/perimetre.py`)
 
@@ -63,7 +67,7 @@ L'org, ses équipes, et toute ligne de l'org quel que soit le membre (`ParOrg`, 
 `'<org>:<sub>'`). Les **partants** — les membres dont c'est la seule org — partent
 entiers (`ParSub`, `user`, `ParSubSansOrg`) ; les **restants** gardent leur compte et ce
 qui est à eux hors de l'org (leurs objets personnels, même créés dans l'org, restent à
-eux). Le tenant n'est jamais du périmètre. Le périmètre est figé à la confirmation dans
+eux). Le tenant n'est jamais du périmètre. Le périmètre est figé à la commande dans
 `org_erasures.snapshot` : la purge efface les appartenances qui le définissent.
 
 ## Ce que devient chaque table (`effacement/disposition.py`)
@@ -134,8 +138,9 @@ de notre stockage citée dans le TEXTE d'une ligne effacée (une image déposée
 n'a d'autre trace) ; les archives froides sont recopiées OCTET POUR OCTET pour les lignes
 gardées (le CSV de PostgreSQL distingue NULL de `""`, le module `csv` non).
 
-Pendant le délai de grâce, la suspension posée par la confirmation **ne se lève que par
-l'annulation** : `op=resume` (super admin, commerce) refuse en 409 `erasure_scheduled`.
+Pendant le délai de grâce, la suspension posée par la commande **ne se lève que par
+l'annulation** (`service.org.erasure` `op=cancel`) : `op=resume` (super admin, commerce)
+refuse en 409 `erasure_scheduled`.
 
 Ce que l'effacement ne touche pas, et le dit : les **sauvegardes** de la base expirent selon
 leur rétention (dépôt `infra`) ; les événements **Sentry** selon la leur ; le **bac à
@@ -143,8 +148,10 @@ sable** d'un abonnement de modèle (`user_model_subscriptions.sandbox_id`) vit h
 n'est pas détruit par ce geste. Un passage en échec est journalisé (Sentry) et rejoué ;
 au-delà de 5, la demande passe en `failed` et attend un opérateur — aucune alerte dédiée.
 
-## Le commerce
+## Le suivi par le service
 
-`service.org.erasures` liste ce qu'il n'a pas acquitté : `scheduled` → rien (encore
-restaurable) ; `running` → résilier ; `done` → effacer sa part (ses tables par org, le client Stripe — les
-factures émises restent chez Stripe), puis `service.org.erasure_ack`.
+`service.org.erasures` liste ce que le service n'a pas acquitté. Il a résilié AVANT de
+commander : `scheduled` → rien à faire, encore annulable ; `running` → rien à faire, la
+purge a commencé ; `done` → effacer sa part (ses tables par org, le client chez le
+prestataire de paiement — les factures émises y restent), prévenir son client, puis
+`service.org.erasure_ack`.
