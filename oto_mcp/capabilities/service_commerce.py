@@ -71,6 +71,9 @@ class ServiceOrgRow(BaseModel):
     id: int
     name: str
     created_at: Optional[str] = None
+    # Le compte qui a créé l'org (`orgs.created_by`), `None` pour une org créée sans
+    # compte (amorçage, script d'exploitation).
+    created_by: Optional[str] = None
     # Le tenant EFFECTIF de l'org (`db.org_tenant_slug`, union des trois axes) : `oto`
     # pour la nôtre, sinon le slug du tenant tiers qui l'héberge (#1072).
     tenant: str
@@ -90,7 +93,7 @@ def _orgs(ctx: ResolvedCtx, inp: ServiceOrgsInput) -> dict:
     rows = org_store.list_orgs_page(inp.after_id, inp.limit + 1)
     page, suite = rows[:inp.limit], len(rows) > inp.limit
     return {"orgs": [{"id": r["id"], "name": r["name"], "created_at": _iso(r["created_at"]),
-                      "tenant": db.org_tenant_slug(r["id"])}
+                      "created_by": r["created_by"], "tenant": db.org_tenant_slug(r["id"])}
                      for r in page],
             "next_after_id": page[-1]["id"] if suite else None}
 
@@ -116,6 +119,10 @@ class ServiceMemberRow(BaseModel):
     email: Optional[str] = None
     org_role: str
     is_active: bool
+    # Le compte est en pause (`users.suspended_at`), comme `suspended` de la fiche d'org.
+    # ⚠️ À ne pas confondre avec `is_active`, qui dit seulement que CETTE org est l'org
+    # active du membre. Faux pour un membre sans ligne `users`.
+    suspended: bool
     joined_at: str
     last_activity_at: Optional[str] = None
     locale: Optional[str] = Field(
@@ -542,7 +549,8 @@ CAPABILITIES += [
     Capability(key="service.orgs.list", handler=_orgs, Input=ServiceOrgsInput,
                authz=COMMERCE_SERVICE, mcp=None, Output=ServiceOrgs,
                description="[service commerce] Non-archived orgs by increasing id, "
-                           "paginated by `after_id`, each with its effective `tenant` "
+                           "paginated by `after_id`, each with its creator's `created_by` "
+                           "and its effective `tenant` "
                            "(`oto` = ours; anything else belongs to a partner).",
                rest=RestBinding("GET", "/api/service/orgs")),
     Capability(key="service.org.groups", handler=_groups, Input=ServiceOrgInput,
@@ -556,7 +564,8 @@ CAPABILITIES += [
                authz=COMMERCE_SERVICE, mcp=None, Output=ServiceMembers,
                errors=(_ORG_INCONNUE,),
                description="[service commerce] Members of an org by seniority "
-                           "(`joined_at`), with email. `activity=true`: also the last "
+                           "(`joined_at`), with email and whether the account is paused "
+                           "(`suspended`). `activity=true`: also the last "
                            "activity under this org (503 `aggregate_incomplete` while the "
                            "daily totals lag); default: members only, "
                            "`last_activity_at` null.",
