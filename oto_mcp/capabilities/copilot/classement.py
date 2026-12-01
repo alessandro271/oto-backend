@@ -113,7 +113,7 @@ def interdit(target: str) -> bool:
     """Never from the in-app agent: `_INTERDITS`, and every tool marked RESERVED
     sensitive read (#2029) — derived from the marks' registry, never copied: its
     conversation keeps tool results for days (`copilot_threads`), and a reserved read
-    keeps nothing. A LOGGED one (`ACCES_JOURNALISE`) stays served here, each read logged."""
+    keeps nothing."""
     from ...lectures_sensibles import marque
     return bool(_INTERDITS.match(target or "")) or marque.est_reservee(target)
 

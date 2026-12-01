@@ -21,7 +21,6 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access
 from ..connectors import verify as connector_verify
-from ..lectures_sensibles import marque
 from ..mcp_errors import McpError
 
 if TYPE_CHECKING:
@@ -29,9 +28,8 @@ if TYPE_CHECKING:
 
 _NAME = "nextmotion"
 
-# No tool of the connector leaves its error MESSAGE in the call log nor in Sentry: an
-# upstream answer quoted in it may name a patient. The code below is what is kept.
-marque.taire_les_erreurs(_NAME)
+# No tool of the connector leaves its error MESSAGE in the call log nor in Sentry
+# (`erreurs_tues`, `providers/nextmotion.py`): the code below is what is kept.
 
 
 def _bad(msg: str, code: str = "nextmotion_bad_request") -> McpError:
