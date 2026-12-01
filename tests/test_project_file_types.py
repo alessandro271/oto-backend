@@ -254,7 +254,7 @@ def test_les_refus_de_principe_couvrent_ce_qu_un_double_clic_lance():
             ".jse", ".wsf", ".wsh", ".pif", ".lnk", ".reg", ".jar", ".cpl", ".msc",
             ".svg", ".wsc", ".sct", ".scf", ".url", ".inf", ".ins", ".isp",
             ".settingcontent-ms", ".appref-ms", ".application", ".library-ms",
-            ".search-ms", ".desktop", ".command", ".terminal"} <= \
+            ".search-ms", ".desktop", ".command", ".terminal", ".vhdx"} <= \
         media_store.EXTENSIONS_REFUSEES
     # Les scripts texte qu'un double-clic ouvre dans un éditeur restent admis.
     assert {".py", ".sh", ".ps1", ".sql"} <= set(media_store.PROJECT_FILE_EXTENSIONS)
@@ -262,7 +262,7 @@ def test_les_refus_de_principe_couvrent_ce_qu_un_double_clic_lance():
 
 @pytest.mark.parametrize("ext", [
     # lanceurs binaires
-    ".iso", ".img", ".vhd", ".dll", ".chm", ".msix", ".appx", ".dmg", ".pkg",
+    ".iso", ".img", ".vhd", ".vhdx", ".dll", ".chm", ".msix", ".appx", ".dmg", ".pkg",
     # Office avec macros
     ".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".xlam", ".ppam",
 ])
@@ -550,3 +550,55 @@ def test_une_entree_zip_corrompue_est_un_415_pas_un_500():
         media_store.type_de_fichier_projet(
             abime, "application/vnd.oasis.opendocument.text", "c.odt")
     assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+# ── les fichiers PRODUITS par une fonction ──────────────────────────────────────
+
+@pytest.fixture
+def rangement(monkeypatch):
+    from oto_mcp.capabilities import functions as F
+    ranges = []
+    monkeypatch.setattr(F.ownership, "can_access", lambda *a, **k: True)
+
+    def _upload_object(prefix, owner_id, data, content_type, filename, *, max_bytes=None,
+                       servi=None):
+        ranges.append((filename, content_type, servi))
+        return f"{prefix}/{owner_id}/k/{filename}"
+
+    monkeypatch.setattr(media_store, "upload_object", _upload_object)
+    monkeypatch.setattr(media_store, "presign_get", lambda key, **kw: "https://signe.invalid")
+    monkeypatch.setattr(db, "add_project_file", lambda pid, key, filename, **kw: {
+        "id": 9, "project_id": pid, "s3_key": key, "filename": filename, **kw})
+    return F, ranges
+
+
+def _produit(nom, data):
+    import base64
+    return {"name": nom, "mime": "application/octet-stream",
+            "base64": base64.b64encode(data).decode()}
+
+
+def test_une_fonction_qui_produit_un_pdf_le_range(rangement):
+    from oto_mcp.capabilities._types import ResolvedCtx
+    F, ranges = rangement
+    [fichier] = F._ranger_les_fichiers(ResolvedCtx(sub="u1"), [_produit("devis.pdf", PDF)],
+                                       42, "devis")
+    assert fichier["mime"] == "application/pdf"
+    assert ranges == [("devis.pdf", "application/pdf",
+                       media_store.TypeServi("application/pdf", False))]
+
+
+@pytest.mark.parametrize("fichiers", [
+    [("setup.exe", PE)],
+    [("page.hta", HTML)],
+    [("devis.pdf", PDF), ("outil.exe", PE)],   # un refus : rien n'est rangé
+    [("logo.png", SVG)],
+])
+def test_une_fonction_qui_produit_un_fichier_non_admis_est_refusee(rangement, fichiers):
+    from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
+    F, ranges = rangement
+    with pytest.raises(AuthzDenied) as e:
+        F._ranger_les_fichiers(ResolvedCtx(sub="u1"),
+                               [_produit(n, d) for n, d in fichiers], 42, "outil")
+    assert (e.value.status, e.value.code) == (415, "file_type")
+    assert ranges == []

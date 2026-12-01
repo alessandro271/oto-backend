@@ -275,7 +275,7 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > (`extension_finale` : `nom_sur`, points et espaces de fin retirés, sans casse, la
 > dernière seule — `rapport.pdf.js` est un `.js`). Refus de principe
 > (`EXTENSIONS_REFUSEES`) : ce qu'un double-clic lance ou monte, en binaire (exe, msi,
-> com, scr, pif, cpl, dll, jar, lnk, chm, msix, appx, iso, img, vhd, dmg, pkg) ou en texte
+> com, scr, pif, cpl, dll, jar, lnk, chm, msix, appx, iso, img, vhd, vhdx, dmg, pkg) ou en texte
 > (bat, cmd, hta, vbs, vbe, js, jse, wsf, wsh, wsc, sct, scf, url, inf, ins, isp, reg, msc,
 > settingcontent-ms, appref-ms, application, library-ms, search-ms, desktop, command,
 > terminal), et le SVG. Office à macros (docm, xlsm, pptm, dotm, xltm, xlam, ppam) : hors
@@ -286,8 +286,9 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `ResponseContentDisposition` dans la signature, donc aussi pour les fichiers rangés
 > avant). La lecture côté serveur (extraction, `html_source` d'Outlook, imports) lit les
 > octets et n'est pas concernée. Les fichiers PRODUITS par une fonction
-> (`functions._ranger_les_fichiers`) ne sont pas des dépôts : ils restent sous la règle de
-> `type_servi` à l'écriture, et sont signés comme tout fichier de projet.
+> (`functions._ranger_les_fichiers`) passent par la même table, tous jugés avant d'en
+> ranger un seul : un fichier refusé rend 415 `file_type` et rien n'est rangé. Une URL
+> sans extension importée par `oto_import` : le 415 dit de passer `filename`.
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une

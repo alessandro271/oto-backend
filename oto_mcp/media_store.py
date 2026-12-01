@@ -551,7 +551,7 @@ _TYPES_EN_LIGNE = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values() if 
 EXTENSIONS_REFUSEES = frozenset({
     # Lanceurs binaires
     ".exe", ".msi", ".com", ".scr", ".pif", ".cpl", ".dll", ".jar", ".lnk", ".chm",
-    ".msix", ".appx", ".iso", ".img", ".vhd", ".dmg", ".pkg",
+    ".msix", ".appx", ".iso", ".img", ".vhd", ".vhdx", ".dmg", ".pkg",
     # Lanceurs en texte
     ".bat", ".cmd", ".hta", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".sct",
     ".scf", ".url", ".inf", ".ins", ".isp", ".reg", ".msc", ".settingcontent-ms",

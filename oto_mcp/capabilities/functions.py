@@ -27,7 +27,7 @@ from ..db import functions as db_functions
 from ..functions import contract, executor
 from . import _bac_occupe, _code_humain
 from ._authz import BY_OP, ORG_MEMBER_OPT, SUB_ONLY
-from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
+from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
 
 # Le palier suit le SCOPE, comme `oto_procedure` : l'org (défaut) ou soi. Membre de l'org
@@ -202,15 +202,25 @@ def _ranger_les_fichiers(ctx: ResolvedCtx, fichiers: list[dict], projet: Optiona
                           "`project=<id>` pour les ranger dans un projet.")
     if not ownership.can_access(ctx.sub, "project", str(projet), "write"):
         raise AuthzDenied(403, "forbidden", f"Écriture refusée sur le projet #{projet}.")
-    ranges = []
+    # Chaque fichier est jugé AVANT d'en ranger un seul, comme un dépôt (CASA 5.2.1) :
+    # l'extension de son nom rangé et ses octets, dans la table des fichiers de projet
+    # (`media_store.PROJECT_FILE_EXTENSIONS`) ; le type que la fonction déclare n'y entre
+    # pas. Un fichier refusé : 415 `file_type`, rien n'est rangé.
+    juges = []
     for f in fichiers:
         contenu = base64.b64decode(f["base64"])
-        # Le type qu'une fonction DÉCLARE ne fait que départager : le fichier est
-        # enregistré et servi sous le type décidé sur son contenu (#562).
-        mime = media_store.type_servi(contenu, f["mime"]).content_type
         try:
-            cle = media_store.upload_object("project-files", str(projet), contenu, mime,
-                                            f["name"], max_bytes=_MAX_FICHIER)
+            mime = media_store.type_de_fichier_projet(contenu, None, f["name"])
+        except media_store.MediaError as e:
+            raise AuthzDenied(415, "file_type",
+                              f"`{slug}` produit `{f['name']}`, refusé dans un projet : "
+                              f"{e}") from None
+        juges.append((f, contenu, mime))
+    ranges = []
+    for f, contenu, mime in juges:
+        try:
+            cle = media_store.upload_fichier_projet(projet, contenu, mime, f["name"],
+                                                    max_bytes=_MAX_FICHIER)
         except media_store.MediaError as e:
             raise AuthzDenied(502, "file_storage_failed", str(e)) from None
         ligne = db.add_project_file(projet, cle, f["name"], mime=mime,
@@ -354,6 +364,13 @@ async def _function(ctx: ResolvedCtx, inp: FunctionInput) -> dict:
     return await run_in_threadpool(_dispatch, ctx, inp)
 
 
+_FICHIER_REFUSE = DeclaredError(
+    415, "file_type",
+    "op=run: a produced file a project doesn't accept — its name's extension isn't in "
+    "`media_store.PROJECT_FILE_EXTENSIONS`, or its bytes aren't that extension's. "
+    "Nothing is stored.")
+
+
 CAPABILITIES += [
     Capability(
         key="me.function", handler=_function, Input=FunctionInput, Output=FunctionOut,
@@ -379,6 +396,6 @@ CAPABILITIES += [
             "`scope='user'`. PROVISIONAL surface."),
         mcp="oto_function",
         rest=RestBinding(verb="POST", path="/api/me/functions"),
-        errors=(_code_humain.REFUS, _bac_occupe.REFUS),
+        errors=(_code_humain.REFUS, _bac_occupe.REFUS, _FICHIER_REFUSE),
     ),
 ]
