@@ -73,11 +73,12 @@ def sans_resultats_non_conserves(fil: dict) -> dict:
     WITHOUT RETENTION (`lectures_sensibles.garde.sans_conservation`) is a marker there, from
     the very step that received it, errors included; the call (name, input) stays. The
     conversation in memory keeps the result for the rest of the request — the model works
-    with what it was served —, and a later request reads the marker."""
+    with what it was served —, and a later request reads the marker. A result whose call
+    cannot be found is not kept either."""
     from ...lectures_sensibles import garde, resultats
     appels = fil.get("messages") or []
     return {champ: resultats.retirer_de(fil.get(champ) or [], appels,
-                                        garde.sans_conservation, inconnus=False)
+                                        garde.sans_conservation, inconnus=True)
             for champ in ("messages", "results")}
 
 

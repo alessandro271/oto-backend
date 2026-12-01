@@ -109,7 +109,8 @@ def test_run_thread_keeps_the_call_not_the_result(fil):
                             {"name": "serper_search", "ok": True}], brut)
     from oto_mcp.lectures_sensibles.resultats import MARQUEUR
     assert NOM not in repr(garde)
-    assert garde["content"][0]["content"] == MARQUEUR
+    assert garde["content"][0]["content"].startswith(MARQUEUR)
+    assert "characters served" in garde["content"][0]["content"]
     assert garde["content"][0]["tool_use_id"] == "t1"
     assert "libre" in repr(garde["content"][1])
 
@@ -138,6 +139,26 @@ def test_run_thread_strips_an_oto_call_whose_call_is_not_found(fil):
     garde = fil["apposer"]([{"name": "oto_call", "ok": True}],
                            {"role": "user", "content": [_tool_result("t9", NOM)]})
     assert NOM not in repr(garde)
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+def test_run_thread_strips_a_result_written_under_another_role(fil, role):
+    """Le retrait se juge sur le segment, pas sur le rôle du tour ni sur sa projection."""
+    from oto_mcp.capabilities import run_thread as RT
+    from oto_mcp.capabilities._types import ResolvedCtx
+
+    fil["assistant"].append({"role": "assistant", "content": [
+        _tool_use("t1", "nextmotion_appointment")]})
+    RT._thread(ResolvedCtx(sub="w", org_id=1), RT.ThreadInput(
+        op="append", run_id="run-A", role=role, content={"text": "suite"},
+        provider_raw={"role": "user", "content": [_tool_result("t1", NOM)]}))
+    assert NOM not in repr(fil["apposes"][-1])
+
+
+def test_run_thread_strips_a_result_whose_call_is_in_the_same_segment(fil):
+    brut = {"role": "user", "content": [_tool_use("t1", "nextmotion_quote"),
+                                        _tool_result("t1", NOM)]}
+    assert NOM not in repr(fil["apposer"]([], brut))
 
 
 def test_run_thread_openai_form(fil):

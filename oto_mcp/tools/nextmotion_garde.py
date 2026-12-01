@@ -139,7 +139,7 @@ def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001
         NextmotionClient(api_key=key.strip()).get_me()
     except UpstreamHTTPError as e:
         if e.status_code in (401, 403):
-            raise connector_verify.NonAutorise(_upstream_message(e)) from e
+            raise connector_verify.NonAutorise(_upstream_message(e)) from None
         raise
 
 

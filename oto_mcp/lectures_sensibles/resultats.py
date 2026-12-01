@@ -65,10 +65,34 @@ def appels(segment: Any, profondeur: int = _PROFONDEUR) -> list[tuple[str, str]]
     return out
 
 
+def marqueur(contenu: Any) -> str:
+    """`MARQUEUR`, suivi de la taille du résultat servi (en caractères) : ce qui se
+    garde d'un résultat retiré, c'est qu'il a existé et combien il pesait."""
+    texte = contenu if isinstance(contenu, str) \
+        else json.dumps(contenu, ensure_ascii=False, default=str)
+    return f"{MARQUEUR} ({len(texte)} characters served)"
+
+
+def a_des_resultats(segment: Any, profondeur: int = _PROFONDEUR) -> bool:
+    """Le segment porte-t-il un résultat d'outil (un bloc `tool_result` ou un message
+    `role: tool`), quel que soit le rôle sous lequel on l'écrit ?"""
+    if profondeur <= 0:
+        return False
+    if isinstance(segment, list):
+        return any(a_des_resultats(v, profondeur - 1) for v in segment)
+    if not isinstance(segment, dict):
+        return False
+    if segment.get("type") == "tool_result" or (
+            segment.get("role") == "tool" and "content" in segment):
+        return True
+    return any(a_des_resultats(v, profondeur - 1) for v in segment.values()
+               if isinstance(v, (dict, list)))
+
+
 def retirer(segment: Any, a_retirer: Callable[[Any], bool],
             profondeur: int = _PROFONDEUR) -> Any:
     """Une copie de `segment` où le contenu de chaque résultat d'outil dont l'identifiant
-    satisfait `a_retirer` est `MARQUEUR` : un bloc `tool_result` (`tool_use_id`) ou un
+    satisfait `a_retirer` est le marqueur (`marqueur`) : un bloc `tool_result` (`tool_use_id`) ou un
     message `role: tool` (`tool_call_id`)."""
     if profondeur <= 0:
         return segment
@@ -77,10 +101,10 @@ def retirer(segment: Any, a_retirer: Callable[[Any], bool],
     if not isinstance(segment, dict):
         return segment
     if segment.get("type") == "tool_result":
-        return {**segment, "content": MARQUEUR} \
+        return {**segment, "content": marqueur(segment.get("content"))} \
             if a_retirer(segment.get("tool_use_id")) else segment
     if segment.get("role") == "tool" and "content" in segment:
-        return {**segment, "content": MARQUEUR} \
+        return {**segment, "content": marqueur(segment.get("content"))} \
             if a_retirer(segment.get("tool_call_id")) else segment
     return {k: retirer(v, a_retirer, profondeur - 1) for k, v in segment.items()}
 
