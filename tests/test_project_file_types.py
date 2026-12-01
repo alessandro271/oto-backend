@@ -192,8 +192,6 @@ def test_un_office_declare_zip_passe_par_son_extension_et_ses_octets(data, nom, 
     (PDF, "application/pdf", "rapport"),         # sans extension
     (PNG, OCTETS, "x.bin"),
     (VRAI_DOCX, DOCX, "c.docm"),
-    (PDF, "application/pdf", "rapport.pdf."),
-    (PDF, "application/pdf", "rapport.pdf "),
     (CSV, "text/csv", "t.csv.exe"),
     (b"console.log('x');\n", "text/javascript", "app.js"),  # lancé par Windows Script Host
 ])
@@ -201,6 +199,43 @@ def test_un_fichier_non_attendu_est_refuse_415(data, declare, nom):
     with pytest.raises(media_store.MediaError) as e:
         media_store.type_de_fichier_projet(data, declare, nom)
     assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+# ── l'extension du nom RANGÉ ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("nom", ["x.js.", "x.js ", "x.js. . ", "x.exe..", "logo.svg "])
+def test_les_points_et_espaces_de_fin_ne_masquent_pas_l_extension(nom):
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(b"console.log(1)\n", "text/plain", nom)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+@pytest.mark.parametrize("nom", ["rapport.pdf.", "rapport.pdf ", "rapport.pdf. "])
+def test_un_pdf_au_nom_suivi_de_points_ou_d_espaces_est_juge_en_pdf(nom):
+    assert media_store.type_de_fichier_projet(PDF, None, nom) == "application/pdf"
+    assert media_store.nom_sur(nom) == "rapport.pdf"
+
+
+@pytest.mark.parametrize("nom", ["X.JS", "x.Js", "SETUP.EXE", "Logo.SVG"])
+def test_la_casse_ne_masque_pas_l_extension(nom):
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(b"echo ok\n", "text/plain", nom)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+
+
+@pytest.mark.parametrize("nom", ["rapport.pdf.js", "facture.pdf.exe", "notes.txt.url",
+                                 "photo.png.scf"])
+def test_seule_la_derniere_extension_compte(nom):
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.type_de_fichier_projet(b"echo ok\n", "text/plain", nom)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+    assert media_store.extension_finale(nom) == "." + nom.rsplit(".", 1)[1]
+
+
+def test_l_extension_jugee_est_celle_du_nom_range():
+    for nom in ["x.js.", "a b.PDF ", "rapport.pdf.js", "../x.HTML", "c\u202egnp.js"]:
+        assert media_store.extension_finale(nom) == \
+            media_store.os.path.splitext(media_store.nom_sur(nom))[1].lower()
 
 
 @pytest.mark.parametrize("ext", sorted(media_store.EXTENSIONS_REFUSEES))
@@ -214,12 +249,28 @@ def test_aucune_extension_refusee_n_est_aussi_admise():
     assert not (media_store.EXTENSIONS_REFUSEES & set(media_store.PROJECT_FILE_EXTENSIONS))
 
 
-def test_les_refus_de_principe_couvrent_ce_qu_un_double_clic_lance_sous_windows():
+def test_les_refus_de_principe_couvrent_ce_qu_un_double_clic_lance():
     assert {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".js",
             ".jse", ".wsf", ".wsh", ".pif", ".lnk", ".reg", ".jar", ".cpl", ".msc",
-            ".svg"} <= media_store.EXTENSIONS_REFUSEES
+            ".svg", ".wsc", ".sct", ".scf", ".url", ".inf", ".ins", ".isp",
+            ".settingcontent-ms", ".appref-ms", ".application", ".library-ms",
+            ".search-ms", ".desktop", ".command", ".terminal"} <= \
+        media_store.EXTENSIONS_REFUSEES
     # Les scripts texte qu'un double-clic ouvre dans un éditeur restent admis.
     assert {".py", ".sh", ".ps1", ".sql"} <= set(media_store.PROJECT_FILE_EXTENSIONS)
+
+
+@pytest.mark.parametrize("ext", [
+    # lanceurs binaires
+    ".iso", ".img", ".vhd", ".dll", ".chm", ".msix", ".appx", ".dmg", ".pkg",
+    # Office avec macros
+    ".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".xlam", ".ppam",
+])
+def test_lanceurs_binaires_et_office_a_macros_ne_sont_pas_admis(ext):
+    assert ext not in media_store.PROJECT_FILE_EXTENSIONS
+    for data in (VRAI_DOCX, VRAI_XLSX, VRAI_PPTX, ZIP_AVEC_EXE, PE, b"texte\n"):
+        with pytest.raises(media_store.MediaError):
+            media_store.type_de_fichier_projet(data, None, f"x{ext}")
 
 
 def test_la_table_est_explicite_et_seuls_image_pdf_audio_video_sont_en_ligne():

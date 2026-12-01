@@ -545,22 +545,39 @@ PROJECT_FILE_TYPES = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values())
 # Les types servis sous leur nom ; tout autre type est servi neutre, en téléchargement.
 _TYPES_EN_LIGNE = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values() if f.en_ligne)
 
-# Refus de principe, quels que soient les octets : ce qu'un double-clic lance sous
-# Windows, et le SVG. Aucune ne peut entrer dans la table (garde de test).
+# Refus de principe, quels que soient les octets : ce qu'un double-clic lance ou monte
+# (Windows, macOS, Linux), en binaire comme en texte, et le SVG. Aucune ne peut entrer
+# dans la table (garde de test).
 EXTENSIONS_REFUSEES = frozenset({
-    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".js",
-    ".jse", ".wsf", ".wsh", ".pif", ".lnk", ".reg", ".jar", ".cpl", ".msc", ".svg",
+    # Lanceurs binaires
+    ".exe", ".msi", ".com", ".scr", ".pif", ".cpl", ".dll", ".jar", ".lnk", ".chm",
+    ".msix", ".appx", ".iso", ".img", ".vhd", ".dmg", ".pkg",
+    # Lanceurs en texte
+    ".bat", ".cmd", ".hta", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".sct",
+    ".scf", ".url", ".inf", ".ins", ".isp", ".reg", ".msc", ".settingcontent-ms",
+    ".appref-ms", ".application", ".library-ms", ".search-ms", ".desktop", ".command",
+    ".terminal",
+    # Image active
+    ".svg",
 })
+
+
+def extension_finale(filename: str | None) -> str:
+    """L'extension du nom tel qu'il est RANGÉ (`nom_sur` : points et espaces de fin
+    retirés, caractères sûrs seuls), en minuscules — la dernière seule compte :
+    `rapport.pdf.js` est un `.js`, `x.js.` aussi."""
+    return os.path.splitext(nom_sur(filename))[1].lower()
 
 
 def type_de_fichier_projet(data: bytes, declare: str | None,
                            filename: str | None = None) -> str:
     """Le type sous lequel un fichier de projet est rangé : celui que la table lie à
-    l'extension de son nom, si ses octets passent le contrôle de cette extension ; sinon
+    l'extension du nom RANGÉ (`extension_finale`), si ses octets passent le contrôle de
+    cette extension ; sinon
     `MediaError(415, "file_type")`, avant toute écriture. `declare` (le type annoncé)
     n'entre pas dans la décision."""
     del declare  # jamais une preuve : seuls l'extension et les octets décident
-    ext = os.path.splitext(filename or "")[1].lower()
+    ext = extension_finale(filename)
     admis = None if ext in EXTENSIONS_REFUSEES else PROJECT_FILE_EXTENSIONS.get(ext)
     if admis is None:
         raise MediaError(415, "file_type", (
@@ -706,11 +723,12 @@ _NOM_MAX = 120
 
 
 def nom_sur(filename: str | None) -> str:
-    """Le dernier segment d'une CLÉ tiré d'un nom de fichier : caractères sûrs seuls
-    (`A-Z a-z 0-9 . _ -`, le reste devient `_`), sans `/` ni point de tête (ni `..`),
-    borné à `_NOM_MAX` en gardant l'extension. Jamais `quote` : un `%` littéral dans la
-    clé, boto le ré-encode (`%5B` → `%255B`) dans l'URL qu'il signe."""
-    nom = _CARACTERE_NON_SUR.sub("_", filename or "").lstrip("._")
+    """Le dernier segment d'une CLÉ tiré d'un nom de fichier : sans points ni espaces de
+    fin (comme Windows enregistre le fichier), caractères sûrs seuls (`A-Z a-z 0-9 . _ -`,
+    le reste devient `_`), sans `/` ni point de tête (ni `..`), borné à `_NOM_MAX` en
+    gardant l'extension. Jamais `quote` : un `%` littéral dans la clé, boto le ré-encode
+    (`%5B` → `%255B`) dans l'URL qu'il signe."""
+    nom = _CARACTERE_NON_SUR.sub("_", (filename or "").rstrip(". ")).lstrip("._")
     if len(nom) > _NOM_MAX:
         racine, ext = os.path.splitext(nom)
         ext = ext[:16]

@@ -271,9 +271,15 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > par leur extension et leurs octets). Extension hors table, ou octets qui ne sont pas
 > ceux de l'extension : **415 `file_type`**, rien n'est écrit, sur les trois chemins —
 > dépôt du tableau de bord, lien signé (jugé AVANT de consommer le jeton) et `oto_import`
-> (`deposer_fichier_projet`). Refus de principe (`EXTENSIONS_REFUSEES`) : ce qu'un
-> double-clic lance sous Windows (exe, msi, bat, cmd, com, scr, hta, vbs, vbe, js, jse,
-> wsf, wsh, pif, lnk, reg, jar, cpl, msc) et le SVG.
+> (`deposer_fichier_projet`). L'extension jugée est celle du nom RANGÉ
+> (`extension_finale` : `nom_sur`, points et espaces de fin retirés, sans casse, la
+> dernière seule — `rapport.pdf.js` est un `.js`). Refus de principe
+> (`EXTENSIONS_REFUSEES`) : ce qu'un double-clic lance ou monte, en binaire (exe, msi,
+> com, scr, pif, cpl, dll, jar, lnk, chm, msix, appx, iso, img, vhd, dmg, pkg) ou en texte
+> (bat, cmd, hta, vbs, vbe, js, jse, wsf, wsh, wsc, sct, scf, url, inf, ins, isp, reg, msc,
+> settingcontent-ms, appref-ms, application, library-ms, search-ms, desktop, command,
+> terminal), et le SVG. Office à macros (docm, xlsm, pptm, dotm, xltm, xlam, ppam) : hors
+> table.
 > **Service** : une image, un PDF, un audio ou une vidéo de la table est servi sous son
 > type ; tout le reste est écrit et signé `application/octet-stream` en téléchargement
 > (`upload_fichier_projet`, `presign_fichier_projet` : `ResponseContentType` et
