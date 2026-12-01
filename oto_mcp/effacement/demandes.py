@@ -1,26 +1,22 @@
 """Les demandes d'effacement (`org_erasures`) : leur cycle, et rien d'autre.
 
-    scheduled ──échéance──▶ running ──▶ done
-        │                      │
-        └─ annulée ─▶ cancelled └─ trop d'échecs ─▶ failed
+    requested ──confirmation du titulaire──▶ scheduled ──échéance──▶ running ──▶ done
+        │                                       │                      │
+        └─ annulée / lien échu ─▶ cancelled / expired                  └─ trop d'échecs ─▶ failed
 
-- `scheduled` : le back de l'exploitant a commandé l'effacement (`service.org.erasure`,
-  après avoir résilié) ; l'org est suspendue et la purge est fixée à `scheduled_for`
-  (demande + `DELAI_DE_GRACE`). Encore annulable.
+- `requested` : un lien à usage unique est parti chez le titulaire ; seule son
+  EMPREINTE est gardée. Il échoit (`DUREE_DU_LIEN`).
+- `scheduled` : le titulaire a confirmé ; l'org est suspendue et la purge est fixée à
+  `scheduled_for` (confirmation + `DELAI_DE_GRACE`). Encore annulable.
 - `running` : la purge a commencé — plus d'annulation. Un passage qui échoue garde
   l'état et note `last_error` ; le suivant reprend. Au-delà de `ESSAIS_MAX`, `failed`
   appelle un opérateur.
 - `done` : le reçu est écrit ; ce qui était personnel dans la demande est retiré.
-
-Les états `requested` et `expired`, et les colonnes du lien de confirmation
-(`token_hash`, `token_expires_at`, `confirm_sub`, `confirm_email`), sont ceux du parcours
-par lien, retiré : le schéma les garde jusqu'à la révision qui les retirera, aucun code
-ne les écrit plus. Une demande posée avant ce retrait les porte encore : `expirer` clôt
-une demande `requested` restée en base, `annuler` et `terminer` vident ce qu'elles
-portent de personnel (`_PERSONNEL`).
 """
 from __future__ import annotations
 
+import hashlib
+import secrets
 from datetime import timedelta
 from typing import Optional
 
@@ -29,25 +25,31 @@ from psycopg.types.json import Jsonb
 from ..db import _connect
 
 DELAI_DE_GRACE = timedelta(days=7)       # décision du 12/11/2026
+DUREE_DU_LIEN = timedelta(hours=72)
 ESSAIS_MAX = 5
-VIVANTES = ("scheduled", "running")
+VIVANTES = ("requested", "scheduled", "running")
 
 _COLONNES_PUBLIQUES = (
-    "id, org_id, state, via, reason, requested_by, requested_at, scheduled_for, "
-    "cancelled_by, cancelled_at, started_at, finished_at, attempts, last_error, plan, "
-    "receipt, commerce_erased_at")
-
-
-# Ce qu'une demande porte de personnel, vidé à sa clôture : le périmètre figé (des
-# comptes), et ce que l'ancien parcours par lien y écrivait.
-_PERSONNEL = ("snapshot = NULL, org_name = NULL, confirm_sub = NULL, confirm_email = NULL, "
-              "token_hash = NULL")
+    "id, org_id, state, via, reason, requested_by, requested_at, token_expires_at, "
+    "confirm_sub, confirm_email, org_name, confirmed_at, scheduled_for, cancelled_by, "
+    "cancelled_at, started_at, finished_at, attempts, last_error, plan, receipt, "
+    "commerce_erased_at")
 
 
 class DemandeEnConflit(RuntimeError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(message)
+
+
+def nouveau_jeton() -> tuple[str, str]:
+    """(jeton porté par le lien, empreinte gardée en base)."""
+    jeton = secrets.token_urlsafe(32)
+    return jeton, empreinte(jeton)
+
+
+def empreinte(jeton: str) -> str:
+    return hashlib.sha256(jeton.encode()).hexdigest()
 
 
 def vivante(org_id: int) -> Optional[dict]:
@@ -71,43 +73,63 @@ def lire(id_: int) -> Optional[dict]:
     return dict(r) if r else None
 
 
-def programmer(*, org_id: int, reason: Optional[str], requested_by: str, snapshot: dict,
-               plan: dict) -> dict:
-    """Pose la demande `scheduled`, purge à `DELAI_DE_GRACE`. Lève `DemandeEnConflit`
-    si une demande vit déjà (index unique `idx_org_erasures_vivante`)."""
+def creer(*, org_id: int, via: str, reason: Optional[str], requested_by: str,
+          confirm_sub: str, confirm_email: str, org_name: str, token_hash: str,
+          plan: dict) -> dict:
+    """Pose la demande `requested`. Lève `DemandeEnConflit` si une demande vit déjà."""
     import psycopg
     try:
         with _connect() as conn:
             r = conn.execute(
-                "INSERT INTO org_erasures (org_id, state, via, reason, requested_by, "
-                "  scheduled_for, snapshot, plan) "
-                "VALUES (%s, 'scheduled', 'operator', %s, %s, NOW() + %s, %s, %s) "
+                "INSERT INTO org_erasures (org_id, via, reason, requested_by, token_hash, "
+                "  token_expires_at, confirm_sub, confirm_email, org_name, plan) "
+                "VALUES (%s, %s, %s, %s, %s, NOW() + %s, %s, %s, %s, %s) "
                 f"RETURNING {_COLONNES_PUBLIQUES}",
-                (org_id, reason, requested_by, DELAI_DE_GRACE, Jsonb(snapshot),
-                 Jsonb(plan))).fetchone()
+                (org_id, via, reason, requested_by, token_hash, DUREE_DU_LIEN, confirm_sub,
+                 confirm_email, org_name, Jsonb(plan))).fetchone()
     except psycopg.errors.UniqueViolation as e:
         raise DemandeEnConflit("erasure_pending",
                                "Une demande d'effacement est déjà en cours pour cette org.") from e
     return dict(r)
 
 
+def par_jeton(token_hash: str) -> Optional[dict]:
+    with _connect() as conn:
+        r = conn.execute(f"SELECT {_COLONNES_PUBLIQUES} FROM org_erasures WHERE token_hash = %s",
+                         (token_hash,)).fetchone()
+    return dict(r) if r else None
+
+
+def confirmer(id_: int, *, sub: str, snapshot: dict, plan: dict) -> Optional[dict]:
+    """`requested` → `scheduled`, si le lien est encore valide et que `sub` est bien le
+    titulaire désigné. Le jeton est consommé (usage unique). None sinon."""
+    with _connect() as conn:
+        r = conn.execute(
+            "UPDATE org_erasures SET state = 'scheduled', confirmed_at = NOW(), "
+            "  scheduled_for = NOW() + %s, token_hash = NULL, snapshot = %s, plan = %s "
+            "WHERE id = %s AND state = 'requested' AND confirm_sub = %s "
+            "  AND token_expires_at > NOW() "
+            f"RETURNING {_COLONNES_PUBLIQUES}",
+            (DELAI_DE_GRACE, Jsonb(snapshot), Jsonb(plan), id_, sub)).fetchone()
+    return dict(r) if r else None
+
+
 def annuler(id_: int, *, by: str) -> Optional[dict]:
-    """`scheduled` → `cancelled`. Ce qui était personnel est retiré."""
+    """`requested` | `scheduled` → `cancelled`. Ce qui était personnel est retiré."""
     with _connect() as conn:
         r = conn.execute(
             "UPDATE org_erasures SET state = 'cancelled', cancelled_by = %s, "
-            f"  cancelled_at = NOW(), {_PERSONNEL} "
-            "WHERE id = %s AND state = 'scheduled' "
+            "  cancelled_at = NOW(), token_hash = NULL, confirm_email = NULL, snapshot = NULL "
+            "WHERE id = %s AND state IN ('requested', 'scheduled') "
             f"RETURNING {_COLONNES_PUBLIQUES}", (by, id_)).fetchone()
     return dict(r) if r else None
 
 
 def expirer() -> int:
-    """Clôt les demandes `requested` laissées par l'ancien parcours par lien : leur lien
-    ne se confirme plus, et l'index « une demande vivante par org » les compte encore."""
     with _connect() as conn:
         return conn.execute(
-            f"UPDATE org_erasures SET state = 'expired', {_PERSONNEL} "
+            "UPDATE org_erasures SET state = 'expired', token_hash = NULL, "
+            "  confirm_email = NULL "
             "WHERE state = 'requested' AND token_expires_at <= NOW()").rowcount
 
 
@@ -155,12 +177,14 @@ def echec(id_: int, erreur: str) -> str:
 
 
 def terminer(id_: int, recu: dict) -> None:
-    """`running` → `done`. Ce qui était personnel est retiré de la demande : seuls des
-    nombres restent, dans le plan et le reçu."""
+    """`running` → `done`. Ce qui était personnel est retiré de la demande : le nom de
+    l'org, l'adresse et le compte du titulaire, les comptes du périmètre (seuls leurs
+    nombres restent, dans le plan et le reçu)."""
     with _connect() as conn:
         conn.execute(
             "UPDATE org_erasures SET state = 'done', finished_at = NOW(), last_error = NULL, "
-            f"  receipt = COALESCE(receipt, '{{}}'::jsonb) || %s, {_PERSONNEL} "
+            "  receipt = COALESCE(receipt, '{}'::jsonb) || %s, org_name = NULL, "
+            "  confirm_email = NULL, confirm_sub = NULL, snapshot = NULL, token_hash = NULL "
             "WHERE id = %s AND state = 'running'", (Jsonb(recu), id_))
 
 
@@ -172,10 +196,10 @@ def commerce_a_efface(id_: int) -> bool:
 
 
 def pour_le_commerce(limite: int = 100) -> list[dict]:
-    """Ce que le commerce suit, tant qu'il ne l'a pas acquitté. Il a résilié AVANT de
-    commander l'effacement : `scheduled` → rien à faire, encore annulable ; `running` →
-    rien à faire, la purge a commencé ; `done` → il efface sa part, puis acquitte
-    (`commerce_a_efface`)."""
+    """Ce que le commerce doit traiter, tant qu'il ne l'a pas acquitté
+    (`docs/effacement-d-org.md` §Le commerce) : `scheduled` → rien encore, l'org reste
+    restaurable ; `running` → la purge a commencé, il résilie ; `done` → il efface sa
+    part, puis acquitte (`commerce_a_efface`)."""
     with _connect() as conn:
         rows = conn.execute(
             "SELECT id, org_id, state, scheduled_for, finished_at FROM org_erasures "

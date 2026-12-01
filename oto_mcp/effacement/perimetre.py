@@ -14,7 +14,7 @@ avec une org hors périmètre. L'effacement, lui, efface UNE org et rien d'autre
 
 Le tenant n'est JAMAIS du périmètre : ses lignes sont celles de l'instance.
 
-Le périmètre se FIGE à la demande (`figer`) et voyage dans la demande
+Le périmètre se FIGE à la confirmation (`figer`) et voyage dans la demande
 (`org_erasures.snapshot`) : la purge efface les appartenances qui le définissent, elle
 ne pourrait pas le recalculer en chemin.
 """
@@ -69,8 +69,8 @@ def _valeurs(conn, sql: str, params) -> list:
 def refus(conn, org_id: int) -> None:
     """Lève `EffacementRefuse` si l'org ne peut pas être effacée MAINTENANT.
 
-    Aucune garde d'abonnement : le cœur ne connaît ni plan ni paiement. C'est le back de
-    l'exploitant qui résilie, PUIS commande l'effacement (`service.org.erasure`)."""
+    Aucune garde d'abonnement : le cœur ne connaît ni plan ni paiement. Résilier avant
+    d'effacer est l'affaire du back de l'exploitant (`docs/effacement-d-org.md`)."""
     org = conn.execute("SELECT id FROM orgs WHERE id = %s", (org_id,)).fetchone()
     if org is None:
         raise EffacementRefuse("unknown_org", f"Org #{org_id} inconnue.")
@@ -119,7 +119,7 @@ def _refuser_comptes(conn, partants: tuple[str, ...]) -> None:
 
 
 def rafraichir(conn, inst: Instantane) -> Instantane:
-    """Le périmètre figé à la demande, REVU au début de la purge. Pendant le délai
+    """Le périmètre figé à la confirmation, REVU au début de la purge. Pendant le délai
     de grâce, un partant a pu rejoindre une autre org (une invitation reste acceptable) :
     il devient restant et garde son compte (de même un compte fusionné dans un autre).
     La liste des partants ne fait que
@@ -138,3 +138,25 @@ def rafraichir(conn, inst: Instantane) -> Instantane:
     _refuser_comptes(conn, partants)
     return Instantane(inst.org_id, inst.groupes, partants,
                       tuple(sorted(set(inst.restants) | ailleurs)))
+
+
+def titulaire(conn, org_id: int) -> dict:
+    """Qui confirme : le créateur de l'org s'il en est encore admin, sinon l'admin le plus
+    ancien. Avec l'adresse où le lien part, sa langue, et ce que le mail affiche (nom de
+    l'org, front, marque). Lève `EffacementRefuse('no_owner')` sans admin joignable."""
+    org = conn.execute("SELECT id, name, created_by, front_base_url, front_brand FROM orgs "
+                       "WHERE id = %s", (org_id,)).fetchone()
+    if org is None:
+        raise EffacementRefuse("unknown_org", f"Org #{org_id} inconnue.")
+    admins = conn.execute(
+        "SELECT m.sub, u.email, u.locale FROM org_members m JOIN users u ON u.sub = m.sub "
+        "WHERE m.org_id = %s AND m.org_role = 'org_admin' AND u.email IS NOT NULL "
+        "  AND u.email <> '' AND u.suspended_at IS NULL "
+        "ORDER BY (m.sub = %s) DESC, m.joined_at, m.sub", (org_id, org["created_by"])).fetchall()
+    if not admins:
+        raise EffacementRefuse("no_owner", "L'org n'a aucun admin joignable par mail : "
+                               "personne ne peut confirmer son effacement.")
+    a = admins[0]
+    return {"sub": a["sub"], "email": a["email"], "locale": a["locale"],
+            "org_name": org["name"], "front_base_url": org["front_base_url"],
+            "front_brand": org["front_brand"]}

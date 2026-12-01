@@ -19,8 +19,8 @@ est faite — un passage coupé reprend à la première étape non notée :
 5. `base`     — la purge de la base (`purge.purger`), puis le recomptage : un résidu
    relance une passe, un résidu après deux passes est un échec nommé ;
 6. `archives` — les archives froides du journal, réécrites sans l'org ;
-7. `done`     — le reçu final, ce qui était personnel retiré de la demande. Prévenir le
-   client est l'affaire du back de l'exploitant, qui suit l'état (`service.org.erasures`).
+7. `done`     — le reçu final, ce qui était personnel retiré de la demande, et un mail
+   au titulaire.
 """
 from __future__ import annotations
 
@@ -81,6 +81,8 @@ def avancer(d: dict) -> bool:
         demandes.noter(d["id"], {etape: valeur})
 
     with _connect_autocommit(bornee=False) as conn:
+        r = conn.execute("SELECT front_brand FROM orgs WHERE id = %s", (inst.org_id,)).fetchone()
+        marque = r["front_brand"] if r else None
         if "perimetre" not in recu:
             # Revu au début de la purge : un partant a pu rejoindre une autre org pendant
             # le délai de grâce — il garde alors son compte.
@@ -133,8 +135,20 @@ def avancer(d: dict) -> bool:
             noter("archives", archives.reecrire(
                 conn, s3, seau, id_effacement=d["id"], org_id=inst.org_id,
                 partants=inst.partants, depuis_mois=recu["depuis_mois"]))
+    _prevenir(d, marque)
     demandes.terminer(d["id"], {"termine_le": _maintenant().isoformat()})
     _log.warning("effacement %s : org %s effacée (%s ligne(s))", d["id"], inst.org_id,
                  recu["base"]["total"])
     return True
 
+
+def _prevenir(d: dict, marque: str | None) -> None:
+    """Le mail « c'est fait » au titulaire, tant qu'on a encore son adresse."""
+    if not d.get("confirm_email"):
+        return
+    from ..email_templates import send_org_erasure_done_email
+    try:
+        send_org_erasure_done_email(d["confirm_email"], org_name=d.get("org_name"),
+                                    brand=marque)
+    except Exception:  # noqa: BLE001 — l'effacement est fait ; le mail manqué se journalise
+        _log.warning("effacement %s : mail de fin non envoyé", d["id"], exc_info=True)

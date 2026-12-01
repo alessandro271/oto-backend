@@ -839,7 +839,7 @@ def journal_jour(*, dry_run: bool = False) -> dict:
 
 
 def effacements(*, dry_run: bool = False) -> dict:
-    """Fait avancer les effacements d'org programmés dont le délai de grâce est échu
+    """Fait avancer les effacements d'org confirmés dont le délai de grâce est échu
     (`effacement.travail`, `docs/effacement-d-org.md`). À blanc : la liste de ce qui
     avancerait, rien d'écrit."""
     from .effacement import travail

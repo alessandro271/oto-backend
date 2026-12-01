@@ -179,8 +179,8 @@ def test_la_repetition_ne_laisse_aucune_trace(base):
 
 
 def test_un_abonnement_ne_retient_plus_l_effacement(base):
-    """Le cœur ne connaît ni plan ni paiement : le back de l'exploitant résilie, puis
-    commande l'effacement. Une ligne d'abonnement, même « active », ne refuse rien."""
+    """Le cœur ne connaît ni plan ni paiement : résilier est l'affaire du back de
+    l'exploitant. Une ligne d'abonnement, même « active », ne refuse rien."""
     with _conn(base) as c:
         o = org(c, f"payante {A}", base[A]["tenant"])
         membre(c, o, f"payeur-{A}")

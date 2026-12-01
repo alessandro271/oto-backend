@@ -195,9 +195,9 @@ def test_migrate_sub_sub_bearing_columns_are_triaged():
         # et `claimed_run`, qui le justifie, ne suit pas.
         ("datastore_rows", "claimed_by"), ("nodes", "claimed_by"),
         # La PREUVE d'une demande d'effacement d'org (`docs/effacement-d-org.md`) : qui
-        # l'a demandée, qui l'a annulée — tels qu'ils étaient au moment du geste ; on ne
-        # réécrit pas une preuve. `confirm_sub` est une colonne de l'ancien parcours par
-        # lien, que plus rien n'écrit.
+        # l'a demandée, qui devait la confirmer, qui l'a annulée — tels qu'ils étaient au
+        # moment du geste ; on ne réécrit pas une preuve. Une fusion pendant les 72 h du
+        # lien le rend inutilisable (`confirm_sub` ne correspond plus) : on redemande.
         ("org_erasures", "requested_by"), ("org_erasures", "confirm_sub"),
         ("org_erasures", "cancelled_by"),
         # L'empreinte des facteurs de double authentification (`auth/revocation_2fa.py`)

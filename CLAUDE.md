@@ -70,7 +70,7 @@ ni clé d'accès, Logto injoignable ⇒ `member`, au seam `role_effectif` (`gard
 de forme secret** : un secret d'application OAuth de l'instance va au coffre (`auth/app_instance`, `docs/connector-vault.md`).
 **Mettre un compte en pause** (03/09/2026) : le cran qui manquait entre « vivant » et « supprimé » — et **la
 suppression d'un compte n'existe pas** comme geste à part : hors l'étape 4 de `migrate_sub`, un compte ne part
-qu'avec l'**effacement de sa seule org** (`service.org.erasure`, `docs/effacement-d-org.md`). Un
+qu'avec l'**effacement de sa seule org** (`org.erasure`, `docs/effacement-d-org.md`). Un
 compte en pause ne peut plus rien faire **dès la requête suivante, jeton déjà émis compris** (les deux branches
 d'`api.base._authenticate`, la levée d'`upsert_user`, et un middleware MCP sur **`on_request`** — pas `on_call_tool`,
 sinon un compte sorti lirait encore les instructions d'org du handshake) · ⚠️ **rien n'est détruit ni détaché** :

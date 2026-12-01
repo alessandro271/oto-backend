@@ -3,8 +3,8 @@
 Trois temps, chacun rejouable :
 
 1. `plan` compte, table par table, ce que l'effacement ferait (effacer, anonymiser,
-   conserver…). C'est ce que le back de l'exploitant lit avant de commander (`op=plan`),
-   et ce que garde le reçu.
+   conserver…). C'est ce que voit le titulaire avant de confirmer, et ce que garde le
+   reçu.
 2. `purger` efface les ENFANTS avant leurs PARENTS (clés étrangères et liens `Via`
    du classement) : la règle d'un enfant se lit par son parent (`Via`), donc effacer
    le parent d'abord rendrait ses enfants introuvables — des orphelins que personne ne
