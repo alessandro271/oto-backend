@@ -121,3 +121,46 @@ def test_sentry_keeps_the_message_of_another_connector():
                  "exception": {"values": [{"type": "RuntimeError", "value": "boom"}]}}
     sorti = sentry_setup._before_send(evenement, {})
     assert sorti is not None and "boom" in repr(sorti)
+
+
+@pytest.mark.parametrize("cible,attendu", [
+    ("nextmotion_patient", "sensitive_read: target error (message withheld)"),
+    ("nextmotion_lead", "withheld: target error (message withheld)"),
+    ("serper_search", None),
+])
+def test_the_oto_call_envelope_line_keeps_no_message_of_a_target_that_withholds(cible,
+                                                                                attendu):
+    """La ligne d'ENVELOPPE d'`oto_call` : la cible rend son échec en donnée, sans lever ;
+    le journal la lit par `ToolCallLogger.on_call_tool`."""
+    import asyncio
+    import types
+
+    from oto_mcp import calllog
+    from oto_mcp.tools import nextmotion_patient  # noqa: F401 — sa marque est à l'import
+
+    lignes = []
+
+    async def sink(row):
+        lignes.append(row)
+
+    async def identite():
+        return {}
+
+    async def suite(_context):
+        return types.SimpleNamespace(
+            content=[], structured_content={"tool": cible, "ok": False, "error": NOM})
+
+    async def scenario():
+        journal = calllog.ToolCallLogger(sink, server="oto", identity=identite)
+        contexte = types.SimpleNamespace(message=types.SimpleNamespace(
+            name="oto_call", arguments={"name": cible, "arguments": {}}))
+        await journal.on_call_tool(contexte, suite)
+        await asyncio.gather(*list(calllog._PENDING))
+
+    asyncio.run(scenario())
+    [ligne] = lignes
+    assert ligne["ok"] is False
+    if attendu is None:
+        assert NOM in ligne["error"]
+    else:
+        assert ligne["error"] == attendu and NOM not in repr(ligne)
