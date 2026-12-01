@@ -77,10 +77,12 @@ def test_un_contenu_reconnu_et_passif_garde_un_type_affichable(s3, contenu, decl
     assert "ContentDisposition" not in put
 
 
-def test_le_lien_signe_refuse_le_html_declare_texte(s3, monkeypatch):
+def test_le_lien_signe_range_le_html_declare_texte_neutre(s3, monkeypatch):
     """Bout en bout sur la voie de l'issue : le jeton déclare `text/plain`, le corps
-    est du HTML. Il était rangé NEUTRE (#562) ; un fichier de projet doit désormais être
-    d'un type attendu (CASA 5.2.1) : refusé 415, rien n'est écrit."""
+    est du HTML, le nom finit en `.txt`. Un fichier de projet est jugé sur son extension
+    et ses octets (CASA 5.2.1) : c'est un texte, rangé `text/plain`, et écrit NEUTRE —
+    `application/octet-stream`, en téléchargement — comme tout ce qui n'est ni image,
+    ni PDF, ni audio, ni vidéo."""
     import oto_mcp.db as db
     lignes = []
     monkeypatch.setattr(db, "add_project_file",
@@ -89,7 +91,7 @@ def test_le_lien_signe_refuse_le_html_declare_texte(s3, monkeypatch):
     monkeypatch.setattr(db, "log_project_activity", lambda *a, **k: None)
     cible = {"kind": "project_file", "project_id": 5, "filename": "note.txt",
              "title": None, "description": None, "content_type": "text/plain"}
-    with pytest.raises(upload_tokens.UploadError) as e:
-        upload_tokens.materialize("u1", cible, _HTML, None)
-    assert (e.value.status, e.value.code) == (415, "file_type")
-    assert s3.puts == [] and lignes == []
+    upload_tokens.materialize("u1", cible, _HTML, None)
+    assert lignes[0]["mime"] == "text/plain"
+    assert s3.puts[0]["ContentType"] == "application/octet-stream"
+    assert s3.puts[0]["ContentDisposition"].startswith("attachment;")

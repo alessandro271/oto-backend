@@ -257,24 +257,31 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `media_store.upload_object`/`fetch_object` retombent sur le plafond d'une IMAGE (2 Mo) —
 > jusqu'au 21/09/2026, un fichier de plus de 2 Mo était refusé au dépôt du tableau de bord
 > et finissait `object_too_large` à l'extraction (ADR 0074, étape 0).
-> ⚠️ **Une seule liste de types pour un fichier de projet** (CASA 5.2.1) :
-> `media_store.PROJECT_FILE_EXTENSIONS` (type → extensions admises ; `PROJECT_FILE_TYPES`
-> en est la liste des clés) — PDF, Word/Excel/PowerPoint (OOXML et 97-2003), OpenDocument,
-> texte/CSV/TSV/Markdown/JSON/NDJSON, messages Outlook (.msg) et RFC 822 (.eml), images
-> png/jpeg/gif/webp/heic/avif, audio mp3/aac/wav/ogg/flac/m4a/webm, vidéo mp4/mov/webm.
-> Jugée sur les OCTETS par `media_store.type_de_fichier_projet` (signature, structure du
-> conteneur ZIP — lecture bornée —, flux du répertoire OLE, en-tête d'un message, texte
-> UTF-8, UTF-16 à BOM ou cp1252 sans balisage actif ni contrôle) ; le type déclaré puis
-> celui que propose l'extension sont rejugés sur les octets. Le NOM doit ensuite porter
-> une extension admise pour le type attesté (un nom sans extension est accepté) : sinon
-> 415, rien n'est écrit — le nom rangé, et celui du téléchargement, disent donc le type.
-> Les messages (.msg, .eml) sont servis neutres, `application/octet-stream` en
-> téléchargement (`type_servi`).
-> Hors liste : **415 `file_type`**, sur les trois chemins — dépôt du tableau de bord, lien
-> signé (jugé AVANT de consommer le jeton) et `oto_import` (`deposer_fichier_projet`).
-> Avant, HTML/SVG/inconnu étaient rangés neutres en téléchargement (#562) ; ils sont
-> désormais refusés. Les fichiers PRODUITS par une fonction (`functions._ranger_les_fichiers`)
-> ne sont pas des dépôts et restent sous la seule règle de `type_servi`.
+> ⚠️ **Une seule table pour un fichier de projet** (CASA 5.2.1) :
+> `media_store.PROJECT_FILE_EXTENSIONS`, extension → type rangé, contrôle des octets, service.
+> Documents (pdf, docx/xlsx/pptx, odt/ods/odp, doc/xls/ppt, dwg), messages (msg, eml),
+> texte, données et code (txt, text, log, csv, tsv, md, markdown, json, ndjson, jsonl, xml,
+> html, htm, py, sql, ps1, js, sh, patch), archives (zip, gz, tgz), images (png, jpg, jpeg,
+> gif, webp, heic, heif, avif), audio (mp3, aac, wav, ogg, oga, opus, flac, m4a, weba),
+> vidéo (mp4, m4v, mov, webm). `media_store.type_de_fichier_projet` juge l'EXTENSION du nom
+> puis les OCTETS qu'elle exige (signature ; structure du conteneur ZIP, lecture bornée ;
+> flux du répertoire OLE ; en-tête d'un message ; texte UTF-8 sans octet nul, ou UTF-16 à
+> BOM / cp1252 propre, 95 % imprimable) ; le type DÉCLARÉ n'entre jamais dans la décision
+> (un .pptx déclaré `application/zip`, un .json déclaré `application/octet-stream` passent
+> par leur extension et leurs octets). Extension hors table, ou octets qui ne sont pas
+> ceux de l'extension : **415 `file_type`**, rien n'est écrit, sur les trois chemins —
+> dépôt du tableau de bord, lien signé (jugé AVANT de consommer le jeton) et `oto_import`
+> (`deposer_fichier_projet`). Refus de principe (`EXTENSIONS_REFUSEES`) : ce qu'un
+> double-clic lance sous Windows (exe, msi, bat, cmd, com, scr, hta, vbs, vbe, jse, wsf,
+> lnk, reg, jar, cpl, msc) et le SVG.
+> **Service** : une image, un PDF, un audio ou une vidéo de la table est servi sous son
+> type ; tout le reste est écrit et signé `application/octet-stream` en téléchargement
+> (`upload_fichier_projet`, `presign_fichier_projet` : `ResponseContentType` et
+> `ResponseContentDisposition` dans la signature, donc aussi pour les fichiers rangés
+> avant). La lecture côté serveur (extraction, `html_source` d'Outlook, imports) lit les
+> octets et n'est pas concernée. Les fichiers PRODUITS par une fonction
+> (`functions._ranger_les_fichiers`) ne sont pas des dépôts : ils restent sous la règle de
+> `type_servi` à l'écriture, et sont signés comme tout fichier de projet.
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une

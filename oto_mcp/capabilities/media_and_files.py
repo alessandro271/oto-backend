@@ -148,7 +148,8 @@ def _signed(row: dict) -> dict:
     from .. import media_store
     key = row.pop("s3_key", None)
     try:
-        row["download_url"] = media_store.presign_get(key) if key else None
+        row["download_url"] = (media_store.presign_fichier_projet(
+            key, row.get("mime"), row.get("filename")) if key else None)
     except media_store.MediaError:
         row["download_url"] = None
     return row

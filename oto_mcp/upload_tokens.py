@@ -463,8 +463,8 @@ def _resolve_content_type(target: dict, request_ct: Optional[str]) -> str:
 
 
 def juger_fichier_projet(target: dict, data: bytes, request_ct: Optional[str]) -> str:
-    """Le type d'un fichier de projet, jugé sur ses octets contre la liste
-    `media_store.PROJECT_FILE_TYPES` — ou `UploadError(415, "file_type")`. Appelée AVANT
+    """Le type d'un fichier de projet, jugé sur l'extension de son nom et ses octets
+    (`media_store.PROJECT_FILE_EXTENSIONS`) — ou `UploadError(415, "file_type")`. Appelée AVANT
     de consommer un lien signé (un refus ne brûle pas le lien) et de nouveau au dépôt
     (`deposer_fichier_projet`, qui sert aussi `oto_import`)."""
     try:
@@ -492,13 +492,13 @@ def deposer_fichier_projet(sub: str, target: dict, data: bytes,
     from . import db  # lazy : évite tout cycle d'import au boot
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
-    # Le type DÉCLARÉ (puis l'extension) ne fait que départager ; ce qui est écrit et
-    # enregistré est le type décidé sur le contenu (#562), et il doit être de ceux
-    # qu'un projet accepte (`media_store.PROJECT_FILE_TYPES`), sinon 415 (CASA 5.2.1).
+    # Le type rangé est celui que la table lie à l'extension du nom, octets vérifiés
+    # (`media_store.PROJECT_FILE_EXTENSIONS`), sinon 415 (CASA 5.2.1) ; le déclaré n'y
+    # entre pas. Hors image, PDF, audio et vidéo, il est écrit neutre, en téléchargement.
     ctype = juger_fichier_projet(target, data, request_ct)
     try:
-        key = media_store.upload_object("project-files", str(pid), data, ctype,
-                                        filename, max_bytes=max_bytes())
+        key = media_store.upload_fichier_projet(pid, data, ctype, filename,
+                                                max_bytes=max_bytes())
     except media_store.MediaError as e:
         raise UploadError(e.status, e.code, str(e))
     row = db.add_project_file(pid, key, filename, mime=ctype, size_bytes=len(data),

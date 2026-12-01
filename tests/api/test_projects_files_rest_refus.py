@@ -87,7 +87,8 @@ def monde(monkeypatch, journal):
     monkeypatch.setattr(ownership, "visible_in_org", _visible)
     monkeypatch.setattr(ownership, "can_access", _acces)
 
-    def _upload_object(prefix, owner_id, data, content_type, filename, *, max_bytes=None):
+    def _upload_object(prefix, owner_id, data, content_type, filename, *, max_bytes=None,
+                       servi=None):
         journal["objets"].append((prefix, owner_id, len(data), content_type, filename))
         return f"{prefix}/{owner_id}/abcdef.pdf"
 

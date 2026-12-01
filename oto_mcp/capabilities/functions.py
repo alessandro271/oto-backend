@@ -219,7 +219,8 @@ def _ranger_les_fichiers(ctx: ResolvedCtx, fichiers: list[dict], projet: Optiona
                                     created_by=ctx.sub)
         ranges.append({"file_id": ligne["id"], "name": f["name"], "mime": mime,
                        "size_bytes": len(contenu),
-                       "download_url": media_store.presign_get(cle)})
+                       "download_url": media_store.presign_fichier_projet(
+                           cle, mime, f["name"])})
     return ranges
 
 

@@ -129,10 +129,8 @@ _FAMILLE_ZIP = frozenset({
     "application/vnd.oasis.opendocument.presentation",
     "application/epub+zip",
 })
-# Un message Outlook (`application/vnd.ms-outlook`, OLE lui aussi) n'en fait pas partie :
-# il est servi NEUTRE et en téléchargement, comme tout ce qu'on ne retient pas ici.
 _FAMILLE_OLE = frozenset({"application/msword", "application/vnd.ms-excel",
-                          "application/vnd.ms-powerpoint"})
+                          "application/vnd.ms-powerpoint", "application/vnd.ms-outlook"})
 _FAMILLE_ISO = frozenset({"audio/mp4", "audio/x-m4a", "audio/m4a", "video/mp4",
                           "video/quicktime", "image/heic", "image/avif"})
 
@@ -174,10 +172,6 @@ def _signature(data: bytes, declare: str) -> str | None:
         return "audio/webm" if declare == "audio/webm" else "video/webm"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "audio/wav"
-    # AAC en flux ADTS : synchronisation `FFF` et couche `00` — une combinaison qu'aucune
-    # trame MPEG audio ne porte (sa couche `00` est réservée). Avant le test MP3, plus large.
-    if len(data) >= 7 and data[0] == 0xFF and data[1] & 0xF6 == 0xF0:
-        return "audio/aac"
     if data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
         return "audio/mpeg"
     if data[:4] == b"OggS":
@@ -225,91 +219,163 @@ def type_servi(data: bytes, declare: str | None) -> TypeServi:
     return TypeServi(_NEUTRE, attachment=True)
 
 
-# --- Les types qu'un FICHIER DE PROJET accepte (CASA 5.2.1) ----------------------
+# --- Les fichiers qu'un PROJET accepte (CASA 5.2.1) ------------------------------
 # `type_servi` ne refuse rien : il neutralise. Un fichier de projet — déposé depuis le
 # tableau de bord (`POST /api/me/projects/{id}/files`), par un lien signé
 # (`oto_upload_url` target=project_file, `PUT|POST /api/upload/{token}`) ou importé
-# depuis une source (`oto_import` target=project_file) — doit en plus être d'un type
-# ATTENDU, jugé sur ses OCTETS, et porter un nom dont l'extension est celle de ce type :
-# tout le reste est refusé 415 `file_type`, comme les fichiers d'une app
-# (`apps_appel.FILE_TYPES`). La table est la seule source de vérité, auditable ici.
+# depuis une source (`oto_import` target=project_file) — est jugé sur l'EXTENSION de son
+# nom et sur ses OCTETS : l'extension doit figurer dans `PROJECT_FILE_EXTENSIONS`, et
+# les octets doivent passer le contrôle que la table lie à cette extension. Sinon 415
+# `file_type`, rien n'est écrit. Le type DÉCLARÉ (par le navigateur, le jeton, la
+# source) n'entre jamais dans la décision. La table est la seule source de vérité.
 #
-# Ce que portent les projets : documents (PDF, Office, OpenDocument), données (texte,
-# CSV, TSV, Markdown, JSON, NDJSON), messages (Outlook, .eml), images (captures,
-# visuels), et enregistrements audio/vidéo (appels, réunions, films). Jamais : HTML, SVG,
-# XML, JavaScript, exécutables, archives (zip, gzip), ni rien que les octets n'attestent
-# pas.
+# Servi : une image, un PDF, un audio ou une vidéo de la table est servi sous son type ;
+# tout le reste est servi `application/octet-stream` et en téléchargement, y compris
+# les fichiers déjà rangés (`presign_fichier_projet`).
 
-# Un conteneur ZIP ou OLE ne dit pas son format par sa signature : `_signature` y
-# reprend le type DÉCLARÉ. Pour un fichier de projet, la STRUCTURE du conteneur doit en
-# plus attester ce format.
-_OOXML_RACINE = {
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "word/",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xl/",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "ppt/",
-}
-_ODF = frozenset({"application/vnd.oasis.opendocument.text",
-                  "application/vnd.oasis.opendocument.spreadsheet",
-                  "application/vnd.oasis.opendocument.presentation"})
+_NEUTRE_EN_TELECHARGEMENT = "application/octet-stream"
 _SIGNATURE_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-# Le nom (UTF-16LE) d'un flux que le répertoire OLE de chaque format porte : un document
-# Word, Excel ou PowerPoint 97-2003, un message Outlook. Sa présence confirme le format
-# déclaré ; un fichier OLE qui ne le porte pas est refusé.
+# Le nom (UTF-16LE) d'un flux que le répertoire OLE de chaque format porte : sa présence
+# confirme le format ; un fichier OLE qui ne le porte pas est refusé.
 _OLE_FLUX = {
     "application/msword": ("WordDocument",),
     "application/vnd.ms-excel": ("Workbook", "Book"),
     "application/vnd.ms-powerpoint": ("PowerPoint Document",),
     "application/vnd.ms-outlook": ("__properties_version1.0",),
 }
-# Une trame MP3 (MPEG-1/2/2.5 couche III) : `FF` puis l'un de ces octets. Le test
-# générique de `_signature` (`FF` + trois bits) prend aussi le BOM UTF-16LE `FF FE`.
+# Une trame MP3 (MPEG-1/2/2.5 couche III) : `FF` puis l'un de ces octets.
 _MP3_TRAME = frozenset({0xFB, 0xFA, 0xF3, 0xF2, 0xE3, 0xE2})
-
-
-def _flux_ole(data: bytes, ctype: str) -> bool:
-    return any(nom.encode("utf-16-le") in data for nom in _OLE_FLUX[ctype])
-
-
-def _conteneur_atteste(data: bytes, ctype: str) -> bool:
-    """La structure du conteneur confirme-t-elle `ctype` ? Vrai pour tout type qui
-    n'est pas un conteneur ambigu (la signature a déjà parlé)."""
-    if ctype in _OOXML_RACINE or ctype in _ODF:
-        import io
-        import zipfile
-        import zlib
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                noms = z.namelist()
-                if ctype in _ODF:
-                    if "mimetype" not in noms:
-                        return False
-                    # Lecture BORNÉE : une entrée `mimetype` gonflée (bombe de
-                    # décompression) ne se lit jamais en entier.
-                    with z.open("mimetype") as f:
-                        lu = f.read(len(ctype) + 2)
-                    return lu.strip().decode("ascii", "replace") == ctype
-        except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, ValueError,
-                KeyError, OSError, RuntimeError, NotImplementedError):
-            return False
-        racine = _OOXML_RACINE[ctype]
-        return "[Content_Types].xml" in noms and any(n.startswith(racine) for n in noms)
-    if ctype in _OLE_FLUX:
-        return _flux_ole(data, ctype)
-    if ctype == "audio/mpeg":
-        return data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF
-                                      and data[1] in _MP3_TRAME)
-    return True
-
-
-# Un message RFC 822 (.eml) : un en-tête de champs `Nom: valeur` (suites indentées
-# admises), clos par une ligne vide, qui porte au moins deux champs d'un message.
+# Les marques majeures (`ftyp`) d'une image ISO ; les autres sont de l'audio ou de la vidéo.
+_MARQUES_HEIF = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis",
+                           b"mif1", b"msf1"})
+_MARQUES_AVIF = frozenset({b"avif", b"avis"})
+# Un texte : au moins 95 % de ses caractères sont imprimables ou des blancs.
+_TAUX_IMPRIMABLE = 0.95
+_TEXTE_ECHANTILLON = 100_000
+# Un message RFC 822 : l'en-tête est lu sur 64 Ko au plus.
 _ENTETE_LU = 64 * 1024
 _CHAMP = re.compile(rb"[!-9;-~]+:")
 _CHAMPS_DE_MESSAGE = frozenset({b"from", b"to", b"date", b"subject", b"message-id",
                                 b"received", b"mime-version", b"return-path"})
 
 
+# Contrôles des OCTETS, un par format.
+
+def _pdf(data: bytes) -> bool:
+    return data[:5] == b"%PDF-"
+
+
+def _image(attendu: str) -> Callable[[bytes], bool]:
+    return lambda data: _sniff_content_type(data) == attendu
+
+
+def _iso(data: bytes) -> bytes | None:
+    """La marque majeure d'un conteneur ISO (`ftyp`), None sinon."""
+    return data[8:12] if len(data) >= 12 and data[4:8] == b"ftyp" else None
+
+
+def _heif(data: bytes) -> bool:
+    return _iso(data) in _MARQUES_HEIF
+
+
+def _avif(data: bytes) -> bool:
+    return _iso(data) in _MARQUES_AVIF
+
+
+def _iso_media(data: bytes) -> bool:
+    marque = _iso(data)
+    return marque is not None and marque not in _MARQUES_HEIF | _MARQUES_AVIF
+
+
+def _mp3(data: bytes) -> bool:
+    return data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF
+                                  and data[1] in _MP3_TRAME)
+
+
+def _aac(data: bytes) -> bool:
+    # Flux ADTS : synchronisation `FFF` et couche `00`, qu'aucune trame MP3 ne porte.
+    return len(data) >= 7 and data[0] == 0xFF and data[1] & 0xF6 == 0xF0
+
+
+def _wav(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+def _ogg(data: bytes) -> bool:
+    return data[:4] == b"OggS"
+
+
+def _flac(data: bytes) -> bool:
+    return data[:4] == b"fLaC"
+
+
+def _ebml(data: bytes) -> bool:  # WebM
+    return data[:4] == b"\x1a\x45\xdf\xa3"
+
+
+def _zip(data: bytes) -> bool:
+    return data[:4] in (b"PK\x03\x04", b"PK\x05\x06")
+
+
+def _gzip(data: bytes) -> bool:
+    return data[:2] == b"\x1f\x8b"
+
+
+def _dwg(data: bytes) -> bool:
+    return data[:4] == b"AC10" and data[4:6].isdigit()
+
+
+def _ooxml(racine: str) -> Callable[[bytes], bool]:
+    def juge(data: bytes) -> bool:
+        noms = _noms_du_zip(data)
+        return (noms is not None and "[Content_Types].xml" in noms
+                and any(n.startswith(racine) for n in noms))
+    return juge
+
+
+def _odf(ctype: str) -> Callable[[bytes], bool]:
+    def juge(data: bytes) -> bool:
+        import io
+        import zipfile
+        import zlib
+        if not _zip(data):
+            return False
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if "mimetype" not in z.namelist():
+                    return False
+                # Lecture BORNÉE : une entrée `mimetype` gonflée ne se lit jamais en
+                # entier.
+                with z.open("mimetype") as f:
+                    lu = f.read(len(ctype) + 2)
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, ValueError,
+                KeyError, OSError, RuntimeError, NotImplementedError):
+            return False
+        return lu.strip().decode("ascii", "replace") == ctype
+    return juge
+
+
+def _noms_du_zip(data: bytes) -> list[str] | None:
+    import io
+    import zipfile
+    if not _zip(data):
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return z.namelist()
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError, OSError,
+            RuntimeError, NotImplementedError):
+        return None
+
+
+def _ole(ctype: str) -> Callable[[bytes], bool]:
+    return lambda data: (data[:8] == _SIGNATURE_OLE and any(
+        nom.encode("utf-16-le") in data for nom in _OLE_FLUX[ctype]))
+
+
 def _message_rfc822(data: bytes) -> bool:
+    """Un en-tête de champs `Nom: valeur` (suites indentées admises), clos par une ligne
+    vide, qui porte au moins deux champs d'un message."""
     tete = data[:_ENTETE_LU]
     if b"\x00" in tete:
         return False
@@ -332,10 +398,6 @@ def _message_rfc822(data: bytes) -> bool:
         if len(data) > _ENTETE_LU:
             return False
     return len(champs & _CHAMPS_DE_MESSAGE) >= 2
-
-
-def _message_outlook(data: bytes) -> bool:
-    return data[:8] == _SIGNATURE_OLE and _flux_ole(data, "application/vnd.ms-outlook")
 
 
 # Contrôles C0 qu'un texte ne porte pas (hors tabulation, saut de ligne, retour, saut
@@ -362,161 +424,182 @@ def _texte_non_utf8(data: bytes) -> str | None:
     return None if _CONTROLES.search(texte.lstrip("\ufeff")) else texte
 
 
-# Les extensions d'un texte passif : le contenu ne distingue pas un CSV d'un texte, le
-# type déclaré départage, et chacune convient à chacun de ces types.
-_EXTENSIONS_TEXTE = (".txt", ".text", ".log", ".csv", ".tsv", ".md", ".markdown",
-                     ".json", ".ndjson", ".jsonl")
+def _imprimable(texte: str) -> bool:
+    echantillon = texte[:_TEXTE_ECHANTILLON]
+    if not echantillon:
+        return True
+    bons = sum(1 for c in echantillon if c.isprintable() or c in "\t\n\r\f")
+    return bons / len(echantillon) >= _TAUX_IMPRIMABLE
 
-# LA TABLE, en deux parts. Type attesté → extensions admises dans le NOM du fichier. Un
-# nom sans extension est accepté sous le type attesté ; un nom dont l'extension n'est pas
-# dans la ligne de ce type est refusé 415 `file_type`, rien n'est écrit.
-#
-# 1. Servis TELS QUELS : `type_servi` reconnaît le type sur les octets (signature,
-#    structure du conteneur, texte passif) et le sert sous ce type.
-_SERVIS_TELS_QUELS: dict[str, tuple[str, ...]] = {
+
+def _texte(data: bytes) -> bool:
+    """Du texte : UTF-8 valide sans octet nul (ou, à défaut, UTF-16 à BOM / cp1252
+    propre), assez imprimable, et sans signature d'un format binaire de la table."""
+    if any(juge(data) for juge in _SIGNATURES_BINAIRES):
+        return False
+    if b"\x00" not in data:
+        try:
+            return _imprimable(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            pass
+    texte = _texte_non_utf8(data)
+    return texte is not None and _imprimable(texte)
+
+
+# Les signatures binaires qu'un texte ne porte pas en tête.
+_SIGNATURES_BINAIRES = (_pdf, _image("image/png"), _image("image/jpeg"),
+                        _image("image/gif"), _image("image/webp"), _iso, _ebml, _wav,
+                        _ogg, _flac, _zip, _gzip, lambda d: d[:8] == _SIGNATURE_OLE)
+
+
+@dataclass(frozen=True)
+class FichierAdmis:
+    """Ce qu'une extension admise dit d'un fichier de projet : son type (rangé en base),
+    le contrôle que ses octets doivent passer, et s'il est servi sous ce type (`en_ligne`)
+    ou `application/octet-stream` en téléchargement."""
+    type: str
+    octets: Callable[[bytes], bool]
+    en_ligne: bool = False
+
+
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_ODT = "application/vnd.oasis.opendocument.text"
+_ODS = "application/vnd.oasis.opendocument.spreadsheet"
+_ODP = "application/vnd.oasis.opendocument.presentation"
+
+
+def _en_ligne(ctype: str, octets: Callable[[bytes], bool]) -> FichierAdmis:
+    return FichierAdmis(ctype, octets, en_ligne=True)
+
+
+# LA TABLE : extension → type, contrôle des octets, service. Une extension absente est
+# refusée 415. Admettre un format de plus, c'est une ligne ici.
+PROJECT_FILE_EXTENSIONS: dict[str, FichierAdmis] = {
     # Documents
-    "application/pdf": (".pdf",),
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (".docx",),
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": (".xlsx",),
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": (".pptx",),
-    "application/vnd.oasis.opendocument.text": (".odt",),
-    "application/vnd.oasis.opendocument.spreadsheet": (".ods",),
-    "application/vnd.oasis.opendocument.presentation": (".odp",),
-    "application/msword": (".doc",),
-    "application/vnd.ms-excel": (".xls",),
-    "application/vnd.ms-powerpoint": (".ppt",),
-    # Texte passif (UTF-8, ou UTF-16 à BOM / cp1252, sans balisage actif)
-    "text/plain": _EXTENSIONS_TEXTE,
-    "text/csv": _EXTENSIONS_TEXTE,
-    "text/markdown": _EXTENSIONS_TEXTE,
-    "text/x-markdown": _EXTENSIONS_TEXTE,
-    "text/tab-separated-values": _EXTENSIONS_TEXTE,
-    "application/json": _EXTENSIONS_TEXTE,
-    "application/x-ndjson": _EXTENSIONS_TEXTE,
+    ".pdf": _en_ligne("application/pdf", _pdf),
+    ".docx": FichierAdmis(_DOCX, _ooxml("word/")),
+    ".xlsx": FichierAdmis(_XLSX, _ooxml("xl/")),
+    ".pptx": FichierAdmis(_PPTX, _ooxml("ppt/")),
+    ".odt": FichierAdmis(_ODT, _odf(_ODT)),
+    ".ods": FichierAdmis(_ODS, _odf(_ODS)),
+    ".odp": FichierAdmis(_ODP, _odf(_ODP)),
+    ".doc": FichierAdmis("application/msword", _ole("application/msword")),
+    ".xls": FichierAdmis("application/vnd.ms-excel", _ole("application/vnd.ms-excel")),
+    ".ppt": FichierAdmis("application/vnd.ms-powerpoint",
+                         _ole("application/vnd.ms-powerpoint")),
+    ".dwg": FichierAdmis("image/vnd.dwg", _dwg),
+    # Messages
+    ".msg": FichierAdmis("application/vnd.ms-outlook", _ole("application/vnd.ms-outlook")),
+    ".eml": FichierAdmis("message/rfc822", _message_rfc822),
+    # Texte, données et code
+    ".txt": FichierAdmis("text/plain", _texte),
+    ".text": FichierAdmis("text/plain", _texte),
+    ".log": FichierAdmis("text/plain", _texte),
+    ".csv": FichierAdmis("text/csv", _texte),
+    ".tsv": FichierAdmis("text/tab-separated-values", _texte),
+    ".md": FichierAdmis("text/markdown", _texte),
+    ".markdown": FichierAdmis("text/markdown", _texte),
+    ".json": FichierAdmis("application/json", _texte),
+    ".ndjson": FichierAdmis("application/x-ndjson", _texte),
+    ".jsonl": FichierAdmis("application/x-ndjson", _texte),
+    ".xml": FichierAdmis("application/xml", _texte),
+    ".html": FichierAdmis("text/html", _texte),
+    ".htm": FichierAdmis("text/html", _texte),
+    ".py": FichierAdmis("text/x-python", _texte),
+    ".sql": FichierAdmis("application/sql", _texte),
+    ".ps1": FichierAdmis("text/x-powershell", _texte),
+    ".js": FichierAdmis("text/javascript", _texte),
+    ".sh": FichierAdmis("application/x-sh", _texte),
+    ".patch": FichierAdmis("text/x-diff", _texte),
+    # Archives
+    ".zip": FichierAdmis("application/zip", _zip),
+    ".gz": FichierAdmis("application/gzip", _gzip),
+    ".tgz": FichierAdmis("application/gzip", _gzip),
     # Images
-    "image/png": (".png",),
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/gif": (".gif",),
-    "image/webp": (".webp",),
-    "image/heic": (".heic", ".heif"),
-    "image/avif": (".avif",),
+    ".png": _en_ligne("image/png", _image("image/png")),
+    ".jpg": _en_ligne("image/jpeg", _image("image/jpeg")),
+    ".jpeg": _en_ligne("image/jpeg", _image("image/jpeg")),
+    ".gif": _en_ligne("image/gif", _image("image/gif")),
+    ".webp": _en_ligne("image/webp", _image("image/webp")),
+    ".heic": _en_ligne("image/heic", _heif),
+    ".heif": _en_ligne("image/heic", _heif),
+    ".avif": _en_ligne("image/avif", _avif),
     # Audio
-    "audio/mpeg": (".mp3",),
-    "audio/aac": (".aac",),
-    "audio/wav": (".wav",),
-    "audio/ogg": (".ogg", ".oga", ".opus"),
-    "audio/flac": (".flac",),
-    "audio/webm": (".weba", ".webm"),
-    "audio/mp4": (".m4a", ".mp4"),
-    "audio/x-m4a": (".m4a", ".mp4"),
-    "audio/m4a": (".m4a", ".mp4"),
+    ".mp3": _en_ligne("audio/mpeg", _mp3),
+    ".aac": _en_ligne("audio/aac", _aac),
+    ".wav": _en_ligne("audio/wav", _wav),
+    ".ogg": _en_ligne("audio/ogg", _ogg),
+    ".oga": _en_ligne("audio/ogg", _ogg),
+    ".opus": _en_ligne("audio/ogg", _ogg),
+    ".flac": _en_ligne("audio/flac", _flac),
+    ".m4a": _en_ligne("audio/mp4", _iso_media),
+    ".weba": _en_ligne("audio/webm", _ebml),
     # Vidéo
-    "video/mp4": (".mp4", ".m4v"),
-    "video/quicktime": (".mov",),
-    "video/webm": (".webm",),
+    ".mp4": _en_ligne("video/mp4", _iso_media),
+    ".m4v": _en_ligne("video/mp4", _iso_media),
+    ".mov": _en_ligne("video/quicktime", _iso_media),
+    ".webm": _en_ligne("video/webm", _ebml),
 }
+PROJECT_FILE_TYPES = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values())
+# Les types servis sous leur nom ; tout autre type est servi neutre, en téléchargement.
+_TYPES_EN_LIGNE = frozenset(f.type for f in PROJECT_FILE_EXTENSIONS.values() if f.en_ligne)
 
-# 2. Servis NEUTRES — `application/octet-stream`, en téléchargement (`type_servi` ne les
-#    retient pas) : type → (extensions admises, juge des octets). Admettre un type de plus
-#    servi neutre, c'est une ligne ici, avec son juge.
-_SERVIS_NEUTRES: dict[str, tuple[tuple[str, ...], Callable[[bytes], bool]]] = {
-    "application/vnd.ms-outlook": ((".msg",), _message_outlook),
-    "message/rfc822": ((".eml",), _message_rfc822),
-}
-
-PROJECT_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
-    **_SERVIS_TELS_QUELS,
-    **{t: extensions for t, (extensions, _) in _SERVIS_NEUTRES.items()},
-}
-PROJECT_FILE_TYPES = frozenset(PROJECT_FILE_EXTENSIONS)
-
-# L'extension du nom propose un type quand le déclaré ne suffit pas : un `curl
-# --data-binary` sans type déclaré au mint arrive en `application/x-www-form-urlencoded`
-# (ignoré), un navigateur déclare souvent `application/octet-stream` pour un `.md`, un
-# `.pptx` arrive parfois déclaré `application/zip`. Le type proposé est rejugé sur les
-# octets comme le déclaré.
-_EXTENSION_TYPE = {
-    # Les extensions d'un type servi neutre proposent ce type (table ci-dessus).
-    **{x: t for t, (extensions, _) in _SERVIS_NEUTRES.items() for x in extensions},
-    ".pdf": "application/pdf",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    ".odt": "application/vnd.oasis.opendocument.text",
-    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
-    ".odp": "application/vnd.oasis.opendocument.presentation",
-    ".doc": "application/msword", ".xls": "application/vnd.ms-excel",
-    ".ppt": "application/vnd.ms-powerpoint",
-    ".txt": "text/plain", ".text": "text/plain", ".log": "text/plain",
-    ".csv": "text/csv", ".tsv": "text/tab-separated-values",
-    ".md": "text/markdown", ".markdown": "text/markdown",
-    ".json": "application/json", ".ndjson": "application/x-ndjson",
-    ".jsonl": "application/x-ndjson",
-    ".m4a": "audio/mp4", ".mp4": "video/mp4", ".m4v": "video/mp4",
-    ".mov": "video/quicktime", ".heic": "image/heic", ".heif": "image/heic",
-    ".avif": "image/avif", ".webm": "video/webm", ".weba": "audio/webm",
-}
-
-
-def _type_de_projet_ou_none(data: bytes, declare: str | None) -> str | None:
-    base = (declare or "").split(";")[0].strip().lower()
-    if base in _SERVIS_NEUTRES:
-        # Servi neutre : son juge atteste le format sur les octets.
-        return base if _SERVIS_NEUTRES[base][1](data) else None
-    servi = type_servi(data, declare)
-    if (not servi.attachment and servi.content_type in _SERVIS_TELS_QUELS
-            and _conteneur_atteste(data, servi.content_type)):
-        return servi.content_type
-    if base in _TEXTE_PASSIF and base in _SERVIS_TELS_QUELS:
-        # Texte passif hors UTF-8 : accepté s'il se décode proprement et ne porte pas
-        # de balisage actif (jugé sur le TEXTE décodé : un HTML en UTF-16 reste refusé).
-        # Le stockage le sert neutre et en téléchargement (`type_servi`, #562).
-        texte = _texte_non_utf8(data)
-        if texte is None:
-            return None
-        tete = texte[:1024].lstrip("\ufeff \t\r\n").lower().encode("utf-8", "replace")
-        return None if any(b in tete for b in _BALISES_ACTIVES) else base
-    return None
-
-
-_TYPES_ACCEPTES = (
-    "PDF, Word, Excel, PowerPoint, OpenDocument, text, CSV, TSV, Markdown, JSON, "
-    "Outlook messages (.msg, .eml), PNG/JPEG/GIF/WebP/HEIC/AVIF images, "
-    "MP3/AAC/WAV/OGG/FLAC/M4A audio, MP4/MOV/WebM video")
+# Refus de principe, quels que soient les octets : ce qu'un double-clic lance sous
+# Windows, et le SVG. Aucune ne peut entrer dans la table (garde de test).
+EXTENSIONS_REFUSEES = frozenset({
+    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".hta", ".vbs", ".vbe", ".jse",
+    ".wsf", ".lnk", ".reg", ".jar", ".cpl", ".msc", ".svg",
+})
 
 
 def type_de_fichier_projet(data: bytes, declare: str | None,
                            filename: str | None = None) -> str:
-    """Le type sous lequel un fichier de projet est rangé — s'il est de ceux de
-    `PROJECT_FILE_EXTENSIONS`, ATTESTÉ par ses octets, et si l'extension du nom est
-    admise pour ce type (un nom sans extension n'a rien à confronter) ; sinon
-    `MediaError(415, "file_type")`, avant toute écriture.
-
-    Le type déclaré, puis celui que propose l'extension, sont rejugés sur les octets :
-    aucun des deux ne fait foi seul. Le premier qui est attesté ET cohérent avec le nom
-    est retenu."""
+    """Le type sous lequel un fichier de projet est rangé : celui que la table lie à
+    l'extension de son nom, si ses octets passent le contrôle de cette extension ; sinon
+    `MediaError(415, "file_type")`, avant toute écriture. `declare` (le type annoncé)
+    n'entre pas dans la décision."""
+    del declare  # jamais une preuve : seuls l'extension et les octets décident
     ext = os.path.splitext(filename or "")[1].lower()
-    candidats = [declare]
-    suggere = _EXTENSION_TYPE.get(ext)
-    if suggere and suggere != (declare or "").split(";")[0].strip().lower():
-        candidats.append(suggere)
-    atteste = None
-    for candidat in candidats:
-        ctype = _type_de_projet_ou_none(data, candidat)
-        if ctype is None:
-            continue
-        if not ext or ext in PROJECT_FILE_EXTENSIONS[ctype]:
-            return ctype
-        atteste = atteste or ctype
-    if atteste:
+    admis = None if ext in EXTENSIONS_REFUSEES else PROJECT_FILE_EXTENSIONS.get(ext)
+    if admis is None:
         raise MediaError(415, "file_type", (
-            f"The file name's extension ({ext}) doesn't match its content ({atteste}, "
-            f"judged on its bytes), which a project names "
-            f"{', '.join(PROJECT_FILE_EXTENSIONS[atteste])}. Nothing was written: rename "
-            "the file and send it again."))
-    raise MediaError(415, "file_type", (
-        f"This file type isn't accepted in a project (judged on its bytes): "
-        f"{_TYPES_ACCEPTES}, each under its usual extension. Nothing was written."))
+            f"A project doesn't accept this file name's extension ({ext or 'none'}). "
+            f"Accepted: {' '.join(sorted(PROJECT_FILE_EXTENSIONS))}. Nothing was written."))
+    if not admis.octets(data):
+        raise MediaError(415, "file_type", (
+            f"The content of this file isn't a {ext} file (judged on its bytes): name it "
+            "after what it is. Nothing was written."))
+    return admis.type
+
+
+def servi_en_ligne(ctype: str | None) -> bool:
+    """Un fichier de projet de ce type est-il servi sous son type (image, PDF, audio,
+    vidéo de la table) ? Sinon : `application/octet-stream`, en téléchargement."""
+    return (ctype or "").split(";")[0].strip().lower() in _TYPES_EN_LIGNE
+
+
+def upload_fichier_projet(project_id: int | str, data: bytes, ctype: str,
+                          filename: str, *, max_bytes: int) -> str:
+    """Range un fichier de projet déjà jugé (`type_de_fichier_projet`) et rend sa clé :
+    écrit sous son type s'il est servi en ligne, sinon neutre et en téléchargement."""
+    servi = (TypeServi(ctype, attachment=False) if servi_en_ligne(ctype)
+             else TypeServi(_NEUTRE_EN_TELECHARGEMENT, attachment=True))
+    return upload_object("project-files", str(project_id), data, ctype, filename,
+                         max_bytes=max_bytes, servi=servi)
+
+
+def presign_fichier_projet(key: str, ctype: str | None, filename: str | None, *,
+                           expiry: int | None = None) -> str:
+    """L'URL signée d'un fichier de projet, NEUF OU DÉJÀ RANGÉ : la signature porte le
+    type servi (`ResponseContentType`) — son type s'il est servi en ligne, sinon
+    `application/octet-stream` en téléchargement (`ResponseContentDisposition`) —, quels
+    que soient les en-têtes que l'objet a reçus à son écriture."""
+    if servi_en_ligne(ctype):
+        return presign_get(key, expiry=expiry, content_type=ctype)
+    return presign_get(key, expiry=expiry, content_type=_NEUTRE_EN_TELECHARGEMENT,
+                       download_as=filename or "file")
 
 
 def public_base() -> str:
@@ -549,10 +632,12 @@ def _entetes_publics(data: bytes) -> dict:
     return {"ContentType": sniffed, **_ENTETES_PUBLICS}
 
 
-def _entetes_durables(data: bytes, declare: str, name: str) -> dict:
-    """Les en-têtes d'un blob durable : le type SERVI (`type_servi`, #562), et le
-    téléchargement forcé quand il est neutralisé. Privé : aucune ACL."""
-    servi = type_servi(data, declare)
+def _entetes_durables(data: bytes, declare: str, name: str,
+                      servi: TypeServi | None = None) -> dict:
+    """Les en-têtes d'un blob durable : le type SERVI (`type_servi`, #562, ou celui que
+    l'appelant a déjà jugé), et le téléchargement forcé quand il est neutralisé. Privé :
+    aucune ACL."""
+    servi = servi or type_servi(data, declare)
     entetes = {"ContentType": servi.content_type}
     if servi.attachment:
         entetes["ContentDisposition"] = f"attachment; filename*=UTF-8''{name}"
@@ -752,7 +837,7 @@ def delete_by_url(url: str) -> None:
 
 def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
                   filename: str | None = None, *, max_bytes: int | None = None,
-                  propre_au_depot: bool = False) -> str:
+                  propre_au_depot: bool = False, servi: TypeServi | None = None) -> str:
     """Stocke un blob DURABLE (hors `tmp/`, pas d'ACL public) et renvoie sa **clé**
     S3 (à persister). L'URL d'accès se génère à la lecture via `presign_get`. Clé
     par hash de contenu → ré-upload identique idempotent. `max_bytes` (optionnel)
@@ -766,7 +851,9 @@ def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
 
     ⚠️ `content_type` est un type DÉCLARÉ : l'objet est écrit sous `type_servi`
     (#562), décidé sur le contenu — neutre et en téléchargement s'il est actif ou
-    non reconnu. C'est ce que serviront son URL présignée et son URL publique."""
+    non reconnu. C'est ce que serviront son URL présignée et son URL publique.
+    `servi` : le type servi déjà jugé par l'appelant (un fichier de projet,
+    `upload_fichier_projet`), écrit tel quel."""
     if prefix not in PREFIXES_DURABLES:
         raise MediaError(500, "unknown_prefix", f"Préfixe de blob durable inconnu : {prefix!r}.")
     if not data:
@@ -779,7 +866,8 @@ def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
         digest = f"{digest}-{secrets.token_hex(8)}"
     key = f"{prefix}/{quote(owner_id, safe='')}/{digest}/{nom_sur(filename)}"
     # Le nom ENCODÉ va dans l'en-tête (RFC 5987, c'est sa place), jamais dans la clé.
-    entetes = _entetes_durables(data, content_type, quote(filename or "file", safe=""))
+    entetes = _entetes_durables(data, content_type, quote(filename or "file", safe=""),
+                                servi)
     try:
         _get_client().put_object(Bucket=_bucket(), Key=key, Body=data, **entetes)
         return key
@@ -877,11 +965,14 @@ def lire_objet(key: str, *, max_bytes: int | None = None) -> ObjetLu:
 
 
 def presign_get(key: str, *, expiry: int | None = None,
-                download_as: str | None = None) -> str:
+                download_as: str | None = None, content_type: str | None = None) -> str:
     """URL GET signée et expirante pour une clé privée (lecture à la demande).
     `download_as` : le navigateur TÉLÉCHARGE sous ce nom au lieu d'afficher
-    (`Content-Disposition: attachment`, porté par la signature)."""
+    (`Content-Disposition: attachment`, porté par la signature). `content_type` : le
+    type servi (`Content-Type`, porté par la signature), quel que soit celui de l'objet."""
     params = {"Bucket": _bucket(), "Key": key}
+    if content_type:
+        params["ResponseContentType"] = content_type
     if download_as:
         params["ResponseContentDisposition"] = (
             f"attachment; filename*=UTF-8''{quote(download_as, safe='')}")

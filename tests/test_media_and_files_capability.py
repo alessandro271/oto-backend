@@ -58,7 +58,7 @@ def socle(monkeypatch):
                         lambda fid, pub, url: dict(_LIGNE, public=pub, public_url=url))
     monkeypatch.setattr(mf.db, "log_project_activity",
                         lambda *a: vus.append(("journal",) + a[2:]))
-    monkeypatch.setattr(media_store, "presign_get", lambda k: f"https://signed/{k}")
+    monkeypatch.setattr(media_store, "presign_get", lambda k, **kw: f"https://signed/{k}")
     monkeypatch.setattr(media_store, "delete_by_url",
                         lambda u: vus.append(("purge_url", u)))
     monkeypatch.setattr(media_store, "delete_by_key",
@@ -127,7 +127,7 @@ def test_un_stockage_muet_rend_la_ligne_sans_lien(monkeypatch, socle):
     disparaître le fichier de la liste."""
     stub_authz(monkeypatch)
 
-    def _boum(k):
+    def _boum(k, **kw):
         raise media_store.MediaError(503, "storage_unavailable")
 
     monkeypatch.setattr(media_store, "presign_get", _boum)
