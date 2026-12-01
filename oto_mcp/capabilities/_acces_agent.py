@@ -33,28 +33,24 @@ agent (`forfaits_pretes`) — c'est à lui seul de le prêter, agent par agent. 
   autre modèle le rend caduc (fail-closed), qui emprunte par lui n'y pose pas un autre
   modèle d'abonnement, et le transfert l'efface (`db.reprendre_trigger`). Il ne se pose
   ni ne se retire que par le titulaire (ni admin d'org, ni éditeur, ni admin de
-  plateforme), et n'est jamais rétroactif. `op=lend` est le geste, à une exception près :
-  le préréglage du titulaire (`preset_agents`) le fait d'avance sur ses agents à venir,
-  sur son consentement, et sauf refus de l'admin de l'org.
-Ne prêtent jamais : un partage posé par un admin (`granted_by` ≠ propriétaire), ceux de
-la révision 0035 et du réglage `partage_par_defaut` (marqués), ceux d'un ancien
-propriétaire.
+  plateforme), et n'est jamais rétroactif. `op=lend` est le geste.
+Ne prêtent jamais : un partage posé par un admin (`granted_by` ≠ propriétaire), ceux
+qu'un réglage avait posés d'office (marqués, rabattus en lecture le 01/12/2026), ceux
+d'un ancien propriétaire.
 ⚠️ **Quand son org le sert par son POOL exclusif** (l'org a réglé `mode = pool` pour la
 famille où l'agent tourne, `org_subscription_pool`), ses travaux ne tournent que sur des
 abonnements PRÊTÉS à l'org, jamais sur celui du propriétaire : un partage en écriture
 que le PROPRIÉTAIRE a posé à une équipe ou à l'org le rend modifiable par leurs membres
-sans `op=lend` (`db._forfait_prete_par_le_pool`), comme le partage d'org que la révision
-0035 a posé d'office (`db.MARQUES_D_ORG_EN_POOL`), et le partage que le don a laissé à
+sans `op=lend` (`db._forfait_prete_par_le_pool`), et le partage que le don a laissé à
 celui qui donne (`db.MARQUE_GARDE_AU_DON`) le rend modifiable par lui. Ne comptent
-jamais (admin, `partage_par_defaut`, partages collectifs d'un ancien propriétaire) : le
-pool retire le forfait du jeu, pas l'identité sous laquelle l'agent agit. Lié au modèle comme le prêt
+jamais (admin, partages collectifs d'un ancien propriétaire) : le pool retire le forfait
+du jeu, pas l'identité sous laquelle l'agent agit. Lié au modèle comme le prêt
 collectif (`collectif` dans `exiger_le_droit_de_modifier`). Le mode non réglé, où le pool
 ne fait que COMPLÉTER, garde la règle du prêt. Quitter le pool éteint et liste les
 agents qu'un autre que leur propriétaire a changés en dernier
 (`db.eteindre_les_retouches_d_autrui`).
-⚠️ **`give`** ne prête JAMAIS le forfait du destinataire : son préréglage
-(`preset_agents`, sauf refus de l'admin) pose au plus le partage `editor` à l'org, à son
-nom ; il prête lui-même (`op=lend`). `keep_previous_owner` (défaut true) garde l'ancien
+⚠️ **`give`** ne prête JAMAIS le forfait du destinataire ni ne partage l'agent à l'org :
+il le partage et le prête lui-même (`op=share`, `op=lend`). `keep_previous_owner` (défaut true) garde l'ancien
 propriétaire en éditeur nommé, partage MARQUÉ (`db.MARQUE_GARDE_AU_DON`) : il ne prête
 rien, et n'ouvre l'écriture qu'en pool exclusif. Un geste de personne (`give_human_only`).
 ⚠️ Le prêt ne change PAS l'identité d'exécution : l'agent tourne toujours sous son
@@ -203,15 +199,6 @@ def avec_visibilites(org_id: int, agents: list[dict]) -> list[dict]:
     l'affiche sur chaque ligne (« Privé » / « Toute l'org »), comme les tableaux."""
     vis = db.visibilites_d_agents([int(t["id"]) for t in agents], org_id)
     return [{**t, "visibility": vis[int(t["id"])]} for t in agents]
-
-
-def ouvrir_a_l_org(ctx: ResolvedCtx, agent: dict, role: str) -> None:
-    """Le partage posé à la NAISSANCE d'un agent par le réglage de son org
-    (`orgs/partage_par_defaut`) : `role` à toute l'org. MARQUÉ
-    (`db.MARQUE_PARTAGE_PAR_DEFAUT`) : il se retire sans toucher aux partages faits à la
-    main. Ne prête PAS un abonnement personnel (cf. tête de module)."""
-    ownership.grant(KIND, str(agent["id"]), "org", str(ctx.org_id),
-                    role=role, granted_by=db.MARQUE_PARTAGE_PAR_DEFAUT)
 
 
 def _inconnu() -> AuthzDenied:

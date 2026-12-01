@@ -37,7 +37,7 @@ d'`ownership` (`apps.owner_type/owner_id`, partages dans `resource_grants`,
   **privée** — sauf si un admin de l'org a réglé le partage par défaut des apps
   (`oto_org_settings domain=partage_par_defaut`, type `app` : `aucun` | `lecture` |
   `ecriture`) ; ce partage d'office est MARQUÉ et se retire seul. `ecriture` est
-  permis pour une app (refusé pour un agent) : une app n'a pas d'identité à elle,
+  permis pour une app (un agent n'a pas de partage par défaut) : une app n'a pas d'identité à elle,
   chaque geste agit au nom de son lecteur, borné par son auteur. `lecture` pose un
   partage `viewer` : l'org OUVRE l'app sans en cliquer les boutons (View, ci-dessous).
 - **View / Use / Edit / Manage** — `viewer`, `contributor`, `editor`, `manager`, par
