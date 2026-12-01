@@ -643,7 +643,8 @@ def test_ajout_seul():
                         "DELETE FROM lectures_sensibles")], trouves
     src = (racine / "db" / "lectures_sensibles.py").read_text(encoding="utf-8")
     assert src.count("DELETE FROM lectures_sensibles") == 1
-    assert "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation" in src
+    assert "DELETE FROM lectures_sensibles l WHERE" in src
+    assert journal.JOURS_DEFAUT == 365
 
 
 # ── la route de service : le rôle, puis la liste fermée d'orgs ───────────────

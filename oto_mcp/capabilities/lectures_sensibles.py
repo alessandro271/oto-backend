@@ -13,7 +13,8 @@ de sa conservation, posée par la plateforme (oto-backend#2029, `docs/lectures-s
   (super admin : une écriture sur une org tierce), 180 jours au moins
   (`retention_below_minimum`). L'org ne règle pas seule la durée de sa propre trace.
   Chaque changement est un fait du journal d'audit (`tool_calls`, lu par
-  `org.audit_log.export`) : qui, avant, après. Sans durée posée, rien n'est purgé.
+  `org.audit_log.export`) : qui, avant, après. Sans durée posée, la purge garde un an
+  (`JOURS_DEFAUT`).
 """
 from __future__ import annotations
 
@@ -175,16 +176,21 @@ class RetentionSetInput(BaseModel):
 
 class ConnectorReadsRetention(BaseModel):
     """La durée de conservation du journal des lectures sensibles de l'org, posée par la
-    plateforme. `days` nul : aucune durée posée, rien n'est purgé."""
+    plateforme. `days` nul : aucune durée posée ; `effective_days` : celle que la purge
+    applique, la durée posée ou un an par défaut."""
     org_id: int
     days: Optional[int] = None
+    effective_days: int
     set_at: Optional[str] = None
     set_by: Optional[str] = None
 
 
 def _retention(org_id: int, r: Optional[dict]) -> dict:
+    """`days` : la durée posée (None sans durée posée) ; `effective_days` : celle que la
+    purge applique, la durée posée ou `journal.JOURS_DEFAUT`."""
     r = r or {}
     return {"org_id": org_id, "days": r.get("jours"),
+            "effective_days": r.get("jours") or journal.JOURS_DEFAUT,
             "set_at": str(r["pose_le"]) if r.get("pose_le") is not None else None,
             "set_by": r.get("pose_par")}
 

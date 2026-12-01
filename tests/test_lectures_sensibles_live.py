@@ -159,6 +159,7 @@ def test_la_purge_suit_la_duree_de_l_org(pg_module_dsn, org):
     sans_duree = org + 1
     _vieille(pg_module_dsn, org, "vieux", 200)
     _vieille(pg_module_dsn, sans_duree, "vieux", 200)
+    _vieille(pg_module_dsn, sans_duree, "plus d'un an", journal.JOURS_DEFAUT + 1)
     journal.ecrire([_ligne(org, "recent")])
     r = journal.poser_conservation(org, 180, "u-plateforme")
     assert (r["avant"], r["jours"]) == (None, 180)
@@ -166,7 +167,7 @@ def test_la_purge_suit_la_duree_de_l_org(pg_module_dsn, org):
     assert journal.compter_purgeables() >= 1
     journal.purger()
     assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["recent"]
-    # Une org sans durée posée ne perd rien.
+    # Une org sans durée posée garde un an (`JOURS_DEFAUT`) : au-delà, la ligne part.
     assert [r["patient"] for r in journal.page(sans_duree, apres=None, limite=10)] == ["vieux"]
 
 

@@ -743,9 +743,9 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
 
 def lectures_sensibles(*, dry_run: bool = False) -> dict:
     """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
-    de la durée posée pour CHAQUE org — la seule suppression de ce journal en ajout seul.
-    Une org sans durée posée ne perd rien. Timer quotidien, prod seulement : la préprod
-    partage la base."""
+    de la durée posée pour CHAQUE org, ou d'un an sans durée posée — la seule suppression
+    de ce journal en ajout seul. Timer quotidien, prod seulement : la préprod partage la
+    base."""
     from .db import lectures_sensibles as journal
     if dry_run:
         return {"purgeables": journal.compter_purgeables()}
