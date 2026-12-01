@@ -336,9 +336,8 @@ def _prise(**kw):
 def budget(monkeypatch):
     """Le budget doublé : ce que la capacité lui demande, et ce qu'il rend."""
     from oto_mcp.access import credits_tours as tours
-    vu = {"reserver": [], "regler": [], "clore": [], "rendu": {"settled": True,
-                                                              "amount": 7,
-                                                              "exceeded": True}}
+    vu = {"reserver": [], "regler": [], "clore": [], "journal": [],
+          "rendu": {"settled": True, "amount": 7, "exceeded": True}}
     monkeypatch.setattr(RJ.db, "tentative_en_cours", lambda job_id, sub: _prise())
     monkeypatch.setattr(tours, "reserver_tour", lambda uid, sub, org, n, model:
                         vu["reserver"].append((uid, sub, org, n, model))
@@ -348,6 +347,8 @@ def budget(monkeypatch):
                         or vu["rendu"])
     monkeypatch.setattr(tours, "clore_les_tours", lambda prefixe, key_mode:
                         vu["clore"].append((prefixe, key_mode)) or 0)
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda row: vu["journal"].append(row) or True)
     return vu
 
 
@@ -398,6 +399,10 @@ def test_un_tour_se_regle_a_ses_quatre_comptes_de_jetons(budget):
                       "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1_000}
     assert meta == {"runner_job_id": 9, "attempt": 2, "turn": 3,
                     "model": "claude-sonnet-5", "key_mode": "platform"}
+    [ligne] = budget["journal"]
+    assert (ligne["tool"], ligne["call_uid"], ligne["sub"], ligne["org_id"],
+            ligne["key_mode"]) == ("anthropic", "runner:9:2:3", "alexis", ORG, "platform")
+    assert {u: ligne["args"][u] for u in tokens} == tokens, "les mêmes jetons au journal"
 
 
 @pytest.mark.parametrize("poste", ["usage_input", "usage_output"])

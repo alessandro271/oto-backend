@@ -6,7 +6,8 @@ key (the platform's, or the primary tenant's — `access/credits.rang_refacture`
 written down as ONE journal line per turn, whatever the units budget does with it
 (`access/credits_tours`, in `enforce`, `report` or `off`): the journal is where model
 calls are counted, the budget only charges them. `oto_admin_model_spend` reads them
-here (`jetons_du_jour`).
+here (`jetons_du_jour`), and the usage lens serves its model and tokens as fields
+(`org.usage.calls`, `usage.BILLABLE_TOUR_ARGS`).
 
 The line (`tool_calls`, `kind='settlement'`, `journal_jour.KIND_RELEVE`, like the
 OpenRouter turns of `tours_au_cout`): tool = `anthropic`, `key_mode` = the rung of the
@@ -35,8 +36,9 @@ from .calllog import truncated_args
 from .db import usage
 from .db.journal_jour import KIND_RELEVE
 
-#: The tool of a model turn's journal line: the provider, as the units scale names it.
-OUTIL = tours.MODELE_CONNECTOR
+#: The tool of a model turn's journal line: the provider (`credits_tours.MODELE_CONNECTOR`),
+#: declared where the usage lens reads it (`usage.OUTILS_DES_TOURS`).
+OUTIL = usage.OUTIL_TOURS_EN_JETONS
 
 
 def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,

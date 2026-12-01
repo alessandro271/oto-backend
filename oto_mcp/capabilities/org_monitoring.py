@@ -33,6 +33,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from .. import db
+from ..db.usage import BILLABLE_TOUR_ARGS
 from . import audit_log, monitoring
 from ._authz import COMMERCE_SERVICE, ORG_ADMIN_OF, ORG_MEMBER_OF
 from ._lecture_bornee import bornee
@@ -861,6 +862,17 @@ class BillableCallRow(BaseModel):
     # qu'UN run a consommé. Un identifiant de travail, pas une personne. `None` =
     # appel hors run.
     run_id: Optional[str] = None
+    # Sur une ligne de TOUR DE MODÈLE (outil `anthropic`, compté en jetons ; ou une
+    # famille journalisée à son coût, `openrouter`) : le modèle et ses quatre comptes
+    # de jetons, de quoi tarifer le tour sans lire les arguments. Liste FERMÉE
+    # (`db.usage.BILLABLE_TOUR_ARGS`). `None` sur toute autre ligne, et pour un compte
+    # que le tour n'a pas déclaré — jamais 0 à la place.
+    model: Optional[str] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    # Jetons écrits au cache (création), et lus depuis le cache.
+    cache_creation_input_tokens: Optional[int] = None
+    cache_read_input_tokens: Optional[int] = None
 
 
 class OrgBillableCalls(BaseModel):
@@ -1018,6 +1030,7 @@ def _releve(inp: OrgBillableCallsInput, *, avec_personne: bool) -> dict:
                    "key_mode": r.get("key_mode"),
                    "job_id": r.get("job_id"), "found": r.get("found"),
                    "run_id": r.get("run_id"),
+                   **{c: r.get(c) for c in BILLABLE_TOUR_ARGS},
                    **({"sub": r.get("sub")} if avec_personne else {})}
                   for r in page["calls"]],
         "total": page["total"],

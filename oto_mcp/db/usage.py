@@ -1775,6 +1775,33 @@ BILLABLE_FOUND_ARGS: dict[str, str] = {
 _BILLABLE_FOUND_SQL = ", ".join(
     f"l.args->>'{arg}' AS {arg}" for arg in BILLABLE_FOUND_ARGS.values())
 
+#: L'outil des tours de modèle Anthropic comptés en jetons (`tours_en_jetons`).
+OUTIL_TOURS_EN_JETONS = "anthropic"
+#: Les outils des lignes de TOUR DE MODÈLE (`kind='settlement'`) : Anthropic compté en
+#: jetons, et les familles journalisées à leur coût (`tours_au_cout`).
+OUTILS_DES_TOURS: tuple[str, ...] = (OUTIL_TOURS_EN_JETONS, *OUTILS_AU_COUT)
+#: Ce qu'une ligne de tour de modèle porte, servi par la lentille pour qu'un exploitant
+#: tarife le tour sans lire `args` : le modèle et ses quatre comptes de jetons. Liste
+#: FERMÉE, lue sur les SEULES lignes de tour (`_PREDICAT_TOUR`) — un outil ordinaire
+#: dont un argument s'appellerait `model` n'en sort rien.
+BILLABLE_TOUR_ARGS: tuple[str, ...] = ("model", "input_tokens", "output_tokens",
+                                       "cache_creation_input_tokens",
+                                       "cache_read_input_tokens")
+_PREDICAT_TOUR = (f"l.kind = '{journal_jour.KIND_RELEVE}' AND l.tool IN ("
+                  + ", ".join(f"'{o}'" for o in OUTILS_DES_TOURS) + ")")
+_BILLABLE_TOUR_SQL = ", ".join(
+    f"CASE WHEN {_PREDICAT_TOUR} THEN l.args->>'{arg}' END AS {arg}"
+    for arg in BILLABLE_TOUR_ARGS)
+
+
+def _tour_from_row(row: dict) -> None:
+    """Les colonnes de tour de la ligne, typées sur place : le modèle en texte, chaque
+    compte de jetons en entier `>= 0` — `None` sur une ligne qui n'est pas un tour, ou
+    pour un compte absent ou illisible (jamais 0 à la place d'un compte non mesuré)."""
+    for arg in BILLABLE_TOUR_ARGS[1:]:
+        brut = row.get(arg)
+        row[arg] = int(brut) if isinstance(brut, str) and brut.isdigit() else None
+
 
 def _found_from_row(row: dict) -> Optional[dict]:
     """Retire de la ligne les trois colonnes `found_*` et rend `found` : un dict des
@@ -1905,7 +1932,8 @@ def list_billable_calls_for_org(
     mode de clé, l'identité du job relevé (`job_id`, lue pour la seule liste fermée
     `BILLABLE_JOB_ARGS` — `None` pour tout autre outil) et ce qu'il a trouvé
     (`found`, contacts par sorte, lu pour `BILLABLE_FOUND_ARGS` — `None` quand
-    rien n'a été tracé). Ni `sub`, ni `email`,
+    rien n'a été tracé), et sur une ligne de tour de modèle son modèle et ses jetons
+    (`BILLABLE_TOUR_ARGS` — `None` sur toute autre ligne). Ni `sub`, ni `email`,
     ni `error`, ni aucun autre argument — la lentille est lisible par tout
     membre, et ce qu'il lit est ce que son org consomme, pas qui a fait quoi.
     Seuls les appels `ok` : un échec n'a rien consommé chez le fournisseur.
@@ -1957,6 +1985,7 @@ def list_billable_calls_for_org(
                    l.run_id{", l.sub" if avec_personne else ""},
                    {_BILLABLE_JOB_ID_SQL} AS job_id,
                    {_BILLABLE_FOUND_SQL},
+                   {_BILLABLE_TOUR_SQL},
                    {_AUDIT_KEYSET_AT} AS created_at
             FROM tool_calls l
             WHERE {' AND '.join(page_clauses)}
@@ -1983,6 +2012,7 @@ def list_billable_calls_for_org(
     rows = [dict(r) for r in rows[:limit]]
     for r in rows:
         r["found"] = _found_from_row(r)
+        _tour_from_row(r)
     return {"since_effectif": since, "until_effectif": until, "total": total, "calls": rows,
             "next": (rows[-1]["created_at"], rows[-1]["id"]) if encore and rows else None,
             "unknown_run_ids": inconnus}

@@ -53,7 +53,6 @@ from pydantic import BaseModel, Field
 from .. import anthropic_usage, credentials_store, maintenance, tours_en_jetons
 from ..access import credits_tours as tours
 from ..db.lecture_bornee import LectureTropLongue
-from . import _lecture_bornee
 from ._authz import PLATFORM_ADMIN
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
@@ -208,7 +207,7 @@ async def _model_spend(ctx: ResolvedCtx, inp: ModelSpendInput) -> dict:
     try:
         return await asyncio.to_thread(_lire, jour, key)
     except LectureTropLongue as e:
-        raise AuthzDenied(_lecture_bornee.STATUT, _lecture_bornee.CODE, str(e)) from e
+        raise AuthzDenied(503, "aggregate_timeout", str(e)) from e
     except anthropic_usage.AnthropicAdminError as e:
         logger.warning("model spend %s : %s", jour, e)
         raise AuthzDenied(502, "anthropic_admin_unavailable",
@@ -227,7 +226,7 @@ CAPABILITIES += [
                           "Anthropic's Admin API refused or did not answer"),
             DeclaredError(422, "day_beyond_journal_retention",
                           "the day is older than the call journal's online retention"),
-            DeclaredError(503, _lecture_bornee.CODE,
+            DeclaredError(503, "aggregate_timeout",
                           "the call journal could not be read in time"),
         ),
         description=(
