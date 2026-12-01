@@ -402,9 +402,15 @@ travail s'il en a un, `call_uid` = la clé du tour, `quantity` NULL (un tour), e
 (travail, tentative, tour ; ou la conversation de l'agent intégré). C'est là que les tours
 se comptent ; le budget d'unités ne fait que les facturer. Un rapport rejoué, même en même
 temps, ne s'écrit qu'une fois (verrou consultatif par tour, puis recherche du tour parmi
-les relevés récents de l'org, `usage.inserer_tour_en_jetons`) ; un journal qu'on ne peut
-écrire arrête le worker en `enforce` (503), qui rejouera — `report` et `off` le journalisent
-et laissent le tour partir, comme pour le registre. L'agent intégré écrit le sien à ce que le
+les relevés récents de l'org, `usage.inserer_tour_en_jetons`). La clé d'un tour est
+DÉTERMINISTE : `runner:<travail>:<tentative>:<tour>` (un rapport rejoué appartient à la même
+tentative ; une nouvelle tentative refait tourner l'agent et paie de nouveaux appels) ou
+`copilot:<conversation>:<rang>` (le rang est écrit avant l'appel). Une ligne qu'on ne peut
+écrire **ne coupe jamais le tour**, dans aucun mode — l'appel a eu lieu : sa perte part au
+suivi d'erreurs avec le tour (clé, org, travail ou conversation, modèle, jetons, jamais de
+contenu) et se compte en signal `unjournaled:anthropic` (`limite_refus_top.noter_credits`,
+lu par `oto_admin_monitoring op=transport`). Un 503 en `enforce` ne vient que du registre
+des crédits. L'agent intégré écrit le sien à ce que le
 fournisseur a rendu, appel fini ou coupé, et ne lève jamais. Le rapprochement avec le
 relevé d'Anthropic se fait sur ces lignes, en jetons, au total et par modèle
 (`oto_admin_model_spend`, `by_model`).

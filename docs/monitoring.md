@@ -716,7 +716,12 @@ SEULES lignes de tour (`kind='settlement'`, outil `anthropic` compté en jetons 
 `tours_en_jetons`, ou une famille au coût de `tours_au_cout`) — un outil ordinaire dont un
 argument s'appelle `model` n'en sert rien. `null` sur toute autre ligne, et pour un compte
 que le tour n'a pas déclaré (jamais 0 à la place). C'est ce qui permet à l'exploitant de
-tarifer un tour sans lire `args`.
+tarifer un tour sans lire `args`. **Un tour se reconnaît à son `call_uid`**, déterministe
+(`runner:<travail>:<tentative>:<tour>`, `copilot:<conversation>:<rang>`) : deux lignes à la
+même clé sont UN tour — une page relue deux fois, ou une ligne réécrite plus d'un jour
+après la première (le dédoublonnage à l'écriture ne regarde qu'un jour en arrière, faute
+de clé unique en base pour l'instant). Le consommateur qui tarifie compte chaque clé une
+fois.
 
 **Bornes, servies et nommées** : une fenêtre d'au plus `RELEVE_FENETRE_MAX_JOURS`
 (92 j, posée quand le journal gardait 90 j en ligne ; depuis le 22/10/2026 il en garde

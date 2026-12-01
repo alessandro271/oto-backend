@@ -1023,34 +1023,23 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
 
 def _journaliser_en_jetons(job_id: int, tour: int, usage: dict, postes: dict, prise: dict,
                            cache_non_declare: bool) -> None:
-    """Le tour au journal d'appels, EN JETONS (`tours_en_jetons`), AVANT le budget
-    d'unités : c'est là qu'il se compte, quel que soit le mode du budget. Le modèle est
-    celui que le worker dit servi, sinon celui du travail.
+    """Le tour au journal d'appels, EN JETONS (`tours_en_jetons.compter_tour`), AVANT le
+    budget d'unités : c'est là qu'il se compte, quel que soit le mode du budget. Le
+    modèle est celui que le worker dit servi, sinon celui du travail.
 
-    - **Idempotent** : un rapport rejoué n'écrit pas le tour deux fois.
-    - Un journal qu'on ne peut écrire refuse en `enforce` (503, le worker s'arrête et
-      rejouera), comme le registre ; `report` et `off` le journalisent et laissent le
-      worker continuer — ils ne refusent aucun tour, quel que soit l'état de la base."""
-    est = prise["cle_partagee"]
+    - **Idempotent** : un rapport rejoué porte la même clé (`cle_du_tour`, la tentative
+      en cours) et n'écrit pas le tour deux fois.
+    - **Ne coupe jamais le tour** : l'appel a eu lieu ; une ligne qu'on ne peut écrire
+      est signalée (suivi d'erreurs, compteur), dans tous les modes."""
     servi = usage.get("model")
-    try:
-        tours_en_jetons.journaliser_tour(
-            tours.cle_du_tour(job_id, prise["attempts"], tour),
-            model=servi if isinstance(servi, str) and servi.strip() else prise.get("model"),
-            sub=prise["sub"], org=prise["org_id"], run_id=prise.get("run_id"),
-            tokens=postes, key_mode=est.get("mode"),
-            meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
-                  "turn": int(tour),
-                  **({"cache_non_declare": True} if cache_non_declare else {})})
-    except Exception:
-        enforce = tours.mode_du_modele(prise.get("model"), "runner") == "enforce"
-        logger.exception("travail %s : tour %s NON journalisé en jetons (clé partagée `%s`) "
-                         "— %s", job_id, tour, est.get("depot"),
-                         "refusé" if enforce else "le worker continue")
-        if enforce:
-            raise AuthzDenied(503, budget.INDISPONIBLE, "The call journal could not be "
-                              "written: stop, the call is journaled when it is reported "
-                              "again.") from None
+    tours_en_jetons.compter_tour(
+        tours.cle_du_tour(job_id, prise["attempts"], tour),
+        model=servi if isinstance(servi, str) and servi.strip() else prise.get("model"),
+        sub=prise["sub"], org=prise["org_id"], run_id=prise.get("run_id"),
+        tokens=postes, key_mode=prise["cle_partagee"].get("mode"),
+        meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
+              "turn": int(tour),
+              **({"cache_non_declare": True} if cache_non_declare else {})})
 
 
 def _journaliser_un_tour(job_id: int, tour: int, usage: dict, postes: dict,

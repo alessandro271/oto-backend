@@ -26,7 +26,9 @@ semaine, qui aurait été coupé, combien de fois, par jour et par limiteur.
 - `credits` — le relevé du budget d'unités (`access/credits.py`), des SIGNAUX plutôt que
   des refus : `unpriced:<connector>.<function>` (une fonction du périmètre absente du
   barème : refusée en `enforce`, servie en `report`) et `unreported:<outil>` (un outil
-  réglé au pire cas faute d'avoir dit ses réponses : jamais un refus) ; clé = empreinte
+  réglé au pire cas faute d'avoir dit ses réponses : jamais un refus), et
+  `unjournaled:anthropic` (un tour de modèle payé dont la ligne de journal n'a pas pu
+  s'écrire, `tours_en_jetons.signaler_perte` : jamais un refus) ; clé = empreinte
   du payeur `org:<id>` ou `user:<sub>`. Le compte `refus` y compte les signaux.
 
 Jamais un jeton, une adresse, un e-mail ni un identifiant en clair : une empreinte se

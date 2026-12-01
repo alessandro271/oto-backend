@@ -192,24 +192,6 @@ def test_le_tour_rejoue_en_meme_temps_ne_s_ecrit_qu_une_fois(live):
                          (uid,)).fetchone()["n"] == 1
 
 
-def test_un_journal_illisible_arrete_le_worker(travail, monkeypatch):
-    """Le tour ne s'écrit pas au journal : refusé (503), rien n'est réglé au budget, le
-    worker s'arrête et rejouera son rapport."""
-    from oto_mcp import db, tours_en_jetons
-    from oto_mcp.capabilities._types import AuthzDenied
-    jid = travail
-    db.estampiller_cle_partagee(jid, PORTEUR, "anthropic", "platform")
-
-    def panne(row):
-        raise RuntimeError("base")
-    monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons", panne)
-    avant = _solde()
-    with pytest.raises(AuthzDenied) as e:
-        _jobs("meter", jid, turn=0, result=TOUR)
-    assert (e.value.status, e.value.code) == (503, "spend_ledger_unavailable")
-    assert _solde() == avant and _reglements(jid) == []
-
-
 def test_un_tour_au_dela_du_solde_est_refuse_en_application(travail):
     from oto_mcp import db
     from oto_mcp.capabilities._types import AuthzDenied

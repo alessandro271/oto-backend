@@ -298,7 +298,8 @@ montant réservé. La config de la clé partagée illisible (son workspace) REFU
 (`model_key_unreadable`), jamais un appel parti hors de son workspace.
 Chaque appel sur une clé refacturée s'écrit aussi au journal d'appels, EN JETONS, à ce que
 le fournisseur a rendu, appel fini ou coupé, quel que soit le mode du budget
-(`cle.journaliser`, `tours_en_jetons` ; `docs/credits-au-moment-de-l-appel.md`).
+(`cle.journaliser`, `tours_en_jetons` ; `docs/credits-au-moment-de-l-appel.md`), sous la clé
+`copilot:<conversation>:<rang>` ; une ligne perdue se signale et ne lève jamais.
 
 ## Le plafond de dépense (`depense.py`)
 

@@ -92,12 +92,55 @@ def test_journal_aux_quatre_comptes(monkeypatch):
                            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
 
 
-def test_un_appel_sans_jetons_ne_s_ecrit_pas_et_un_echec_ne_leve_pas(monkeypatch):
+def test_un_appel_sans_jetons_ne_s_ecrit_pas_et_un_echec_se_signale_sans_lever(monkeypatch):
     def panne(row):
         raise RuntimeError("base")
+    signales = []
     monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons", panne)
+    monkeypatch.setattr(tours_en_jetons, "signaler_perte",
+                        lambda uid, **k: signales.append((uid, k)))
     cle.journaliser(REFACTUREE, "u", "s", 1, "m", {}, "thr", None)
-    cle.journaliser(REFACTUREE, "u", "s", 1, "m", {"output_tokens": 3}, "thr", None)
+    assert signales == [], "rien de consommé, rien à écrire"
+    cle.journaliser(REFACTUREE, "copilot:thr:000002", "s", 1, "m", {"output_tokens": 3},
+                    "thr", None)
+    [(uid, k)] = signales
+    assert uid == "copilot:thr:000002" and k["meta"] == {"copilot_thread": "thr"}
+    assert k["org"] == 1 and k["model"] == "m" and k["tokens"] == {"output_tokens": 3}
+
+
+def test_la_cle_d_un_appel_est_deterministe_et_chaque_appel_a_la_sienne(monkeypatch):
+    """`copilot:<fil>:<rang>` : le rang est le compte d'appels de la conversation, écrit
+    AVANT l'appel (`boucle._un_appel`) — la même clé pour le même appel, une autre pour
+    l'appel suivant, même après une reprise de la conversation."""
+    import asyncio
+
+    from oto_mcp.capabilities.copilot import boucle, depense, modele
+    assert cle.uid_du_tour("fil", 7) == cle.uid_du_tour("fil", 7) == "copilot:fil:000007"
+    vus, sauves = [], []
+    monkeypatch.setattr(depense, "atteint", lambda sub: False)
+    monkeypatch.setattr(depense, "noter", lambda *a: 0)
+    monkeypatch.setattr(cle, "reserver", lambda c, uid, *a: vus.append(uid))
+    monkeypatch.setattr(cle, "regler", lambda *a: None)
+    monkeypatch.setattr(cle, "journaliser", lambda *a: None)
+
+    async def sauver(fil):
+        sauves.append(fil["model_calls"])
+    monkeypatch.setattr(boucle, "sauver", sauver)
+
+    async def fini(*a, releve=None, **k):
+        yield ("end", {"role": "assistant", "content": [], "usage": {}})
+    monkeypatch.setattr(modele, "flux", fini)
+    fil = {"id": "fil", "sub": "s", "org_id": 1, "model_calls": 0, "system": "",
+           "messages": [], "client_tools": []}
+
+    async def appel():
+        async for _ in boucle._un_appel(fil, boucle.Boite(frozenset(), {}, []),
+                                        REFACTUREE, {}):
+            pass
+    asyncio.run(appel())
+    asyncio.run(appel())
+    assert vus == ["copilot:fil:000001", "copilot:fil:000002"]
+    assert sauves[:1] == [1], "le rang est écrit avant l'appel"
 
 
 def test_uid_jamais_prefixe_d_un_autre():

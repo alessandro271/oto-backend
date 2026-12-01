@@ -828,8 +828,10 @@ class BillableCallRow(BaseModel):
     call_id: int
     # L'identifiant d'appel stable (`tool_calls.call_uid`) : celui que portent les
     # mouvements de crédits d'un appel (`call_uid`, et `call_id` de leur `meta`). C'est
-    # par lui qu'un grand livre apparie un mouvement à l'appel qui l'a consommé. `None`
-    # = ligne antérieure à la colonne.
+    # par lui qu'un grand livre apparie un mouvement à l'appel qui l'a consommé. Sur une
+    # ligne de tour de modèle, la clé DÉTERMINISTE du tour (`runner:<travail>:<tentative>:
+    # <tour>`, `copilot:<conversation>:<rang>`) : deux lignes à la même clé sont UN tour,
+    # à compter une fois. `None` = ligne antérieure à la colonne.
     call_uid: Optional[str] = None
     tool: Optional[str] = None
     created_at: Optional[str] = None

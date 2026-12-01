@@ -137,18 +137,14 @@ def regler(cle: Cle, uid: str, sub: str, org_id: Optional[int], modele: str,
 def journaliser(cle: Cle, uid: str, sub: str, org_id: int, modele: str, usage: dict,
                 thread_id: str, run_id: Optional[str]) -> None:
     """Writes one call on a re-billed key to the call journal, in tokens
-    (`tours_en_jetons`), whatever the units budget does with it — finished or cut
-    mid-stream, at what the provider reported. Never raises: the call has happened; a
-    failed write is logged with its token counts."""
+    (`tours_en_jetons.compter_tour`), whatever the units budget does with it — finished
+    or cut mid-stream, at what the provider reported. Never raises: the call has
+    happened; a line that cannot be written is reported (error tracker, counter)."""
     if cle.payeur is None or not any(usage.get(u) for u in tours.UNITES_DU_MODELE):
         return
-    try:
-        tours_en_jetons.journaliser_tour(
-            uid, model=modele, sub=sub, org=org_id, run_id=run_id, tokens=usage,
-            key_mode=cle.payeur, meta={"copilot_thread": thread_id})
-    except Exception:
-        logger.exception("copilot : appel %s NON journalisé (jetons %s)", uid,
-                         {u: usage.get(u) for u in tours.UNITES_DU_MODELE})
+    tours_en_jetons.compter_tour(
+        uid, model=modele, sub=sub, org=org_id, run_id=run_id, tokens=usage,
+        key_mode=cle.payeur, meta={"copilot_thread": thread_id})
 
 
 def clore(cle: Optional[Cle], uid: str) -> None:

@@ -19,8 +19,21 @@ counts under the provider's own names (`credits_tours.UNITES_DU_MODELE`), the mo
 (job, attempt and turn; or the in-app conversation). No price, no money: what a token
 costs is the commerce's.
 
-A turn reported twice (the runner's worker replays a report it got no answer to) is
-written once (`usage.inserer_tour_en_jetons`).
+**The key of a turn is deterministic** (`call_uid`): `runner:<job>:<attempt>:<turn>`
+(`credits_tours.cle_du_tour`) or `copilot:<conversation>:<rank>` (`copilot/cle.uid_du_tour`),
+built from what identifies ONE paid call, never from the clock or a random draw. A report
+the runner's worker replays (it got no answer) is the same call of the same attempt: same
+key, written once (`usage.inserer_tour_en_jetons`). A new attempt runs the agent again
+and pays new calls: they are new turns, under new keys. A reader that sees the same key
+twice — a page read twice, a line written twice more than a day apart — is looking at
+ONE turn.
+
+**A line that cannot be written never cuts the turn** (`compter_tour`): the call has
+happened and been paid. Since this line is the trace of a paid turn, its loss is never
+silent, whatever the units budget's mode: an error event to the error tracker, with the
+turn (its key, org, job or conversation, model, token counts — never any content), and
+a count in the units budget's signals (`limite_refus_top.noter_credits`,
+`unjournaled:anthropic`, read by `oto_admin_monitoring op=transport`).
 
 What this does NOT count: a turn on the org's OWN key (the org pays its provider, and
 the runner's worker does not report it), nor a turn the worker never reported (it died
@@ -28,17 +41,24 @@ between the call and the report).
 """
 from __future__ import annotations
 
+import logging
+import time
 from datetime import date
 from typing import Optional
 
+from . import limite_refus_top
 from .access import credits_tours as tours
 from .calllog import truncated_args
 from .db import usage
 from .db.journal_jour import KIND_RELEVE
 
+logger = logging.getLogger(__name__)
+
 #: The tool of a model turn's journal line: the provider (`credits_tours.MODELE_CONNECTOR`),
 #: declared where the usage lens reads it (`usage.OUTILS_DES_TOURS`).
 OUTIL = usage.OUTIL_TOURS_EN_JETONS
+#: The signal counted when a turn's line could not be written.
+SIGNAL_PERTE = f"unjournaled:{OUTIL}"
 
 
 def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,
@@ -62,3 +82,45 @@ def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,
 def jetons_du_jour(key_mode: str, jour: date) -> dict[Optional[str], dict[str, int]]:
     """Per model, the tokens the journal counted for one UTC day under a key rung."""
     return usage.jetons_des_tours_du_jour(OUTIL, key_mode, jour, tours.UNITES_DU_MODELE)
+
+
+def compter_tour(uid: str, *, model: Optional[str], sub: str, org: int,
+                 run_id: Optional[str], tokens: dict, key_mode: str,
+                 meta: dict) -> Optional[bool]:
+    """`journaliser_tour`, for a call that HAS happened: never raises. Returns what it
+    returns, or None when the line could not be written — then the loss is reported
+    (`signaler_perte`) and the turn goes on."""
+    try:
+        return journaliser_tour(uid, model=model, sub=sub, org=org, run_id=run_id,
+                                tokens=tokens, key_mode=key_mode, meta=meta)
+    except Exception:
+        signaler_perte(uid, model=model, org=org, tokens=tokens, key_mode=key_mode,
+                       meta=meta)
+        return None
+
+
+def signaler_perte(uid: str, *, model: Optional[str], org: int, tokens: dict,
+                   key_mode: str, meta: dict) -> None:
+    """A paid turn whose line is lost: logged, sent to the error tracker with the turn,
+    and counted as a signal. Only identifiers and counts — `meta` carries the job,
+    attempt and turn or the conversation, never any content. Never raises."""
+    jetons = {u: tokens.get(u) for u in tours.UNITES_DU_MODELE}
+    tour = {"call_uid": uid, "org_id": org, "model": model, "key_mode": key_mode,
+            **{k: v for k, v in meta.items() if isinstance(v, (int, str, bool))},
+            **jetons}
+    logger.warning("tour de modèle %s NON journalisé — %s", uid, tour, exc_info=True)
+    try:
+        import sentry_sdk
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("oto.journal", "tour_non_journalise")
+            scope.set_context("tour", tour)
+            sentry_sdk.capture_message(f"model turn not journaled: {uid}", level="error")
+    # noqa: SILENT — le suivi d'erreurs indisponible ne coupe pas le tour
+    except Exception:
+        pass
+    try:
+        mode = tours.mode_du_modele(model, tours.surface_du_tour(uid))
+        limite_refus_top.noter_credits(SIGNAL_PERTE, f"org:{int(org)}", mode, time.time())
+    # noqa: SILENT — le compteur indisponible ne coupe pas le tour (le journal l'a dit)
+    except Exception:
+        logger.warning("tour %s : signal de perte non compté", uid, exc_info=True)
