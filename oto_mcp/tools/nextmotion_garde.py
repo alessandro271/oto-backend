@@ -140,7 +140,9 @@ def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001
     except UpstreamHTTPError as e:
         if e.status_code in (401, 403):
             raise connector_verify.NonAutorise(_upstream_message(e)) from None
-        raise
+        # Same status (the probe's verdict reads it), never the body of the answer.
+        raise UpstreamHTTPError(e.status_code, _upstream_message(e),
+                                service="nextmotion") from None
 
 
 _SAME = "__kind__"  # `Write.withheld` default: the kind's

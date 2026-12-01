@@ -15,8 +15,9 @@ from typing import Any, Callable, Iterable, Optional
 MARQUEUR = "[result not kept: this tool's results are not stored]"
 
 _OTO_CALL = "oto_call"
-#: Profondeur maximale d'un segment parcouru (un message, ses blocs, leur contenu).
-_PROFONDEUR = 8
+#: Profondeur maximale d'un segment parcouru (un message, ses blocs, leur contenu). Au-delà,
+#: le reste est jugé comme un résultat inconnu : retiré, jamais gardé sans avoir été vu.
+_PROFONDEUR = 64
 
 
 def nom_nu(nom: Any) -> str:
@@ -37,10 +38,16 @@ def _arguments(brut: Any) -> dict:
     return {}
 
 
+def _vise(nom: Any, args: Any) -> str:
+    nom = nom_nu(nom)
+    return nom_nu(_arguments(args).get("name")) if nom == _OTO_CALL else nom
+
+
 def appels(segment: Any, profondeur: int = _PROFONDEUR) -> list[tuple[str, str]]:
     """Les appels d'outil d'un segment : `(id, outil visé)`, la cible d'un `oto_call`
-    dépliée. Deux formes : un bloc `tool_use` (`name`, `input`) et un appel de fonction
-    (`function: {name, arguments}`)."""
+    dépliée. Trois formes : un bloc `tool_use` (`id`, `name`, `input`), un appel de
+    fonction (`id`, `function: {name, arguments}`) et un item `function_call`
+    (`call_id`, `name`, `arguments`)."""
     out: list[tuple[str, str]] = []
     if profondeur <= 0:
         return out
@@ -51,14 +58,14 @@ def appels(segment: Any, profondeur: int = _PROFONDEUR) -> list[tuple[str, str]]
     if not isinstance(segment, dict):
         return out
     if segment.get("type") == "tool_use":
-        nom, args = nom_nu(segment.get("name")), _arguments(segment.get("input"))
         out.append((str(segment.get("id") or ""),
-                    nom_nu(args.get("name")) if nom == _OTO_CALL else nom))
+                    _vise(segment.get("name"), segment.get("input"))))
+    elif segment.get("type") == "function_call":
+        out.append((str(segment.get("call_id") or ""),
+                    _vise(segment.get("name"), segment.get("arguments"))))
     elif isinstance(segment.get("function"), dict):
         f = segment["function"]
-        nom, args = nom_nu(f.get("name")), _arguments(f.get("arguments"))
-        out.append((str(segment.get("id") or ""),
-                    nom_nu(args.get("name")) if nom == _OTO_CALL else nom))
+        out.append((str(segment.get("id") or ""), _vise(f.get("name"), f.get("arguments"))))
     for k, v in segment.items():
         if k not in ("input", "function") and isinstance(v, (dict, list)):
             out.extend(appels(v, profondeur - 1))
@@ -73,40 +80,62 @@ def marqueur(contenu: Any) -> str:
     return f"{MARQUEUR} ({len(texte)} characters served)"
 
 
+def _forme_resultat(segment: dict) -> Optional[tuple[str, Any, str]]:
+    """`(clé du contenu, id de l'appel, nom de l'outil)` si `segment` est un résultat
+    d'outil, sinon None. Formes : bloc `tool_result` (`tool_use_id` → `content`), message
+    `role: tool` (`tool_call_id` → `content`), item `function_call_output` (`call_id` →
+    `output`), et `functionResponse` (`name` → `response`, nommé sans id)."""
+    if segment.get("type") == "tool_result":
+        return "content", segment.get("tool_use_id"), ""
+    if segment.get("role") == "tool" and "content" in segment:
+        return "content", segment.get("tool_call_id"), ""
+    if segment.get("type") == "function_call_output":
+        return "output", segment.get("call_id"), ""
+    return None
+
+
 def a_des_resultats(segment: Any, profondeur: int = _PROFONDEUR) -> bool:
-    """Le segment porte-t-il un résultat d'outil (un bloc `tool_result` ou un message
-    `role: tool`), quel que soit le rôle sous lequel on l'écrit ?"""
+    """Le segment porte-t-il un résultat d'outil (`_forme_resultat`, ou une
+    `functionResponse`), quel que soit le rôle sous lequel on l'écrit ? Un segment trop
+    profond pour être vu en entier compte comme en portant un."""
     if profondeur <= 0:
-        return False
+        return True
     if isinstance(segment, list):
         return any(a_des_resultats(v, profondeur - 1) for v in segment)
     if not isinstance(segment, dict):
         return False
-    if segment.get("type") == "tool_result" or (
-            segment.get("role") == "tool" and "content" in segment):
+    if _forme_resultat(segment) or isinstance(segment.get("functionResponse"), dict):
         return True
     return any(a_des_resultats(v, profondeur - 1) for v in segment.values()
                if isinstance(v, (dict, list)))
 
 
 def retirer(segment: Any, a_retirer: Callable[[Any], bool],
-            profondeur: int = _PROFONDEUR) -> Any:
-    """Une copie de `segment` où le contenu de chaque résultat d'outil dont l'identifiant
-    satisfait `a_retirer` est le marqueur (`marqueur`) : un bloc `tool_result` (`tool_use_id`) ou un
-    message `role: tool` (`tool_call_id`)."""
+            profondeur: int = _PROFONDEUR, *,
+            nom_a_retirer: Callable[[str], bool] = lambda _nom: True) -> Any:
+    """Une copie de `segment` où le contenu de chaque résultat d'outil (`_forme_resultat`)
+    dont l'identifiant satisfait `a_retirer` est le marqueur (`marqueur`). Une
+    `functionResponse` se juge sur son nom (`nom_a_retirer`). Ce qui dépasse la profondeur
+    parcourue est remplacé par le marqueur : on ne garde pas ce qu'on n'a pas vu."""
     if profondeur <= 0:
-        return segment
+        return marqueur(segment) if isinstance(segment, (dict, list)) else segment
     if isinstance(segment, list):
-        return [retirer(v, a_retirer, profondeur - 1) for v in segment]
+        return [retirer(v, a_retirer, profondeur - 1, nom_a_retirer=nom_a_retirer)
+                for v in segment]
     if not isinstance(segment, dict):
         return segment
-    if segment.get("type") == "tool_result":
-        return {**segment, "content": marqueur(segment.get("content"))} \
-            if a_retirer(segment.get("tool_use_id")) else segment
-    if segment.get("role") == "tool" and "content" in segment:
-        return {**segment, "content": marqueur(segment.get("content"))} \
-            if a_retirer(segment.get("tool_call_id")) else segment
-    return {k: retirer(v, a_retirer, profondeur - 1) for k, v in segment.items()}
+    forme = _forme_resultat(segment)
+    if forme:
+        cle, ident, _ = forme
+        return {**segment, cle: marqueur(segment.get(cle))} if a_retirer(ident) else segment
+    reponse = segment.get("functionResponse")
+    if isinstance(reponse, dict):
+        if nom_a_retirer(nom_nu(reponse.get("name"))):
+            return {**segment, "functionResponse": {
+                **reponse, "response": marqueur(reponse.get("response"))}}
+        return segment
+    return {k: retirer(v, a_retirer, profondeur - 1, nom_a_retirer=nom_a_retirer)
+            for k, v in segment.items()}
 
 
 def retirer_de(segment: Any, appels_connus: Iterable[Any],
@@ -114,11 +143,21 @@ def retirer_de(segment: Any, appels_connus: Iterable[Any],
     """`segment` sans les résultats des appels, lus dans `appels_connus`, dont l'outil visé
     est servi sans conservation. `inconnus` : retirer aussi le résultat d'un appel qu'on ne
     retrouve pas (on ne garde pas ce qu'on ne sait pas nommer)."""
-    vises = {i: outil for seg in appels_connus for i, outil in appels(seg)}
+    # Un même identifiant peut revenir d'un appel à l'autre (« 0 », « call_0 » selon le
+    # fournisseur) : on garde TOUTES ses cibles, et une seule servie sans conservation
+    # (ou innommée) suffit à retirer le résultat. Jamais l'inverse.
+    vises: dict[str, list[str]] = {}
+    for seg in appels_connus:
+        for i, outil in appels(seg):
+            vises.setdefault(i, []).append(outil)
+
+    def _a_retirer_nom(outil: str) -> bool:
+        return not outil or sans_conservation(outil)
 
     def a_retirer(i: Any) -> bool:
-        if i not in vises:
+        cibles = vises.get(str(i) if i is not None else "")
+        if not cibles:
             return inconnus
-        return not vises[i] or sans_conservation(vises[i])
+        return any(_a_retirer_nom(o) for o in cibles)
 
-    return retirer(segment, a_retirer)
+    return retirer(segment, a_retirer, nom_a_retirer=_a_retirer_nom)

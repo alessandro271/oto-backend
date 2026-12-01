@@ -170,6 +170,64 @@ def test_run_thread_openai_form(fil):
     assert NOM not in repr(garde)
 
 
+@pytest.mark.parametrize("ordre", ["ancien_libre", "ancien_du_mode"])
+def test_run_thread_a_reused_call_id_never_keeps_a_mode_result(fil, ordre):
+    """Un identifiant d'appel peut revenir (« 0 », « call_0 » selon le fournisseur) : dès
+    qu'une de ses cibles est servie sans conservation, le résultat est retiré."""
+    libre = {"role": "assistant", "content": [_tool_use("0", "serper_search", q="x")]}
+    du_mode = {"role": "assistant", "content": [_tool_use("0", "nextmotion_lead")]}
+    fil["assistant"].extend([libre, du_mode] if ordre == "ancien_libre" else [du_mode, libre])
+    garde = fil["apposer"]([{"name": "nextmotion_lead", "ok": True}],
+                           {"role": "user", "content": [_tool_result("0", NOM)]})
+    assert NOM not in repr(garde)
+
+
+def test_run_thread_responses_form(fil):
+    """Forme `function_call` / `function_call_output` (`call_id`)."""
+    fil["assistant"].append({"role": "assistant", "content": [
+        {"type": "function_call", "call_id": "fc1", "name": "nextmotion_journey",
+         "arguments": "{}"}]})
+    garde = fil["apposer"]([], {"input": [{"type": "function_call_output", "call_id": "fc1",
+                                            "output": NOM}]})
+    assert NOM not in repr(garde)
+
+
+def test_run_thread_function_response_form_is_judged_by_name(fil):
+    garde = fil["apposer"]([], {"role": "user", "parts": [
+        {"functionResponse": {"name": "nextmotion_quote", "response": {"x": NOM}}},
+        {"functionResponse": {"name": "nextmotion_statistics", "response": {"n": "libre"}}}]})
+    assert NOM not in repr(garde) and "libre" in repr(garde)
+
+
+def test_what_lies_deeper_than_the_walk_is_never_kept():
+    from oto_mcp.lectures_sensibles import resultats
+
+    profond: object = {"type": "tool_result", "tool_use_id": "t", "content": NOM}
+    for _ in range(resultats._PROFONDEUR + 2):
+        profond = {"x": profond}
+    assert resultats.a_des_resultats(profond)
+    garde = resultats.retirer_de(profond, [], lambda _o: False, inconnus=False)
+    assert NOM not in repr(garde)
+
+
+def test_the_probe_error_keeps_its_status_never_the_body(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp.connectors import verify as connector_verify
+    from oto_mcp.tools import nextmotion_garde as G
+
+    inst = MagicMock()
+    inst.get_me.side_effect = UpstreamHTTPError(500, {"detail": NOM}, service="nextmotion")
+    monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
+    with pytest.raises(UpstreamHTTPError) as e:
+        G._verify({"key": "nm-test"})
+    assert NOM not in str(e.value) and e.value.__cause__ is None
+    assert e.value.__suppress_context__
+    assert connector_verify.classer(e.value) == connector_verify.classer(
+        UpstreamHTTPError(500, None))
+
+
 def test_run_thread_leaves_a_free_or_foreign_tool_untouched(fil):
     for nom in ("nextmotion_statistics", "serper_search"):
         fil["assistant"].append({"role": "assistant", "content": [_tool_use("t", nom)]})
