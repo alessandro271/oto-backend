@@ -140,6 +140,10 @@ _REFUS_DU_MINT = (
                   "page du projet visé (même garde qu'`oto_doc op=create`)"),
     DeclaredError(400, "large_needs_project_file",
                   "`large=true` ne vaut que pour `target=project_file`"),
+    DeclaredError(415, "file_type",
+                  "`large=true` : type que le dépôt par parties n'accepte pas "
+                  "(`media_store.GROS_FICHIER_TYPES` : vidéo, audio, images, PDF, texte "
+                  "passif — un document Office passe par le dépôt ordinaire)"),
     DeclaredError(400, "upsert_without_key",
                   "`upsert=true` sur un tableau sans clé métier, et sans `key` : il n'y "
                   "aurait rien sur quoi fusionner"),

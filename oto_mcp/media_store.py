@@ -20,6 +20,7 @@ qu'à l'upload, jamais au boot ni sur `/api/me`).
 """
 from __future__ import annotations
 
+import codecs
 import hashlib
 import os
 import re
@@ -941,27 +942,52 @@ def taille_objet(key: str) -> int:
         raise MediaError(500, "fetch_failed", str(e))
 
 
-def type_servi_gros(declare: str | None) -> TypeServi:
-    """Le type SERVI d'un gros fichier, décidé à l'OUVERTURE du dépôt, avant le moindre
-    octet (#562) : un type déclaré PASSIF (vidéo, audio, image matricielle, PDF,
-    archive) est gardé ; tout le reste (HTML, SVG, XML, texte, inconnu) est neutre et
-    téléchargé. Le début du fichier est revérifié à la clôture (`_balisage_actif`)."""
+# Un GROS fichier de projet (dépôt par parties, `large_uploads`) n'est jamais relu en
+# entier : n'y entrent que les types de `PROJECT_FILE_TYPES` que le DÉBUT du fichier
+# atteste — une signature de format, ou un texte passif (CASA 5.2.1). Les conteneurs
+# OOXML/ODF/OLE ne s'attestent que par leur structure (fin du ZIP, flux OLE) : ils
+# passent par le dépôt ordinaire, qui lit tout.
+GROS_FICHIER_TYPES = frozenset(t for t in PROJECT_FILE_TYPES
+                               if t not in _FAMILLE_ZIP and t not in _FAMILLE_OLE)
+
+# Un MOV ancien commence par un atome QuickTime, pas par `ftyp`.
+_ATOMES_QUICKTIME = (b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot")
+
+
+def type_de_gros_fichier_projet(declare: str | None, filename: str | None = None) -> str:
+    """Le type d'un gros fichier de projet, décidé à l'OUVERTURE du dépôt, avant le
+    moindre octet : le type déclaré s'il est de `GROS_FICHIER_TYPES`, sinon celui que
+    suggère l'extension ; sinon `MediaError(415, "file_type")`. Les octets le
+    confirment à la clôture (`debut_de_gros_fichier_atteste`) — ni le déclaré ni
+    l'extension ne font foi seuls."""
     base = (declare or "").split(";")[0].strip().lower()
-    passif = (base.startswith(("video/", "audio/"))
-              or base in {"image/png", "image/jpeg", "image/gif", "image/webp",
-                          "image/heic", "image/avif", "application/pdf",
-                          "application/gzip"}
-              or base in _FAMILLE_ZIP or base in _FAMILLE_OLE)
-    if passif and re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", base):
-        return TypeServi(base, attachment=False)
-    return TypeServi(_NEUTRE, attachment=True)
+    if base in GROS_FICHIER_TYPES:
+        return base
+    suggere = _EXTENSION_TYPE.get(os.path.splitext(filename or "")[1].lower())
+    if suggere in GROS_FICHIER_TYPES:
+        return suggere
+    raise MediaError(415, "file_type", (
+        "This file type isn't accepted for a large upload (judged on its bytes): "
+        "MP4/MOV/WebM video, MP3/WAV/OGG/FLAC/M4A audio, PNG/JPEG/GIF/WebP/HEIC/AVIF "
+        "images, PDF, or plain text/CSV/TSV/Markdown/JSON. A Word, Excel, PowerPoint or "
+        "OpenDocument file goes through the regular upload."))
 
 
-def debut_actif(data: bytes, declare: str) -> bool:
-    """Le début d'un fichier, sans signature de format reconnue, porte-t-il du balisage
-    qu'un navigateur interprète ? Une signature fait foi d'abord (#562) : un zip, un
-    EPUB ou un MP4 peut porter du XML sans être une page."""
-    return _signature(data, declare) is None and _balisage_actif(data)
+def debut_de_gros_fichier_atteste(data: bytes, ctype: str) -> bool:
+    """Le DÉBUT d'un gros fichier (`lire_debut`) atteste-t-il le type choisi à
+    l'ouverture ? Une signature de format égale à ce type, ou — pour un texte passif —
+    de l'UTF-8 sans NUL ni balisage actif (le dernier caractère peut être coupé)."""
+    if ctype in _TEXTE_PASSIF:
+        if b"\x00" in data:
+            return False
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(data, final=False)
+        except UnicodeDecodeError:
+            return False
+        return not _balisage_actif(data)
+    if _signature(data, ctype) == ctype:
+        return True
+    return ctype == "video/quicktime" and len(data) >= 8 and data[4:8] in _ATOMES_QUICKTIME
 
 
 def origines_de_depot() -> list[str]:

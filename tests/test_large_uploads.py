@@ -139,12 +139,41 @@ def test_ouverture_scelle_la_cle_et_le_depot(s3, monde):
         "sub-a", 3, t, typ="upload_large")[0]) is None
 
 
-def test_type_actif_declare_est_neutre_et_telecharge(s3, monde):
-    payload, _ = _ouvrir(filename="page.html", content_type="text/html")
-    t = payload["target"]
-    assert t["served_type"] == "application/octet-stream"
-    entetes = s3.depots[t["upload_id"]]["entetes"]
-    assert entetes["ContentDisposition"].startswith("attachment;")
+@pytest.mark.parametrize("filename,content_type", [
+    ("page.html", "text/html"), ("logo.svg", "image/svg+xml"), ("a.zip", None),
+    ("x.tar", "application/x-tar"), ("setup.exe", None), ("blob", None),
+    ("rapport.docx", None),           # un conteneur s'atteste en entier : dépôt ordinaire
+    ("page.mp4", "text/html"),        # l'extension départage, ne blanchit pas : rejugé à la clôture
+])
+def test_ouverture_hors_liste_refusee_415(s3, monde, filename, content_type):
+    if filename == "page.mp4":
+        payload, _ = _ouvrir(filename=filename, content_type=content_type)
+        assert payload["target"]["served_type"] == "video/mp4"
+        return
+    with pytest.raises(media_store.MediaError) as e:
+        _ouvrir(filename=filename, content_type=content_type)
+    assert (e.value.status, e.value.code) == (415, "file_type")
+    assert not s3.depots                  # rien n'est ouvert au stockage
+
+
+@pytest.mark.parametrize("ctype,debut,ok", [
+    ("video/mp4", MP4, True),
+    ("video/quicktime", b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 40, True),
+    ("video/quicktime", b"\x00\x00\x00\x08wide\x00\x00\x00\x10mdat", True),
+    ("video/webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 40, True),
+    ("audio/mpeg", b"ID3\x04" + b"\x00" * 40, True),
+    ("application/pdf", b"%PDF-1.7\n", True),
+    ("image/png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, True),
+    ("text/csv", "nom;ville\nÉlise;Lyon\n".encode() + "é".encode()[:1], True),  # coupé
+    ("video/mp4", b"<!doctype html><script>alert(1)</script>", False),
+    ("video/mp4", b"PK\x03\x04" + b"\x00" * 40, False),
+    ("application/pdf", b"MZ\x90\x00", False),
+    ("text/csv", b"<html><script>alert(1)</script>", False),
+    ("text/plain", b"abc\x00def", False),
+    ("text/plain", b"\xff\xfe<\x00h\x00", False),
+])
+def test_debut_atteste_le_type(ctype, debut, ok):
+    assert media_store.debut_de_gros_fichier_atteste(debut, ctype) is ok
 
 
 def test_parcours_complet_deux_parties(s3, monde):
@@ -220,13 +249,13 @@ def test_plafond_tenu_aux_parties_et_a_la_cloture(s3, monde, monkeypatch):
     assert e.value.code == "content_too_large"
 
 
-def test_debut_actif_sous_un_type_passif_est_retire(s3, monde):
+def test_debut_qui_n_atteste_pas_le_type_est_retire(s3, monde):
     payload, _ = _ouvrir()
     t = payload["target"]
     s3.poser_partie(t["upload_id"], 1, b"<!doctype html><script>alert(1)</script>")
     with pytest.raises(upload_tokens.UploadError) as e:
         large_uploads.terminer(payload)
-    assert e.value.code == "active_content"
+    assert (e.value.status, e.value.code) == (415, "file_type")
     assert t["key"] in s3.supprimes and not monde["fichiers"]
 
 
@@ -366,16 +395,13 @@ def test_cloture_apres_abandon_refusee(s3, monde):
     assert e.value.code == "token_already_used" and not monde["fichiers"]
 
 
-def test_une_signature_reconnue_fait_foi_avant_le_balisage(s3, monde):
-    payload, _ = _ouvrir(filename="livre.epub", content_type="application/epub+zip")
+def test_un_texte_passif_se_depose_par_parties(s3, monde):
+    payload, _ = _ouvrir(filename="export.csv")
     t = payload["target"]
-    s3.poser_partie(t["upload_id"], 1, b"PK\x03\x04" + b"<?xml version='1.0'?>" * 10)
+    assert t["served_type"] == "text/csv"
+    s3.poser_partie(t["upload_id"], 1, b"id;nom\n1;A\n")
     assert large_uploads.terminer(payload)["ok"] is True
     assert t["key"] not in s3.supprimes
-
-
-def test_tar_sans_signature_servi_neutre():
-    assert media_store.type_servi_gros("application/x-tar").attachment is True
 
 
 def test_le_mode_d_emploi_shell_se_lit(s3, monde, monkeypatch):

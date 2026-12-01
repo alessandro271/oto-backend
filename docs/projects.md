@@ -267,7 +267,8 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > Hors liste : **415 `file_type`**, sur les trois chemins — dépôt du tableau de bord, lien
 > signé (jugé AVANT de consommer le jeton) et `oto_import` (`deposer_fichier_projet`).
 > Avant, HTML/SVG/inconnu étaient rangés neutres en téléchargement (#562) ; ils sont
-> désormais refusés. Les fichiers PRODUITS par une fonction (`functions._ranger_les_fichiers`)
+> désormais refusés. Le dépôt par parties (gros fichiers) applique la même liste, moins les
+> conteneurs (voir plus bas). Les fichiers PRODUITS par une fonction (`functions._ranger_les_fichiers`)
 > ne sont pas des dépôts et restent sous la seule règle de `type_servi`.
 >
 > **Un GROS fichier de projet (une vidéo de plusieurs Go) ne passe pas par ce plafond :
@@ -279,8 +280,11 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > Scaleway), `OTO_MCP_LARGE_UPLOAD_MAX_BYTES` (50 Gio). La clôture (`POST …/complete`)
 > liste les parties CÔTÉ SERVEUR (aucun ETag à renvoyer), refuse un trou ou une partie de
 > mauvaise taille sans consommer le jeton (le même lien reprend), consomme, clôt, relit
-> les 64 premiers Kio (#562 : le type servi se décide à l'ouverture sur le type déclaré,
-> actif ⇒ neutre et téléchargé ; un début actif sous un type passif est RETIRÉ) et range
+> les 64 premiers Kio (CASA 5.2.1 : le type se décide à l'ouverture dans
+> `media_store.GROS_FICHIER_TYPES` — `PROJECT_FILE_TYPES` sans les conteneurs OOXML/ODF/OLE,
+> qui ne s'attestent qu'en entier et passent par le dépôt ordinaire — sinon 415 `file_type`
+> sans rien ouvrir ; à la clôture, un début qui n'atteste pas ce type — signature de format,
+> ou texte passif UTF-8 sans balisage actif — fait RETIRER l'objet, 415 `file_type`) et range
 > la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
 > la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
 > navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis

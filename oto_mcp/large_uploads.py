@@ -108,13 +108,14 @@ def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dic
     Suppose l'autz déjà jugée (`check_target_access`)."""
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
-    servi = media_store.type_servi_gros(_type_declare(target))
+    # CASA 5.2.1 : hors `media_store.GROS_FICHIER_TYPES`, 415 `file_type` AVANT
+    # d'ouvrir quoi que ce soit ; le début du fichier le confirme à la clôture.
+    servi = media_store.type_de_gros_fichier_projet(_type_declare(target), filename)
     key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
            f"{media_store.nom_sur(filename)}")
-    upload_id = media_store.ouvrir_multipart(
-        key, servi.content_type, filename if servi.attachment else None)
+    upload_id = media_store.ouvrir_multipart(key, servi, None)
     scelle = {**target, "kind": "project_file_large", "key": key, "upload_id": upload_id,
-              "served_type": servi.content_type, "part_size": part_size(),
+              "served_type": servi, "part_size": part_size(),
               "max_bytes": max_bytes()}
     jeton, exp = upload_tokens.sign(sub, org_id, scelle, ttl=ttl(), typ=TYP)
     return jeton, exp, scelle
@@ -206,22 +207,20 @@ def terminer(payload: dict) -> dict:
     if not db.consume_upload_token(payload["jti"]):
         raise upload_tokens.UploadError(409, "token_already_used")
     servi = target["served_type"]
-    if servi != "application/octet-stream":
-        # #562 : un type passif déclaré ne couvre pas un contenu actif. Une signature
-        # de format reconnue fait foi (un zip ou un EPUB porte du XML) ; sans elle, un
-        # début de page web est RETIRÉ — rien ne se renomme sur un objet de plusieurs Go.
-        try:
-            debut = media_store.lire_debut(key)
-        except media_store.MediaError as e:
-            media_store.delete_by_key(key)
-            raise upload_tokens.UploadError(e.status, e.code, str(e))
-        if media_store.debut_actif(debut, servi):
-            media_store.delete_by_key(key)
-            raise upload_tokens.UploadError(
-                400, "active_content",
-                f"The file starts like a web page, not a {servi} file: it was removed. "
-                "Ask for a new link with content_type=application/octet-stream to "
-                "store it as a download.")
+    # CASA 5.2.1 (et #562) : le début du fichier doit ATTESTER le type choisi à
+    # l'ouverture — une signature de format, ou un texte passif sans balisage actif.
+    # Sinon l'objet est RETIRÉ : rien ne se renomme sur un objet de plusieurs Go.
+    try:
+        debut = media_store.lire_debut(key)
+    except media_store.MediaError as e:
+        media_store.delete_by_key(key)
+        raise upload_tokens.UploadError(e.status, e.code, str(e))
+    if not media_store.debut_de_gros_fichier_atteste(debut, servi):
+        media_store.delete_by_key(key)
+        raise upload_tokens.UploadError(
+            415, "file_type",
+            f"The file's bytes are not a {servi} file: it was removed. Large uploads "
+            "accept video, audio, images, PDF and plain text, judged on the bytes.")
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
     echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
