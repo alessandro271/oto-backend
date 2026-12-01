@@ -36,7 +36,9 @@ def _zip(entrees: dict) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for nom, contenu in entrees.items():
-            z.writestr(nom, contenu)
+            # Date FIGÉE : sinon les octets (donc les ids de test) changent d'un
+            # worker xdist à l'autre et la collecte diverge.
+            z.writestr(zipfile.ZipInfo(nom, date_time=(2026, 1, 1, 0, 0, 0)), contenu)
     return buf.getvalue()
 
 
@@ -271,7 +273,10 @@ def _zip_compresse(entrees: dict) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for nom, contenu in entrees.items():
-            z.writestr(nom, contenu)
+            # Date FIGÉE : sinon les octets (donc les ids de test) changent d'un
+            # worker xdist à l'autre et la collecte diverge.
+            z.writestr(zipfile.ZipInfo(nom, date_time=(2026, 1, 1, 0, 0, 0)), contenu,
+                       compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 
