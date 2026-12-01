@@ -93,7 +93,7 @@ def compter_tour(uid: str, *, model: Optional[str], sub: str, org: int,
     try:
         return journaliser_tour(uid, model=model, sub=sub, org=org, run_id=run_id,
                                 tokens=tokens, key_mode=key_mode, meta=meta)
-    except Exception:
+    except Exception:  # noqa: SILENT — signaler_perte journalise, signale et compte la perte
         signaler_perte(uid, model=model, org=org, tokens=tokens, key_mode=key_mode,
                        meta=meta)
         return None
