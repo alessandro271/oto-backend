@@ -198,3 +198,54 @@ def test_the_in_app_agent_runs_a_withheld_tool_under_en_cours(monkeypatch, outil
     assert vus["pendant"] == attendu and vus["au_journal"] == attendu
     assert (vus["miette"] is None) is tu
     assert garde.outil_en_cours() is None
+
+
+@pytest.mark.parametrize("outil,tu", [("nextmotion_lead", True), ("serper_search", False)])
+def test_a_withheld_tool_dispatched_by_executer_cible_runs_under_en_cours(monkeypatch,
+                                                                          outil, tu):
+    """oto_call, une recette, une cascade : `executer_cible` exécute — échec et journal
+    compris — un outil dont les erreurs sont tues sous `garde.en_cours`, sans miette."""
+    import asyncio
+
+    from oto_mcp import sentry_setup
+    from oto_mcp.lectures_sensibles import garde
+    from oto_mcp.tools import meta
+
+    async def rien(*a, **k):
+        return None
+
+    async def aucune(*a, **k):
+        return []
+
+    vus = {}
+
+    async def trace(*a, **k):
+        vus["au_journal"] = garde.outil_en_cours()
+
+    monkeypatch.setattr(meta.call_axes, "axes_for_call", lambda name: [])
+    monkeypatch.setattr(meta.run_org, "pin_for_call", aucune)
+    monkeypatch.setattr(meta.outils_du_travail, "exiger", rien)
+    monkeypatch.setattr(meta.activation_gate, "require_active", rien)
+    monkeypatch.setattr(meta.access_level_gate, "require_covered", rien)
+    monkeypatch.setattr(meta.compat, "traduire", rien)
+    monkeypatch.setattr(meta.budget, "ouvrir_appel", lambda *a, **k: None)
+    monkeypatch.setattr(meta.access, "regler_appel", lambda *a, **k: None)
+    monkeypatch.setattr(meta.access, "regler_echec", lambda *a, **k: None)
+    monkeypatch.setattr(meta.access, "current_org", lambda sub: None)
+    monkeypatch.setattr(meta, "_trace_target_call", trace)
+    monkeypatch.setattr(meta.connector_health, "suivre_appel", rien)
+
+    class Outil:
+        parameters = {"type": "object", "properties": {}}
+
+        async def run(self, args):
+            vus["pendant"] = garde.outil_en_cours()
+            vus["miette"] = sentry_setup._before_breadcrumb({"message": NOM}, {})
+            raise RuntimeError(NOM)
+
+    issue = asyncio.run(meta.executer_cible(Outil(), "u", outil, outil, {}))
+    assert issue.ok is False
+    attendu = outil if tu else None
+    assert vus["pendant"] == attendu and vus["au_journal"] == attendu
+    assert (vus["miette"] is None) is tu
+    assert garde.outil_en_cours() is None
