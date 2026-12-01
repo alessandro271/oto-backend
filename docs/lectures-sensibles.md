@@ -135,6 +135,35 @@ n'exécute pas non plus d'outil.
 Ce qui reste hors de portée du serveur : ce que l'agent recopie lui-même (un résumé de
 run, un document), et l'historique du client MCP de la personne.
 
+### Servi sans conservation (`Connector.sans_conservation`)
+
+Un connecteur peut être déclaré SERVI SANS CONSERVATION dans son entrée du registre
+(`providers/<nom>.py`), sans marquer ses outils un par un : `sans_conservation=True`,
+`conserves=(…)` (les outils qui restent hors du mode, nommés un par un) et
+`args_empreintes=(…)`. Chacun de ses autres outils reste appelable par qui il sert ; son
+résultat atteint l'appelant et n'est pas gardé ensuite. Le prédicat
+`garde.sans_conservation(outil)` répond pour un tel outil ET pour une lecture sensible ;
+l'outil se rattache à son connecteur par son espace de noms
+(`providers.connector_for_namespace`), sans liste recopiée.
+
+- **Fil des runs** : l'appel reste au fil (nom, succès), le résultat devient un marqueur
+  (`lectures_sensibles.resultats.MARQUEUR`), échec compris. La cible d'un `oto_call` se lit
+  dans le tour assistant qui précède ; introuvable, le résultat ne se garde pas.
+- **Agent intégré** (`copilot_threads`, dont les conversations nées dans Slack) : ce qui
+  s'écrit en base porte le marqueur dès le pas qui a reçu le résultat
+  (`boucle.sans_resultats_non_conserves`, appliqué par `boucle.sauver`) ; le résultat ne
+  vit qu'en mémoire, le temps de la requête. Un échange qui s'étale sur plusieurs requêtes
+  (une carte d'approbation, un outil de la page) reprend avec le marqueur : le modèle
+  rappelle l'outil s'il en a besoin. La compaction ne relit que ce qui est en base.
+- **Refus de Nextmotion** : le message servi dit le statut et les codes d'erreur, jamais
+  le corps de la réponse (`nextmotion_garde._upstream_message`).
+- **Tableaux** : `data_write(via=<outil>)` est refusé (`result_not_kept`) ; une recette qui
+  appelle l'outil est refusée à la publication, à l'exécution et depuis une recette-code.
+- **Journal d'appels** : les `args_empreintes` du connecteur partent en empreinte pour
+  chacun de ses outils hors `sauf`, en direct, via `oto_call` et en REST. Une écriture
+  attribuée à un tel outil (`via=`) ne garde en clair que `via`, `datastore`, `op` et
+  `name` (`journal_secrets.args_attribues`), refusée ou non.
+
 ## Le journal (`lectures_sensibles`)
 
 | colonne | |
@@ -257,6 +286,7 @@ sautée. Et une transaction longue étrangère au journal ne retient rien.
 | `sensitive_read_patient_unknown` | trois chemins | la réponse sert un dossier sans patient nommable |
 | `sensitive_read_journal_failed` | trois chemins | le journal n'a pas pu être écrit : rien n'est rendu |
 | `sensitive_read_not_kept` | `oto_run_thread op=append` | un tour d'outils porte le résultat d'un outil marqué |
+| `result_not_kept` | `data_write(via=…)`, recettes | l'outil nommé est servi sans conservation |
 | `service_org_not_allowed` | route de service | l'org n'est pas liée au client |
 | `invalid_cursor` | route de service | `after` illisible, d'une autre org, ou d'un autre filtre `connector` |
 | `retention_below_minimum` | pose de la durée | moins de 180 jours |

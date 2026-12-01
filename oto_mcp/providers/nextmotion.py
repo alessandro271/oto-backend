@@ -26,7 +26,10 @@ from ._model import _c
 #
 # Eight modules, one key: the tools of `nextmotion.py` and its siblings, mounted
 # together by `modules`. No tool of the connector leaves its error message in the call
-# log nor in Sentry (`erreurs_tues`): only its code is kept.
+# log nor in Sentry (`erreurs_tues`): only its code is kept. Served without retention
+# (`sans_conservation`): a tool's result reaches its caller and is not kept afterwards,
+# except the aggregates of `conserves`; `search`, `data` and `patient_id` are
+# fingerprinted in the call log.
 CONNECTOR = _c(
     "nextmotion", ["nextmotion"], auth_modes={"byo_user", "byo_org"}, keyed=True,
     secret_kind="api_key", label="Nextmotion",
@@ -38,6 +41,10 @@ CONNECTOR = _c(
              "nextmotion_ventes", "nextmotion_crm", "nextmotion_patient",
              "nextmotion_analyse", "nextmotion_dossier"),
     erreurs_tues=True,
+    sans_conservation=True,
+    conserves=("nextmotion_statistics", "nextmotion_catalog", "nextmotion_product",
+               "nextmotion_clinic", "nextmotion_practitioner", "nextmotion_setting"),
+    args_empreintes=("search", "data", "patient_id"),
 )
 
 CATEGORY = "Custom & industry apps"

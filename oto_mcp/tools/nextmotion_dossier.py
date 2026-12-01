@@ -149,7 +149,7 @@ def _read(op: str, args: Dict[str, Optional[str]], limit: Optional[int],
     org = _admin_or_refuse()
     paging = _paging(limit, offset) if spec["paged"] else {}
     call: Callable[..., Any] = spec["call"]
-    out = _run(lambda: call(_org_client(org), args, paging), upstream_body=False)
+    out = _run(lambda: call(_org_client(org), args, paging))
     if fields is None or output_projection.RAW in fields:
         return out
     # `fields` only REMOVES from what the library kept: never a way around its allow-list.

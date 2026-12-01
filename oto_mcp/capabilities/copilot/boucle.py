@@ -45,9 +45,10 @@ def ev(type_: str, **champs) -> dict:
 
 
 async def sauver(fil: dict) -> None:
-    await run_in_threadpool(store.enregistrer, fil["id"], {
-        k: fil[k] for k in (*store.CHAMPS_JSON, "project_id", "run_id", "model_calls", "mode",
-                            *(("model",) if fil.get("model") else ()))})
+    champs = {k: fil[k] for k in (*store.CHAMPS_JSON, "project_id", "run_id", "model_calls",
+                                  "mode", *(("model",) if fil.get("model") else ()))}
+    champs.update(sans_resultats_non_conserves(fil))
+    await run_in_threadpool(store.enregistrer, fil["id"], champs)
 
 
 def regler_interrompus(fil: dict, raison: str) -> None:
@@ -65,6 +66,20 @@ def regler_interrompus(fil: dict, raison: str) -> None:
         if resultats:
             fil["messages"].append({"role": "user", "content": resultats})
     fil["queue"], fil["results"], fil["pending"] = [], [], None
+
+
+def sans_resultats_non_conserves(fil: dict) -> dict:
+    """`messages` and `results` AS WRITTEN to the base: the result of every tool SERVED
+    WITHOUT RETENTION (`lectures_sensibles.garde.sans_conservation`) is a marker there, from
+    the very step that received it, errors included; the call (name, input) stays. The
+    conversation in memory keeps the result for the rest of the request — the model works
+    with what it was served —, and a later request reads the marker. A result whose call
+    cannot be found is not kept either."""
+    from ...lectures_sensibles import garde, resultats
+    appels = fil.get("messages") or []
+    return {champ: resultats.retirer_de(fil.get(champ) or [], appels,
+                                        garde.sans_conservation, inconnus=True)
+            for champ in ("messages", "results")}
 
 
 def _resultat(bloc_id: str, contenu: str, erreur: bool) -> dict:
