@@ -97,6 +97,23 @@ def retirer(outil: str) -> None:
     _MARQUES.pop(outil, None)
 
 
+#: Les connecteurs dont AUCUN outil ne laisse son message d'erreur au journal d'appels
+#: ni à Sentry, marqué ou non : leurs messages peuvent citer une réponse de l'amont qui
+#: nomme une personne. Seul le code de l'erreur est gardé.
+_CONNECTEURS_TUS: set = set()
+
+
+def taire_les_erreurs(connecteur: str) -> None:
+    """Déclare que les erreurs des outils de `connecteur` ne gardent que leur code."""
+    if not connecteur:
+        raise DeclarationInvalide("taire les erreurs de quel connecteur ?")
+    _CONNECTEURS_TUS.add(connecteur)
+
+
+def connecteurs_tus() -> frozenset:
+    return frozenset(_CONNECTEURS_TUS)
+
+
 def marque_de(outil: Optional[str]) -> Optional[LectureSensible]:
     """La déclaration de `outil` (nom CANONIQUE), ou None."""
     return _MARQUES.get(outil) if outil else None

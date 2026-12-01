@@ -190,7 +190,7 @@ def _taire_lecture_sensible(event) -> None:
         return
     outil = (event.get("tags") or {}).get("mcp.tool") if isinstance(
         event.get("tags"), dict) else None
-    if garde.outil_en_cours() is None and not marque.est_marque(outil):
+    if garde.outil_en_cours() is None and not garde.erreur_tue(outil):
         return
     for exc in ((event.get("exception") or {}).get("values") or []):
         if isinstance(exc, dict) and exc.get("value"):
