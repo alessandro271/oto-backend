@@ -146,6 +146,24 @@ def test_a_project_file_keeps_the_source_name(monkeypatch):
     assert len(out["source"]["sha256"]) == 64
 
 
+@pytest.mark.parametrize("nom, indique", [("download", True), ("deck.svg", False)])
+def test_a_project_file_refused_for_a_name_without_extension_says_to_pass_filename(
+        monkeypatch, nom, indique):
+    """Une URL sans extension donne un nom sans extension : le 415 dit de passer
+    `filename`. Un nom qui a une extension (refusée) ne le dit pas."""
+    monkeypatch.setattr(upload_tokens, "check_target_access", lambda sub, t: None)
+    monkeypatch.setattr(file_source, "resolve", lambda *a, **k: _rf(
+        data=b"%PDF-1.7\n", name=nom, mime="application/pdf"))
+    from oto_mcp import db
+    monkeypatch.setattr(db, "add_project_file", lambda *a, **k: pytest.fail("rien n'est rangé"))
+    with pytest.raises(AuthzDenied) as e:
+        up._import(_ctx(), up.ImportInput(
+            source={"kind": "url", "url": f"https://x/{nom}"}, target="project_file",
+            project_id=3))
+    assert (e.value.status, e.value.code) == (415, "file_type")
+    assert ("pass `filename`" in str(e.value.message)) is indique
+
+
 def test_a_project_file_receipt_gives_the_id_of_the_file_it_created(monkeypatch):
     """oto-backend#1301 : l'accusé ne rendait que `filename` et `bytes` — l'appelant
     devait relister le projet pour retrouver le fichier qu'il venait de créer. Il rend

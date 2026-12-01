@@ -98,6 +98,13 @@ async def _do_signed_upload(request: Request, payload: dict, data: bytes,
         return _json_error(request, 400, "empty_body")
     if len(data) > upload_tokens.max_bytes():
         return _json_error(request, 413, "content_too_large")
+    # Le type d'un fichier de projet se juge sur les octets AVANT de consommer le jeton :
+    # un fichier refusé (415 `file_type`, CASA 5.2.1) ne brûle pas le lien.
+    try:
+        await run_in_threadpool(upload_tokens.juger_avant_consommation, target, data, ct)
+    except upload_tokens.UploadError as e:
+        # Le seul refus de ce juge : 415 `file_type` (`media_store.type_de_fichier_projet`).
+        return _json_error(request, 415, "file_type", e.message or None)
     # Consommer AVANT de matérialiser (anti-rejeu / double-écriture).
     if not await run_in_threadpool(db.consume_upload_token, payload["jti"]):
         return _json_error(request, 409, "token_already_used")
@@ -270,6 +277,10 @@ _REFUS_DE_LA_RECEPTION = (
                   "colonne que le schéma du tableau ne déclare pas. `detail` la nomme, "
                   "rien n'est écrit ; la déclarer (`PATCH …/schema`) puis renvoyer"),
     DeclaredError(413, "image_too_large", "`image` : au-delà de 2 Mo"),
+    DeclaredError(415, "file_type",
+                  "`project_file` : extension du nom hors de "
+                  "`media_store.PROJECT_FILE_EXTENSIONS`, ou octets qui ne sont pas ceux "
+                  "de l'extension — le jeton n'est pas consommé"),
     DeclaredError(400, "unsupported_type",
                   "`image` : ni png, ni jpeg, ni gif, ni webp (jugé sur les octets)"),
 )

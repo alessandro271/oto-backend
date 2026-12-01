@@ -257,6 +257,38 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `media_store.upload_object`/`fetch_object` retombent sur le plafond d'une IMAGE (2 Mo) —
 > jusqu'au 21/09/2026, un fichier de plus de 2 Mo était refusé au dépôt du tableau de bord
 > et finissait `object_too_large` à l'extraction (ADR 0074, étape 0).
+> ⚠️ **Une seule table pour un fichier de projet** (CASA 5.2.1) :
+> `media_store.PROJECT_FILE_EXTENSIONS`, extension → type rangé, contrôle des octets, service.
+> Documents (pdf, docx/xlsx/pptx, odt/ods/odp, doc/xls/ppt, dwg), messages (msg, eml),
+> texte, données et code (txt, text, log, csv, tsv, md, markdown, json, ndjson, jsonl, xml,
+> html, htm, py, sql, ps1, sh, patch), archives (zip, gz, tgz), images (png, jpg, jpeg,
+> gif, webp, heic, heif, avif), audio (mp3, aac, wav, ogg, oga, opus, flac, m4a, weba),
+> vidéo (mp4, m4v, mov, webm). `media_store.type_de_fichier_projet` juge l'EXTENSION du nom
+> puis les OCTETS qu'elle exige (signature ; structure du conteneur ZIP, lecture bornée ;
+> flux du répertoire OLE ; en-tête d'un message ; texte UTF-8 sans octet nul, ou UTF-16 à
+> BOM / cp1252 propre, 95 % imprimable) ; le type DÉCLARÉ n'entre jamais dans la décision
+> (un .pptx déclaré `application/zip`, un .json déclaré `application/octet-stream` passent
+> par leur extension et leurs octets). Extension hors table, ou octets qui ne sont pas
+> ceux de l'extension : **415 `file_type`**, rien n'est écrit, sur les trois chemins —
+> dépôt du tableau de bord, lien signé (jugé AVANT de consommer le jeton) et `oto_import`
+> (`deposer_fichier_projet`). L'extension jugée est celle du nom RANGÉ
+> (`extension_finale` : `nom_sur`, points et espaces de fin retirés, sans casse, la
+> dernière seule — `rapport.pdf.js` est un `.js`). Refus de principe
+> (`EXTENSIONS_REFUSEES`) : ce qu'un double-clic lance ou monte, en binaire (exe, msi,
+> com, scr, pif, cpl, dll, jar, lnk, chm, msix, appx, iso, img, vhd, vhdx, dmg, pkg) ou en texte
+> (bat, cmd, hta, vbs, vbe, js, jse, wsf, wsh, wsc, sct, scf, url, inf, ins, isp, reg, msc,
+> settingcontent-ms, appref-ms, application, library-ms, search-ms, desktop, command,
+> terminal), et le SVG. Office à macros (docm, xlsm, pptm, dotm, xltm, xlam, ppam) : hors
+> table.
+> **Service** : une image, un PDF, un audio ou une vidéo de la table est servi sous son
+> type ; tout le reste est écrit et signé `application/octet-stream` en téléchargement
+> (`upload_fichier_projet`, `presign_fichier_projet` : `ResponseContentType` et
+> `ResponseContentDisposition` dans la signature, donc aussi pour les fichiers rangés
+> avant). La lecture côté serveur (extraction, `html_source` d'Outlook, imports) lit les
+> octets et n'est pas concernée. Les fichiers PRODUITS par une fonction
+> (`functions._ranger_les_fichiers`) passent par la même table, tous jugés avant d'en
+> ranger un seul : un fichier refusé rend 415 `file_type` et rien n'est rangé. Une URL
+> sans extension importée par `oto_import` : le 415 dit de passer `filename`.
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une

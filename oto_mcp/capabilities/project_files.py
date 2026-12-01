@@ -54,7 +54,8 @@ def _project_files(ctx: ResolvedCtx, inp: ProjectFilesInput) -> dict:
     for r in db.list_project_files(inp.project_id):
         key = r.pop("s3_key", None)
         try:
-            r["download_url"] = media_store.presign_get(key) if key else None
+            r["download_url"] = (media_store.presign_fichier_projet(
+                key, r.get("mime"), r.get("filename")) if key else None)
         except media_store.MediaError:
             r["download_url"] = None
         files.append(r)
