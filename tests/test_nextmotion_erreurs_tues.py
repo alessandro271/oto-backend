@@ -8,7 +8,7 @@ Ce que ce fichier verrouille :
   `nextmotion_invalid_input`, `nextmotion_bad_request`), jamais le message, en appel
   direct comme via `oto_call` ; un outil d'un autre connecteur garde son message ;
 - Sentry n'emporte ni message, ni miette, ni extra d'un outil Nextmotion ;
-- le refus servi à l'appelant garde son message entier, et porte désormais son code.
+- le refus servi à l'appelant porte son code, et jamais le corps de la réponse amont.
 
 Toutes les valeurs sont factices.
 """
@@ -61,9 +61,9 @@ def _refus_amont(statut=400, corps=None):
     return e.value
 
 
-def test_the_served_refusal_keeps_its_message_and_carries_its_code():
+def test_the_served_refusal_carries_its_code_never_the_answer():
     e = _refus_amont()
-    assert NOM in e.error.message
+    assert NOM not in e.error.message and "HTTP 400" in e.error.message
     assert e.error.data == {"code": "nextmotion_http_400"}
 
 

@@ -33,6 +33,16 @@ _NAME = "nextmotion"
 # upstream answer quoted in it may name a patient. The code below is what is kept.
 marque.taire_les_erreurs(_NAME)
 
+# Served without retention: a tool's result reaches its caller and is not kept afterwards
+# (a run's thread, the built-in agent's conversation once its turn ends, a table). Only
+# the aggregates below stay out. `search`, `data` and `patient_id` are fingerprinted in
+# the call log, for every tool of the connector.
+marque.servir_sans_conserver(
+    _NAME,
+    sauf=frozenset({"nextmotion_statistics", "nextmotion_catalog", "nextmotion_product",
+                    "nextmotion_clinic", "nextmotion_practitioner", "nextmotion_setting"}),
+    args_empreintes=frozenset({"search", "data", "patient_id"}))
+
 
 def _bad(msg: str, code: str = "nextmotion_bad_request") -> McpError:
     """A refusal, with the CODE that the call log and Sentry keep in place of `msg`."""
@@ -51,10 +61,10 @@ def _client() -> NextmotionClient:
     return NextmotionClient(api_key=key.strip())
 
 
-def _run(fn: Callable[[], Any], *, upstream_body: bool = True) -> Any:
+def _run(fn: Callable[[], Any]) -> Any:
     """Runs a client call; a validation or upstream error becomes an
-    `INVALID_PARAMS` instruction. `upstream_body=False`: a rejection never quotes
-    Nextmotion's answer (a read of health data: it may echo what it holds)."""
+    `INVALID_PARAMS` instruction. A rejection never quotes Nextmotion's answer: its
+    status and error codes only (`_upstream_message`)."""
     from oto.tools.common.errors import UpstreamHTTPError
 
     try:
@@ -62,7 +72,7 @@ def _run(fn: Callable[[], Any], *, upstream_body: bool = True) -> Any:
     except ValueError as e:
         raise _bad(str(e), "nextmotion_invalid_input") from None
     except UpstreamHTTPError as e:
-        raise _bad(_upstream_message(e, body=upstream_body),
+        raise _bad(_upstream_message(e),
                    f"nextmotion_http_{e.status_code}") from None
 
 
@@ -95,7 +105,9 @@ def _error_codes(body: Any) -> set:
             and isinstance(e.get("code"), str) and _CODE.fullmatch(e["code"])}
 
 
-def _upstream_message(e: Any, *, body: bool = True) -> str:
+def _upstream_message(e: Any) -> str:
+    """What a rejection says: the status, and Nextmotion's error CODES — never the body
+    of its answer, which may quote what it holds."""
     status = e.status_code
     if status == 401:
         return "Nextmotion: API key rejected (HTTP 401) — invalid, regenerated or deleted."
@@ -118,11 +130,9 @@ def _upstream_message(e: Any, *, body: bool = True) -> str:
         return "Nextmotion: too many requests (HTTP 429) — retry in a moment."
     if status >= 500:
         return f"Nextmotion is temporarily unavailable (HTTP {status})."
-    if not body:
-        codes = sorted(str(c) for c in _error_codes(e.body) if c)
-        return (f"Nextmotion rejected the request (HTTP {status})."
-                + (f" Nextmotion code: {', '.join(codes)}." if codes else ""))
-    return f"Nextmotion rejected the request (HTTP {status}): {e.body}"
+    codes = sorted(str(c) for c in _error_codes(e.body) if c)
+    return (f"Nextmotion rejected the request (HTTP {status})."
+            + (f" Nextmotion code: {', '.join(codes)}." if codes else ""))
 
 
 def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001

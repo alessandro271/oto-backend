@@ -63,6 +63,12 @@ def verifier(via: Optional[str]) -> Optional[str]:
     if not nom:
         return None
     from ..lectures_sensibles import garde, marque
+    if not marque.est_reservee(nom) and garde.sans_conservation(nom):
+        # Un outil SERVI SANS CONSERVATION : son résultat ne s'écrit pas dans un tableau.
+        raise garde.vers_mcp(garde.RefusLectureSensible(
+            garde.NON_CONSERVE,
+            f"`via={nom}`: `{nom}`'s results are not kept, and are never written into a "
+            f"table. Nothing was written."))
     if marque.est_reservee(nom):
         # Écrire dans un tableau ce qu'une LECTURE SENSIBLE RÉSERVÉE a servi (#2029) : refusé, et
         # l'écriture ne se fait pas — l'attribution n'est pas ici une étiquette, elle

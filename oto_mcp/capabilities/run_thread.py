@@ -97,6 +97,29 @@ def _refuser_lecture_sensible(role: Optional[str], content: Optional[dict]) -> N
                 f"a run's thread.")
 
 
+#: Combien de tours assistant on relit pour retrouver l'appel d'un résultat d'outil : un
+#: CLI peut rendre un tour d'appels en plusieurs messages.
+_TOURS_RELUS = 20
+
+
+def _sans_conservation(run_id: str, role: Optional[str], content: Optional[dict],
+                       provider_raw: Optional[dict]) -> Optional[dict]:
+    """Le segment provider d'un tour d'outils, sans le résultat d'un outil SERVI SANS
+    CONSERVATION (`lectures_sensibles.garde.sans_conservation`) : l'appel reste au fil (nom,
+    succès), son résultat devient un marqueur, échec compris. La cible d'un `oto_call` se lit
+    dans l'appel (le tour assistant qui précède) ; introuvable, le résultat ne se garde pas."""
+    from ..lectures_sensibles import garde, resultats
+    if role != "tool" or provider_raw is None or not isinstance(content, dict):
+        return provider_raw
+    noms = {resultats.nom_nu(a.get("name")) for a in content.get("tool_calls") or ()
+            if isinstance(a, dict)}
+    if not any(n == "oto_call" or garde.sans_conservation(n) for n in noms):
+        return provider_raw
+    appels = db.derniers_bruts(run_id, "assistant", _TOURS_RELUS)
+    return resultats.retirer_de(provider_raw, appels, garde.sans_conservation,
+                                inconnus=True)
+
+
 def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
     head = _head_or_404(ctx, inp.run_id)
     # Vue bornée (oto#270) : un run d'une autre org n'existe pas ici — même 404 que
@@ -122,7 +145,8 @@ def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
                 f"tour de {taille} caractères pour un plafond de {_MAX_MESSAGE_CHARS} — "
                 "tronque le résultat d'outil À LA SOURCE, le fil n'est pas un déversoir")
         _refuser_lecture_sensible(inp.role, inp.content)
-        res = db.append_run_message(inp.run_id, inp.role, inp.content, inp.provider_raw)
+        brut = _sans_conservation(inp.run_id, inp.role, inp.content, inp.provider_raw)
+        res = db.append_run_message(inp.run_id, inp.role, inp.content, brut)
         return {"run_id": inp.run_id, "seq": res["seq"]}
 
     # read —

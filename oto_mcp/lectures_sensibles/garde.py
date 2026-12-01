@@ -47,10 +47,12 @@ ADMIN_SEULEMENT = "sensitive_read_admin_only"
 PATIENT_REQUIS = "sensitive_read_patient_required"
 PATIENT_INCONNU = "sensitive_read_patient_unknown"
 JOURNAL_EN_ECHEC = "sensitive_read_journal_failed"
+#: Un outil servi sans conservation nommé là où son résultat serait gardé (`via`).
+NON_CONSERVE = "result_not_kept"
 
 #: Le statut REST de chaque refus.
 _STATUTS = {DIRECT_SEULEMENT: 403, ADMIN_SEULEMENT: 403, PATIENT_REQUIS: 400,
-            PATIENT_INCONNU: 502, JOURNAL_EN_ECHEC: 503}
+            PATIENT_INCONNU: 502, JOURNAL_EN_ECHEC: 503, NON_CONSERVE: 403}
 
 #: Le `token_kind` d'une session OAuth (aucun jeton nommé) — le journal d'appels écrit
 #: NULL ; ce journal-ci le NOMME, une preuve ne laisse pas de case vide à interpréter.
@@ -95,10 +97,45 @@ def erreur_tue(outil: Optional[str]) -> bool:
     tus = marques.connecteurs_tus()
     if not outil or not tus:
         return False
+    return _connecteur_de(outil) in tus
+
+
+def _connecteur_de(outil: Optional[str]) -> Optional[str]:
+    """Le connecteur qui gouverne `outil`, par son espace de noms (aucune liste recopiée)."""
+    if not outil:
+        return None
     from .. import providers
     from ..tool_visibility import namespace_of
     con = providers.connector_for_namespace(namespace_of(outil))
-    return con is not None and con.name in tus
+    return con.name if con is not None else None
+
+
+def _declaration_sans_conservation(outil: Optional[str]):
+    if not outil:
+        return None
+    d = marques.sans_conservation_de(_connecteur_de(outil))
+    return d if d is not None and outil not in d.sauf else None
+
+
+def sans_conservation(outil: Optional[str]) -> bool:
+    """Le résultat de `outil` ne se garde pas au-delà de l'échange en cours : une lecture
+    sensible RÉSERVÉE, ou un outil d'un connecteur `servir_sans_conserver` (hors `sauf`)."""
+    return marques.est_reservee(outil) or _declaration_sans_conservation(outil) is not None
+
+
+def refus_recette(outil: Optional[str]) -> Optional[str]:
+    """Le refus d'une recette qui appellerait un outil servi sans conservation (elle en
+    écrirait le résultat dans un tableau), sinon `None`."""
+    if not sans_conservation(outil):
+        return None
+    return f"`{outil}`'s results are not kept: a recipe never calls it. Nothing was called."
+
+
+def args_sans_conservation(outil: Optional[str]) -> frozenset:
+    """Les arguments de `outil` à ne jamais journaliser en clair, au titre de son connecteur
+    servi sans conservation (vide sinon)."""
+    d = _declaration_sans_conservation(outil)
+    return d.args_empreintes if d is not None else frozenset()
 
 
 def outil_en_cours() -> Optional[str]:

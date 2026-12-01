@@ -114,6 +114,35 @@ def connecteurs_tus() -> frozenset:
     return frozenset(_CONNECTEURS_TUS)
 
 
+@dataclass(frozen=True)
+class SansConservation:
+    """Un connecteur SERVI SANS CONSERVATION : ses outils (hors `sauf`) restent appelables
+    par qui ils servent, mais leur RÉSULTAT ne survit pas à l'échange en cours — ni le fil
+    d'un run, ni la conversation de l'agent intégré une fois le tour fini, ni un tableau
+    (`via`, recette) ; `args_empreintes` ne passent jamais en clair au journal d'appels."""
+    connecteur: str
+    sauf: frozenset = field(default_factory=frozenset)
+    args_empreintes: frozenset = field(default_factory=frozenset)
+
+
+_SANS_CONSERVATION: dict[str, SansConservation] = {}
+
+
+def servir_sans_conserver(connecteur: str, sauf: Iterable[str] = (),
+                          args_empreintes: Iterable[str] = ()) -> SansConservation:
+    """Déclare `connecteur` servi sans conservation. `sauf` : les outils qui en sortent
+    (des agrégats sans personne), nommés un par un."""
+    if not connecteur:
+        raise DeclarationInvalide("servir sans conserver quel connecteur ?")
+    d = SansConservation(connecteur, frozenset(sauf), frozenset(args_empreintes))
+    _SANS_CONSERVATION[connecteur] = d
+    return d
+
+
+def sans_conservation_de(connecteur: Optional[str]) -> Optional[SansConservation]:
+    return _SANS_CONSERVATION.get(connecteur) if connecteur else None
+
+
 def marque_de(outil: Optional[str]) -> Optional[LectureSensible]:
     """La déclaration de `outil` (nom CANONIQUE), ou None."""
     return _MARQUES.get(outil) if outil else None
