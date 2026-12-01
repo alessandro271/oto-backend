@@ -403,7 +403,8 @@ travail s'il en a un, `call_uid` = la clé du tour, `quantity` NULL (un tour), e
 se comptent ; le budget d'unités ne fait que les facturer. Un rapport rejoué, même en même
 temps, ne s'écrit qu'une fois (verrou consultatif par tour, puis recherche du tour parmi
 les relevés récents de l'org, `usage.inserer_tour_en_jetons`) ; un journal qu'on ne peut
-écrire arrête le worker (503), qui rejouera. L'agent intégré écrit le sien à ce que le
+écrire arrête le worker en `enforce` (503), qui rejouera — `report` et `off` le journalisent
+et laissent le tour partir, comme pour le registre. L'agent intégré écrit le sien à ce que le
 fournisseur a rendu, appel fini ou coupé, et ne lève jamais. Le rapprochement avec le
 relevé d'Anthropic se fait sur ces lignes, en jetons, au total et par modèle
 (`oto_admin_model_spend`, `by_model`).

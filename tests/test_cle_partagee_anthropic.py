@@ -515,18 +515,25 @@ def test_en_report_aucun_tour_n_est_jamais_refuse(monkeypatch, cas):
     monkeypatch.setattr(db_credits, "reserver", reserver)
     monkeypatch.setattr(db_credits, "reservation", lambda uid: None)
     monkeypatch.setattr(db_credits, "regler", lambda uid, **k: {"ok": 1})
+    journal = []
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        (lambda row: 1 / 0) if cas == "registre_qui_leve"
+                        else (lambda row: journal.append(row) or True))
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True      # ne lève pas : le tour part
         out = _metrer(0)
         assert out["ok"] is True
+        assert len(journal) == (0 if cas == "registre_qui_leve" else 1), \
+            "le tour se compte au journal quel que soit le barème"
     finally:
         credits.oublier()
 
 
 def test_en_off_un_tour_n_ecrit_rien(monkeypatch):
     """`off` (le retour arrière) ne réserve ni ne règle un tour qu'il n'a pas réservé :
-    rien n'est écrit au registre, le tour part et son rapport rend `metered: false`."""
+    rien n'est écrit au registre, le tour part et son rapport rend `metered: false`.
+    Le tour se compte quand même au journal d'appels."""
     from oto_mcp.access import credits
     from oto_mcp.db import credits as db_credits
     monkeypatch.setenv("OTO_CREDITS_MODE", "off")
@@ -535,10 +542,14 @@ def test_en_off_un_tour_n_ecrit_rien(monkeypatch):
     for ecriture in ("reserver", "regler", "version_du_bareme"):
         monkeypatch.setattr(db_credits, ecriture,
                             lambda *a, _e=ecriture, **k: pytest.fail(f"{_e} en off"))
+    journal = []
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda row: journal.append(row) or True)
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True
         assert _metrer(0)["metered"] is False
+        assert [r["call_uid"] for r in journal] == ["runner:9:2:0"]
     finally:
         credits.oublier()
 
