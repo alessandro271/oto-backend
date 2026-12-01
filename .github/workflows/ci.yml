@@ -349,10 +349,7 @@ jobs:
   #
   # Ce job-ci juge le contrat que CE CODE servirait, sans rien déployer : le document
   # est dérivé par simple import, sans serveur ni base, des routes que le serveur monte
-  # (`server.routes_rest`, la source unique du montage). `OTO_BILLING_ENABLED=1` : la
-  # production sert la facturation ; la dériver sans elle ferait
-  # juger un document que personne ne sert (mesuré le 25/09 : 43 routes « disparues »
-  # pour le dashboard, toutes servies).
+  # (`server.routes_rest`, la source unique du montage).
   #
   # 21/09/2026 — il ne tournait QUE sur les PR, or le tronc reçoit ses commits par
   # poussée directe : il était `skipped` à chaque déploiement réel, et deux retraits de
@@ -392,8 +389,6 @@ jobs:
           extra: dev
 
       - name: Dériver le contrat que CE code servirait
-        env:
-          OTO_BILLING_ENABLED: "1"
         run: |
           set -euo pipefail
           python - <<'PY' > /tmp/openapi-de-la-pr.json
@@ -454,8 +449,6 @@ jobs:
         # `!cancelled()` : un rouge sur le contrat PUBLIC ne saute pas le verdict admin — les
         # deux se rendent, un consommateur lit ses deux casses d'un coup.
         if: ${{ !cancelled() && matrix.consommateur.chemin_admin }}
-        env:
-          OTO_BILLING_ENABLED: "1"
         run: |
           set -euo pipefail
           python - <<'PY' > /tmp/openapi-admin-de-la-pr.json

@@ -217,7 +217,6 @@ def test_une_ecriture_forcee_des_recettes_n_est_pas_declaree_en_lecture():
     ("data_delete_datastore", {}, "detruire", None),
     ("oto_org", {"op": "invite"}, "envoyer", None),
     ("oto_fleet", {"op": "launch"}, "envoyer", None),
-    ("oto_admin_set_plan", {}, "detruire", None),
     # Décidé : désactiver un outil écrit (oto_enable_tool le rétablit) ; réécrire ou
     # restaurer un guide écrit (la version remplacée est gardée, restaurable) ; le
     # supprimer détruit (il quitte le catalogue de tous ses lecteurs).

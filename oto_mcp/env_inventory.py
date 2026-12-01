@@ -141,6 +141,15 @@ _REQUISES: tuple[Variable, ...] = (
              "six. Pour une instance dont le projet Google n'est vérifié que pour "
              "certains scopes ; un service inconnu lève.",
              ("oto_mcp/auth/google.py:140",)),
+    Variable("GOOGLE_SEARCH_CONSOLE_WRITE", Classe.REGLAGE, "0",
+             "Interrupteur : ouvre le niveau d'accès `full` du service `search_console` "
+             "(Search Console par connexion Google), qui demande le scope `webmasters` "
+             "et sert `search_console_act` (envoi d'un sitemap). Éteint (défaut) : poser "
+             "`full` est refusé, un `full` posé s'applique en `read`, aucun consentement "
+             "ne demande `webmasters`. À n'allumer qu'une fois `webmasters` déclaré au "
+             "projet Google de l'instance (Data Access ; chaque instance déclare "
+             "sur SON projet). Valeur illisible = refus.",
+             ("oto_mcp/connectors/access_levels.py:59",)),
     Variable("GOOGLE_WORKSPACE_CLIENT_ID", Classe.REQUISE, None,
              "Client OAuth Google Workspace — NOTRE app, servie à tout compte dont le "
              "tenant n'a pas posé la sienne en app d'éditeur (`google_oauth.app_for`). "
@@ -419,6 +428,14 @@ _REGLAGES: tuple[Variable, ...] = (
              "`off` le coupe. Une valeur inconnue vaut `enforce`. Indépendant "
              "d'`OTO_VERROU_ORG_DELEGATION`.",
              ("oto_mcp/verrou_org.py:227",)),
+    Variable("OTO_SERVICE_READ_AUDIT_ORGS", Classe.REGLAGE, "",
+             "Les orgs que chaque client de service `read_audit` peut lire (journal des "
+             "lectures sensibles, `GET /api/service/orgs/{id}/connector-reads`, "
+             "docs/lectures-sensibles.md) : un objet JSON `{\"<client_id>\": [<org_id>, "
+             "…]}`. Vide (défaut) = aucun client n'atteint aucune org (403 "
+             "`service_org_not_allowed`) ; illisible = de même, journalisé. Lu à chaque "
+             "requête.",
+             ("oto_mcp/auth/service_identity.py:120",)),
     Variable("OTO_COPILOT_SUBS", Classe.REGLAGE, "",
              "L'agent intégré à l'application (`capabilities/copilot`, docs/copilot.md) : "
              "les `sub` autorisés, séparés par des virgules. Vide (défaut) = personne — les "
@@ -882,13 +899,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_BILLING_RUNNER_ENABLED", Classe.REGLAGE, "1",
-             "Boucle de fond : runner de facturation — AGIT sur un tiers "
-             "(prélèvement), donc lu aussi par `est_la_production()`.",
-             ("oto_mcp/boucles_de_fond.py:126",)),
-    Variable("OTO_BILLING_ENABLED", Classe.REGLAGE, "0",
-             "Expose la facturation (REST/MCP/dashboard/runner) — off par défaut.",
-             ("oto_mcp/billing.py:78",)),
     Variable("OTO_FERME_URL", Classe.REQUISE, None,
              "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
              "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
@@ -1019,8 +1029,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "la route refuse toute livraison (`503 logto_webhook_not_configured`) — "
              "jamais une acceptation non signée.",
              ("oto_mcp/auth/revocation_mot_de_passe.py:80",)),
-    Variable("MOLLIE_API_KEY", Classe.REGLAGE, None,
-             "Clé Mollie plateforme (ADR 0043).", ("oto_mcp/mollie_client.py:58",)),
     Variable("OTO_MCP_S3_PUBLIC_BASE_URL", Classe.REGLAGE, None,
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",

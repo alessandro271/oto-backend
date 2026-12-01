@@ -558,23 +558,34 @@ def admin_consent_url(sub: str, services: tuple[str, ...], tenant: Optional[str]
         scopes=tuple(dict.fromkeys(demandes)), tenant=annuaire(tenant))
 
 
+def _services_par_defaut(connector: Optional[str]) -> tuple[str, ...]:
+    """What an approval link covers when nobody named `services`: the SERVICE of the
+    card that asked for it, alone — an approval asked from the SharePoint card never
+    makes the administrator approve OneNote, which their directory may never have
+    approved, and which would block the person for a service she did not ask for. From
+    the account's card (`microsoft`) or from no card: every Microsoft service but those
+    of `ADMIN_ONLY_SERVICES` (the directory) and `SERVICE_RESOURCE` (Power BI: in a
+    directory that has no subscription to it, Entra could refuse the whole approval)."""
+    if connector in SERVICES:
+        return (connector,)
+    return tuple(s for s in SERVICES
+                 if s not in ADMIN_ONLY_SERVICES and s not in SERVICE_RESOURCE)
+
+
 def admin_approval(sub: str, services: Optional[list[str]] = None,
                    tenant: Optional[str] = None, return_app: str = "",
-                   connector: str = "sharepoint") -> dict:
+                   connector: Optional[str] = None) -> dict:
     """The administrator's approval link, as the card serves it: `{url, services,
-    tenant, expires_at}`. `services` defaults to the Microsoft cards — those of
-    `ADMIN_ONLY_SERVICES` and `SERVICE_RESOURCE` only when the link is asked from their
-    own card; `tenant` is
+    tenant, expires_at}`. `services` defaults to the service of the card `connector`
+    (`_services_par_defaut`); `connector` is the card the answer returns to (the
+    SharePoint card when none is named); `tenant` is
     what the person typed (domain, directory ID, SharePoint address — `normalize_tenant`),
     `organizations` when empty. Raises `ValueError` (unknown service, card or directory),
     `RuntimeError` (application not configured)."""
-    # A service on another resource (Power BI) is not in the default either: in a
-    # directory that has no subscription to it, Entra could refuse the whole approval.
-    choisis = tuple(services) if services else tuple(
-        s for s in SERVICES
-        if (s not in ADMIN_ONLY_SERVICES and s not in SERVICE_RESOURCE) or s == connector)
+    choisis = tuple(services) if services else _services_par_defaut(connector)
     annuaire_choisi = normalize_tenant(tenant)
-    url = admin_consent_url(sub, choisis, annuaire_choisi, return_app, connector)
+    url = admin_consent_url(sub, choisis, annuaire_choisi, return_app,
+                            connector or "sharepoint")
     expire = datetime.fromtimestamp(time.time() + ADMIN_LINK_TTL, tz=timezone.utc)
     return {"url": url, "services": list(dict.fromkeys(choisis)),
             "tenant": annuaire(annuaire_choisi), "expires_at": _iso(expire)}

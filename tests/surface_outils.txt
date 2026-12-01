@@ -516,7 +516,7 @@ meta_ads_accounts	-	92f8053e29e96416
 meta_ads_insights	-	a646198916b2092e
 meta_ads_objects	-	ac3977d94b06d9d6
 microsoft_accounts	-	99334726611ccf58
-microsoft_admin_consent	-	4995186066da5dd4
+microsoft_admin_consent	-	38ff5cfde03a7348
 minari_analytics	lists objections overview users	af22c98ad892237d
 minari_call	get list recording transcript	2d3301e60135980b
 minari_contact	add remove	0b0eafd40d79fcc4
@@ -549,6 +549,7 @@ nextmotion_catalog	add_item assign_distribution create delete distributions get 
 nextmotion_clinic	-	ec102bea5662706f
 nextmotion_communication	create	e61fde62502ba442
 nextmotion_device_usage	-	a03e697a2963b2b2
+nextmotion_dossier	consents consultation consultations documents media medical_history prescription prescriptions treatments visit visits	2379a3794f2212a9
 nextmotion_invoice	credit_note get list pay update validate	54959824a9953001
 nextmotion_journey	-	775927e40813c446
 nextmotion_lead	convert create delete get list update	274392d11b8c2c7a
@@ -642,7 +643,7 @@ oto_group	add_member create get invite list list_invites remove_member set_instr
 oto_guide	delete list patch read restore revisions write	ffa0ef883e25bb71
 oto_guide_v2	delete list patch read restore revisions write	ffa0ef883e25bb71
 oto_identity	list rename set	5ced87ca0bed9998
-oto_import	-	bdc12ef2ef8ad14d
+oto_import	-	3c8e8a55c4adffbf
 oto_instance	lend list verify	f58c6973774aaad8
 oto_list_my_tools	list search	7aa93f784a089f4a
 oto_list_orgs	-	fd3168d48576c83d
@@ -656,7 +657,7 @@ oto_procedure	archive create delete describe fork get library_get library_list l
 oto_procedure_comment	-	147f9e0286ed060e
 oto_procedure_comments	-	f9d839e28803009d
 oto_profile	get update	bcb6908e4296dc31
-oto_project	activity archive copy create get handoff inventory link lint list list_templates publish_mcp rank_link runs unarchive unlink unpublish_mcp update	d72ab709bdf7d17d
+oto_project	activity archive copy create get handoff inventory link lint list list_templates publish_mcp rank_link runs unarchive unlink unpublish_mcp update	b3d696cca2f91c04
 oto_project_files	delete list	21fe316bf162e607
 oto_recipe	create describe get list propose publish run sample test versions	ede9e37c55ae35be
 oto_resource	get list share transfer unshare	40a9d7eaa2b6e5f8
@@ -698,7 +699,7 @@ pennylane_firm_create_folder	-	d6db13cbe52ee25c
 pennylane_firm_tree	-	221ec1de74101035
 pennylane_firm_upload_url	-	fd5a59ae24f1d240
 pennylane_firm_upload_urls	-	a3a802d2464748ff
-pennylane_invoice	appendices categories categorize create credit_note delete finalize find get header_fields installments list mark_installment_paid mark_paid matched_transactions payments unmatch_transaction update	b688130b7e3d5dee
+pennylane_invoice	appendices categories categorize create credit_note delete finalize find get header_fields installments list mark_installment_paid mark_paid matched_transactions payments unmatch_transaction update	9938902ceb3d7678
 pennylane_ledger_entry	categories categorize create documents get lettered line lines list search_lines update	38940888aced5922
 pennylane_ledger_lettering	set unset	152e344fa475c998
 pennylane_match	-	5e24820c5984fc85
@@ -828,6 +829,7 @@ sante_essms_search	-	ac3078711024b515
 sante_finess	-	eb5f0f708f494079
 sante_finess_search	-	e78e593b22b6226d
 search_console	get_sitemap inspect_url list_sitemaps list_sites query_search_analytics	7645228005af9ca4
+search_console_act	add_sitemap	db8ffcc688286ec2
 searchapi_search	-	2b9dd2c6d3e47679
 sellsy_contact	companies create custom_fields delete get list search update	40cd5958584016dd
 sellsy_document	create custom_fields delete get linked list payments search status update validate	755dd2ee1d3bc759

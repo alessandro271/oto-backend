@@ -718,6 +718,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # kind="message" sends an email/SMS/WhatsApp to the patient.
     "nextmotion_communication": {"envoyer": "create"},
     "nextmotion_device_usage": "lire",
+    # the patient's file, read only — a sensitive read (lectures_sensibles), admins only.
+    "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},
     # pay may fire send_reminder_on_invoice_paid; credit_note voids/refunds (payments, do_validate).
     "nextmotion_invoice": {"lire": "list get", "ecrire": "update validate", "envoyer": "pay", "detruire": "credit_note"},
     "nextmotion_journey": "lire",
@@ -946,6 +948,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "sante_essms_search": "lire",
     "sante_finess": "lire",
     "sante_finess_search": "lire",
+    "search_console_act": {"ecrire": "add_sitemap"},
     "searchapi_search": "lire",
     "sellsy_contact": {"lire": "list search get companies", "ecrire": "create update custom_fields", "detruire": "delete"},
     # validate is irreversible (freezes the invoice number); status may cancel or refuse a quote
@@ -1198,8 +1201,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_access_shadow": {"lire": "read"},
     "oto_admin_account": {"ecrire": "resume", "detruire": "suspend"},
     "oto_admin_agent_repair": {"lire": "list get diagnose causes", "ecrire": "close add_tool set_cause", "envoyer": "rerun escalate"},
-    # dark-launched capabilities (feature flag): declared before they mount
-    "oto_admin_cancel_contract": "detruire",
     # free-string `op`
     "oto_admin_connector_setting": {"lire": "list", "ecrire": "reload", "detruire": "set clear"},
     "oto_admin_guide": {"lire": "get list", "detruire": "set delete"},
@@ -1214,9 +1215,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_org_member": {"lire": "list connectors events", "envoyer": "add", "detruire": "remove set_role"},
     "oto_admin_platform_balances": "lire",
     "oto_admin_platform_instructions": {"lire": "list get drift", "detruire": "set"},
-    "oto_admin_set_contract": "detruire",
     "oto_admin_set_option": "detruire",
-    "oto_admin_set_plan": "detruire",
     "oto_admin_signal": {"lire": "list notify_preview", "ecrire": "set_status reroute", "envoyer": "notify_send"},
     "oto_admin_tenant": {"lire": "list get keys admins org_grants", "ecrire": "reload enable", "envoyer": "admin_add org_grant", "detruire": "key_clear admin_remove org_revoke disable"},
     "oto_admin_unipile_seat": {"lire": "list", "detruire": "release"},
@@ -1615,6 +1614,7 @@ PAS_UN_LOT: dict[str, str] = {
     "nextmotion_appointment": "fields",
     "nextmotion_calendar": "fields",
     "nextmotion_catalog": "fields",
+    "nextmotion_dossier": "fields",
     "nextmotion_invoice": "fields",
     "nextmotion_lead": "fields",
     "nextmotion_patient": "fields",
@@ -1636,7 +1636,7 @@ PAS_UN_LOT: dict[str, str] = {
     "payfit_contract": "fields",
     "payfit_insurance": "insurance_contract_ids fields",
     "pennylane_bank": "bank_ids categories",
-    "pennylane_invoice": "lines categories",
+    "pennylane_invoice": "lines categories installments",
     "pennylane_ledger_entry": "clauses lines categories",
     "pennylane_ledger_lettering": "line_ids",
     "pennylane_quote": "lines",

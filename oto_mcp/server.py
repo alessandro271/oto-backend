@@ -962,6 +962,15 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     from .middleware.compat import CompatMiddleware
     instance.add_middleware(CompatMiddleware())
 
+    # Les LECTURES SENSIBLES (#2029, `lectures_sensibles/garde.py`) : la garde avant
+    # l'appel d'un outil marqué (direct, admin de l'org de l'appel) et le journal écrit
+    # AVANT de rendre. Sous le journal d'appels (le refus y a sa ligne, le `call_uid`
+    # du geste relie les deux journaux) et sous le tampon de compatibilité (la garde lit
+    # les arguments traduits) ; au-dessus du délai et de Sentry (un appel coupé n'écrit
+    # rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
+    from .middleware.lecture_sensible import LectureSensibleMiddleware
+    instance.add_middleware(LectureSensibleMiddleware())
+
     # 8. Capture des exceptions de tools vers Sentry (no-op si OTO_SENTRY_DSN absent) —
     # INNERMOST des appels d'outil (la visibilité anonyme, sous lui, n'agit qu'au handshake) :
     # au plus près du handler, capture le vrai traceback AVANT le calllog

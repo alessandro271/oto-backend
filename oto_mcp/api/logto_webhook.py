@@ -3,8 +3,8 @@ de passe changé, ou un changement de double authentification (constaté sur
 `User.Data.Updated`, `PostSignIn` et `PostRegister`), ferme toutes les sessions et tous
 les jetons du compte.
 
-Écrite à la main, hors de la couche capacité, pour la raison du webhook Mollie et de
-celui des agents : la preuve est un HMAC du CORPS BRUT (`logto-signature-sha-256`), que
+Écrite à la main, hors de la couche capacité, pour la raison du webhook des agents :
+la preuve est un HMAC du CORPS BRUT (`logto-signature-sha-256`), que
 l'adaptateur de capacité — qui parse et refuse champ par champ — ne laisse pas lire.
 Aucun JWT : la signature EST l'authentification.
 

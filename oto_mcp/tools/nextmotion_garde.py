@@ -28,9 +28,13 @@ if TYPE_CHECKING:
 
 _NAME = "nextmotion"
 
+# No tool of the connector leaves its error MESSAGE in the call log nor in Sentry
+# (`erreurs_tues`, `providers/nextmotion.py`): the code below is what is kept.
 
-def _bad(msg: str) -> McpError:
-    return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
+
+def _bad(msg: str, code: str = "nextmotion_bad_request") -> McpError:
+    """A refusal, with the CODE that the call log and Sentry keep in place of `msg`."""
+    return McpError(ErrorData(code=INVALID_PARAMS, message=msg, data={"code": code}))
 
 
 def _client() -> NextmotionClient:
@@ -47,15 +51,17 @@ def _client() -> NextmotionClient:
 
 def _run(fn: Callable[[], Any]) -> Any:
     """Runs a client call; a validation or upstream error becomes an
-    `INVALID_PARAMS` instruction."""
+    `INVALID_PARAMS` instruction. A rejection never quotes Nextmotion's answer: its
+    status and error codes only (`_upstream_message`)."""
     from oto.tools.common.errors import UpstreamHTTPError
 
     try:
         return fn()
     except ValueError as e:
-        raise _bad(str(e)) from None
+        raise _bad(str(e), "nextmotion_invalid_input") from None
     except UpstreamHTTPError as e:
-        raise _bad(_upstream_message(e)) from None
+        raise _bad(_upstream_message(e),
+                   f"nextmotion_http_{e.status_code}") from None
 
 
 def _need(op: str, **required: Any) -> None:
@@ -76,13 +82,20 @@ def _paging(limit: Optional[int], offset: Optional[int]) -> dict:
     return {"limit": 50 if limit is None else limit, "offset": 0 if offset is None else offset}
 
 
+#: A Nextmotion error code, as quoted back: anything else is dropped.
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
+
+
 def _error_codes(body: Any) -> set:
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
         return set()
-    return {e.get("code") for e in body.get("errors") or [] if isinstance(e, dict)}
+    return {e["code"] for e in body["errors"] if isinstance(e, dict)
+            and isinstance(e.get("code"), str) and _CODE.fullmatch(e["code"])}
 
 
 def _upstream_message(e: Any) -> str:
+    """What a rejection says: the status, and Nextmotion's error CODES — never the body
+    of its answer, which may quote what it holds."""
     status = e.status_code
     if status == 401:
         return "Nextmotion: API key rejected (HTTP 401) — invalid, regenerated or deleted."
@@ -105,7 +118,9 @@ def _upstream_message(e: Any) -> str:
         return "Nextmotion: too many requests (HTTP 429) — retry in a moment."
     if status >= 500:
         return f"Nextmotion is temporarily unavailable (HTTP {status})."
-    return f"Nextmotion rejected the request (HTTP {status}): {e.body}"
+    codes = sorted(str(c) for c in _error_codes(e.body) if c)
+    return (f"Nextmotion rejected the request (HTTP {status})."
+            + (f" Nextmotion code: {', '.join(codes)}." if codes else ""))
 
 
 def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001
@@ -124,8 +139,10 @@ def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001
         NextmotionClient(api_key=key.strip()).get_me()
     except UpstreamHTTPError as e:
         if e.status_code in (401, 403):
-            raise connector_verify.NonAutorise(_upstream_message(e)) from e
-        raise
+            raise connector_verify.NonAutorise(_upstream_message(e)) from None
+        # Same status (the probe's verdict reads it), never the body of the answer.
+        raise UpstreamHTTPError(e.status_code, _upstream_message(e),
+                                service="nextmotion") from None
 
 
 _SAME = "__kind__"  # `Write.withheld` default: the kind's
