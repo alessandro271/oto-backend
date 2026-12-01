@@ -187,7 +187,7 @@ un fait du journal d'audit de l'org (`tool_calls`, outil
 `org.connector_reads.retention.set`, `args` = `{org_id, avant, apres}`, `sub` = qui), écrit
 dans la même transaction que la durée, donc lisible par `org.audit_log.export`.
 L'administrateur de l'org garde la lecture : `GET /api/orgs/{id}/connector-reads/retention`.
-Sans durée posée, rien n'est purgé. La purge est le travail de maintenance
+Sans durée posée, la purge garde un an (`JOURS_DEFAUT`, 365 jours). La purge est le travail de maintenance
 `lectures-sensibles` (timer quotidien, prod seulement : la préprod partage la base).
 
 **Effacement d'une org : le journal reste.** `org_id` n'a ni clé étrangère ni cascade ;
