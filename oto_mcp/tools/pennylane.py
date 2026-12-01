@@ -357,7 +357,7 @@ def register(mcp: FastMCP) -> None:
         credited_invoice_id: Optional[int] = None,
         fields: Optional[dict] = None,
         categories: Optional[list] = None,
-        installments: Optional[list | dict] = None,
+        installments: Optional[dict | list] = None,
         max_pages: Optional[int] = None,
     ) -> dict | list:
         """SALES invoices (customer invoices) and CREDIT NOTES — the "revenue" side.
