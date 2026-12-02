@@ -54,7 +54,7 @@ def test_cle_de_l_org_jamais_mesuree(monkeypatch):
     monkeypatch.setattr(tours, "reserver_tour", jamais)
     monkeypatch.setattr(tours, "regler_tour", jamais)
     monkeypatch.setattr(tours, "clore_les_tours", jamais)
-    cle.reserver(DE_L_ORG, "u", "s", 1, "m", 10)
+    cle.reserver(DE_L_ORG, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
     monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons", jamais)
     cle.regler(DE_L_ORG, "u", "s", 1, "m", {"input_tokens": 1}, "thr")
     cle.journaliser(DE_L_ORG, "u", "s", 1, "m", {"input_tokens": 1}, "thr", None)
@@ -119,7 +119,7 @@ def test_la_cle_d_un_appel_est_deterministe_et_chaque_appel_a_la_sienne(monkeypa
     vus, sauves = [], []
     monkeypatch.setattr(depense, "atteint", lambda sub: False)
     monkeypatch.setattr(depense, "noter", lambda *a: 0)
-    monkeypatch.setattr(cle, "reserver", lambda c, uid, *a: vus.append(uid))
+    monkeypatch.setattr(cle, "reserver", lambda c, uid, *a, **k: vus.append(uid))
     monkeypatch.setattr(cle, "regler", lambda *a: None)
     monkeypatch.setattr(cle, "journaliser", lambda *a: None)
 
