@@ -467,6 +467,9 @@ large_complete.contrat = ContratDeRoute(
                       "une partie autre que la dernière ne fait pas `part_size` octets — "
                       "la renvoyer, puis clore"),
         DeclaredError(413, "content_too_large", "le total dépasse `max_bytes`"),
+        DeclaredError(403, "large_files_not_enabled",
+                      "le droit déclaré `large_project_files` de l'org du projet a été "
+                      "retiré pendant le dépôt — le dépôt est abandonné, rien n'est rangé"),
         DeclaredError(413, "large_files_quota_exceeded",
                       "avec ce fichier, les gros fichiers non échus de l'org dépasseraient "
                       "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` — rien n'est clos, le même lien "

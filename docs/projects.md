@@ -291,8 +291,12 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > sans extension importée par `oto_import` : le 415 dit de passer `filename`.
 >
 > **Un GROS fichier de projet (une vidéo de plusieurs Go) ne passe pas par ce plafond :
-> il ne passe pas par le backend du tout** (`large_uploads.py`). `oto_upload_url
-> target=project_file large=true` ouvre un dépôt multipart S3 et scelle la clé et
+> il ne passe pas par le backend du tout** (`large_uploads.py`). **Réservé aux orgs
+> autorisées** (décision du 02/12/2026) : le droit déclaré `large_project_files`
+> (`docs/droits-declares.md`), FERMÉ par défaut et ouvert org par org, se juge sur l'org
+> où vit le projet, à l'ouverture et à la clôture — sans lui, 403 `large_files_not_enabled`
+> (un projet sans org ne l'a jamais ; retiré pendant un dépôt, la clôture l'abandonne).
+> `oto_upload_url target=project_file large=true` ouvre un dépôt multipart S3 et scelle la clé et
 > l'`UploadId` dans un jeton `typ=upload_large` (24 h). L'EXTENSION du nom rangé
 > (`extension_finale`) se juge à l'ouverture, avant rien d'ouvrir au stockage :
 > `media_store.GROS_FICHIER_EXTENSIONS`, les MÉDIAS de `PROJECT_FILE_EXTENSIONS` (image,
@@ -304,7 +308,10 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > l'ouverture et à la clôture : `OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN` dépôts ouverts (3 ;
 > 429 `too_many_large_uploads`) et `OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` octets de gros
 > fichiers non échus (20 Gio ; 413 `large_files_quota_exceeded` — à la clôture, rien
-> n'est clos ni consommé, le même lien reprend). Le client demande l'URL présignée de chaque partie (`GET
+> n'est clos ni consommé, le même lien reprend). Le droit, le plafond et l'écriture
+> qu'ils autorisent (l'ouverture du dépôt ; la ligne du fichier) se décident sous un
+> verrou consultatif par org (`db.verrou_gros_fichiers`, `pg_advisory_xact_lock`) : deux
+> appels simultanés ne passent pas tous deux la dernière place. Le client demande l'URL présignée de chaque partie (`GET
 > /api/upload/large/<token>/part/<n>?size=<octets>`, en texte) et y `PUT` les octets
 > bruts : l'URL vit une heure et sa LONGUEUR est signée (`Content-Length`, de 1 à
 > `part_size`, la partie finissant sous le plafond) — un jeton ne peut donc rien déposer

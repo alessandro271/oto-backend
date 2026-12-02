@@ -21,7 +21,10 @@ Sur le VRAI `media_store` (seul le client S3 est faux, il tient l'état multipar
 """
 from __future__ import annotations
 
+import contextlib
 import io
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -130,7 +133,7 @@ def s3(monkeypatch):
 def monde(monkeypatch, s3):
     """La base et les gardes, faites à la main : on observe ce que la clôture écrit."""
     etat = {"consommes": set(), "fichiers": [], "refus": None, "acces": True,
-            "orgs": {}, "actifs": []}
+            "orgs": {}, "actifs": [], "sans_droit": set(), "verrous": []}
 
     def consommer(jti):
         if jti in etat["consommes"]:
@@ -155,6 +158,18 @@ def monde(monkeypatch, s3):
     monkeypatch.setattr("oto_mcp.capabilities.apps_manifeste.org_du_projet",
                         lambda pid: etat["orgs"].get(pid, 1))
     monkeypatch.setattr("oto_mcp.db.project_files_large_active", lambda: etat["actifs"])
+
+    def droit(org, cle):
+        assert cle == "large_project_files"
+        return org not in etat["sans_droit"]
+
+    @contextlib.contextmanager
+    def verrou(perimetre):
+        etat["verrous"].append(perimetre)
+        yield
+
+    monkeypatch.setattr("oto_mcp.access.org_has", droit)
+    monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", verrou)
     return etat
 
 
@@ -705,3 +720,115 @@ def test_un_gros_fichier_ne_s_ouvre_pas_au_web(monkeypatch):
     monkeypatch.setattr(M.db, "log_project_activity", lambda *a, **k: None)
     assert M._file_public(ResolvedCtx(sub="u1", org_id=42), M.ProjectFilePublicInput(
         project_id=7, file_id=1, public=False))["ok"] is True
+
+
+# ── Le droit déclaré `large_project_files` (fermé par défaut, ouvert org par org) ──────
+
+def test_le_droit_est_ferme_par_defaut():
+    import importlib.util
+    from pathlib import Path
+
+    from oto_mcp import access, entitlements_catalogue as catalogue
+    chemin = Path(__file__).resolve().parents[1] / "scripts" / "defauts_des_droits.py"
+    spec = importlib.util.spec_from_file_location("defauts_des_droits", chemin)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    defauts = module.defauts
+    assert catalogue.droit("large_project_files").genre is catalogue.Genre.OUI_NON
+    assert access.defaut_du_droit("large_project_files") == 0       # banc (conftest)
+    assert defauts()["large_project_files"] == 0                    # instance historique
+
+
+def test_sans_le_droit_rien_n_est_ouvert(s3, monde):
+    monde["orgs"] = {7: 5}
+    monde["sans_droit"] = {5}
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir()
+    assert (e.value.status, e.value.code) == (403, "large_files_not_enabled")
+    assert not s3.depots
+    # Le droit est jugé sur l'org OÙ VIT LE PROJET, pas sur celle de l'appel (3).
+    monde["sans_droit"] = {3}
+    _ouvrir()
+
+
+def test_un_projet_sans_org_n_a_jamais_le_droit(s3, monde):
+    monde["orgs"] = {7: None}
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir()
+    assert (e.value.status, e.value.code) == (403, "large_files_not_enabled")
+    assert not s3.depots
+
+
+def test_le_mint_rend_le_refus_du_droit(s3, monde, monkeypatch):
+    from oto_mcp.capabilities import uploads as cap
+    from oto_mcp.capabilities._types import AuthzDenied
+    monkeypatch.setattr("oto_mcp.config.public_base_url", lambda: "https://mcp.exemple")
+    monde["sans_droit"] = {1}
+
+    class Ctx:
+        sub, org_id = "sub-a", 3
+
+    with pytest.raises(AuthzDenied) as e:
+        cap._upload_url(Ctx(), cap.UploadUrlInput(
+            target="project_file", project_id=7, filename="film.mp4", large=True))
+    assert (e.value.status, e.value.code) == (403, "large_files_not_enabled")
+
+
+def test_droit_retire_pendant_le_depot(s3, monde):
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    monde["sans_droit"] = {1}
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (403, "large_files_not_enabled")
+    # Le dépôt s'arrête là : jeton consommé, parties libérées, rien de rangé.
+    assert payload["jti"] in monde["consommes"]
+    assert t["upload_id"] not in s3.depots and not monde["fichiers"]
+    assert t["key"] not in s3.objets
+
+
+def test_le_verrou_de_l_org_tient_ouverture_et_cloture(s3, monde):
+    monde["orgs"] = {7: 5}
+    payload, _ = _ouvrir()
+    s3.poser_partie(payload["target"]["upload_id"], 1, MP4)
+    large_uploads.terminer(payload)
+    assert monde["verrous"] == ["org:5", "org:5"]
+
+
+# ── Deux ouvertures simultanées, sur le VRAI verrou consultatif (Postgres) ─────────────
+
+def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch, pg_module_dsn):
+    """Plafond d'un dépôt ouvert : deux ouvertures qui se croisent ne passent pas toutes
+    deux. Le compte des dépôts est ralenti pour que, sans le verrou, les deux lisent
+    « 0 ouvert » avant que l'une n'ouvre."""
+    from oto_mcp.db import projects
+    monkeypatch.setenv("DATABASE_URL", pg_module_dsn)
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
+    monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", projects.verrou_gros_fichiers)
+    lister = media_store.depots_multipart
+
+    def lent(prefix):
+        vus = lister(prefix)
+        time.sleep(0.3)
+        return vus
+
+    monkeypatch.setattr(media_store, "depots_multipart", lent)
+    depart = threading.Barrier(2)
+    issues: list = []
+
+    def ouvrir():
+        depart.wait()
+        try:
+            _ouvrir()
+            issues.append("ouvert")
+        except upload_tokens.UploadError as e:
+            issues.append(e.code)
+
+    fils = [threading.Thread(target=ouvrir) for _ in range(2)]
+    for f in fils:
+        f.start()
+    for f in fils:
+        f.join(10)
+    assert sorted(issues) == ["ouvert", "too_many_large_uploads"]
+    assert len(s3.depots) == 1

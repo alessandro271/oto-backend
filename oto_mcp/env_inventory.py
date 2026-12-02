@@ -171,7 +171,8 @@ _REQUISES: tuple[Variable, ...] = (
              "Les défauts des droits déclarés (ADR 0070 §7, #1066) : la valeur de chaque "
              "droit du catalogue pour qui n'en a aucun posé, en JSON — "
              '`{"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5, '
-             '"members_max": "unlimited", "platform_key:*": 0, "platform_key:<c>": n}` '
+             '"members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0, '
+             '"platform_key:<c>": n}` '
              "(oui/non = 1/0, nombre >= 0 ou `unlimited`, joker `platform_key:*` et "
              "surcharges par connecteur). Une clé du catalogue ni déclarée ni couverte "
              "refuse le démarrage. `scripts/defauts_des_droits.py` imprime ceux de "

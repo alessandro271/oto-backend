@@ -220,7 +220,7 @@ def dns_simule(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 # historique (`scripts/defauts_des_droits.py`) pour les clés fixes, et `0` pour toute
 # clé de plateforme : ce que le code lisait avant le lot (aucun droit = non).
 DEFAUTS_DES_DROITS = ('{"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5, '
-                      '"members_max": "unlimited", "platform_key:*": 0}')
+                      '"members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0}')
 
 
 @pytest.fixture(autouse=True)

@@ -50,7 +50,7 @@ def _declaration_defauts() -> str:
             f"{_VAR_DEFAUTS_DROITS} is missing: the instance must declare the value of each catalogue "
             "right for whoever has none set (JSON, e.g. "
             '{"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5, '
-            '"members_max": "unlimited", "platform_key:*": 0}). '
+            '"members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0}). '
             "`scripts/defauts_des_droits.py` prints those of the historical instance.")
     return brut
 

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Optional
 
@@ -1869,6 +1870,18 @@ def project_files_large_active() -> list[dict]:
             "SELECT project_id, size_bytes FROM project_files "
             "WHERE expires_at IS NOT NULL AND expires_at > NOW()").fetchall()
         return [dict(r) for r in rows]
+
+
+@contextmanager
+def verrou_gros_fichiers(perimetre: str) -> Iterator[None]:
+    """Le verrou consultatif d'un PÉRIMÈTRE de gros fichiers (une org), tenu le temps du
+    bloc — une transaction ouverte, `pg_advisory_xact_lock` : le contrôle du plafond et
+    l'écriture qu'il autorise (l'ouverture d'un dépôt, la ligne d'un fichier) ne se
+    croisent jamais entre deux appels du même périmètre (`large_uploads`)."""
+    with _connect() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                     ("large_project_files:" + perimetre,))
+        yield
 
 
 def get_project_file(file_id: int) -> Optional[dict]:

@@ -132,45 +132,59 @@ def max_active_bytes_per_org() -> int:
     return max(_MIB, int(raw) if raw else 20 * 1024 * _MIB)
 
 
-def _perimetre(pid: int, connus: dict) -> tuple:
+def _org_du_projet(pid: int, connus: dict) -> Optional[int]:
     if pid not in connus:
         from .capabilities.apps_manifeste import org_du_projet
-        org = org_du_projet(pid)
-        connus[pid] = ("org", org) if org is not None else ("project", pid)
+        connus[pid] = org_du_projet(pid)
     return connus[pid]
 
 
-def _depots_ouverts(perimetre: tuple, connus: dict) -> int:
+def _cle_de_verrou(org: Optional[int], pid: int) -> str:
+    return f"org:{org}" if org is not None else f"project:{pid}"
+
+
+def _juger_droit(org: Optional[int]) -> None:
+    """Le droit déclaré `large_project_files` de l'org où vit le projet — FERMÉ par
+    défaut, ouvert org par org (décision du 02/12/2026). Un projet sans org ne l'a
+    jamais. Lève `UploadError(403, "large_files_not_enabled")`."""
+    from . import access, entitlements_catalogue as catalogue
+    if org is None or not access.org_has(org, catalogue.LARGE_PROJECT_FILES):
+        raise upload_tokens.UploadError(
+            403, "large_files_not_enabled",
+            "Large uploads aren't enabled for this project's organization: send the file "
+            "through the regular upload (25 MB), or ask the platform to enable them.")
+
+
+def _depots_ouverts(org: int, connus: dict) -> int:
     """Les dépôts encore clôturables (ouverts depuis moins que la vie d'un jeton) des
-    projets de ce périmètre."""
+    projets de cette org."""
     limite = datetime.now(timezone.utc) - timedelta(seconds=ttl())
     n = 0
     for d in media_store.depots_multipart("project-files/"):
         segment = d["key"].split("/")[1]
         if (d["initiated"] >= limite and segment.isdigit()
-                and _perimetre(int(segment), connus) == perimetre):
+                and _org_du_projet(int(segment), connus) == org):
             n += 1
     return n
 
 
-def _octets_actifs(perimetre: tuple, connus: dict) -> int:
+def _octets_actifs(org: int, connus: dict) -> int:
     from . import db
     return sum(int(f["size_bytes"] or 0) for f in db.project_files_large_active()
-               if _perimetre(int(f["project_id"]), connus) == perimetre)
+               if _org_du_projet(int(f["project_id"]), connus) == org)
 
 
-def _juger_plafond_org(pid: int, *, ajout: Optional[int]) -> None:
+def _juger_plafond_org(org: int, connus: dict, *, ajout: Optional[int]) -> None:
     """À l'ouverture (`ajout=None`) : moins de `max_open_per_org()` dépôts ouverts, et des
     octets actifs sous le plafond. À la clôture (`ajout` = la taille du fichier) : les
-    octets actifs plus ce fichier sous le plafond. Lève `UploadError` nommé."""
-    connus: dict = {}
-    perimetre = _perimetre(pid, connus)
-    if ajout is None and _depots_ouverts(perimetre, connus) >= max_open_per_org():
+    octets actifs plus ce fichier sous le plafond. Lève `UploadError` nommé. Appelé SOUS
+    le verrou de l'org (`db.verrou_gros_fichiers`), avec l'écriture qu'il autorise."""
+    if ajout is None and _depots_ouverts(org, connus) >= max_open_per_org():
         raise upload_tokens.UploadError(
             429, "too_many_large_uploads",
             f"This organization already has {max_open_per_org()} large uploads open: "
             "complete or abort one (or let its link expire), then try again.")
-    actifs, plafond = _octets_actifs(perimetre, connus), max_active_bytes_per_org()
+    actifs, plafond = _octets_actifs(org, connus), max_active_bytes_per_org()
     if (actifs >= plafond) if ajout is None else (actifs + ajout > plafond):
         raise upload_tokens.UploadError(
             413, "large_files_quota_exceeded",
@@ -181,19 +195,26 @@ def _juger_plafond_org(pid: int, *, ajout: Optional[int]) -> None:
 
 def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dict]:
     """Ouvre le dépôt multipart d'un fichier de projet et rend `(jeton, exp, cible)`.
-    Suppose l'autz déjà jugée (`check_target_access`)."""
+    Suppose l'autz déjà jugée (`check_target_access`). Le droit de l'org, le plafond et
+    l'ouverture se décident SOUS le verrou de l'org : deux ouvertures simultanées ne
+    passent pas toutes deux la dernière place."""
+    from . import db
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
-    # CASA 5.2.1 : l'extension du nom RANGÉ, hors des gros fichiers admis, 415
-    # `file_type` AVANT d'ouvrir quoi que ce soit ; le début du fichier la confirme à la
-    # clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
-    ext = media_store.extension_de_gros_fichier(filename)
-    mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
-    _juger_plafond_org(pid, ajout=None)
-    key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
-           f"{media_store.nom_sur(filename)}")
-    upload_id = media_store.ouvrir_multipart(
-        key, media_store.servi_fichier_projet(mime), filename)
+    connus: dict = {}
+    org = _org_du_projet(pid, connus)
+    with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
+        _juger_droit(org)
+        # CASA 5.2.1 : l'extension du nom RANGÉ, hors des gros fichiers admis, 415
+        # `file_type` AVANT d'ouvrir quoi que ce soit ; le début du fichier la confirme
+        # à la clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
+        ext = media_store.extension_de_gros_fichier(filename)
+        mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
+        _juger_plafond_org(org, connus, ajout=None)
+        key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
+               f"{media_store.nom_sur(filename)}")
+        upload_id = media_store.ouvrir_multipart(
+            key, media_store.servi_fichier_projet(mime), filename)
     scelle = {**target, "kind": "project_file_large", "key": key, "upload_id": upload_id,
               "ext": ext, "served_type": mime, "part_size": part_size(),
               "max_bytes": max_bytes()}
@@ -266,11 +287,30 @@ def _juger_parties(parties: list[dict], taille_partie: int, plafond: int) -> int
 
 def terminer(payload: dict) -> dict:
     """Clôt le dépôt et range le fichier dans le projet. Rend l'accusé LÉGER du lien
-    signé (oto#86) : le nom et la taille, jamais un identifiant interne."""
+    signé (oto#86) : le nom et la taille, jamais un identifiant interne. Le droit de
+    l'org, son plafond et la ligne qu'ils autorisent se décident SOUS le verrou de l'org."""
+    from . import db
+    juger(payload)
+    pid = int(payload["target"]["project_id"])
+    connus: dict = {}
+    org = _org_du_projet(pid, connus)
+    with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
+        return _terminer(payload, org, connus)
+
+
+def _terminer(payload: dict, org: Optional[int], connus: dict) -> dict:
     from . import db, redaction
     sub, target = payload["sub"], payload["target"]
-    juger(payload)
     key, upload_id = target["key"], target["upload_id"]
+    try:
+        _juger_droit(org)
+    except upload_tokens.UploadError:
+        # Le droit a été retiré pendant le dépôt : le dépôt s'arrête là — jeton
+        # consommé, parties libérées, objet déjà clos retiré.
+        if db.consume_upload_token(payload["jti"]):
+            media_store.abandonner_multipart(key, upload_id)
+            _retirer(key)
+        raise
     nb_parties = None
     try:
         parties = media_store.parties_recues(key, upload_id)
@@ -288,7 +328,7 @@ def terminer(payload: dict) -> dict:
         nb_parties = len(parties)
         # Le plafond de l'org, avec ce fichier : refusé sans fermer ni consommer — le
         # même lien clôt quand de la place s'est libérée.
-        _juger_plafond_org(int(target["project_id"]), ajout=total)
+        _juger_plafond_org(org, connus, ajout=total)
         # FERMER d'abord, consommer ensuite : une panne passagère entre les deux laisse
         # un objet clos que la clôture suivante range (branche ci-dessus) — l'inverse
         # laissait un dépôt de 50 Go que plus aucun lien ne pouvait clore.

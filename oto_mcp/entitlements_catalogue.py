@@ -49,6 +49,11 @@ UNIPILE_SEATS = "unipile_seats"
 # (licences d'un contrat) ; retiré du catalogue quand le commerce posera les droits
 # payants PAR PERSONNE.
 MEMBERS_MAX = "members_max"
+# Les gros fichiers de projet déposés par parties, directement au stockage
+# (`large_uploads` : vidéos de plusieurs Go). FERMÉ par défaut : une org ne s'en sert que
+# si on le lui ouvre (décision du 02/12/2026) — le stockage et la sortie de ces Go sont
+# aux frais de l'instance.
+LARGE_PROJECT_FILES = "large_project_files"
 # Préfixe de la famille `platform_key:<connecteur>` : l'accès à la clé de plateforme d'un
 # connecteur, valeur = quota par jour (0 = pas d'accès).
 PLATFORM_KEY_PREFIX = "platform_key:"
@@ -76,6 +81,8 @@ FIXES: dict[str, Droit] = {d.cle: d for d in (
           "quotas levés sur les clés de plateforme"),
     Droit(UNIPILE_SEATS, Genre.NOMBRE, "nombre de comptes de messagerie"),
     Droit(MEMBERS_MAX, Genre.NOMBRE, "hérité, sans lecteur : licences d'un contrat"),
+    Droit(LARGE_PROJECT_FILES, Genre.OUI_NON,
+          "gros fichiers de projet déposés par parties (vidéos de plusieurs Go)"),
 )}
 
 
