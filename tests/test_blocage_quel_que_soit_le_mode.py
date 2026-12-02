@@ -93,7 +93,7 @@ def banc(live, monkeypatch, request):
     monkeypatch.setattr(session_org, "current_call_instance", lambda: None)
     monkeypatch.setattr(access, "project_pinned_instance", lambda p, *a: None)
     monkeypatch.setattr(access, "current_org", lambda sub: etat["org"])
-    monkeypatch.setattr(access.tenant_budget, "enforce", lambda *a, **k: None)
+    monkeypatch.setattr(access, "enforce", lambda *a, **k: None)  # tenant_budget, par la façade
     monkeypatch.setattr(db, "get_usage_today", lambda sub, p: 0)
     vrai = credits.reserver
     monkeypatch.setattr(credits, "reserver",
@@ -138,15 +138,11 @@ def test_l_outil_est_refuse_sur_une_cle_refacturee(banc, rang, cause):
 @pytest.mark.parametrize("banc", MODES, indirect=True)
 @pytest.mark.parametrize("rang", ["platform", "tenant"])
 @pytest.mark.parametrize("cause", [None, *CAUSES])
-def test_l_endpoint_anonyme_est_refuse_sur_une_cle_refacturee(banc, rang, cause,
-                                                              monkeypatch):
+def test_l_endpoint_anonyme_est_refuse_sur_une_cle_refacturee(banc, rang, cause):
     """Un visiteur sans compte d'un projet publié appelle sur la clé que l'opérateur
     refacture à l'org propriétaire : le blocage de cette org le refuse, comme chaque
     autre porte — il n'y a pas de personne, seul le blocage de l'org le touche."""
-    from oto_mcp.access import resolve_anon
-    banc["rang"] = rang
-    monkeypatch.setattr(resolve_anon.cascade, "cascade_winner",
-                        lambda *a, **k: _barreau(banc["rang"]))
+    banc["rang"] = rang  # la cascade est doublée par la façade (`banc`), anonyme compris
 
     def anonyme():
         return access._resolve_credential_anon("serper", "auto", banc["org"])
@@ -163,11 +159,8 @@ def test_l_endpoint_anonyme_est_refuse_sur_une_cle_refacturee(banc, rang, cause,
 
 
 @pytest.mark.parametrize("banc", MODES, indirect=True)
-def test_l_endpoint_anonyme_garde_la_cle_de_l_org(banc, monkeypatch):
-    from oto_mcp.access import resolve_anon
+def test_l_endpoint_anonyme_garde_la_cle_de_l_org(banc):
     banc["rang"] = "org"
-    monkeypatch.setattr(resolve_anon.cascade, "cascade_winner",
-                        lambda *a, **k: _barreau(banc["rang"]))
     _bloquer_l_org(banc["org"], "credits_exhausted")
     rc = access._resolve_credential_anon("serper", "auto", banc["org"])
     assert rc.key == "CLE-PROPRE" and rc.is_platform is False
