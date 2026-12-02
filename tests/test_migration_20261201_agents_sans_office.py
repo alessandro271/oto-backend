@@ -5,7 +5,8 @@
    chacun s'écrit au journal `partages_d_agents_rabattus` ; un partage posé par une
    personne, un partage d'équipe, un partage déjà en lecture, et le partage d'org
    marqué d'un objet qui n'est pas un agent ne bougent pas. Le compte à blanc
-   (`db.agents_sans_office.compter_a_blanc`) annonce, avant, exactement ce qu'elle rabat.
+   (`db.agents_sans_office.compter_a_blanc`) annonce, avant, exactement ce qu'elle rabat,
+   et rejoué après, rend zéro à rabattre et zéro réglage.
 2. Les clés `agent` et `preset_agent` sortent de `orgs.default_sharing` ; `app` reste ;
    un réglage vidé devient NULL ; une valeur qui n'est pas un objet n'est pas touchée.
 3. Rejouée, elle ne change plus rien (le journal non plus) ; son retour arrière lève.
@@ -32,7 +33,12 @@ _AVANT = [
     ("runner_trigger", "9105", "group", "7", "editor", _M0035),     # équipe : intact
     ("runner_trigger", "9106", "org", "30", "viewer", _REGLAGE),    # lecture : intact
     ("app", "9107", "org", "30", "editor", _REGLAGE),               # une app : intacte
+    ("runner_trigger", "9108", "org", "30", "editor", "u-admin"),   # reposé par un admin
 ]
+#: Les agents (id, propriétaire, forfait prêté) : 9101 rabattu et prêté ; 9104 partagé à
+#: l'org par son propriétaire et 9108 par un admin restent en écriture.
+_AGENTS = [(9101, "u-proprio", "claude-sonnet-5"), (9102, "u-proprio", None),
+           (9103, "u-proprio", None), (9104, "u-proprio", None), (9108, "u-proprio", None)]
 _RABATTUS = {"9101", "9102", "9103"}
 
 #: (réglage stocké avant, réglage attendu après).
@@ -85,6 +91,11 @@ def base_d_avant(live, pg_module_dsn):
     from alembic import command
     with _connexion(pg_module_dsn) as c:
         c.execute("DELETE FROM resource_grants WHERE resource_id LIKE '91__'")
+        c.execute("DELETE FROM runner_triggers WHERE id BETWEEN 9100 AND 9199")
+        for tid, proprio, prete in _AGENTS:
+            c.execute("INSERT INTO runner_triggers (id, org_id, sub, procedure, tools, "
+                      "forfait_prete_model) VALUES (%s, 1, %s, 'veille', '[]'::jsonb, %s)",
+                      (tid, proprio, prete))
         for rt, rid, pt, pid, role, par in _AVANT:
             c.execute(
                 "INSERT INTO resource_grants (resource_type, resource_id, principal_type, "
@@ -108,7 +119,9 @@ def test_les_partages_d_office_passent_en_lecture_et_les_cles_d_agent_sortent(
     dsn, orgs, avant = base_d_avant
     # Le compte à blanc, avant : 3 agents, 2 orgs, et les 4 réglages qui portent une clé
     # d'agent — rien n'est écrit.
-    assert agents_sans_office.compter_a_blanc() == {"agents": 3, "orgs": 2, "reglages": 4}
+    assert agents_sans_office.compter_a_blanc() == {
+        "agents": 3, "orgs": 2, "pretes": 1, "reglages": 4,
+        "restes_proprietaire": 1, "restes_autres": 1}
     with _connexion(dsn) as c:
         assert _partages(c) == avant
     command.upgrade(_alembic(), _REVISION)
@@ -126,7 +139,11 @@ def test_les_partages_d_office_passent_en_lecture_et_les_cles_d_agent_sortent(
     assert journal == [("9101", 10, "editor", "write", _M0035, True),
                        ("9102", 20, "editor", "write", _M0035, True),
                        ("9103", 20, "editor", "write", _REGLAGE, True)]
-    assert agents_sans_office.compter_a_blanc() == {"agents": 0, "orgs": 0, "reglages": 0}
+    # Rejoué après : plus rien à rabattre, aucun réglage à nettoyer ; ce qui reste en
+    # écriture n'a pas bougé.
+    assert agents_sans_office.compter_a_blanc() == {
+        "agents": 0, "orgs": 0, "pretes": 0, "reglages": 0,
+        "restes_proprietaire": 1, "restes_autres": 1}
 
     # Rejouée, elle ne change plus rien.
     command.stamp(_alembic(), _PRECEDENTE)
@@ -150,9 +167,11 @@ def test_la_commande_a_blanc_n_imprime_que_des_nombres(monkeypatch, capsys):
     from oto_mcp import maintenance
     from oto_mcp.db import agents_sans_office
     monkeypatch.setattr(agents_sans_office, "compter_a_blanc",
-                        lambda: {"agents": 101, "orgs": 7, "reglages": 2})
+                        lambda: {"agents": 101, "orgs": 7, "pretes": 3, "reglages": 2,
+                                 "restes_proprietaire": 5, "restes_autres": 1})
     assert maintenance.main(["agents-sans-office"]) == maintenance.AGENTS_SANS_OFFICE_FAIT
-    assert capsys.readouterr().out == "agents=101 orgs=7 reglages=2\n"
+    assert capsys.readouterr().out == ("agents=101 orgs=7 pretes=3 reglages=2 "
+                                       "restes_proprietaire=5 restes_autres=1\n")
 
     def _panne():
         raise RuntimeError("base injoignable")

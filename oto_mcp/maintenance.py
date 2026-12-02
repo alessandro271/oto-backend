@@ -98,8 +98,10 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             compte à blanc (lecture seule) de la
                                             révision 20261201_1720_agents_sans_office :
                                             agents dont le partage d'org passerait en
-                                            lecture, leurs orgs, réglages à nettoyer —
-                                            des nombres, PAS un travail
+                                            lecture, leurs orgs, forfaits prêtés,
+                                            réglages à nettoyer, partages restés en
+                                            écriture — des nombres, rejouable après la
+                                            montée, PAS un travail
     oto-mcp maintenance empreintes-2fa [--appliquer]
                                             pose l'empreinte de double authentification
                                             des comptes qui n'en ont pas, lue chez
@@ -1267,9 +1269,12 @@ def agents_sans_office(argv: list[str]) -> int:
     from .db import agents_sans_office as aso
     argparse.ArgumentParser(
         prog="oto-mcp maintenance agents-sans-office",
-        description=("Compte à blanc, en lecture seule : les agents dont le partage d'org "
-                     "posé d'office passerait de l'écriture à la lecture, leurs orgs, et "
-                     "les réglages d'org qui perdraient leur clé d'agent.")).parse_args(argv)
+        description=("Compte à blanc, en lecture seule, avant comme après la révision : "
+                     "les agents dont le partage d'org posé d'office passerait de "
+                     "l'écriture à la lecture, leurs orgs, ceux dont le forfait est prêté, "
+                     "les réglages d'org qui portent une clé d'agent, et les partages "
+                     "d'agents à l'org qui restent en écriture (posés par le propriétaire, "
+                     "ou par un autre).")).parse_args(argv)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1278,7 +1283,7 @@ def agents_sans_office(argv: list[str]) -> int:
     except Exception:
         logger.error("agents-sans-office : ERREUR — lecture en échec", exc_info=True)
         return AGENTS_SANS_OFFICE_ERREUR
-    print(f"agents={compte['agents']} orgs={compte['orgs']} reglages={compte['reglages']}")
+    print(" ".join(f"{k}={compte[k]}" for k in aso.CLES_DU_COMPTE))
     return AGENTS_SANS_OFFICE_FAIT
 
 

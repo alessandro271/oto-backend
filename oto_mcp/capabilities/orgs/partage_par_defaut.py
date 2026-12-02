@@ -9,9 +9,9 @@ réglage : `aucun` pour chaque type.
 les connecteurs de quelqu'un, et partager un agent, c'est laisser d'autres agir avec les
 siens. Aucun réglage, ni d'org ni personnel, ne le partage à sa naissance : il naît
 privé, et son propriétaire le partage nommément (`oto_trigger op=share`). Poser la clé
-`agent` (ou `preset_agent`) est refusé nommément (`agent_default_sharing_removed`). Les
-partages qu'un réglage avait posés d'office ont été rabattus en lecture par la révision
-`20261201_1720_agents_sans_office`.
+`agent` (ou `preset_agent`) est refusé nommément (`agent_default_sharing_removed`) ; une
+telle clé encore stockée est ignorée à la lecture. Les partages qu'un réglage avait posés
+d'office ont été rabattus en lecture par la révision `20261201_1720_agents_sans_office`.
 
 Une app accepte `ecriture` : elle n'a pas d'identité à elle — chaque geste d'une app
 ouverte agit au nom de son LECTEUR, borné par les droits de son AUTEUR (le dernier à
@@ -65,7 +65,8 @@ def _illisible(org_id: int, stocke) -> AuthzDenied:
 
 def lire(org_id: int) -> dict[str, str]:
     """Le réglage de l'org, une valeur par clé connue (`DEFAUTS` quand rien n'est posé).
-    Lève `default_sharing_unreadable` sur une valeur stockée qu'on ne sait pas lire."""
+    Ignore les clés d'agent retirées (`RETIRES`) ; lève `default_sharing_unreadable` sur
+    toute autre valeur stockée qu'on ne sait pas lire."""
     stocke = db.partage_par_defaut_stocke(org_id)
     reglage = dict(DEFAUTS)
     if stocke is None:
@@ -73,6 +74,11 @@ def lire(org_id: int) -> dict[str, str]:
     if not isinstance(stocke, dict):
         raise _illisible(org_id, stocke)
     for t, v in stocke.items():
+        # Une clé d'agent retirée encore stockée (l'ancien code a pu la reposer entre la
+        # révision et la montée) ne règle plus rien : ignorée, jamais un refus qui
+        # bloquerait l'org. Le prochain `poser` la fait disparaître.
+        if t in RETIRES:
+            continue
         if t not in TYPES or v not in TYPES[t]:
             raise _illisible(org_id, stocke)
         reglage[t] = v

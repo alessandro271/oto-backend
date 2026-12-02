@@ -20,7 +20,7 @@ le code qui posait ces marques disparaît.
 from __future__ import annotations
 
 from ._conn import _connect
-from ._partage_vivant import PARTAGE_VIVANT
+from ._partage_vivant import PARTAGE_VIVANT, PARTAGE_VIVANT_G
 
 #: Les `granted_by` des partages d'agents posés d'office, sans geste d'une personne.
 MARQUES_D_OFFICE = ("migration:0035_agents_partages_a_l_org", "reglage:partage_par_defaut")
@@ -36,18 +36,52 @@ def partages_choisis(colonnes: str) -> str:
             f"AND {PARTAGE_VIVANT}")
 
 
+def partages_restes_en_ecriture(colonnes: str) -> str:
+    """Les partages d'agents à une org entière qui RESTENT en écriture : vivants, sans
+    marque d'office — le préréglage personnel (posé au nom du propriétaire, indiscernable
+    d'un partage qu'il a nommé) et les partages reposés par un admin. La révision n'y
+    touche pas ; le compte à blanc les chiffre. `g` = le partage, `t` = l'agent."""
+    return (f"SELECT {colonnes} FROM resource_grants g "
+            "JOIN runner_triggers t ON t.id::text = g.resource_id "
+            "WHERE g.resource_type = 'runner_trigger' AND g.principal_type = 'org' "
+            "AND g.permission = 'write' "
+            f"AND COALESCE(g.granted_by, '') NOT IN "
+            f"({', '.join(repr(m) for m in MARQUES_D_OFFICE)}) "
+            f"AND {PARTAGE_VIVANT_G}")
+
+
 #: Les réglages d'org qui portent une clé d'agent retirée.
 REGLAGES_A_NETTOYER = ("jsonb_typeof(default_sharing) = 'object' "
                        "AND jsonb_exists_any(default_sharing, ARRAY['agent', 'preset_agent'])")
 
-#: Lecture seule : combien d'agents perdraient l'écriture de leur partage d'org, dans
-#: combien d'orgs, et combien de réglages d'org perdraient leur clé d'agent.
+_PAR_LE_PROPRIETAIRE = "COALESCE(g.granted_by = t.sub, false) AS proprio"
+
+#: Lecture seule, rejouable avant comme après la révision (après : `agents`, `orgs`,
+#: `pretes` et `reglages` à 0) :
+#: - `agents`, `orgs` : les agents dont le partage d'org passerait en lecture, leurs orgs ;
+#: - `pretes` : parmi ces agents, ceux dont le forfait de leur propriétaire est prêté ;
+#: - `reglages` : les réglages d'org qui portent encore une clé d'agent ;
+#: - `restes_proprietaire`, `restes_autres` : les partages d'agents à l'org qui RESTENT
+#:   en écriture, posés au nom du propriétaire (préréglage ou partage nommé) ou d'un autre
+#:   (un admin qui l'a reposé).
 COMPTER = (
     "SELECT (SELECT count(DISTINCT resource_id) FROM ("
     f"{partages_choisis('resource_id')}) p) AS agents, "
     "       (SELECT count(DISTINCT principal_id) FROM ("
     f"{partages_choisis('principal_id')}) p) AS orgs, "
-    f"       (SELECT count(*) FROM orgs WHERE {REGLAGES_A_NETTOYER}) AS reglages")
+    "       (SELECT count(DISTINCT p.resource_id) FROM ("
+    f"{partages_choisis('resource_id')}) p "
+    "        JOIN runner_triggers t ON t.id::text = p.resource_id "
+    "        WHERE t.forfait_prete_model IS NOT NULL) AS pretes, "
+    f"       (SELECT count(*) FROM orgs WHERE {REGLAGES_A_NETTOYER}) AS reglages, "
+    "       (SELECT count(*) FILTER (WHERE proprio) FROM ("
+    f"{partages_restes_en_ecriture(_PAR_LE_PROPRIETAIRE)}) r) AS restes_proprietaire, "
+    "       (SELECT count(*) FILTER (WHERE NOT proprio) FROM ("
+    f"{partages_restes_en_ecriture(_PAR_LE_PROPRIETAIRE)}) r) AS restes_autres")
+
+#: Ce que le compte imprime, dans cet ordre.
+CLES_DU_COMPTE = ("agents", "orgs", "pretes", "reglages", "restes_proprietaire",
+                  "restes_autres")
 
 #: La révision : rabat en lecture et journalise ce qui était, en une instruction.
 RABATTRE_ET_JOURNALISER = (
@@ -73,7 +107,7 @@ RETIRER_LES_CLES_D_AGENT = (
 
 
 def compter_a_blanc() -> dict[str, int]:
-    """`{agents, orgs, reglages}` (`COMPTER`), dans une transaction `READ ONLY` bornée à
+    """`{agents, orgs, pretes, …}` (`COMPTER`), dans une transaction `READ ONLY` bornée à
     15 s : rien ne s'écrit, une lecture qui traîne s'arrête. Des nombres, jamais un
     identifiant ni un contenu."""
     with _connect() as conn:
@@ -81,5 +115,4 @@ def compter_a_blanc() -> dict[str, int]:
             conn.execute("SET TRANSACTION READ ONLY")
             conn.execute("SET LOCAL statement_timeout = '15s'")
             r = conn.execute(COMPTER).fetchone()
-    return {"agents": int(r["agents"]), "orgs": int(r["orgs"]),
-            "reglages": int(r["reglages"])}
+    return {k: int(r[k]) for k in CLES_DU_COMPTE}

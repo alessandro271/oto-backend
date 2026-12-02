@@ -67,14 +67,14 @@ from ._types import AuthzDenied, ResolvedCtx
 KIND = "runner_trigger"
 
 #: Le refus de tout geste qui réglerait un partage d'agent posé d'office, retiré le
-#: 01/12/2026 : `oto_trigger op=default_sharing`, `default_sharing` ou `private=false`
-#: envoyés à l'outil, la clé `agent` ou `preset_agent` du réglage d'org
-#: `partage_par_defaut`. Refusé nommément, jamais accepté puis ignoré : un réglage qui
+#: 01/12/2026 : `oto_trigger op=default_sharing`, `default_sharing` envoyé à l'outil, la
+#: clé `agent` ou `preset_agent` du réglage d'org `partage_par_defaut`. (`private`, lui,
+#: passe sans effet : un front l'envoie à chaque création.) Refusé nommément, jamais accepté puis ignoré : un réglage qui
 #: semble enregistré mais ne fait rien trompe celui qui le pose.
 PARTAGE_D_OFFICE_RETIRE = "agent_default_sharing_removed"
 PARTAGE_D_OFFICE_RETIRE_DECLARE = (
-    "un partage d'agent posé d'office (`op=default_sharing`, `default_sharing`, "
-    "`private=false`, clé `agent` ou `preset_agent` de `partage_par_defaut`) : retiré le "
+    "un partage d'agent posé d'office (`op=default_sharing`, `default_sharing`, clé "
+    "`agent` ou `preset_agent` de `partage_par_defaut`) : retiré le "
     "01/12/2026, un agent naît privé et se partage nommément (`op=share`)")
 
 

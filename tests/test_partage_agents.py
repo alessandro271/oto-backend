@@ -200,12 +200,11 @@ def test_un_agent_nait_prive_et_rien_ne_l_ouvre_d_office(creation, monkeypatch):
     ({"op": "default_sharing"}, "`op=default_sharing`"),
     ({"op": "default_sharing", "default_sharing": "shared"}, "`op=default_sharing`"),
     ({"op": "create", "default_sharing": "private"}, "`default_sharing`"),
-    ({"op": "create", "private": False}, "`private=false`"),
-    ({"op": "list", "private": False}, "`private=false`"),
+    ({"op": "list", "default_sharing": "shared"}, "`default_sharing`"),
 ])
 def test_le_partage_d_office_retire_est_refuse_nommement(creation, monkeypatch, kw, geste):
-    """Le préréglage personnel et `private=false` sont retirés (01/12/2026) : refusés
-    NOMMÉMENT, jamais acceptés puis ignorés — et rien n'est créé."""
+    """Le préréglage personnel est retiré (01/12/2026) : refusé NOMMÉMENT, jamais accepté
+    puis ignoré — et rien n'est créé."""
     for nom in ("famille_declaree", "exige_un_modele", "exige_un_runner", "exige_servi"):
         monkeypatch.setattr(RT._modele, nom, lambda *a, **k: None)
     e = _refus(PROPRIETAIRE, procedure="veille", cron="0 8 * * *", tools=["a"], **kw)
@@ -214,9 +213,12 @@ def test_le_partage_d_office_retire_est_refuse_nommement(creation, monkeypatch, 
     assert creation["cree"] is False and creation["partages"] == {}
 
 
-def test_private_true_dit_ce_qui_se_passe_deja_et_passe(creation, monkeypatch):
-    """`private=true` est le comportement : accepté, sans effet."""
-    t = _creer(monkeypatch, private=True)
+@pytest.mark.parametrize("private", [True, False])
+def test_private_passe_sans_effet_true_comme_false(creation, monkeypatch, private):
+    """Un front envoie `private: false` à CHAQUE création : le refuser n'y créerait plus
+    aucun agent. `private` est accepté sans effet, `true` comme `false`, jusqu'à son
+    retrait (#2080) : l'agent naît privé, rien n'est partagé."""
+    t = _creer(monkeypatch, private=private)
     assert creation["cree"] is True and creation["partages"] == {}
     assert t["visibility"] == {"org": None, "people": 0}
 

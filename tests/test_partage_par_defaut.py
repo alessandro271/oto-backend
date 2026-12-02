@@ -3,9 +3,10 @@
 Privé par défaut, toujours : seul ce réglage, posé par un admin de l'org, ouvre d'office
 un objet neuf — `{app: aucun|lecture|ecriture}`. Un agent n'en a plus (01/12/2026) : la
 clé `agent` et la porte des préréglages personnels (`preset_agent`) sont refusées
-nommément (`agent_default_sharing_removed`, 410). Une valeur stockée illisible lève, et
-un membre qui n'est pas admin ne le pose pas. La naissance d'une app sous ce réglage :
-`test_apps.py` ; en base : `test_agents_org_default_db.py`.
+nommément (`agent_default_sharing_removed`, 410), et ignorées si elles sont encore
+stockées. Une autre valeur stockée illisible lève, et un membre qui n'est pas admin ne
+le pose pas. La naissance d'une app sous ce réglage : `test_apps.py` ; en base :
+`test_agents_org_default_db.py`.
 """
 from __future__ import annotations
 
@@ -86,12 +87,27 @@ def test_la_cle_d_agent_retiree_est_declaree_au_contrat():
     assert ("agent_default_sharing_removed", 410) in {(e.code, e.status) for e in cap.errors}
 
 
-@pytest.mark.parametrize("stocke", [{"agent": "lecture"}, {"preset_agent": "refuse"},
-                                    {"app": "tous"}, {"tableau": "lecture"}, ["app"],
+@pytest.mark.parametrize("stocke,lu", [
+    ({"agent": "lecture"}, {"app": "aucun"}),
+    ({"preset_agent": "refuse"}, {"app": "aucun"}),
+    ({"agent": "lecture", "preset_agent": "refuse", "app": "lecture"}, {"app": "lecture"}),
+])
+def test_une_cle_d_agent_encore_stockee_est_ignoree_et_ne_bloque_pas_l_org(
+        stockage, stocke, lu):
+    """L'ancien code a pu reposer la clé `agent` entre la révision et la montée : elle ne
+    règle plus rien. La lire n'est pas un refus (ni la console, ni la naissance d'une
+    app), et la prochaine pose la fait disparaître."""
+    stockage["v"] = stocke
+    assert _console("get")["partage_par_defaut"] == lu
+    assert P.role_a_la_naissance(ORG, "app") == P.ROLES.get(lu["app"])
+    _console("set", partage={"app": "ecriture"})
+    assert stockage["v"] == {"app": "ecriture"}, "la clé retirée part à la pose suivante"
+
+
+@pytest.mark.parametrize("stocke", [{"app": "tous"}, {"tableau": "lecture"}, ["app"],
                                     "lecture", 3])
 def test_une_valeur_stockee_illisible_leve_sans_repli(stockage, stocke):
-    """Une clé `agent` ou `preset_agent` encore stockée est illisible : la révision
-    `20261201_1720_agents_sans_office` les retire."""
+    """Hors des clés d'agent retirées, une valeur stockée qu'on ne sait pas lire lève."""
     stockage["v"] = stocke
     for geste in (lambda: _console("get"), lambda: P.role_a_la_naissance(ORG, "app")):
         with pytest.raises(AuthzDenied) as e:

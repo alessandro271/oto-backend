@@ -22,9 +22,10 @@ personnel `oto_trigger op=default_sharing`). Cette révision traite ce qu'ils on
    agents-sans-office`), à lire sur chaque instance avant de la jouer.
 2. **La clé `agent` du réglage d'org, et la porte des préréglages (`preset_agent`),
    sortent de `orgs.default_sharing`** ; la clé `app` reste. Un réglage qui n'a plus
-   rien devient NULL (le défaut). Sans ce retrait, le code de ce lot lirait une clé
-   inconnue et lèverait `default_sharing_unreadable`. Une valeur stockée qui n'est pas un
-   objet n'est pas touchée : elle lève déjà.
+   rien devient NULL (le défaut). Le code de ce lot ignore ces clés à la lecture (l'ancien
+   code a pu en reposer une entre la révision et la montée) ; les retirer garde le
+   réglage propre. Une valeur stockée qui n'est pas un objet n'est pas touchée : elle
+   lève déjà.
 
 Ce qui ne part pas ici : `org_members.agent_preset_shared`, le préréglage personnel. Ce
 lot retire tout code qui la lit ou l'écrit (démarrage compris) ; l'ancien code la lit
@@ -39,12 +40,13 @@ visées (`FOR UPDATE` sur les partages choisis) ; le seul DDL crée une table ne
 `lock_timeout` 5 s : ces tables sont lues à chaque requête, un échec net, qu'on rejoue,
 plutôt qu'une file de lectures bloquées.
 
-**Ordre avec le code : AVANT la fusion.** Le code de ce lot lève
-`default_sharing_unreadable` sur une clé `agent` ou `preset_agent` encore stockée (sur
-la création d'une app et la console du réglage), et tiendrait pour éditeurs les membres
-d'une org dont le partage d'office est encore en écriture. L'ancien code lit sans
-broncher un réglage sans ces clés (un agent naît privé, les préréglages restent
-permis), un partage d'office en lecture, et ignore la table neuve.
+**Ordre avec le code : AVANT la fusion.** Le code de ce lot tiendrait pour éditeurs les
+membres d'une org dont le partage d'office est encore en écriture. L'ancien code lit sans
+broncher un réglage sans ces clés (un agent naît privé, les préréglages restent permis),
+un partage d'office en lecture, et ignore la table neuve. Ce que l'ancien code pose entre
+la révision et la montée (une clé `agent`, un partage d'office) se voit au compte à blanc
+rejoué après la montée (`agents=`, `reglages=` non nuls) : la révision, idempotente, se
+rejoue alors (`alembic stamp 20261129_1200_lectures_sensibles` puis `upgrade`).
 
 **Retour arrière : refusé.** Rouvrir d'un bloc l'écriture des partages rabattus rendrait
 à toute une org les connecteurs de propriétaires qui ne l'ont pas voulu ; on la redonne

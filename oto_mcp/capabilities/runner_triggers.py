@@ -216,12 +216,12 @@ class TriggerInput(BaseModel):
     model: Optional[str] = None
     enabled: Optional[bool] = None
     # RETIRÉS le 01/12/2026 avec le préréglage personnel : un agent naît privé, toujours.
-    # Déclarés pour être refusés NOMMÉMENT (`agent_default_sharing_removed`) plutôt
-    # qu'ignorés ; `private=true` dit ce qui se passe déjà, il est accepté.
+    # `default_sharing` est déclaré pour être refusé NOMMÉMENT
+    # (`agent_default_sharing_removed`) plutôt qu'ignoré. `private` est accepté sans effet,
+    # `false` compris : un front l'envoie à chaque création (retrait : #2080).
     private: Optional[bool] = Field(default=None, description=(
-        "Retired: an agent is always born private. `true` is accepted and changes "
-        "nothing; `false` is refused (`agent_default_sharing_removed`). Share it by "
-        "name with op=share."))
+        "Retired: an agent is always born private. Accepted and ignored, `true` or "
+        "`false`, until it is removed. Share an agent by name with op=share."))
     default_sharing: Optional[Literal["private", "shared"]] = Field(default=None, description=(
         "Retired with op=default_sharing: any value is refused "
         "(`agent_default_sharing_removed`). Share an agent by name with op=share."))
@@ -1639,9 +1639,10 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         raise AuthzDenied(400, "org_required", "les automatisations sont org-scopées")
     # Le partage d'office retiré (01/12/2026) : refusé nommément, AVANT toute branche —
     # jamais un réglage qui semble enregistré et ne fait rien.
+    # `private`, lui, passe SANS EFFET, `true` comme `false` : un front l'envoie à chaque
+    # création, et le refuser n'y créerait plus aucun agent (retrait : #2080).
     retire = ("`op=default_sharing`" if inp.op == "default_sharing"
-              else "`default_sharing`" if inp.default_sharing is not None
-              else "`private=false`" if inp.private is False else None)
+              else "`default_sharing`" if inp.default_sharing is not None else None)
     if retire:
         raise AuthzDenied(410, "agent_default_sharing_removed",
                           _acces_agent.motif_partage_d_office(retire))
@@ -3346,8 +3347,8 @@ CAPABILITIES += [
             "for any the sender would not remove. "
             "ACCESS: an agent belongs to its owner and runs AS them. It is always born "
             "private (its owner and org admins): sharing an agent lets others act with "
-            "its owner's connectors, so only a named share opens it (op=default_sharing, "
-            "`default_sharing` and `private=false` are retired and refused: "
+            "its owner's connectors, so only a named share opens it (op=default_sharing "
+            "and `default_sharing` are retired and refused: "
             "`agent_default_sharing_removed`). list/get only "
             "return agents you own, that are shared with you, or all of them for an "
             "org admin; each carries `my_access` (owner/admin/editor/viewer), "
