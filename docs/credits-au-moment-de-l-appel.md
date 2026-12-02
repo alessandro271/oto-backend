@@ -394,7 +394,25 @@ ne nomme aucun modèle, et l'appel est `credits_unpriced` (au relevé du jour so
 `unpriced:anthropic.messages:<modèle>`). L'entrée et le cache ne se réservent pas (aucun
 comptage avant l'appel) : ils se règlent `exceeded: true`. Échéance :
 `OTO_CREDITS_HOLD_MAX_S` (le runner n'est pas sous la borne d'un appel d'outil MCP).
-Le rapprochement avec le relevé d'Anthropic se fait en jetons, au total et par modèle
+**Chaque tour se compte aussi au journal d'appels, EN JETONS** (`tours_en_jetons`), avant
+son règlement et quel que soit le mode : une ligne `tool_calls` par tour, `kind='settlement'`,
+outil `anthropic`, `key_mode` = le rang de la clé refacturée, `sub`, `org_id`, `run_id` du
+travail s'il en a un, `call_uid` = la clé du tour, `quantity` NULL (un tour), et dans
+`args` les quatre comptes de jetons, le modèle (sans date) et ce qui désigne le tour
+(travail, tentative, tour ; ou la conversation de l'agent intégré). C'est là que les tours
+se comptent ; le budget d'unités ne fait que les facturer. Un rapport rejoué, même en même
+temps, ne s'écrit qu'une fois (verrou consultatif par tour, puis recherche du tour parmi
+les relevés récents de l'org, `usage.inserer_tour_en_jetons`). La clé d'un tour est
+DÉTERMINISTE : `runner:<travail>:<tentative>:<tour>` (un rapport rejoué appartient à la même
+tentative ; une nouvelle tentative refait tourner l'agent et paie de nouveaux appels) ou
+`copilot:<conversation>:<rang>` (le rang est écrit avant l'appel). Une ligne qu'on ne peut
+écrire **ne coupe jamais le tour**, dans aucun mode — l'appel a eu lieu : sa perte part au
+suivi d'erreurs avec le tour (clé, org, travail ou conversation, modèle, jetons, jamais de
+contenu) et se compte en signal `unjournaled:anthropic` (`limite_refus_top.noter_credits`,
+lu par `oto_admin_monitoring op=transport`). Un 503 en `enforce` ne vient que du registre
+des crédits. L'agent intégré écrit le sien à ce que le
+fournisseur a rendu, appel fini ou coupé, et ne lève jamais. Le rapprochement avec le
+relevé d'Anthropic se fait sur ces lignes, en jetons, au total et par modèle
 (`oto_admin_model_spend`, `by_model`).
 
 **Les modèles OUVERTS servis par OpenRouter** (famille `openrouter`, `runner_models`) ne

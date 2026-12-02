@@ -336,9 +336,8 @@ def _prise(**kw):
 def budget(monkeypatch):
     """Le budget doublé : ce que la capacité lui demande, et ce qu'il rend."""
     from oto_mcp.access import credits_tours as tours
-    vu = {"reserver": [], "regler": [], "clore": [], "rendu": {"settled": True,
-                                                              "amount": 7,
-                                                              "exceeded": True}}
+    vu = {"reserver": [], "regler": [], "clore": [], "journal": [],
+          "rendu": {"settled": True, "amount": 7, "exceeded": True}}
     monkeypatch.setattr(RJ.db, "tentative_en_cours", lambda job_id, sub: _prise())
     monkeypatch.setattr(tours, "reserver_tour", lambda uid, sub, org, n, model:
                         vu["reserver"].append((uid, sub, org, n, model))
@@ -348,6 +347,8 @@ def budget(monkeypatch):
                         or vu["rendu"])
     monkeypatch.setattr(tours, "clore_les_tours", lambda prefixe, key_mode:
                         vu["clore"].append((prefixe, key_mode)) or 0)
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda row: vu["journal"].append(row) or True)
     return vu
 
 
@@ -398,6 +399,10 @@ def test_un_tour_se_regle_a_ses_quatre_comptes_de_jetons(budget):
                       "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1_000}
     assert meta == {"runner_job_id": 9, "attempt": 2, "turn": 3,
                     "model": "claude-sonnet-5", "key_mode": "platform"}
+    [ligne] = budget["journal"]
+    assert (ligne["tool"], ligne["call_uid"], ligne["sub"], ligne["org_id"],
+            ligne["key_mode"]) == ("anthropic", "runner:9:2:3", "alexis", ORG, "platform")
+    assert {u: ligne["args"][u] for u in tokens} == tokens, "les mêmes jetons au journal"
 
 
 @pytest.mark.parametrize("poste", ["usage_input", "usage_output"])
@@ -430,6 +435,89 @@ def test_un_cache_non_declare_se_lit_zero_et_le_dit(budget):
     _metrer(usage_cache_read=None)
     [(_, _, _, tokens, meta, _)] = budget["regler"]
     assert tokens["cache_read_input_tokens"] == 0 and meta["cache_non_declare"] is True
+
+
+@pytest.mark.parametrize("mode", ["enforce", "report", "off"])
+def test_un_journal_illisible_ne_coupe_jamais_le_tour_et_se_signale(monkeypatch, budget,
+                                                                     mode):
+    """L'appel a eu lieu : une ligne de journal qu'on ne peut écrire ne coupe pas le tour,
+    dans aucun mode, et sa perte remonte avec le tour (clé, org, job, modèle, jetons)."""
+    monkeypatch.setenv("OTO_CREDITS_MODE", mode)
+
+    def panne(row):
+        raise RuntimeError("base")
+    signales = []
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons", panne)
+    monkeypatch.setattr(RJ.tours_en_jetons, "signaler_perte",
+                        lambda uid, **k: signales.append((uid, k)))
+    assert _metrer(3)["ok"] is True
+    [(uid, k)] = signales
+    assert uid == "runner:9:2:3" and k["org"] == ORG and k["model"] == "claude-sonnet-5"
+    assert k["meta"] == {"runner_job_id": 9, "attempt": 2, "turn": 3}
+    assert k["tokens"]["input_tokens"] == 100 and k["key_mode"] == "platform"
+
+
+def test_la_perte_d_une_ligne_part_au_suivi_et_au_compteur(monkeypatch):
+    """`signaler_perte` : un événement d'erreur avec le tour (identifiants et comptes
+    seulement) et un signal compté, sans jamais lever."""
+    import sys
+    import types
+
+    from oto_mcp import limite_refus_top
+    vu = {}
+
+    class Portee:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def set_tag(self, k, v):
+            vu["tag"] = (k, v)
+
+        def set_context(self, k, v):
+            vu["contexte"] = (k, v)
+    faux = types.SimpleNamespace(new_scope=Portee,
+                                 capture_message=lambda m, level: vu.update(msg=(m, level)))
+    monkeypatch.setitem(sys.modules, "sentry_sdk", faux)
+    monkeypatch.setattr(limite_refus_top, "noter_credits",
+                        lambda classe, payeur, mode, t: vu.update(signal=(classe, payeur)))
+    RJ.tours_en_jetons.signaler_perte(
+        "runner:9:2:3", model="claude-sonnet-5", org=ORG,
+        tokens={"input_tokens": 100, "output_tokens": 50}, key_mode="platform",
+        meta={"runner_job_id": 9, "attempt": 2, "turn": 3})
+    assert vu["tag"] == ("oto.journal", "tour_non_journalise")
+    assert vu["msg"][1] == "error" and "runner:9:2:3" in vu["msg"][0]
+    assert vu["contexte"][1] == {
+        "call_uid": "runner:9:2:3", "org_id": ORG, "model": "claude-sonnet-5",
+        "key_mode": "platform", "runner_job_id": 9, "attempt": 2, "turn": 3,
+        "input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": None,
+        "cache_read_input_tokens": None}
+    assert vu["signal"] == ("unjournaled:anthropic", f"org:{ORG}")
+
+    def casse(*a, **k):
+        raise RuntimeError("compteur")
+    monkeypatch.setattr(limite_refus_top, "noter_credits", casse)
+    monkeypatch.setitem(sys.modules, "sentry_sdk", types.SimpleNamespace())
+    RJ.tours_en_jetons.signaler_perte("runner:9:2:3", model=None, org=ORG, tokens={},
+                                      key_mode="platform", meta={})
+
+
+def test_la_cle_d_un_tour_est_la_meme_a_chaque_nouvel_essai(monkeypatch, budget):
+    """`call_uid` est déterministe : le même tour rapporté de nouveau (le worker rejoue
+    un rapport resté sans réponse) porte la MÊME clé — le travail, la tentative en cours,
+    le tour —, jamais une valeur tirée à l'appel. Une NOUVELLE tentative refait tourner
+    l'agent et paie de nouveaux appels : ses tours ont d'autres clés."""
+    for _ in range(3):
+        _metrer(3)
+    assert [r["call_uid"] for r in budget["journal"]] == ["runner:9:2:3"] * 3
+    monkeypatch.setattr(RJ.db, "tentative_en_cours",
+                        lambda job_id, sub: _prise(attempts=3,
+                                                   cle_partagee={**_ESTAMPILLE,
+                                                                 "tentative": 3}))
+    _metrer(3)
+    assert budget["journal"][-1]["call_uid"] == "runner:9:3:3"
 
 
 def test_un_rapport_rejoue_ne_se_regle_pas_deux_fois(budget):
@@ -510,18 +598,25 @@ def test_en_report_aucun_tour_n_est_jamais_refuse(monkeypatch, cas):
     monkeypatch.setattr(db_credits, "reserver", reserver)
     monkeypatch.setattr(db_credits, "reservation", lambda uid: None)
     monkeypatch.setattr(db_credits, "regler", lambda uid, **k: {"ok": 1})
+    journal = []
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        (lambda row: 1 / 0) if cas == "registre_qui_leve"
+                        else (lambda row: journal.append(row) or True))
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True      # ne lève pas : le tour part
         out = _metrer(0)
         assert out["ok"] is True
+        assert len(journal) == (0 if cas == "registre_qui_leve" else 1), \
+            "le tour se compte au journal quel que soit le barème"
     finally:
         credits.oublier()
 
 
 def test_en_off_un_tour_n_ecrit_rien(monkeypatch):
     """`off` (le retour arrière) ne réserve ni ne règle un tour qu'il n'a pas réservé :
-    rien n'est écrit au registre, le tour part et son rapport rend `metered: false`."""
+    rien n'est écrit au registre, le tour part et son rapport rend `metered: false`.
+    Le tour se compte quand même au journal d'appels."""
     from oto_mcp.access import credits
     from oto_mcp.db import credits as db_credits
     monkeypatch.setenv("OTO_CREDITS_MODE", "off")
@@ -530,10 +625,14 @@ def test_en_off_un_tour_n_ecrit_rien(monkeypatch):
     for ecriture in ("reserver", "regler", "version_du_bareme"):
         monkeypatch.setattr(db_credits, ecriture,
                             lambda *a, _e=ecriture, **k: pytest.fail(f"{_e} en off"))
+    journal = []
+    monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda row: journal.append(row) or True)
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True
         assert _metrer(0)["metered"] is False
+        assert [r["call_uid"] for r in journal] == ["runner:9:2:0"]
     finally:
         credits.oublier()
 
