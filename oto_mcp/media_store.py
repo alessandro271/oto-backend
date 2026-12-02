@@ -1020,6 +1020,32 @@ def delete_by_key(key: str) -> None:
         pass
 
 
+def supprimer_toutes_versions(key: str) -> int:
+    """Supprime DÉFINITIVEMENT `key` : chacune de ses versions et chacun de ses marqueurs
+    de suppression (seau versionné), ou l'objet lui-même (seau non versionné, version
+    `null`). Un `delete_object` sans version ne fait que poser un marqueur dans un seau
+    versionné : le contenu y resterait. Rend le nombre de versions retirées ; lève
+    `MediaError` si le stockage refuse (l'appelant retente, rien n'est perdu de vue)."""
+    if not key:
+        return 0
+    client, retirees = _get_client(), 0
+    params = {"Bucket": _bucket(), "Prefix": key}
+    try:
+        while True:
+            page = client.list_object_versions(**params)
+            for v in (page.get("Versions") or []) + (page.get("DeleteMarkers") or []):
+                if v["Key"] != key:  # même préfixe, autre clé : pas la nôtre
+                    continue
+                client.delete_object(Bucket=_bucket(), Key=key, VersionId=v["VersionId"])
+                retirees += 1
+            if not page.get("IsTruncated"):
+                return retirees
+            params["KeyMarker"] = page.get("NextKeyMarker") or ""
+            params["VersionIdMarker"] = page.get("NextVersionIdMarker") or ""
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "delete_failed", str(e)) from None
+
+
 def client_et_seau():
     """(client S3, seau) de l'instance — pour un travail de fond qui lit et réécrit des
     objets privés hors des gestes ci-dessus (la réécriture des archives du journal par
@@ -1139,12 +1165,32 @@ def clore_multipart(key: str, upload_id: str, parties: list[dict]) -> None:
 
 def abandonner_multipart(key: str, upload_id: str) -> None:
     """Abandonne un dépôt multipart (best-effort : un dépôt déjà clos ou purgé n'est pas
-    un refus — la règle de cycle de vie du seau en abandonne de toute façon à 2 jours)."""
+    un refus). Ce qui échoue ici est repris par la boucle `fichiers_echus`
+    (`abandonner_depots_anciens`) ; la règle de cycle de vie du seau (7 jours) reste un
+    dernier filet."""
     try:
         _get_client().abort_multipart_upload(Bucket=_bucket(), Key=key, UploadId=upload_id)
     # noqa: SILENT — best-effort : le cycle de vie du seau purge ce qui resterait
     except Exception:
         pass
+
+
+def depots_multipart(prefix: str) -> list[dict]:
+    """Les dépôts multipart ouverts sous `prefix`, toutes pages lues :
+    `[{"key", "upload_id", "initiated"}]`."""
+    client, depots = _get_client(), []
+    params = {"Bucket": _bucket(), "Prefix": prefix}
+    try:
+        while True:
+            page = client.list_multipart_uploads(**params)
+            depots += [{"key": d["Key"], "upload_id": d["UploadId"],
+                        "initiated": d["Initiated"]} for d in page.get("Uploads") or []]
+            if not page.get("IsTruncated"):
+                return depots
+            params["KeyMarker"] = page.get("NextKeyMarker") or ""
+            params["UploadIdMarker"] = page.get("NextUploadIdMarker") or ""
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "list_failed", str(e)) from None
 
 
 def abandonner_depots_anciens(prefix: str, age_s: int) -> int:
@@ -1153,18 +1199,10 @@ def abandonner_depots_anciens(prefix: str, age_s: int) -> int:
     d'une règle de cycle de vie posée à la main sur le seau."""
     from datetime import datetime, timedelta, timezone
     limite = datetime.now(timezone.utc) - timedelta(seconds=age_s)
-    client, nombre = _get_client(), 0
-    params = {"Bucket": _bucket(), "Prefix": prefix}
-    while True:
-        page = client.list_multipart_uploads(**params)
-        for depot in page.get("Uploads") or []:
-            if depot["Initiated"] < limite:
-                abandonner_multipart(depot["Key"], depot["UploadId"])
-                nombre += 1
-        if not page.get("IsTruncated"):
-            return nombre
-        params["KeyMarker"] = page.get("NextKeyMarker") or ""
-        params["UploadIdMarker"] = page.get("NextUploadIdMarker") or ""
+    vieux = [d for d in depots_multipart(prefix) if d["initiated"] < limite]
+    for d in vieux:
+        abandonner_multipart(d["key"], d["upload_id"])
+    return len(vieux)
 
 
 def lire_debut(key: str, n: int = 65536) -> bytes:
@@ -1191,20 +1229,17 @@ def taille_objet(key: str) -> int:
 
 
 # Un GROS fichier de projet (dépôt par parties, `large_uploads`) n'est jamais relu en
-# entier : n'y entrent que les extensions de `PROJECT_FILE_EXTENSIONS` dont le contrôle
-# d'octets se juge sur le DÉBUT du fichier — une signature de format (PDF, image, audio,
-# vidéo) ou un texte de données. Les conteneurs (OOXML, ODF, OLE, messages, archives) ne
-# s'attestent que par leur structure, le balisage et le code ne sont pas des transits :
-# ils passent par le dépôt ordinaire, qui lit tout. Même table, même contrôle, même
-# service : seule la liste des extensions est plus courte (garde de test : chacune est
-# dans la table, aucune n'est refusée).
+# entier : n'y entrent que les MÉDIAS de `PROJECT_FILE_EXTENSIONS` — image, audio, vidéo,
+# PDF —, dont le contrôle d'octets est une signature de format en tête du fichier. Le
+# reste (texte, conteneurs, messages, archives, code) passe par le dépôt ordinaire, qui
+# lit tout. Même table, même contrôle, même service : seule la liste des extensions est
+# plus courte (garde de test : chacune est dans la table, servie en ligne, et aucune
+# n'est refusée).
 GROS_FICHIER_EXTENSIONS = frozenset({
     ".pdf",
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif",
     ".mp3", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".weba",
     ".mp4", ".m4v", ".mov", ".webm",
-    ".txt", ".text", ".log", ".csv", ".tsv", ".md", ".markdown", ".json", ".ndjson",
-    ".jsonl",
 })
 
 
@@ -1217,31 +1252,17 @@ def extension_de_gros_fichier(filename: str | None) -> str:
     if ext in EXTENSIONS_REFUSEES or ext not in GROS_FICHIER_EXTENSIONS:
         raise MediaError(415, "file_type", (
             f"A large upload doesn't accept this file name's extension ({ext or 'none'}). "
-            f"Accepted: {' '.join(sorted(GROS_FICHIER_EXTENSIONS))}. A Word, Excel, "
-            "PowerPoint, OpenDocument, message or archive file goes through the regular "
-            "upload. Nothing was opened."))
+            f"Accepted: {' '.join(sorted(GROS_FICHIER_EXTENSIONS))} (video, audio, images, "
+            "PDF). Any other file goes through the regular upload. Nothing was opened."))
     return ext
 
 
-def _sans_caractere_coupe(data: bytes) -> bytes:
-    """`data` sans la séquence UTF-8 incomplète que la lecture d'un début a pu couper."""
-    for recul in range(1, min(4, len(data)) + 1):
-        octet = data[-recul]
-        if octet & 0xC0 != 0x80:  # premier octet d'un caractère
-            attendus = (1 if octet < 0x80 else 2 if octet >> 5 == 0b110
-                        else 3 if octet >> 4 == 0b1110 else 4)
-            return data[:-recul] if attendus > recul else data
-    return data
-
-
-def debut_atteste(ext: str, data: bytes, *, coupe: bool) -> bool:
+def debut_atteste(ext: str, data: bytes) -> bool:
     """Le DÉBUT d'un gros fichier (`lire_debut`) passe-t-il le contrôle d'octets que la
-    table lie à son extension ? `coupe` : le début n'est pas le fichier entier — le
-    dernier caractère d'un texte peut y être tronqué, il ne compte pas."""
+    table lie à son extension ? (Une signature de format, lue en tête.)"""
     if ext not in GROS_FICHIER_EXTENSIONS:
         return False
-    controle = PROJECT_FILE_EXTENSIONS[ext].octets
-    return controle(data) or (coupe and controle(_sans_caractere_coupe(data)))
+    return PROJECT_FILE_EXTENSIONS[ext].octets(data)
 
 
 def origines_de_depot() -> list[str]:

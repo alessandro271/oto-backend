@@ -76,8 +76,8 @@ class UploadUrlInput(BaseModel):
     #: paramètre, donc la fusion sur la clé se DEMANDE ici, au mint, et se scelle.
     upsert: bool = Field(default=False, description=upi.description_parametre())
     large: bool = Field(default=False, description=(
-        "project_file only: a BIG file (a video of several GB, up to the `max_bytes` the "
-        "answer gives). The bytes go straight to storage in parts, never through oto: "
+        "project_file only: a BIG video, audio, image or PDF file (several GB, up to the "
+        "`max_bytes` the answer gives; an organization holds a few at a time). The bytes go straight to storage in parts, never through oto: "
         "the answer gives `part_size`, `part_url` (GET `…/part/<n>?size=<bytes>` → the URL "
         "to PUT part n on, for exactly that many bytes) and `complete_url` (POST once every part is sent). Valid 24 h, the file "
         "lands in the project at completion. A large file is TEMPORARY: it is deleted "
@@ -143,9 +143,15 @@ _REFUS_DU_MINT = (
                   "`large=true` ne vaut que pour `target=project_file`"),
     DeclaredError(415, "file_type",
                   "`large=true` : extension du nom rangé hors de "
-                  "`media_store.GROS_FICHIER_EXTENSIONS` (vidéo, audio, images, PDF, texte "
-                  "de données — un document Office, un message ou une archive passe par "
-                  "le dépôt ordinaire) ; rien n'est ouvert au stockage"),
+                  "`media_store.GROS_FICHIER_EXTENSIONS` (vidéo, audio, images, PDF — "
+                  "tout autre fichier passe par le dépôt ordinaire) ; rien n'est ouvert "
+                  "au stockage"),
+    DeclaredError(429, "too_many_large_uploads",
+                  "`large=true` : l'org a déjà `OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN` dépôts "
+                  "par parties ouverts (3 par défaut)"),
+    DeclaredError(413, "large_files_quota_exceeded",
+                  "`large=true` : les gros fichiers non échus de l'org atteignent "
+                  "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` (20 Gio par défaut)"),
     DeclaredError(400, "upsert_without_key",
                   "`upsert=true` sur un tableau sans clé métier, et sans `key` : il n'y "
                   "aurait rien sur quoi fusionner"),
@@ -297,6 +303,8 @@ def _large_upload_url(ctx: ResolvedCtx, target: dict) -> dict:
         token, exp, scelle = large_uploads.ouvrir(ctx.sub, ctx.org_id, target)
     except media_store.MediaError as e:
         raise AuthzDenied(e.status, e.code, str(e))
+    except upload_tokens.UploadError as e:
+        raise AuthzDenied(e.status, e.code, e.message)
     base = f"{config.public_base_url()}/api/upload/large/{token}"
     taille = scelle["part_size"]
     mio = taille // (1024 * 1024)

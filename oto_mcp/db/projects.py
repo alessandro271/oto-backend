@@ -1860,6 +1860,17 @@ def project_files_expired(limit: int = 50) -> list[dict]:
         return [dict(r) for r in rows]
 
 
+def project_files_large_active() -> list[dict]:
+    """Les fichiers gardés pour un temps et pas encore échus (les gros fichiers déposés
+    par parties) : `project_id` et `size_bytes` — de quoi tenir le plafond d'une org
+    (`large_uploads`). Peu de lignes : un gros fichier est un transit de quelques jours."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT project_id, size_bytes FROM project_files "
+            "WHERE expires_at IS NOT NULL AND expires_at > NOW()").fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_project_file(file_id: int) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(

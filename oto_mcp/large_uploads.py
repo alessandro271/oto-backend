@@ -10,7 +10,8 @@ mémoire d'un serveur mono-boucle. Ici, les octets ne passent JAMAIS par le back
    fournit ni l'une ni l'autre : il ne peut viser que ce dépôt-là.
    L'EXTENSION du nom rangé est jugée ici, avant d'ouvrir quoi que ce soit
    (`media_store.extension_de_gros_fichier` : la table des fichiers de projet, réduite
-   aux formats qu'un début de fichier atteste) ; le type déclaré n'entre pas en compte.
+   aux médias — image, audio, vidéo, PDF) ; le type déclaré n'entre pas en compte. Le
+   plafond de l'org aussi : dépôts ouverts, octets de gros fichiers non échus.
 2. **Parties** (`GET …/part/<n>?size=<octets>`) : une URL PUT présignée par partie, à
    la demande, bornée en DURÉE (une heure) et en TAILLE (`Content-Length` signé :
    `PART_SIZE` au plus, et jamais au-delà du plafond compté depuis le début de la
@@ -18,11 +19,12 @@ mémoire d'un serveur mono-boucle. Ici, les octets ne passent JAMAIS par le back
    Rien ne se compte côté backend : le stockage tient l'état.
 3. **Clôture** (`POST …/complete`) : le backend LISTE lui-même les parties reçues (le
    client ne renvoie aucun ETag), vérifie qu'elles se suivent depuis 1, que toutes sauf
-   la dernière font `PART_SIZE`, que le total tient sous le plafond, clôt, relit le
+   la dernière font `PART_SIZE`, que le total tient sous le plafond (le sien et celui de
+   l'org), clôt, relit le
    début du fichier (le contrôle d'octets que la table lie à l'extension, CASA 5.2.1)
    et range la ligne `project_files`. Le jeton est CONSOMMÉ ici (usage unique), pas à
-   la première partie. Après la consommation, tout échec RETIRE l'objet : rien de clos
-   ne reste sans ligne.
+   la première partie. Après la consommation, tout échec RETIRE l'objet, toutes
+   versions comprises : rien de clos ne reste sans ligne, ni dans l'historique du seau.
 4. **Abandon** (`DELETE …`) : le dépôt est abandonné, ses parties libérées. Un dépôt
    jamais clos est abandonné par la boucle `fichiers_echus` dès que plus aucun lien ne
    peut le clore (`abandonner_depots_echus` : vie du jeton + une URL de partie + 1 h).
@@ -31,7 +33,8 @@ mémoire d'un serveur mono-boucle. Ici, les octets ne passent JAMAIS par le back
    une autre plateforme), pas une archive. Il est rangé avec une échéance
    (`project_files.expires_at`, `keep_days()` : 14 jours par défaut), dite à chaque
    surface — la réponse d'`oto_upload_url`, la page d'upload, l'accusé, les listes de
-   fichiers. Passée, `fichiers_echus` retire l'objet et la ligne.
+   fichiers. Passée, `fichiers_echus` retire l'objet (toutes ses versions) et la ligne.
+   Un gros fichier ne s'ouvre jamais au web (`me.project_file.set_public` : 409).
 
 À chaque étape, l'identité scellée repasse par la garde (`garde_identite`) et l'écriture
 du projet est REJUGÉE (`upload_tokens.check_target_access`) : un jeton de 24 h ne survit
@@ -45,12 +48,15 @@ clôture, et à chaque partie demandée (`n × PART_SIZE`).
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 import secrets
 from typing import Optional
 from urllib.parse import quote
 
 from . import media_store, upload_tokens
+
+logger = logging.getLogger(__name__)
 
 TYP = "upload_large"
 #: Le plafond du dépôt scaleway en parties.
@@ -66,15 +72,16 @@ def part_size() -> int:
 
 
 def max_bytes() -> int:
-    """Le plafond d'un gros fichier (50 Gio par défaut), jamais au-delà de ce que
-    1 000 parties de `part_size()` peuvent porter."""
+    """Le plafond d'un gros fichier : 10 Gio par défaut — une heure de vidéo 1080p tient
+    en 2 à 4 Go, une heure de 4K autour de 10 ; au-delà, c'est un usage d'archive, pas de
+    transit. Jamais au-delà de ce que 1 000 parties de `part_size()` peuvent porter."""
     raw = os.environ.get("OTO_MCP_LARGE_UPLOAD_MAX_BYTES")
-    plafond = int(raw) if raw else 50 * 1024 * _MIB
+    plafond = int(raw) if raw else 10 * 1024 * _MIB
     return min(plafond, MAX_PARTS * part_size())
 
 
 def ttl() -> int:
-    """Durée de vie du lien : 24 h par défaut (un fichier de 50 Go sur une ligne lente),
+    """Durée de vie du lien : 24 h par défaut (un fichier de 10 Go sur une ligne lente),
     jamais au-delà — la table d'usage unique oublie un jeton consommé après un jour."""
     raw = os.environ.get("OTO_MCP_LARGE_UPLOAD_TTL_S")
     return max(600, min(int(raw) if raw else 86400, 86400))
@@ -100,9 +107,76 @@ def retention_notice(lang: str = "en") -> str:
 
 #: Une URL de partie vit une heure : une partie de 100 Mio passe largement.
 PART_URL_TTL = 3600
-#: Le début relu à la clôture pour juger le type : 64 Kio (une signature, un en-tête,
-#: un échantillon de texte).
+#: Le début relu à la clôture pour juger le type : 64 Kio (une signature, un en-tête).
 _DEBUT_LU = 64 * 1024
+
+
+# ── Le plafond d'une ORG ───────────────────────────────────────────────────────────
+# Un gros fichier coûte au stockage et à la sortie : une org ne tient à la fois que
+# `max_open_per_org()` dépôts ouverts et `max_active_bytes_per_org()` octets de gros
+# fichiers non échus. Jugé à l'ouverture (dépôts ouverts, octets déjà actifs) et à la
+# clôture (octets actifs + ce fichier). L'org est celle où VIT le projet
+# (`apps_manifeste.org_du_projet`) ; un projet sans org est son propre périmètre.
+
+def max_open_per_org() -> int:
+    """Dépôts par parties ouverts à la fois par org : 3 par défaut — un humain dépose un
+    fichier à la fois, un agent en relaie quelques-uns ; davantage, c'est une boucle."""
+    raw = os.environ.get("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN")
+    return max(1, min(int(raw) if raw else 3, 100))
+
+
+def max_active_bytes_per_org() -> int:
+    """Octets de gros fichiers non échus par org : 20 Gio par défaut — deux fichiers au
+    plafond, ou une dizaine de vidéos d'une heure, gardés `keep_days()` jours."""
+    raw = os.environ.get("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES")
+    return max(_MIB, int(raw) if raw else 20 * 1024 * _MIB)
+
+
+def _perimetre(pid: int, connus: dict) -> tuple:
+    if pid not in connus:
+        from .capabilities.apps_manifeste import org_du_projet
+        org = org_du_projet(pid)
+        connus[pid] = ("org", org) if org is not None else ("project", pid)
+    return connus[pid]
+
+
+def _depots_ouverts(perimetre: tuple, connus: dict) -> int:
+    """Les dépôts encore clôturables (ouverts depuis moins que la vie d'un jeton) des
+    projets de ce périmètre."""
+    limite = datetime.now(timezone.utc) - timedelta(seconds=ttl())
+    n = 0
+    for d in media_store.depots_multipart("project-files/"):
+        segment = d["key"].split("/")[1]
+        if (d["initiated"] >= limite and segment.isdigit()
+                and _perimetre(int(segment), connus) == perimetre):
+            n += 1
+    return n
+
+
+def _octets_actifs(perimetre: tuple, connus: dict) -> int:
+    from . import db
+    return sum(int(f["size_bytes"] or 0) for f in db.project_files_large_active()
+               if _perimetre(int(f["project_id"]), connus) == perimetre)
+
+
+def _juger_plafond_org(pid: int, *, ajout: Optional[int]) -> None:
+    """À l'ouverture (`ajout=None`) : moins de `max_open_per_org()` dépôts ouverts, et des
+    octets actifs sous le plafond. À la clôture (`ajout` = la taille du fichier) : les
+    octets actifs plus ce fichier sous le plafond. Lève `UploadError` nommé."""
+    connus: dict = {}
+    perimetre = _perimetre(pid, connus)
+    if ajout is None and _depots_ouverts(perimetre, connus) >= max_open_per_org():
+        raise upload_tokens.UploadError(
+            429, "too_many_large_uploads",
+            f"This organization already has {max_open_per_org()} large uploads open: "
+            "complete or abort one (or let its link expire), then try again.")
+    actifs, plafond = _octets_actifs(perimetre, connus), max_active_bytes_per_org()
+    if (actifs >= plafond) if ajout is None else (actifs + ajout > plafond):
+        raise upload_tokens.UploadError(
+            413, "large_files_quota_exceeded",
+            f"This organization's large files already hold {actifs} bytes, ceiling "
+            f"{plafond}: delete some (or wait until they expire), then try again"
+            + ("." if ajout is None else " — the same link completes this upload."))
 
 
 def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dict]:
@@ -115,6 +189,7 @@ def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dic
     # clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
     ext = media_store.extension_de_gros_fichier(filename)
     mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
+    _juger_plafond_org(pid, ajout=None)
     key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
            f"{media_store.nom_sur(filename)}")
     upload_id = media_store.ouvrir_multipart(
@@ -211,6 +286,9 @@ def terminer(payload: dict) -> dict:
     else:
         total = _juger_parties(parties, int(target["part_size"]), int(target["max_bytes"]))
         nb_parties = len(parties)
+        # Le plafond de l'org, avec ce fichier : refusé sans fermer ni consommer — le
+        # même lien clôt quand de la place s'est libérée.
+        _juger_plafond_org(int(target["project_id"]), ajout=total)
         # FERMER d'abord, consommer ensuite : une panne passagère entre les deux laisse
         # un objet clos que la clôture suivante range (branche ci-dessus) — l'inverse
         # laissait un dépôt de 50 Go que plus aucun lien ne pouvait clore.
@@ -227,13 +305,13 @@ def terminer(payload: dict) -> dict:
     filename = target.get("filename") or "file"
     echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
     try:
-        servi = _juger_le_debut(target, total)
+        servi = _juger_le_debut(target)
         row = db.add_project_file(pid, key, filename, mime=servi, size_bytes=total,
                                   title=target.get("title"),
                                   description=target.get("description"), created_by=sub,
                                   expires_at=echeance)
     except Exception:
-        media_store.delete_by_key(key)
+        _retirer(key)
         raise
     db.log_project_activity(pid, sub, "project.file_add", target.get("title") or filename)
     return {"ok": True, "kind": "project_file",
@@ -243,16 +321,27 @@ def terminer(payload: dict) -> dict:
             **({"parts": nb_parties} if nb_parties is not None else {})}
 
 
-def _juger_le_debut(target: dict, total: int) -> str:
+def _retirer(key: str) -> None:
+    """Retire un objet clos qui ne sera jamais rangé, TOUTES versions comprises (la
+    version que la clôture vient de créer d'abord) : un contenu refusé ne reste pas dans
+    l'historique du seau. Un échec du stockage est journalisé, et la réponse reste le
+    refus d'origine."""
+    try:
+        media_store.supprimer_toutes_versions(key)
+    except media_store.MediaError as e:
+        logger.warning("large_uploads: objet refusé non retiré (%s) : %s", key, e)
+
+
+def _juger_le_debut(target: dict) -> str:
     """CASA 5.2.1 : le début du fichier clos passe le contrôle d'octets que la table lie
-    à son extension (signature de format, ou texte de données) — sinon 415 `file_type`.
+    à son extension (une signature de format) — sinon 415 `file_type`.
     Rend le type rangé."""
     ext = target["ext"]
     try:
         debut = media_store.lire_debut(target["key"], _DEBUT_LU)
     except media_store.MediaError as e:
         raise upload_tokens.UploadError(e.status, e.code, str(e))
-    if not media_store.debut_atteste(ext, debut, coupe=total > len(debut)):
+    if not media_store.debut_atteste(ext, debut):
         raise upload_tokens.UploadError(
             415, "file_type",
             f"The content of this file isn't a {ext} file (judged on its bytes): it was "

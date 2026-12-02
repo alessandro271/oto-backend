@@ -3,13 +3,17 @@
 Sur le VRAI `media_store` (seul le client S3 est faux, il tient l'état multipart) :
 - l'ouverture scelle la clé et l'`UploadId` dans le jeton, le client n'en fournit aucun ;
 - l'ouverture juge l'EXTENSION du nom rangé (la table des fichiers de projet, réduite aux
-  formats qu'un début atteste), jamais le type déclaré ;
+  médias : image, audio, vidéo, PDF), jamais le type déclaré ;
+- le plafond d'une org (dépôts ouverts, octets actifs) se juge à l'ouverture et à la
+  clôture ;
 - une partie se demande par son numéro et sa longueur exacte, signée dans l'URL, bornée
   à `part_size`, à 1 000 parties et au plafond ;
 - la clôture LISTE les parties côté serveur : trou, taille de partie, plafond refusés
   et réparables avec le même lien ; puis usage unique ;
-- un début qui ne passe pas le contrôle d'octets de l'extension : objet retiré, refus
-  nommé ; tout échec après la consommation du jeton retire l'objet ;
+- un début qui ne passe pas le contrôle d'octets de l'extension : objet retiré, TOUTES
+  versions comprises, refus nommé ; tout échec après la consommation du jeton aussi ;
+- la longueur d'une partie est signée par le VRAI botocore (`content-length;host`) ;
+- un gros fichier ne s'ouvre pas au web ;
 - l'identité et l'écriture du projet sont rejugées à chaque étape ;
 - la capacité rend le mode d'emploi, la page porte la taille des parties, la CSP
   autorise son script et l'origine du stockage ;
@@ -33,6 +37,7 @@ class _S3:
 
     def __init__(self):
         self.objets: dict[str, dict] = {}
+        self.versions: dict[str, list[str]] = {}   # seau versionné : clé → versions
         self.depots: dict[str, dict] = {}
         self.supprimes: list[str] = []
 
@@ -75,6 +80,9 @@ class _S3:
         d = self.depots.pop(UploadId)
         corps = b"".join(d["parts"][p["PartNumber"]] for p in MultipartUpload["Parts"])
         self.objets[Key] = {"Body": corps, **d["entetes"]}
+        vid = f"v{sum(map(len, self.versions.values())) + 1}"
+        self.versions.setdefault(Key, []).append(vid)
+        return {"VersionId": vid}
 
     def abort_multipart_upload(self, *, Bucket, Key, UploadId):
         self.depots.pop(UploadId, None)
@@ -86,9 +94,24 @@ class _S3:
             corps = corps[int(debut):int(fin) + 1]
         return {"Body": io.BytesIO(corps)}
 
-    def delete_object(self, *, Bucket, Key):
+    def delete_object(self, *, Bucket, Key, VersionId=None):
+        """Sans version : un marqueur, le contenu reste dans l'historique. Avec : la
+        version part pour de bon."""
         self.supprimes.append(Key)
         self.objets.pop(Key, None)
+        if VersionId is not None:
+            self.versions[Key].remove(VersionId)
+
+    def list_object_versions(self, *, Bucket, Prefix, KeyMarker="", VersionIdMarker=""):
+        return {"Versions": [{"Key": k, "VersionId": v}
+                             for k, vs in sorted(self.versions.items())
+                             if k.startswith(Prefix) for v in vs],
+                "DeleteMarkers": [], "IsTruncated": False}
+
+    def head_object(self, *, Bucket, Key):
+        if Key not in self.objets:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ContentLength": len(self.objets[Key]["Body"])}
 
 
 @pytest.fixture
@@ -98,13 +121,16 @@ def s3(monkeypatch):
     monkeypatch.setattr(media_store, "_bucket", lambda: "media-test")
     monkeypatch.setenv("OTO_MCP_OAUTH_STATE_SECRET", "secret-de-test")
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_PART_BYTES", str(5 * MIB))
+    # Le plafond d'org a ses propres tests ; ailleurs, il ne gêne pas.
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "100")
     return faux
 
 
 @pytest.fixture
 def monde(monkeypatch, s3):
     """La base et les gardes, faites à la main : on observe ce que la clôture écrit."""
-    etat = {"consommes": set(), "fichiers": [], "refus": None, "acces": True}
+    etat = {"consommes": set(), "fichiers": [], "refus": None, "acces": True,
+            "orgs": {}, "actifs": []}
 
     def consommer(jti):
         if jti in etat["consommes"]:
@@ -126,6 +152,9 @@ def monde(monkeypatch, s3):
     monkeypatch.setattr("oto_mcp.db.log_project_activity", lambda *a, **k: None)
     monkeypatch.setattr("oto_mcp.garde_identite.refus", lambda sub: etat["refus"])
     monkeypatch.setattr(upload_tokens, "check_target_access", acces)
+    monkeypatch.setattr("oto_mcp.capabilities.apps_manifeste.org_du_projet",
+                        lambda pid: etat["orgs"].get(pid, 1))
+    monkeypatch.setattr("oto_mcp.db.project_files_large_active", lambda: etat["actifs"])
     return etat
 
 
@@ -159,6 +188,7 @@ def test_ouverture_scelle_la_cle_et_le_depot(s3, monde):
     "page.html", "logo.svg", "a.zip", "x.tar", "setup.exe", "blob", "disque.vhdx",
     "rapport.docx",          # un conteneur s'atteste en entier : dépôt ordinaire
     "courrier.eml", "script.py",
+    "export.csv", "notes.txt", "data.json",   # le texte passe par le dépôt ordinaire
     "film.mp4.exe", "rapport.pdf.js",    # la dernière extension du nom rangé compte
 ])
 def test_ouverture_hors_liste_refusee_415(s3, monde, filename):
@@ -176,9 +206,14 @@ def test_le_type_declare_n_entre_pas_en_compte(s3, monde):
 
 
 def test_gros_fichiers_sous_la_table():
-    """Chaque extension d'un gros fichier est dans la table, aucune n'est refusée."""
+    """Chaque extension d'un gros fichier est un MÉDIA de la table (servi en ligne :
+    image, audio, vidéo, PDF), aucune n'est refusée."""
     assert media_store.GROS_FICHIER_EXTENSIONS <= set(media_store.PROJECT_FILE_EXTENSIONS)
     assert not media_store.GROS_FICHIER_EXTENSIONS & media_store.EXTENSIONS_REFUSEES
+    for ext in media_store.GROS_FICHIER_EXTENSIONS:
+        admis = media_store.PROJECT_FILE_EXTENSIONS[ext]
+        assert admis.en_ligne and (admis.type == "application/pdf" or
+                                   admis.type.split("/")[0] in ("image", "audio", "video")), ext
 
 
 @pytest.mark.parametrize("ext,debut,ok", [
@@ -189,24 +224,14 @@ def test_gros_fichiers_sous_la_table():
     (".mp3", b"ID3\x04" + b"\x00" * 40, True),
     (".pdf", b"%PDF-1.7\n", True),
     (".png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, True),
-    (".csv", "nom;ville\nŁukasz;Łódź\n".encode() + "Ł".encode()[:1], True),  # coupé
     (".mp4", b"<!doctype html><script>alert(1)</script>", False),
     (".mp4", b"PK\x03\x04" + b"\x00" * 40, False),
     (".pdf", b"MZ\x90\x00", False),
-    (".txt", b"abc\x00def", False),
-    (".csv", b"%PDF-1.7\n", False),          # une signature binaire n'est pas un texte
+    (".csv", b"id;nom\n1;A\n", False),        # hors des gros fichiers
     (".docx", b"PK\x03\x04" + b"\x00" * 40, False),   # hors des gros fichiers
 ])
 def test_debut_atteste_le_type(ext, debut, ok):
-    assert media_store.debut_atteste(ext, debut, coupe=True) is ok
-
-
-def test_un_caractere_coupe_ne_compte_que_si_le_debut_est_coupe():
-    tronque = "Łódź\n".encode() * 10 + "Ł".encode()[:1]
-    assert media_store.debut_atteste(".csv", tronque, coupe=True)
-    # Le fichier entier finit sur un caractère coupé : c'est ce qu'il est, pas une coupe.
-    assert media_store.debut_atteste(".csv", tronque, coupe=False) is \
-        media_store.PROJECT_FILE_EXTENSIONS[".csv"].octets(tronque)
+    assert media_store.debut_atteste(ext, debut) is ok
 
 
 def test_parcours_complet_deux_parties(s3, monde):
@@ -305,8 +330,9 @@ def test_echec_apres_consommation_retire_l_objet(s3, monde, monkeypatch):
     monkeypatch.setattr("oto_mcp.db.add_project_file", base_tombe)
     with pytest.raises(RuntimeError):
         large_uploads.terminer(payload)
-    # Le jeton est consommé, plus rien ne rangerait l'objet : il est retiré.
-    assert t["key"] in s3.supprimes and t["key"] not in s3.objets
+    # Le jeton est consommé, plus rien ne rangerait l'objet : il est retiré, versions
+    # comprises.
+    assert t["key"] not in s3.objets and s3.versions[t["key"]] == []
 
 
 def test_debut_qui_n_atteste_pas_le_type_est_retire(s3, monde):
@@ -316,7 +342,10 @@ def test_debut_qui_n_atteste_pas_le_type_est_retire(s3, monde):
     with pytest.raises(upload_tokens.UploadError) as e:
         large_uploads.terminer(payload)
     assert (e.value.status, e.value.code) == (415, "file_type")
-    assert t["key"] in s3.supprimes and not monde["fichiers"]
+    assert t["key"] not in s3.objets and not monde["fichiers"]
+    # La VERSION que la clôture a créée part aussi : rien du contenu refusé ne reste
+    # dans l'historique du seau.
+    assert s3.versions[t["key"]] == []
 
 
 def test_acces_rejuge_a_chaque_etape(s3, monde):
@@ -356,6 +385,10 @@ def test_liste_des_parties_paginee(s3):
 
 
 def test_bornes_des_reglages(monkeypatch):
+    monkeypatch.delenv("OTO_MCP_LARGE_UPLOAD_MAX_BYTES", raising=False)
+    monkeypatch.delenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", raising=False)
+    assert large_uploads.max_bytes() == 10 * 1024 * MIB      # 10 Gio par défaut
+    assert large_uploads.max_active_bytes_per_org() == 20 * 1024 * MIB
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_PART_BYTES", str(1024))
     assert large_uploads.part_size() == 5 * MIB          # minimum du stockage
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_PART_BYTES", str(100 * MIB + 7))
@@ -456,19 +489,6 @@ def test_cloture_apres_abandon_refusee(s3, monde):
     assert e.value.code == "token_already_used" and not monde["fichiers"]
 
 
-def test_un_texte_passif_se_depose_par_parties(s3, monde):
-    payload, _ = _ouvrir(filename="export.csv")
-    t = payload["target"]
-    assert t["served_type"] == "text/csv"
-    # Hors image, PDF, audio et vidéo : l'objet est écrit neutre, en téléchargement.
-    assert s3.depots[t["upload_id"]]["entetes"] == {
-        "ContentType": "application/octet-stream",
-        "ContentDisposition": "attachment; filename*=UTF-8''export.csv"}
-    s3.poser_partie(t["upload_id"], 1, b"id;nom\n1;A\n")
-    assert large_uploads.terminer(payload)["ok"] is True
-    assert t["key"] not in s3.supprimes
-
-
 def test_le_mode_d_emploi_shell_se_lit(s3, monde, monkeypatch):
     from oto_mcp.capabilities import uploads as cap
     monkeypatch.setattr("oto_mcp.config.public_base_url", lambda: "https://mcp.exemple")
@@ -510,8 +530,8 @@ def test_fichiers_echus_retire_objet_puis_ligne(monkeypatch):
     monkeypatch.setattr("oto_mcp.db.project_files_expired", lambda n: [
         {"id": 5, "project_id": 7, "s3_key": "project-files/7/x/film.mp4",
          "filename": "film.mp4", "title": None}])
-    monkeypatch.setattr("oto_mcp.media_store.delete_by_key",
-                        lambda k: ordre.append(("objet", k)))
+    monkeypatch.setattr("oto_mcp.media_store.supprimer_toutes_versions",
+                        lambda k: ordre.append(("objet", k)) or 1)
     monkeypatch.setattr("oto_mcp.db.delete_project_file",
                         lambda i: ordre.append(("ligne", i)) or {"project_id": 7})
     monkeypatch.setattr("oto_mcp.db.log_project_activity",
@@ -549,3 +569,139 @@ def test_la_boucle_abandonne_les_depots_echus(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(fichiers_echus.run_fichiers_echus_loop())
     assert appels == ["abandon"]
+
+
+def test_fichier_echu_dont_le_stockage_refuse_garde_sa_ligne(monkeypatch):
+    from oto_mcp import fichiers_echus
+    monkeypatch.setattr("oto_mcp.db.project_files_expired", lambda n: [
+        {"id": 5, "project_id": 7, "s3_key": "k", "filename": "f.mp4", "title": None}])
+
+    def refuse(k):
+        raise media_store.MediaError(500, "delete_failed", "refusé")
+
+    monkeypatch.setattr("oto_mcp.media_store.supprimer_toutes_versions", refuse)
+    monkeypatch.setattr("oto_mcp.db.delete_project_file",
+                        lambda i: pytest.fail("la ligne doit rester pour le tour suivant"))
+    assert fichiers_echus.purger() == 0      # rien de retiré : la boucle dort, puis reprend
+
+
+def test_supprimer_toutes_versions_retire_versions_et_marqueurs(s3):
+    s3.versions = {"project-files/7/a/f.mp4": ["v1", "v2"],
+                   "project-files/7/a/f.mp4.bak": ["v9"]}         # même préfixe, autre clé
+    s3.objets["project-files/7/a/f.mp4"] = {"Body": b"x"}
+    assert media_store.supprimer_toutes_versions("project-files/7/a/f.mp4") == 2
+    assert s3.versions == {"project-files/7/a/f.mp4": [],
+                           "project-files/7/a/f.mp4.bak": ["v9"]}
+
+
+# ── Le plafond d'une org ────────────────────────────────────────────────────────────
+
+def test_plafond_des_depots_ouverts_par_org(s3, monde, monkeypatch):
+    monkeypatch.delenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN")
+    assert large_uploads.max_open_per_org() == 3          # le défaut
+    monde["orgs"] = {7: 1, 8: 1, 9: 2}
+    for pid in (7, 8, 7):
+        _ouvrir(project_id=pid)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir(project_id=8)
+    assert (e.value.status, e.value.code) == (429, "too_many_large_uploads")
+    assert len(s3.depots) == 3                       # rien de plus n'est ouvert
+    _ouvrir(project_id=9)                            # une autre org a son propre plafond
+    # Un dépôt que plus aucun lien ne peut clore ne compte plus.
+    vieux = next(iter(s3.depots))
+    s3.depots[vieux]["initie"] -= timedelta(seconds=large_uploads.ttl() + 1)
+    _ouvrir(project_id=8)
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "10")
+    _ouvrir(project_id=7)
+
+
+def test_plafond_des_octets_actifs_a_l_ouverture(s3, monde, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", str(20 * MIB))
+    monde["orgs"] = {7: 1, 3: 1, 4: 2}
+    monde["actifs"] = [{"project_id": 3, "size_bytes": 12 * MIB},
+                       {"project_id": 4, "size_bytes": 50 * MIB}]   # une autre org
+    _ouvrir()                                         # 12 Mio < 20 Mio
+    monde["actifs"].append({"project_id": 3, "size_bytes": 8 * MIB})
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir()
+    assert (e.value.status, e.value.code) == (413, "large_files_quota_exceeded")
+
+
+def test_plafond_des_octets_actifs_a_la_cloture(s3, monde, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", str(20 * MIB))
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4 + b"\x00" * (5 * MIB - len(MP4)))
+    s3.poser_partie(t["upload_id"], 2, b"\x00" * MIB)
+    monde["actifs"] = [{"project_id": 7, "size_bytes": 15 * MIB}]   # 15 + 6 > 20
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (413, "large_files_quota_exceeded")
+    # Rien n'est clos ni consommé : le même lien reprend quand la place se libère.
+    assert t["upload_id"] in s3.depots and not monde["consommes"]
+    monde["actifs"] = []
+    assert large_uploads.terminer(payload)["bytes"] == 6 * MIB
+
+
+def test_le_mint_rend_le_refus_du_plafond(s3, monde, monkeypatch):
+    from oto_mcp.capabilities import uploads as cap
+    from oto_mcp.capabilities._types import AuthzDenied
+    monkeypatch.setattr("oto_mcp.config.public_base_url", lambda: "https://mcp.exemple")
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
+
+    class Ctx:
+        sub, org_id = "sub-a", 3
+
+    entree = cap.UploadUrlInput(target="project_file", project_id=7, filename="film.mp4",
+                                large=True)
+    cap._upload_url(Ctx(), entree)
+    with pytest.raises(AuthzDenied) as e:
+        cap._upload_url(Ctx(), entree)
+    assert (e.value.status, e.value.code) == (429, "too_many_large_uploads")
+
+
+# ── La longueur signée, sur le VRAI botocore (hors ligne : une présignature n'appelle
+#    personne) ────────────────────────────────────────────────────────────────────────
+
+def test_la_longueur_de_la_partie_est_dans_la_signature(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    monkeypatch.setenv("OTO_MCP_S3_ENDPOINT", "https://s3.fr-par.scw.cloud")
+    monkeypatch.setenv("OTO_MCP_S3_ACCESS_KEY", "SCWEXEMPLEEXEMPLE000")
+    monkeypatch.setenv("OTO_MCP_S3_SECRET_KEY", "secret-de-test-" + "x" * 25)
+    monkeypatch.setenv("OTO_MCP_S3_BUCKET", "media-test")
+    monkeypatch.setattr(media_store, "_client", None)
+    url = media_store.presign_partie("project-files/7/a/film.mp4", "up-1", 3, 4096,
+                                     expiry=large_uploads.PART_URL_TTL)
+    q = parse_qs(urlsplit(url).query)
+    assert q["X-Amz-SignedHeaders"] == ["content-length;host"]
+    assert q["X-Amz-Expires"] == [str(large_uploads.PART_URL_TTL)]
+    assert q["partNumber"] == ["3"] and q["uploadId"] == ["up-1"]
+    assert "X-Amz-Signature" in q
+
+
+# ── Un gros fichier ne s'ouvre pas au web ────────────────────────────────────────────
+
+def test_un_gros_fichier_ne_s_ouvre_pas_au_web(monkeypatch):
+    from oto_mcp.capabilities import media_and_files as M
+    from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
+    import oto_mcp.ownership as ownership
+    fichier = {"id": 1, "project_id": 7, "s3_key": "project-files/7/a/film.mp4",
+               "title": None, "filename": "film.mp4",
+               "expires_at": datetime.now(timezone.utc) + timedelta(days=3)}
+    monkeypatch.setattr(M, "_org_context", lambda *a, **k: None)
+    monkeypatch.setattr(M.db, "get_project_file", lambda fid: dict(fichier))
+    monkeypatch.setattr(ownership, "can_access", lambda *a, **k: True)
+    monkeypatch.setattr(ownership, "can_publish", lambda *a, **k: True)
+    monkeypatch.setattr(media_store, "make_public",
+                        lambda k: pytest.fail("aucune ACL publique sur un gros fichier"))
+    with pytest.raises(AuthzDenied) as e:
+        M._file_public(ResolvedCtx(sub="u1", org_id=42),
+                       M.ProjectFilePublicInput(project_id=7, file_id=1, public=True))
+    assert (e.value.status, e.value.code) == (409, "large_file_not_public")
+    # Refermer reste possible.
+    monkeypatch.setattr(media_store, "make_private", lambda k: None)
+    monkeypatch.setattr(M.db, "set_project_file_public", lambda *a, **k: dict(fichier))
+    monkeypatch.setattr(M, "_signed", lambda r: r)
+    monkeypatch.setattr(M.db, "log_project_activity", lambda *a, **k: None)
+    assert M._file_public(ResolvedCtx(sub="u1", org_id=42), M.ProjectFilePublicInput(
+        project_id=7, file_id=1, public=False))["ok"] is True

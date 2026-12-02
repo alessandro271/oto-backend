@@ -467,6 +467,10 @@ large_complete.contrat = ContratDeRoute(
                       "une partie autre que la dernière ne fait pas `part_size` octets — "
                       "la renvoyer, puis clore"),
         DeclaredError(413, "content_too_large", "le total dépasse `max_bytes`"),
+        DeclaredError(413, "large_files_quota_exceeded",
+                      "avec ce fichier, les gros fichiers non échus de l'org dépasseraient "
+                      "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` — rien n'est clos, le même lien "
+                      "reprend quand de la place s'est libérée"),
         DeclaredError(415, "file_type",
                       "le début du fichier n'est pas celui de son extension "
                       "(`media_store.PROJECT_FILE_EXTENSIONS`) : le fichier est retiré"),
