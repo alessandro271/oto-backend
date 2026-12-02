@@ -93,7 +93,7 @@ def banc(live, monkeypatch, request):
     monkeypatch.setattr(session_org, "current_call_instance", lambda: None)
     monkeypatch.setattr(access, "project_pinned_instance", lambda p, *a: None)
     monkeypatch.setattr(access, "current_org", lambda sub: etat["org"])
-    monkeypatch.setattr(access, "enforce", lambda *a, **k: None)  # tenant_budget, par la façade
+    monkeypatch.setattr(access, "enforce", lambda *a, **k: None)
     monkeypatch.setattr(db, "get_usage_today", lambda sub, p: 0)
     vrai = credits.reserver
     monkeypatch.setattr(credits, "reserver",
