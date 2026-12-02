@@ -133,7 +133,7 @@ def s3(monkeypatch):
 def monde(monkeypatch, s3):
     """La base et les gardes, faites à la main : on observe ce que la clôture écrit."""
     etat = {"consommes": set(), "fichiers": [], "refus": None, "acces": True,
-            "orgs": {}, "actifs": [], "sans_droit": set(), "verrous": []}
+            "orgs": {}, "actifs": [], "sans_droit": set(), "verrous": [], "places": {}}
 
     def consommer(jti):
         if jti in etat["consommes"]:
@@ -168,6 +168,27 @@ def monde(monkeypatch, s3):
         etat["verrous"].append(perimetre)
         yield
 
+    # Les dépôts ouverts (`large_upload_slots`), faits à la main : clé → (périmètre, âge).
+    def ouverts(perimetre, vie_s):
+        limite = datetime.now(timezone.utc) - timedelta(seconds=vie_s)
+        return sum(1 for p, at in etat["places"].values() if p == perimetre and at > limite)
+
+    def reserver(pid, perimetre, key):
+        etat["places"][key] = (perimetre, datetime.now(timezone.utc))
+        return len(etat["places"])
+
+    def purger(vie_s):
+        limite = datetime.now(timezone.utc) - timedelta(seconds=vie_s)
+        vieux = [k for k, (_p, at) in etat["places"].items() if at <= limite]
+        for k in vieux:
+            del etat["places"][k]
+        return len(vieux)
+
+    monkeypatch.setattr("oto_mcp.db.gros_depots_ouverts", ouverts)
+    monkeypatch.setattr("oto_mcp.db.reserver_gros_depot", reserver)
+    monkeypatch.setattr("oto_mcp.db.liberer_gros_depot",
+                        lambda key: etat["places"].pop(key, None))
+    monkeypatch.setattr("oto_mcp.db.purger_gros_depots", purger)
     monkeypatch.setattr("oto_mcp.access.org_has", droit)
     monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", verrou)
     return etat
@@ -625,8 +646,10 @@ def test_plafond_des_depots_ouverts_par_org(s3, monde, monkeypatch):
     assert len(s3.depots) == 3                       # rien de plus n'est ouvert
     _ouvrir(project_id=9)                            # une autre org a son propre plafond
     # Un dépôt que plus aucun lien ne peut clore ne compte plus.
-    vieux = next(iter(s3.depots))
-    s3.depots[vieux]["initie"] -= timedelta(seconds=large_uploads._vie_d_un_depot() + 1)
+    vieux = next(iter(monde["places"]))
+    perimetre, at = monde["places"][vieux]
+    monde["places"][vieux] = (perimetre,
+                              at - timedelta(seconds=large_uploads._vie_d_un_depot() + 1))
     _ouvrir(project_id=8)
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "10")
     _ouvrir(project_id=7)
@@ -790,13 +813,37 @@ def test_droit_retire_pendant_le_depot(s3, monde):
     assert t["key"] not in s3.objets
 
 
-def test_le_verrou_de_l_org_ne_tient_que_l_ecriture_de_la_cloture(s3, monde):
+def test_le_verrou_de_l_org_tient_ouverture_et_cloture(s3, monde):
     monde["orgs"] = {7: 5}
     payload, _ = _ouvrir()
-    assert monde["verrous"] == []                    # l'ouverture ne prend aucun verrou
+    assert monde["verrous"] == ["org:5"]
+    assert [p for p, _at in monde["places"].values()] == ["org:5"]   # dépôt compté
     s3.poser_partie(payload["target"]["upload_id"], 1, MP4)
     large_uploads.terminer(payload)
-    assert monde["verrous"] == ["org:5"]
+    assert monde["verrous"] == ["org:5", "org:5"]
+    assert monde["places"] == {}                     # clos : il ne compte plus
+
+
+def test_abandon_et_refus_liberent_la_place(s3, monde):
+    payload, _ = _ouvrir()
+    assert len(monde["places"]) == 1
+    large_uploads.abandonner(payload)
+    assert monde["places"] == {}
+    payload, _ = _ouvrir()
+    s3.poser_partie(payload["target"]["upload_id"], 1, b"<!doctype html>")
+    with pytest.raises(upload_tokens.UploadError):
+        large_uploads.terminer(payload)
+    assert monde["places"] == {}
+
+
+def test_un_echec_du_stockage_a_l_ouverture_libere_la_place(s3, monde, monkeypatch):
+    def panne(*a, **k):
+        raise media_store.MediaError(500, "upload_failed", "panne")
+
+    monkeypatch.setattr(media_store, "ouvrir_multipart", panne)
+    with pytest.raises(media_store.MediaError):
+        _ouvrir()
+    assert monde["places"] == {}
 
 
 def test_verrou_occupe_refus_nomme_et_le_meme_lien_reprend(s3, monde, monkeypatch):
@@ -874,48 +921,18 @@ def test_un_depot_compte_tant_qu_un_lien_peut_le_clore(s3, monde, monkeypatch):
     """La même borne pour compter et pour abandonner : la vie d'un jeton, d'une URL de
     partie et une heure de marge (26 h par défaut), pas 24 h."""
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
-    vieux = _ouvrir()[0]["target"]["upload_id"]
-    s3.depots[vieux]["initie"] -= timedelta(hours=25)
+    vieux = _ouvrir()[0]["target"]["key"]
+
+    def vieillir(heures):
+        p, at = monde["places"][vieux]
+        monde["places"][vieux] = (p, at - timedelta(hours=heures))
+
+    vieillir(25)
     with pytest.raises(upload_tokens.UploadError) as e:
         _ouvrir()
     assert e.value.code == "too_many_large_uploads"
-    s3.depots[vieux]["initie"] -= timedelta(hours=2)          # 27 h : plus clôturable
+    vieillir(2)                                      # 27 h : plus clôturable
     _ouvrir()
-
-
-# ── Deux ouvertures simultanées : l'ordre des dépôts tranche, sans verrou ──────────────
-
-def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch):
-    """Plafond d'un dépôt ouvert : deux ouvertures qui se croisent ne passent pas toutes
-    deux. La liste des dépôts est ralentie pour que les deux lisent « 0 ouvert » avant
-    que l'une n'ouvre ; chacune se rejuge sur l'ordre des dépôts après avoir ouvert."""
-    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
-    lister = media_store.depots_multipart
-
-    def lent(prefix):
-        vus = lister(prefix)
-        time.sleep(0.3)
-        return vus
-
-    monkeypatch.setattr(media_store, "depots_multipart", lent)
-    depart = threading.Barrier(2)
-    issues: list = []
-
-    def ouvrir():
-        depart.wait()
-        try:
-            _ouvrir()
-            issues.append("ouvert")
-        except upload_tokens.UploadError as e:
-            issues.append(e.code)
-
-    fils = [threading.Thread(target=ouvrir) for _ in range(2)]
-    for f in fils:
-        f.start()
-    for f in fils:
-        f.join(10)
-    assert sorted(issues) == ["ouvert", "too_many_large_uploads"]
-    assert len(s3.depots) == 1                       # celui qui renonce est abandonné
 
 
 # ── Toutes les voies de suppression d'un fichier de projet passent par UNE fonction ─────
@@ -1020,17 +1037,15 @@ def test_une_seule_fonction_retire_la_ligne_d_un_fichier_de_projet():
         "fichiers_echus.py:purger"}
 
 
-# ── Le verrou sur la vraie base : une connexion du pool par clôture ───────────────────
+# ── Sur la vraie base : le verrou, la table des dépôts ouverts, le pool ───────────────
 
-def test_clotures_concurrentes_avec_un_pool_reduit(s3, monkeypatch, live):
-    """Pool de DEUX connexions, six clôtures simultanées d'une même org : le verrou est
-    pris dans la transaction d'écriture, les lectures et l'écriture qu'il couvre la
-    réutilisent — aucune clôture n'attend une seconde connexion. Toutes rangent leur
-    ligne (ou, au pire, un refus `large_upload_busy` nommé), jamais une attente du pool
-    épuisé."""
+@pytest.fixture
+def base_reelle(s3, monkeypatch, live):
+    """Une org qui a le droit, un projet à elle, les gardes d'identité et d'accès
+    ouvertes ; tout le reste (droit, octets, dépôts ouverts, jeton, ligne) est la vraie
+    base. Rend `(org, projet)`."""
     import uuid
     from oto_mcp import db
-    from oto_mcp.db import _conn as dbconn
     from oto_mcp.db import _connect
     from oto_mcp.db import entitlements as db_entitlements
     with _connect() as conn:
@@ -1042,41 +1057,81 @@ def test_clotures_concurrentes_avec_un_pool_reduit(s3, monkeypatch, live):
                         lambda p: org)
     monkeypatch.setattr("oto_mcp.garde_identite.refus", lambda sub: None)
     monkeypatch.setattr(upload_tokens, "check_target_access", lambda sub, target: None)
-    payloads = []
-    for i in range(6):
-        jeton, _exp, scelle = large_uploads.ouvrir(
-            "sub-a", org, _cible(project_id=pid, filename=f"film{i}.mp4"))
-        payloads.append(large_uploads.verifier(jeton))
-        s3.poser_partie(scelle["upload_id"], 1, MP4)
-    # Un pool neuf de deux connexions, l'ancien remis à la sortie.
+    return org, pid
+
+
+@contextlib.contextmanager
+def _pool_de(n: int, monkeypatch):
+    """Un pool NEUF de `n` connexions le temps du bloc ; l'ancien remis à la sortie."""
+    from oto_mcp.db import _conn as dbconn
     pool_avant = dbconn._pool
     dbconn._pool = None
-    monkeypatch.setenv("OTO_MCP_DB_POOL_MAX", "2")
+    monkeypatch.setenv("OTO_MCP_DB_POOL_MAX", str(n))
     monkeypatch.setenv("OTO_MCP_DB_POOL_TIMEOUT", "3")
-    depart = threading.Barrier(len(payloads))
+    try:
+        yield
+    finally:
+        if dbconn._pool is not None:
+            dbconn._pool.close()
+        dbconn._pool = pool_avant
+
+
+def _ensemble(gestes) -> list:
+    """Lance les gestes au même instant ; rend l'issue de chacun (« ok », le code du
+    refus, ou le nom de l'exception)."""
+    depart = threading.Barrier(len(gestes))
     issues: list = []
 
-    def clore(p):
+    def jouer(geste):
         depart.wait()
         try:
-            large_uploads.terminer(p)
-            issues.append("rangé")
+            geste()
+            issues.append("ok")
         except upload_tokens.UploadError as e:
             issues.append(e.code)
         except Exception as e:  # noqa: BLE001 — le banc nomme ce qui a échoué
             issues.append(type(e).__name__)
 
-    try:
-        fils = [threading.Thread(target=clore, args=(p,)) for p in payloads]
-        for f in fils:
-            f.start()
-        for f in fils:
-            f.join(60)
-    finally:
-        if dbconn._pool is not None:
-            dbconn._pool.close()
-        dbconn._pool = pool_avant
-    assert set(issues) <= {"rangé", "large_upload_busy"}, issues
-    assert issues.count("rangé") >= 1
-    ranges = [f for f in db.list_project_files(pid)]
-    assert len(ranges) == issues.count("rangé")
+    fils = [threading.Thread(target=jouer, args=(g,)) for g in gestes]
+    for f in fils:
+        f.start()
+    for f in fils:
+        f.join(60)
+    return issues
+
+
+def test_ouvertures_simultanees_comptees_en_base(s3, base_reelle, monkeypatch):
+    """Plafond d'un dépôt ouvert, quatre ouvertures au même instant, et une liste du
+    stockage EN RETARD (elle ne montre aucun dépôt) : le compte se fait en base, sous le
+    verrou de l'org, avec la ligne du dépôt — une seule ouverture passe."""
+    org, pid = base_reelle
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
+    monkeypatch.setattr(media_store, "depots_multipart", lambda prefix: [])
+    issues = _ensemble([lambda i=i: large_uploads.ouvrir(
+        "sub-a", org, _cible(project_id=pid, filename=f"film{i}.mp4")) for i in range(4)])
+    assert issues.count("ok") == 1, issues
+    assert set(issues) <= {"ok", "too_many_large_uploads", "large_upload_busy"}, issues
+    assert len(s3.depots) == 1                       # un seul dépôt ouvert au stockage
+
+
+def test_clotures_concurrentes_avec_un_pool_reduit(s3, base_reelle, monkeypatch):
+    """Pool de DEUX connexions, six clôtures simultanées d'une même org : le verrou est
+    pris dans la transaction d'écriture, les lectures et l'écriture qu'il couvre la
+    réutilisent — aucune clôture n'attend une seconde connexion. Toutes rangent leur
+    ligne (ou, au pire, un refus `large_upload_busy` nommé), jamais une attente du pool
+    épuisé."""
+    from oto_mcp import db
+    org, pid = base_reelle
+    payloads = []
+    for i in range(6):
+        jeton, _exp, scelle = large_uploads.ouvrir(
+            "sub-a", org, _cible(project_id=pid, filename=f"clip{i}.mp4"))
+        payloads.append(large_uploads.verifier(jeton))
+        s3.poser_partie(scelle["upload_id"], 1, MP4)
+    with _pool_de(2, monkeypatch):
+        issues = _ensemble([lambda p=p: large_uploads.terminer(p) for p in payloads])
+    assert set(issues) <= {"ok", "large_upload_busy"}, issues
+    assert issues.count("ok") >= 1
+    assert len(db.list_project_files(pid)) == issues.count("ok")
+    # Chaque dépôt rangé ne compte plus parmi les ouverts.
+    assert db.gros_depots_ouverts(f"org:{org}", 3600) == 6 - issues.count("ok")

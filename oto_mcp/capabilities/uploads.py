@@ -153,6 +153,9 @@ _REFUS_DU_MINT = (
     DeclaredError(429, "too_many_large_uploads",
                   "`large=true` : l'org a déjà `OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN` dépôts "
                   "par parties ouverts (3 par défaut)"),
+    DeclaredError(429, "large_upload_busy",
+                  "`large=true` : une autre ouverture ou clôture de l'org s'écrit en ce "
+                  "moment — réessayer dans quelques secondes"),
     DeclaredError(413, "large_files_quota_exceeded",
                   "`large=true` : les gros fichiers non échus de l'org atteignent "
                   "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` (20 Gio par défaut)"),

@@ -47,6 +47,7 @@ clôture, et à chaque partie demandée (`n × PART_SIZE`).
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import logging
 import os
@@ -162,17 +163,20 @@ def _vie_d_un_depot() -> int:
     return ttl() + PART_URL_TTL + 3600
 
 
-def _depots_de_l_org(org: int, connus: dict) -> list[dict]:
-    """Les dépôts encore clôturables des projets de cette org, du plus ancien au plus
-    récent (ex aequo départagés par leur identifiant, le même ordre pour tous)."""
-    limite = datetime.now(timezone.utc) - timedelta(seconds=_vie_d_un_depot())
-    depots = []
-    for d in media_store.depots_multipart("project-files/"):
-        segment = d["key"].split("/")[1]
-        if (d["initiated"] >= limite and segment.isdigit()
-                and _org_du_projet(int(segment), connus) == org):
-            depots.append(d)
-    return sorted(depots, key=lambda d: (d["initiated"], d["upload_id"]))
+@contextmanager
+def _verrou(org: Optional[int], pid: int):
+    """Le verrou de l'org, pris dans la transaction d'écriture (`db.verrou_gros_fichiers`)
+    — rien que des lectures et des écritures en base dessous. Occupé au-delà de l'attente
+    bornée : 429 `large_upload_busy`."""
+    from . import db
+    try:
+        with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
+            yield
+    except db.VerrouOccupe:
+        raise upload_tokens.UploadError(
+            429, "large_upload_busy",
+            "Another large upload of this organization is being opened or completed: "
+            "retry in a few seconds.") from None
 
 
 def _refuser_trop_de_depots() -> None:
@@ -208,11 +212,11 @@ def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dic
     """Ouvre le dépôt multipart d'un fichier de projet et rend `(jeton, exp, cible)`.
     Suppose l'autz déjà jugée (`check_target_access`).
 
-    Le nombre de dépôts ouverts d'une org se juge APRÈS avoir ouvert le sien, sur
-    l'ordre des dépôts (ancienneté, puis identifiant) : un dépôt au-delà de
-    `max_open_per_org()` est abandonné aussitôt. Deux ouvertures simultanées voient le
-    même ordre, la plus récente renonce — sans verrou tenu pendant les appels au
-    stockage."""
+    Sous le verrou de l'org, dans la transaction d'écriture : le droit, les octets, le
+    nombre de dépôts ouverts (lu en base, `large_upload_slots`) et la ligne du nouveau
+    dépôt — ensemble. Le dépôt ne s'ouvre au stockage qu'APRÈS, hors verrou ; s'il
+    échoue, sa ligne est retirée."""
+    from . import db
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
     connus: dict = {}
@@ -223,21 +227,21 @@ def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dic
     # clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
     ext = media_store.extension_de_gros_fichier(filename)
     mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
-    _juger_octets(org, connus, ajout=None)
-    if len(_depots_de_l_org(org, connus)) >= max_open_per_org():
-        _refuser_trop_de_depots()
     key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
            f"{media_store.nom_sur(filename)}")
-    upload_id = media_store.ouvrir_multipart(
-        key, media_store.servi_fichier_projet(mime), filename)
+    with _verrou(org, pid):
+        _juger_droit(org)
+        _juger_octets(org, connus, ajout=None)
+        if (db.gros_depots_ouverts(_cle_de_verrou(org, pid), _vie_d_un_depot())
+                >= max_open_per_org()):
+            _refuser_trop_de_depots()
+        db.reserver_gros_depot(pid, _cle_de_verrou(org, pid), key)
     try:
-        rangs = [d["upload_id"] for d in _depots_de_l_org(org, connus)]
-        rang_ok = upload_id in rangs and rangs.index(upload_id) < max_open_per_org()
-    except media_store.MediaError:
-        rang_ok = False
-    if not rang_ok:
-        media_store.abandonner_multipart(key, upload_id)
-        _refuser_trop_de_depots()
+        upload_id = media_store.ouvrir_multipart(
+            key, media_store.servi_fichier_projet(mime), filename)
+    except Exception:
+        db.liberer_gros_depot(key)
+        raise
     scelle = {**target, "kind": "project_file_large", "key": key, "upload_id": upload_id,
               "ext": ext, "served_type": mime, "part_size": part_size(),
               "max_bytes": max_bytes()}
@@ -358,13 +362,14 @@ def terminer(payload: dict) -> dict:
         servi = _juger_le_debut(target)
     except upload_tokens.UploadError:
         db.consume_upload_token(payload["jti"])
+        db.liberer_gros_depot(key)
         _retirer(key)
         raise
     filename = target.get("filename") or "file"
     echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
     refus, etape = None, "verrou"
     try:
-        with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
+        with _verrou(org, pid):
             try:
                 _juger_droit(org)
                 _juger_octets(org, connus, ajout=total, repris=False)
@@ -381,11 +386,7 @@ def terminer(payload: dict) -> dict:
                                           size_bytes=total, title=target.get("title"),
                                           description=target.get("description"),
                                           created_by=sub, expires_at=echeance)
-    except db.VerrouOccupe:
-        raise upload_tokens.UploadError(
-            429, "large_upload_busy",
-            "Another large upload of this organization is completing: retry in a few "
-            "seconds — the same link completes this upload.") from None
+                db.liberer_gros_depot(key)
     except upload_tokens.UploadError:
         raise
     except Exception:
@@ -399,6 +400,7 @@ def terminer(payload: dict) -> dict:
         # Le droit ou la place a manqué entre le premier jugement et l'écriture : ce
         # dépôt n'est pas rangé, et son objet ne reste pas.
         if db.consume_upload_token(payload["jti"]):
+            db.liberer_gros_depot(key)
             _retirer(key)
         raise refus
     db.log_project_activity(pid, sub, "project.file_add", target.get("title") or filename)
@@ -432,6 +434,7 @@ def _abandonner_le_depot(payload: dict) -> None:
     from . import db
     target = payload["target"]
     if db.consume_upload_token(payload["jti"]):
+        db.liberer_gros_depot(target["key"])
         media_store.abandonner_multipart(target["key"], target["upload_id"])
         _retirer(target["key"])
 
@@ -470,6 +473,7 @@ def abandonner(payload: dict) -> dict:
     from . import db
     if not db.consume_upload_token(payload["jti"]):
         raise upload_tokens.UploadError(409, "token_already_used")
+    db.liberer_gros_depot(target["key"])
     media_store.abandonner_multipart(target["key"], target["upload_id"])
     return {"ok": True, "kind": "project_file", "aborted": True}
 
@@ -477,7 +481,10 @@ def abandonner(payload: dict) -> dict:
 def abandonner_depots_echus() -> int:
     """Abandonne les dépôts par parties que plus aucun lien ne peut clore : ouverts
     depuis plus que la vie d'un jeton, plus celle d'une URL de partie, plus une heure de
-    marge. Joué par la boucle `fichiers_echus` ; rend combien."""
+    marge — et retire leurs lignes de dépôts ouverts. Joué par la boucle
+    `fichiers_echus` ; rend combien de dépôts du stockage."""
+    from . import db
+    db.purger_gros_depots(_vie_d_un_depot())
     return media_store.abandonner_depots_anciens("project-files/", _vie_d_un_depot())
 
 

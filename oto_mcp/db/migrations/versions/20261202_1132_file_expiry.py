@@ -18,7 +18,7 @@ Retour arrière : retire la colonne. Les échéances posées se perdent : les gr
 deviennent gardés sans limite.
 
 Révision : 20261202_1132_file_expiry
-Précédente : 20261129_1200_lectures_sensibles
+Précédente : 20261201_1720_agents_sans_office
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from alembic import op
 from oto_mcp.db.projects import COLONNE_EXPIRES_AT, DDL_COLONNE_EXPIRES_AT, DDL_INDEX_EXPIRES_AT
 
 revision = "20261202_1132_file_expiry"
-down_revision = "20261129_1200_lectures_sensibles"
+down_revision = "20261201_1720_agents_sans_office"
 branch_labels = None
 depends_on = None
 

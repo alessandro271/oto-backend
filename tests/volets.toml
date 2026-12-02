@@ -766,7 +766,8 @@ sources = [
 ]
 tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
          "tests/test_transit.py", "tests/test_large_uploads.py",
-         "tests/test_migration_20261202_file_expiry.py"]
+         "tests/test_migration_20261202_file_expiry.py",
+         "tests/test_migration_20261202_large_upload_slots.py"]
 
 [[volet]]
 nom = "recherche"

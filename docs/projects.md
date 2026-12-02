@@ -310,15 +310,18 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > fichiers non échus (20 Gio ; 413 `large_files_quota_exceeded`, qui ne dit que le
 > plafond — à la clôture, jugé avant de clore : rien n'est clos ni consommé, le même lien
 > reprend). Un dépôt compte tant qu'un lien peut le clore (vie du jeton + une heure d'URL
-> de partie + une heure de marge, 26 h), la même borne que leur abandon. **Aucun verrou
-> tenu pendant un appel au stockage** : à l'ouverture, le dépôt ouvert se rejuge sur
-> l'ordre des dépôts de l'org (ancienneté, puis identifiant) et renonce s'il dépasse le
-> plafond — deux ouvertures simultanées voient le même ordre. À la clôture, le dépôt est
-> clos et son début contrôlé HORS verrou ; puis, sous un verrou consultatif par org pris
-> DANS la transaction d'écriture (`db.verrou_gros_fichiers`, `transaction_d_ecriture`,
-> une seule connexion du pool), le droit et le plafond se rejugent, le jeton est consommé
-> et la ligne écrite, ensemble. Attente du verrou bornée à 2 s : au-delà, 429
-> `large_upload_busy`, et le même lien reprend. Le client demande l'URL présignée de chaque partie (`GET
+> de partie + une heure de marge, 26 h), la même borne que leur abandon. Les dépôts
+> ouverts se comptent EN BASE, une ligne par dépôt (`large_upload_slots`, révision
+> `20261202_1800_large_upload_slots`), jamais sur la liste du stockage. **Un verrou
+> consultatif par org, pris DANS la transaction d'écriture** (`db.verrou_gros_fichiers`,
+> `transaction_d_ecriture` : une seule connexion du pool, les lectures imbriquées la
+> réutilisent), et **aucun appel au stockage dessous** : à l'ouverture, le droit, les
+> octets, le compte des dépôts ouverts et la ligne du nouveau dépôt se décident ensemble,
+> puis le dépôt s'ouvre au stockage (en échec, sa ligne est retirée) ; à la clôture, le
+> dépôt est clos et son début contrôlé hors verrou, puis le droit et le plafond se
+> rejugent, le jeton est consommé, la ligne du fichier écrite et celle du dépôt retirée,
+> ensemble. Attente du verrou bornée à 2 s : au-delà, 429 `large_upload_busy`, et le même
+> lien reprend. Le client demande l'URL présignée de chaque partie (`GET
 > /api/upload/large/<token>/part/<n>?size=<octets>`, en texte) et y `PUT` les octets
 > bruts : l'URL vit une heure et sa LONGUEUR est signée (`Content-Length`, de 1 à
 > `part_size`, la partie finissant sous le plafond) — un jeton ne peut donc rien déposer

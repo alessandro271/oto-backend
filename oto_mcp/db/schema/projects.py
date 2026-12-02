@@ -299,3 +299,21 @@ CREATE TABLE IF NOT EXISTS project_file_texts (
 CREATE INDEX IF NOT EXISTS idx_project_file_texts_retry
     ON project_file_texts(file_id) WHERE status = 'failed';
 """
+
+
+# Les dépôts de gros fichiers OUVERTS (`large_uploads`), une ligne par dépôt : posée sous
+# le verrou de l'org avant d'ouvrir le dépôt au stockage, retirée à la clôture (avec la
+# ligne du fichier), à l'abandon, ou passée la vie d'un dépôt (`fichiers_echus`). Le
+# plafond de dépôts ouverts d'une org se compte ICI, jamais sur la liste du stockage.
+# `perimetre` = la clé du verrou (`org:<id>`, ou `project:<id>` pour un projet sans org).
+GROS_DEPOTS_OUVERTS = """
+CREATE TABLE IF NOT EXISTS large_upload_slots (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    perimetre TEXT NOT NULL,
+    s3_key TEXT NOT NULL UNIQUE,
+    opened_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_large_upload_slots_perimetre
+    ON large_upload_slots (perimetre, opened_at);
+"""

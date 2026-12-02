@@ -1902,6 +1902,40 @@ def verrou_gros_fichiers(perimetre: str) -> Iterator[None]:
         yield
 
 
+def gros_depots_ouverts(perimetre: str, vie_s: int) -> int:
+    """Combien de dépôts de gros fichiers ce périmètre a d'ouverts (moins de `vie_s`
+    secondes). À lire SOUS `verrou_gros_fichiers`, avec la réservation qu'il autorise."""
+    with _connect() as conn:
+        return int(conn.execute(
+            "SELECT count(*) AS n FROM large_upload_slots WHERE perimetre = %s "
+            "AND opened_at > clock_timestamp() - make_interval(secs => %s)",
+            (perimetre, int(vie_s))).fetchone()["n"])
+
+
+def reserver_gros_depot(project_id: int, perimetre: str, s3_key: str) -> int:
+    """Pose la ligne d'un dépôt ouvert ; rend son numéro (séquence du serveur)."""
+    with _connect() as conn:
+        return int(conn.execute(
+            "INSERT INTO large_upload_slots (project_id, perimetre, s3_key) "
+            "VALUES (%s, %s, %s) RETURNING id",
+            (int(project_id), perimetre, s3_key)).fetchone()["id"])
+
+
+def liberer_gros_depot(s3_key: str) -> None:
+    """Retire la ligne du dépôt ouvert sous `s3_key` (clos, abandonné ou refusé)."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM large_upload_slots WHERE s3_key = %s", (s3_key,))
+
+
+def purger_gros_depots(vie_s: int) -> int:
+    """Retire les lignes des dépôts que plus aucun lien ne peut clore ; rend combien."""
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM large_upload_slots "
+            "WHERE opened_at <= clock_timestamp() - make_interval(secs => %s)",
+            (int(vie_s),)).rowcount
+
+
 def get_project_file(file_id: int) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(
