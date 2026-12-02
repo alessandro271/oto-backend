@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261129_1200_lectures_sensibles"
+_PRECEDENTE = "20261201_1720_agents_sans_office"
 _REVISION = "20261202_1148_cause_blocages"
 
 
@@ -56,7 +56,7 @@ def base_d_avant(live, pg_module_dsn):
 
 
 def test_le_blocage_d_avant_est_une_limite_du_jour_et_le_retour_arriere_le_garde(
-        base_d_avant):
+        base_d_avant, monkeypatch):
     import psycopg
     from alembic import command
 
@@ -81,4 +81,19 @@ def test_le_blocage_d_avant_est_une_limite_du_jour_et_le_retour_arriere_le_garde
         assert not _colonne(c)
         assert c.execute("SELECT count(*) FROM spend_blocks WHERE org_id = %s",
                          (oid,)).fetchone()[0] == 1, "le blocage reste posé"
+    # Le code de ce lot sur la base sans la colonne (retour arrière joué trop tôt) : la
+    # liste est illisible, un processus qui n'en a jamais lu n'applique AUCUN blocage —
+    # et le dit (compteur `jamais_lue`). C'est pourquoi la révision ne se défait qu'après
+    # le retour du code d'avant.
+    from oto_mcp import limite_refus_top
+    from oto_mcp.access import limite_du_jour
+    vu = []
+    monkeypatch.setattr(limite_refus_top, "noter_blocages_illisibles",
+                        lambda classe, t: vu.append(classe))
+    monkeypatch.setattr(limite_du_jour, "_cache",
+                        {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
+    assert limite_du_jour.blocage("u-1", oid) is None
+    assert vu == ["jamais_lue"]
     command.upgrade(_alembic(), _REVISION)
+    limite_du_jour.invalider()
+    assert limite_du_jour.blocage("u-1", oid)["cause"] == "daily_limit", "relue, la colonne là"

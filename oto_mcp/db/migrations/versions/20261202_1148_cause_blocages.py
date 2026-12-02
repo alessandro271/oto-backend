@@ -16,11 +16,15 @@ périodique de la liste (toutes les 30 s par processus) la lit. `lock_timeout` 5
 **Ordre avec le code : indifférent.** Le démarrage pose la colonne avant de servir ;
 l'ancien code l'ignore (il n'écrit pas la colonne, le défaut la remplit).
 
-Retour arrière : retire la colonne. Les blocages pour crédits épuisés en cours restent
-posés, et leur refus redevient celui d'une limite du jour.
+Retour arrière : retire la colonne — **seulement APRÈS le retour du code d'avant**. Le
+code de ce lot lit la colonne : sans elle, la lecture de la liste des blocages échoue.
+Un processus qui tourne garde alors la dernière liste lue ; un processus qui (re)démarre
+n'en a aucune et n'applique plus AUCUN blocage tant que la lecture échoue (fail-open,
+`access/limite_du_jour`, classe `jamais_lue`, alerte Sentry). Sous le code d'avant, les
+blocages restent posés et leur refus redevient celui d'une limite du jour.
 
 Révision : 20261202_1148_cause_blocages
-Précédente : 20261129_1200_lectures_sensibles
+Précédente : 20261201_1720_agents_sans_office
 """
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from alembic import op
 from oto_mcp.db.schema.credits import CAUSE_DES_BLOCAGES
 
 revision = "20261202_1148_cause_blocages"
-down_revision = "20261129_1200_lectures_sensibles"
+down_revision = "20261201_1720_agents_sans_office"
 branch_labels = None
 depends_on = None
 
