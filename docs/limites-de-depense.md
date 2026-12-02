@@ -68,7 +68,11 @@ commerce, et le refus la dit — code, statut et message distincts, déclarés a
 | `cause` | quand | refus |
 |---|---|---|
 | `daily_limit` (défaut : un blocage poussé sans `cause`) | une limite de dépense du jour fixée par un admin de l'org est atteinte | `daily_spend_limit`, 429 — « limite posée par un admin, reprise à `until` » |
-| `credits_exhausted` | les crédits qui paient ces appels sont épuisés | `credits_exhausted`, 402 — « crédits épuisés, reprise une fois rechargés » |
+| `credits_exhausted` | les crédits qui paient ces appels sont épuisés | `spend_credits_exhausted`, 402 — « crédits épuisés, reprise une fois rechargés » |
+
+Le code `spend_credits_exhausted` est à lui : `credits_exhausted` est déjà le refus d'un
+connecteur décrit dont le compte chez le FOURNISSEUR est à sec — un client qui branche sur
+`data.code` doit distinguer les deux (garde : `tests/test_limites_du_jour.py`).
 
 Sans `cause`, rien ne change pour le commerce d'aujourd'hui : le blocage est une limite du
 jour, comme avant. Un blocage pour crédits épuisés garde la borne de 48 h : le commerce le
@@ -78,12 +82,19 @@ repousse tant que le solde reste vide.
 
 | porte | garde | refus (selon la cause) |
 |---|---|---|
-| outil (direct, `oto_call`, agent hébergé) | `access/resolve.py`, quand la clé de plateforme ou celle du tenant primaire gagne, avant la réservation | `daily_spend_limit` \| `credits_exhausted` (`ErrorData.data.code`, `cause`, `scope`, `until`) |
+| outil (direct, `oto_call`, agent hébergé) | `access/resolve.py`, quand la clé de plateforme ou celle du tenant primaire gagne, avant la réservation | `daily_spend_limit` \| `spend_credits_exhausted` (`ErrorData.data.code`, `cause`, `scope`, `until`) |
 | outil par l'endpoint anonyme d'un projet publié | `access/resolve_anon.py`, quand la clé de plateforme ou celle du tenant primaire gagne : sans personne, seul le blocage de l'org propriétaire le touche | idem |
-| travail d'agent hébergé, à sa réservation | `runner_jobs` (clé partagée refacturée), avant le plancher | travail arrêté, raison `daily_spend_limit : …` \| `credits_exhausted : …` |
-| tour de modèle d'un agent hébergé | `runner_jobs._reserver_un_tour` | `daily_spend_limit` 429 \| `credits_exhausted` 402 |
-| agent intégré, avant le flux | `copilot/routes._limite_du_jour` (après `_plafond`), qui résout la clé seulement si un blocage vise la personne | `daily_spend_limit` 429 \| `credits_exhausted` 402 |
-| tour de l'agent intégré, en plein flux | `copilot/cle.reserver`, à chaque appel au modèle | événement `error` avec `code: daily_spend_limit` \| `credits_exhausted`, dans la réponse 200 |
+| travail d'agent hébergé, à sa réservation | `runner_jobs` (clé partagée refacturée), avant le plancher | travail arrêté, raison `daily_spend_limit : …` \| `spend_credits_exhausted : …` |
+| tour de modèle d'un agent hébergé | `runner_jobs._reserver_un_tour` | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 |
+| agent intégré, avant le flux | `copilot/routes._limite_du_jour` (après `_plafond`), qui résout la clé seulement si un blocage vise la personne | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 |
+| tour de l'agent intégré, en plein flux | `copilot/cle.reserver`, à chaque appel au modèle | événement `error` avec `code: daily_spend_limit` \| `spend_credits_exhausted`, dans la réponse 200 |
+
+Une route REST qui résout une clé pour son propre compte relaie le refus **tel quel**,
+code et statut : la transcription (`me.transcription.create` et le dépôt direct,
+`capabilities/_refus_de_depense.relaye`). **Limite connue** : deux relais par lien
+gardent leur refus générique `424 credential_unavailable`, la cause n'étant que dans le
+message — l'offre d'emploi relayée (`api/wttj.py`) et le dépôt d'un cabinet comptable
+(`api/pennylane_firm.py`).
 
 La clé de l'org ou de la personne n'est **jamais** refusée : elle ne consomme pas de
 crédits. Le refus le dit, et dit quand ça reprend.

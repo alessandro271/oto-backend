@@ -355,7 +355,7 @@ class SpendBlock(BaseModel):
         description="Why the block is pushed, said by the refusal: `daily_limit` (a daily "
                     "spend limit an org admin set was reached; refused "
                     "`daily_spend_limit`, 429) or `credits_exhausted` (the credits that pay "
-                    "for these calls are used up; refused `credits_exhausted`, 402). "
+                    "for these calls are used up; refused `spend_credits_exhausted`, 402). "
                     "Omitted = `daily_limit`.")
 
 
@@ -456,7 +456,7 @@ CAPABILITIES += [
                            "(tools, a published project's anonymous endpoint, hosted "
                            "agents' model turns, the in-app agent), with the refusal of "
                            "the block's cause (`daily_spend_limit` or "
-                           "`credits_exhausted`); their own keys still work. A block ends "
+                           "`spend_credits_exhausted`); their own keys still work. A block ends "
                            "by itself at `until`. `[]` lifts all.",
                rest=RestBinding("PUT", "/api/service/orgs/{id}/spend-blocks", _ID)),
     Capability(key="service.org.spend_blocks.get", handler=_spend_blocks_get,

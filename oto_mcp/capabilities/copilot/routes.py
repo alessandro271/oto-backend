@@ -12,7 +12,7 @@ token would turn the panel into a model endpoint paid by the instance, driven by
 And never past the account's daily spend ceiling (429 `copilot_daily_cap`, `depense.py`).
 Nor past a daily spend limit an org admin set, on a key the operator re-bills (429
 `daily_spend_limit`, `access/limite_du_jour`), nor past a block for credits used up
-(402 `credits_exhausted`, same module).
+(402 `spend_credits_exhausted`, same module).
 
 Every refusal that happens once the stream is open comes as an `error` event followed
 by `done`, inside a 200: the panel shows it in the conversation. Only the refusals that
@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from ... import geste, session_org
 from ...access import limite_du_jour
 from ...db import copilot as store
+from .. import _refus_de_depense
 from .._authz import ORG_MEMBER
 from .._types import (AuthzDenied, Capability, DeclaredError, EventStream, ResolvedCtx,
                       RestBinding)
@@ -162,7 +163,7 @@ class CopilotEvent(BaseModel):
     last. `audio` (only when the request asked `speak`): the final answer read aloud —
     `url` (signed, temporary), `content_type`, `chars` (characters read). `error` carries
     `code` when the step was refused for a named reason (`daily_spend_limit`,
-    `credits_exhausted`, `insufficient_credits`, `no_model_key`…), so a client tells a refusal from a failure."""
+    `spend_credits_exhausted`, `insufficient_credits`, `no_model_key`…), so a client tells a refusal from a failure."""
     type: str
     thread_id: Optional[str] = None
     text: Optional[str] = None
@@ -402,9 +403,7 @@ def _limite_du_jour(ctx: ResolvedCtx) -> None:
     except cles.SansCle:
         return
     if cle.payeur is not None:
-        if limite_du_jour.code(bloc) == "credits_exhausted":
-            raise AuthzDenied(402, "credits_exhausted", limite_du_jour.message(bloc))
-        raise AuthzDenied(429, "daily_spend_limit", limite_du_jour.message(bloc))
+        raise _refus_de_depense.du_blocage(bloc)
 
 
 async def _turn(ctx: ResolvedCtx, inp: TurnInput) -> EventStream:
@@ -507,7 +506,7 @@ _LIMITE_DU_JOUR = DeclaredError(429, "daily_spend_limit",
                                "on a key the operator re-bills, the person, one of their "
                                "teams or the org reached a daily spend limit an org admin "
                                "set (`access/limite_du_jour`)")
-_CREDITS_EPUISES = DeclaredError(402, "credits_exhausted",
+_CREDITS_EPUISES = DeclaredError(402, "spend_credits_exhausted",
                                  "on a key the operator re-bills, a block for credits used "
                                  "up concerns the person or the org "
                                  "(`access/limite_du_jour`)")

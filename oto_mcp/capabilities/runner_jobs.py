@@ -26,7 +26,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import (_abonnement, _acces_agent, _cle_exigee, _limites_du_run,
+from . import (_abonnement, _acces_agent, _cle_exigee, _limites_du_run, _refus_de_depense,
                _lignes_reservables, _modele, _ordre_de_service, _temps_gagne_borne)
 from .. import (db, outils_du_travail, runner_consigne, runner_models, time_saved, tool_alias,
                tours_au_cout, tours_en_jetons)
@@ -922,7 +922,7 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
     - Refusé quel que soit le mode, selon la cause du blocage poussé
       (`access/limite_du_jour`) : `daily_spend_limit` (429), la personne sous le compte
       de laquelle l'agent tourne ou son org a atteint une limite de dépense du jour ;
-      `credits_exhausted` (402), les crédits qui paient sont épuisés.
+      `spend_credits_exhausted` (402), les crédits qui paient sont épuisés.
     - **Idempotent** : le même tour redemandé rend la même réponse.
     - Un travail servi par la clé de SON org n'a rien à réserver : `held: false`."""
     prise = _tentative_partagee(ctx, job_id)
@@ -932,9 +932,7 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
     # commerce) : l'agent compte pour la personne sous le compte de laquelle il tourne
     # (`runner_jobs.sub`), et l'org entière peut être bloquée.
     if (bloc := limite_du_jour.refus(prise["sub"], prise["org_id"])) is not None:
-        if limite_du_jour.code(bloc) == "credits_exhausted":
-            raise AuthzDenied(402, "credits_exhausted", limite_du_jour.message(bloc))
-        raise AuthzDenied(429, "daily_spend_limit", limite_du_jour.message(bloc))
+        raise _refus_de_depense.du_blocage(bloc)
     if tours_au_cout.au_cout(prise.get("model")):
         # Un modèle journalisé AU COÛT ne se réserve pas — son prix n'est connu qu'après —,
         # mais sur la clé de PLATEFORME, l'appel ne part pas au-delà du quota de l'accord.
@@ -2033,7 +2031,7 @@ CAPABILITIES += [
                           "l'org a atteint une limite de dépense du jour "
                           "(`access/limite_du_jour`) : l'appel n'est pas envoyé, le worker "
                           "s'arrête (4xx, non rejoué)"),
-            DeclaredError(402, "credits_exhausted",
+            DeclaredError(402, "spend_credits_exhausted",
                           "`reserve` d'un tour sur une clé refacturée quand un blocage "
                           "pour crédits épuisés vise la personne sous le compte de "
                           "laquelle l'agent tourne ou l'org (`access/limite_du_jour`) : "

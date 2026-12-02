@@ -24,6 +24,7 @@ from oto_mcp.capabilities import service_credits
 from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
 from oto_mcp.db import spend_blocks
 from oto_mcp.mcp_errors import McpError
+from mcp.types import INVALID_PARAMS, ErrorData
 
 MAINTENANT = datetime.now(timezone.utc)
 DEMAIN = (MAINTENANT + timedelta(days=1)).replace(hour=0, minute=0, second=0,
@@ -125,19 +126,40 @@ def test_le_refus_pour_credits_epuises_dit_sa_cause(liste):
         limite_du_jour.exiger("u-1", 7)
     data, msg = e.value.error.data, e.value.error.message
     assert (data["code"], data["cause"], data["scope"]) == (
-        "credits_exhausted", "credits_exhausted", "org")
+        "spend_credits_exhausted", "credits_exhausted", "org")
     assert "credits are used up" in msg and "admin of your organization" not in msg
     assert "daily credit limit" not in msg
     assert "still work" in msg, "ses propres clés restent servies"
     b = limite_du_jour.blocage("u-1", 7)
-    assert (limite_du_jour.code(b), limite_du_jour.statut(b)) == ("credits_exhausted", 402)
+    assert (limite_du_jour.code(b), limite_du_jour.statut(b)) == (
+        "spend_credits_exhausted", 402)
 
 
 def test_chaque_cause_a_son_refus():
     from oto_mcp.db import spend_blocks as sb
     assert set(limite_du_jour.REFUS) == set(sb.CAUSES)
     assert limite_du_jour.REFUS[sb.LIMITE_DU_JOUR] == ("daily_spend_limit", 429)
-    assert limite_du_jour.REFUS[sb.CREDITS_EPUISES] == ("credits_exhausted", 402)
+    assert limite_du_jour.REFUS[sb.CREDITS_EPUISES] == ("spend_credits_exhausted", 402)
+
+
+def test_aucun_code_du_blocage_n_a_deja_un_autre_sens():
+    """`credits_exhausted` est le refus d'un connecteur décrit dont le compte chez le
+    FOURNISSEUR est à sec : un client qui branche sur `data.code` doit distinguer ce
+    refus-là du blocage que pose l'exploitant. Aucun code du blocage n'est un code que
+    rend un connecteur décrit."""
+    from oto.connectors import descriptions
+
+    def codes(x):
+        if isinstance(x, dict):
+            yield from ([x["code"]] if isinstance(x.get("code"), str) else [])
+            for v in x.values():
+                yield from codes(v)
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                yield from codes(v)
+    decrits = {c for nom in descriptions.NAMES for c in codes(descriptions.load(nom))}
+    assert "credits_exhausted" in decrits, "la garde ne lit plus les refus décrits"
+    assert not decrits & {c for c, _ in limite_du_jour.REFUS.values()}
 
 
 def test_les_causes_sont_les_memes_partout():
@@ -432,7 +454,7 @@ def test_le_tour_d_un_agent_dit_les_credits_epuises(tour, liste):
     liste["blocs"] = [_bloc(7, cause="credits_exhausted")]
     with pytest.raises(AuthzDenied) as e:
         tour._reserver_un_tour(_Ctx(), 5, 1, 1000)
-    assert (e.value.status, e.value.code) == (402, "credits_exhausted")
+    assert (e.value.status, e.value.code) == (402, "spend_credits_exhausted")
     assert "credits are used up" in str(e.value.message)
 
 
@@ -466,7 +488,7 @@ def test_la_raison_d_un_travail_arrete_dit_quand_relancer():
 def test_la_raison_d_un_travail_arrete_dit_les_credits_epuises():
     from oto_mcp.capabilities import runner_jobs
     raison = runner_jobs._limite_du_jour({"id": 1}, _bloc(7, cause="credits_exhausted"))
-    assert raison.startswith("credits_exhausted : crédits épuisés")
+    assert raison.startswith("spend_credits_exhausted : crédits épuisés")
     assert "limite de dépense" not in raison
 
 
@@ -478,11 +500,11 @@ def test_l_agent_integre_dit_les_credits_epuises(liste, monkeypatch):
     liste["blocs"] = [_bloc(7, cause="credits_exhausted")]
     with pytest.raises(AuthzDenied) as e:
         routes._limite_du_jour(_ctx_copilot())
-    assert (e.value.status, e.value.code) == (402, "credits_exhausted")
+    assert (e.value.status, e.value.code) == (402, "spend_credits_exhausted")
     with pytest.raises(copilot_cle.SansCle) as e:
         copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
                              "claude-sonnet-5", 1000)
-    assert (e.value.code, e.value.statut) == ("credits_exhausted", 402)
+    assert (e.value.code, e.value.statut) == ("spend_credits_exhausted", 402)
 
 
 def test_l_agent_integre_est_refuse_sur_la_cle_refacturee_seulement(liste):
@@ -556,17 +578,19 @@ def test_en_plein_flux_le_refus_porte_son_code(liste):
 
 
 def test_le_code_litteral_est_celui_du_module():
-    """Les refus déclarés sont lus en LITTÉRAL par `tests/_refus_atteignables.py` : le
-    code écrit en toutes lettres doit rester celui de `limite_du_jour.CODE`."""
-    from oto_mcp.capabilities import runner_jobs
-    from oto_mcp.capabilities.copilot import routes
+    """Les refus déclarés sont lus en LITTÉRAL par `tests/_refus_atteignables.py` : les
+    codes écrits en toutes lettres (`capabilities/_refus_de_depense`) doivent rester ceux
+    de `limite_du_jour.REFUS`, au même statut."""
+    from oto_mcp.capabilities import _refus_de_depense
     assert limite_du_jour.CODE == "daily_spend_limit"
-    assert limite_du_jour.CODE_CREDITS == "credits_exhausted"
-    for mod in (runner_jobs, routes):
-        src = pathlib.Path(mod.__file__).read_text()
-        for code_, statut_ in limite_du_jour.REFUS.values():
-            assert f'AuthzDenied({statut_}, "{code_}", limite_du_jour.message(bloc))' in src
-        assert 'if limite_du_jour.code(bloc) == "credits_exhausted":' in src
+    assert limite_du_jour.CODE_CREDITS == "spend_credits_exhausted"
+    src = pathlib.Path(_refus_de_depense.__file__).read_text()
+    for code_, statut_ in limite_du_jour.REFUS.values():
+        assert f'AuthzDenied({statut_}, "{code_}", message)' in src
+        r = _refus_de_depense.refus(code_, "m")
+        assert (r.status, r.code) == (statut_, code_)
+    with pytest.raises(ValueError):
+        _refus_de_depense.refus("credits_exhausted", "m")
 
 
 def test_chaque_porte_http_declare_chaque_cause():
@@ -574,14 +598,46 @@ def test_chaque_porte_http_declare_chaque_cause():
     module : le contrat promet ce que le serveur rend."""
     from oto_mcp.capabilities import registry as reg
     attendus = set(limite_du_jour.REFUS.values())
-    for cle in ("copilot.turn", "copilot.client_result"):
+    for cle in ("copilot.turn", "copilot.client_result", "copilot.approval",
+                "me.transcription.create"):
         cap = next(c for c in reg.CAPABILITIES if c.key == cle)
         assert attendus <= {(e.code, e.status) for e in cap.errors}, cle
     portes = [c for c in reg.CAPABILITIES
               if any(e.code == "daily_spend_limit" for e in c.errors)]
-    assert len(portes) >= 3
+    assert len(portes) >= 5
     for cap in portes:
         assert attendus <= {(e.code, e.status) for e in cap.errors}, cap.key
+
+
+@pytest.mark.parametrize("cause, attendu", [("daily_limit", (429, "daily_spend_limit")),
+                                             ("credits_exhausted",
+                                              (402, "spend_credits_exhausted"))])
+def test_la_transcription_relaie_le_refus_tel_quel(liste, monkeypatch, cause, attendu):
+    """La transcription résout la clé de plateforme pour son propre compte : un blocage
+    y rend son refus, code et statut — pas un `credential_unavailable` 400 qui
+    cacherait la cause dans le message. Tout autre refus de résolution garde le sien."""
+    from types import SimpleNamespace
+
+    from oto_mcp import access
+    from oto_mcp.capabilities import transcription
+    from oto_mcp.capabilities.docs import common as docs_common
+    monkeypatch.setattr(docs_common, "can", lambda *a: True)
+    fichier = SimpleNamespace(data=b"audio", filename="a.mp3", mime="audio/mpeg")
+    liste["blocs"] = [_bloc(7, cause=cause)]
+
+    def bloque(*a, **k):
+        limite_du_jour.exiger("u-1", 7)
+    monkeypatch.setattr(access, "resolve_credential", bloque)
+    with pytest.raises(AuthzDenied) as e:
+        transcription.deposer("u-1", 1, lambda: fichier)
+    assert (e.value.status, e.value.code) == attendu
+
+    def sans_cle(*a, **k):
+        raise McpError(ErrorData(code=INVALID_PARAMS, message="no key"))
+    monkeypatch.setattr(access, "resolve_credential", sans_cle)
+    with pytest.raises(AuthzDenied) as e:
+        transcription.deposer("u-1", 1, lambda: fichier)
+    assert (e.value.status, e.value.code) == (400, "credential_unavailable")
 
 
 # ── 3 bis. sans aucune limite posée : rien ne change ───────────────────────

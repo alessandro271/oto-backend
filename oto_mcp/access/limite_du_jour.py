@@ -32,7 +32,8 @@ plus, même si le commerce ne l'a pas retiré — une journée finie se rouvre s
 - `daily_limit` (défaut : un blocage poussé sans cause) : une limite de dépense du jour
   fixée par un admin de l'org est atteinte → `daily_spend_limit`, 429 ;
 - `credits_exhausted` : les crédits qui paient ces appels sont épuisés →
-  `credits_exhausted`, 402.
+  `spend_credits_exhausted`, 402 (un code à lui : `credits_exhausted` est déjà le refus
+  d'un connecteur décrit dont le compte chez le fournisseur est à sec).
 
 ⚠️ **FAIL-OPEN, à l'inverse de la suspension** : une limite de dépense est un garde-fou
 que le client se pose, pas une sécurité. Une liste illisible ne bloque personne (la
@@ -64,7 +65,7 @@ logger = logging.getLogger(__name__)
 
 CODE = "daily_spend_limit"
 #: Le refus d'un blocage pour crédits épuisés (`spend_blocks.CREDITS_EPUISES`).
-CODE_CREDITS = "credits_exhausted"
+CODE_CREDITS = "spend_credits_exhausted"
 #: La cause d'un blocage → le code et le statut HTTP de son refus. Les capacités qui
 #: lèvent le refus l'écrivent en LITTÉRAL (le contrat les lit ainsi) : une garde
 #: confronte les deux (`tests/test_limites_du_jour.py`).
@@ -227,9 +228,18 @@ def refus(sub: Optional[str], org_id: Optional[int]) -> Optional[dict]:
 
 def exiger(sub: Optional[str], org_id: Optional[int]) -> None:
     """La porte des OUTILS : lève le refus nommé (`McpError`, `data.code =
-    daily_spend_limit | credits_exhausted`) quand `sub` est bloqué dans `org_id`."""
+    daily_spend_limit | spend_credits_exhausted`) quand `sub` est bloqué dans `org_id`."""
     if (b := refus(sub, org_id)) is not None:
         raise McpError(ErrorData(code=INVALID_PARAMS, message=message(b), data=donnees(b)))
+
+
+def code_du_refus(e: McpError) -> Optional[str]:
+    """Le code d'un refus d'outil levé par `exiger` (via la résolution d'une clé), ou
+    `None` pour tout autre refus — pour qu'une route qui relaie la résolution rende ce
+    refus-là tel quel (`capabilities/_refus_de_depense.relaye`)."""
+    data = getattr(getattr(e, "error", None), "data", None)
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if code in {c for c, _ in REFUS.values()} else None
 
 
 def facture_a_l_appel(connecteur: Optional[str]) -> bool:
