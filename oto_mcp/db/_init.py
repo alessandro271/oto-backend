@@ -731,10 +731,6 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # `20261024_1101_default_sharing` : ordre indifférent entre elles.
     if _colonne_absente(conn, "orgs", runner_triggers.COLONNE_PARTAGE_PAR_DEFAUT):
         conn.execute(runner_triggers.DDL_COLONNE_PARTAGE_PAR_DEFAUT)
-    # Le préréglage d'une personne dans une org — la même que pose la révision
-    # `20261031_0040_agent_preset` : ordre indifférent entre elles.
-    if _colonne_absente(conn, "org_members", runner_triggers.COLONNE_PRESET_PARTAGE):
-        conn.execute(runner_triggers.DDL_COLONNE_PRESET_PARTAGE)
     # L'issue que l'agent a conclue de son travail, et sa note (`issues_des_travaux`) —
     # les mêmes que pose la révision `20261109_2105_issue_des_travaux` : ordre indifférent.
     from . import issues_des_travaux
