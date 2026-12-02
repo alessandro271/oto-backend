@@ -1,6 +1,6 @@
 """La clé partagée EN BASE, de bout en bout : l'estampille, la réservation et le
-règlement de chaque tour au budget d'unités, le rejeu, la conclusion qui clôt les tours
-jamais rapportés.
+règlement de chaque tour au budget d'unités, son compte en jetons au journal d'appels,
+le rejeu, la conclusion qui clôt les tours jamais rapportés.
 
 Une doublure ne prouve ni l'estampille relue par la tentative en cours, ni que la
 réservation, le règlement et le solde s'écrivent ensemble — c'est pourtant ce qui fait
@@ -108,31 +108,88 @@ def test_chaque_tour_se_reserve_puis_se_regle_une_fois(travail):
         ("platform", "claude-sonnet-5", 0)
 
 
-def test_le_rapprochement_lit_les_jetons_regles_du_rang(travail):
+def _lignes_du_journal(jid):
+    from oto_mcp.db._conn import _connect
+    with _connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT kind, tool, sub, org_id, run_id, ok, quantity, key_mode, args "
+            "FROM tool_calls WHERE call_uid LIKE %s ORDER BY id", (f"runner:{jid}:%",))]
+
+
+@pytest.mark.parametrize("mode", ["enforce", "report", "off"])
+def test_chaque_tour_s_ecrit_une_fois_au_journal_quel_que_soit_le_mode(travail, monkeypatch,
+                                                                         mode):
+    """Le tour se compte au journal d'appels, en jetons, une ligne par tour — même quand
+    le budget d'unités ne règle rien (`off`) : c'est là que les tours se comptent."""
+    from oto_mcp import db
+    from oto_mcp.access import credits
+    jid = travail
+    monkeypatch.setenv("OTO_CREDITS_MODE", mode)
+    credits.oublier()
+    db.estampiller_cle_partagee(jid, PORTEUR, "anthropic", "platform")
+    _jobs("meter", jid, turn=0, result={**TOUR, "model": "claude-sonnet-5-20261001"})
+    _jobs("meter", jid, turn=0, result=TOUR)                 # le rapport rejoué
+    _jobs("meter", jid, turn=1, result={k: v for k, v in TOUR.items()
+                                        if k != "usage_cache_read"})
+    [t0, t1] = _lignes_du_journal(jid)
+    assert {k: t0[k] for k in ("kind", "tool", "sub", "org_id", "ok", "quantity",
+                               "key_mode")} == {
+        "kind": "settlement", "tool": "anthropic", "sub": "alexis", "org_id": 42,
+        "ok": True, "quantity": None, "key_mode": "platform"}
+    assert t0["run_id"] is not None
+    assert t0["args"] == {"runner_job_id": jid, "attempt": 1, "turn": 0,
+                          "model": "claude-sonnet-5", "input_tokens": 100,
+                          "output_tokens": 50, "cache_creation_input_tokens": 0,
+                          "cache_read_input_tokens": 1000}
+    assert t1["args"]["cache_non_declare"] is True and t1["args"]["cache_read_input_tokens"] == 0
+
+
+def test_le_journal_rend_les_jetons_du_jour_par_modele_et_par_rang(travail):
     """Ce que `admin.model_spend` compare au relevé d'Anthropic : la somme des jetons des
-    règlements `anthropic.messages:<modèle>` du jour, par modèle, sous le rang
-    plateforme seul."""
+    tours `anthropic` du journal, par modèle, sous un rang de clé."""
     from datetime import datetime, timezone
 
-    from oto_mcp import db
+    from oto_mcp import db, tours_en_jetons
     from oto_mcp.access import credits_tours
-    from oto_mcp.db import credits as db_credits
     jid = travail
-
     zero = {u: 0 for u in credits_tours.UNITES_DU_MODELE}
 
     def _lu(rang):
-        return db_credits.jetons_du_jour(
-            "anthropic", "messages:", rang, datetime.now(timezone.utc).date(),
-            credits_tours.UNITES_DU_MODELE).get("messages:claude-sonnet-5", zero)
+        return tours_en_jetons.jetons_du_jour(
+            rang, datetime.now(timezone.utc).date()).get("claude-sonnet-5", zero)
     avant = _lu("platform")
     db.estampiller_cle_partagee(jid, PORTEUR, "anthropic", "platform")
-    _jobs("meter", jid, turn=0, result=TOUR)       # un tour jamais réservé se règle aussi
+    _jobs("meter", jid, turn=0, result=TOUR)       # un tour jamais réservé se compte aussi
     apres = _lu("platform")
     assert {u: apres[u] - avant[u] for u in apres} == {
         "input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 1000}
     assert _lu("tenant") == zero
+
+
+def test_le_tour_rejoue_en_meme_temps_ne_s_ecrit_qu_une_fois(live):
+    import threading
+
+    from oto_mcp import tours_en_jetons
+    from oto_mcp.db._conn import _connect
+    uid = f"runner:{uuid.uuid4().hex[:6]}:1:0"
+    depart, sorties = threading.Barrier(8), []
+
+    def fil():
+        depart.wait()
+        sorties.append(tours_en_jetons.journaliser_tour(
+            uid, model="claude-sonnet-5", sub="alexis", org=42, run_id=None,
+            tokens={"input_tokens": 1, "output_tokens": 2}, key_mode="platform",
+            meta={"turn": 0}))
+    fils = [threading.Thread(target=fil) for _ in range(8)]
+    for f in fils:
+        f.start()
+    for f in fils:
+        f.join()
+    assert sorted(sorties) == [False] * 7 + [True]
+    with _connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM tool_calls WHERE call_uid = %s",
+                         (uid,)).fetchone()["n"] == 1
 
 
 def test_un_tour_au_dela_du_solde_est_refuse_en_application(travail):
