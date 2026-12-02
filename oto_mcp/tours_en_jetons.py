@@ -17,7 +17,9 @@ belongs to a run, `call_uid` = the turn's key (`credits_tours.cle_du_tour`,
 counts under the provider's own names (`credits_tours.UNITES_DU_MODELE`), the model
 (without its snapshot date, `credits_tours.cle_du_modele`) and what identifies the turn
 (job, attempt and turn; or the in-app conversation). No price, no money: what a token
-costs is the commerce's.
+costs is the commerce's. For a runner's turn, the model is the JOB's — what it was reserved
+and is billed for —, never the one the worker declares (kept aside in `args.servi`; a
+different one is signalled, `signaler_modele_divergent`).
 
 **The key of a turn is deterministic** (`call_uid`): `runner:<job>:<attempt>:<turn>`
 (`credits_tours.cle_du_tour`) or `copilot:<conversation>:<rank>` (`copilot/cle.uid_du_tour`),
@@ -76,6 +78,8 @@ logger = logging.getLogger(__name__)
 OUTIL = usage.OUTIL_TOURS_EN_JETONS
 #: The signal counted when a turn's line could not be written.
 SIGNAL_PERTE = f"unjournaled:{OUTIL}"
+#: The signal counted when the model a runner's worker declares is not its job's.
+SIGNAL_MODELE_DIVERGENT = f"model_mismatch:{OUTIL}"
 #: Where the line of a turn nobody reported comes from (`args.from`): the end of its
 #: attempt or call (`credits_tours.clore_les_tours`), its hold's deadline
 #: (`credits.echoir`).
@@ -154,6 +158,42 @@ def journaliser_non_rapporte(uid: str, hold: dict, origine: str) -> Optional[boo
                         org=contexte["org_id"], run_id=contexte.get("run_id"),
                         tokens=jetons, key_mode=contexte.get("key_mode"),
                         meta={**(contexte.get("meta") or {}), **meta})
+
+
+def signaler_modele_divergent(uid: str, *, servi: Optional[str], attendu: Optional[str],
+                              org: int, key_mode: Optional[str], meta: dict) -> bool:
+    """The model a runner's worker DECLARES for a turn (`servi`) is only kept aside: the
+    line carries the job's model (`attendu`), which is what the job was reserved and is
+    billed for. When both are named and differ (snapshot date aside, `cle_du_modele`),
+    it is a warning to the error tracker, with the turn (identifiers and the two model
+    names, never content), and a count in the units budget's signals
+    (`model_mismatch:anthropic`). Returns whether they differ. Never raises."""
+    if not servi or not attendu or tours.cle_du_modele(servi) == tours.cle_du_modele(attendu):
+        return False
+    tour = {"call_uid": uid, "org_id": org, "key_mode": key_mode, "model": attendu,
+            "servi": servi,
+            **{k: v for k, v in meta.items() if isinstance(v, (int, str, bool))}}
+    logger.warning("tour de modèle %s : le worker déclare %s, le travail est sur %s — "
+                   "journalisé sous celui du travail", uid, servi, attendu)
+    try:
+        import sentry_sdk
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("oto.journal", "modele_divergent")
+            scope.set_context("tour", tour)
+            sentry_sdk.capture_message(f"model turn declared another model: {uid}",
+                                       level="warning")
+    # noqa: SILENT — le suivi d'erreurs indisponible ne coupe pas le tour
+    except Exception:
+        pass
+    try:
+        mode = tours.mode_du_modele(attendu, tours.surface_du_tour(uid))
+        limite_refus_top.noter_credits(SIGNAL_MODELE_DIVERGENT, f"org:{int(org)}", mode,
+                                       time.time())
+    # noqa: SILENT — le compteur indisponible ne coupe pas le tour (le log l'a dit)
+    except Exception:
+        logger.warning("tour %s : signal de modèle divergent non compté", uid,
+                       exc_info=True)
+    return True
 
 
 def signaler_perte(uid: str, *, model: Optional[str], org: Optional[int], tokens: dict,

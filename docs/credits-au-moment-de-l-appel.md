@@ -399,7 +399,11 @@ son règlement et quel que soit le mode : une ligne `tool_calls` par tour, `kind
 outil `anthropic`, `key_mode` = le rang de la clé refacturée, `sub`, `org_id`, `run_id` du
 travail s'il en a un, `call_uid` = la clé du tour, `quantity` NULL (un tour), et dans
 `args` les quatre comptes de jetons, le modèle (sans date) et ce qui désigne le tour
-(travail, tentative, tour ; ou la conversation de l'agent intégré). C'est là que les tours
+(travail, tentative, tour ; ou la conversation de l'agent intégré). Pour un tour du
+runner, le modèle est **celui du travail** (réservé et facturé à son prix), jamais celui
+que le worker déclare : ce dernier est gardé à part (`args.servi`), et un modèle déclaré
+autre que celui du travail (à la date de version près) part au suivi d'erreurs
+(avertissement) et se compte en signal `model_mismatch:anthropic`. C'est là que les tours
 se comptent ; le budget d'unités ne fait que les facturer. Un rapport rejoué, même en même
 temps, ne s'écrit qu'une fois (verrou consultatif par tour, puis recherche du tour parmi
 les relevés récents de l'org, `usage.inserer_tour_en_jetons`). La clé d'un tour est

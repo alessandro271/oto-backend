@@ -1053,22 +1053,31 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict,
 def _journaliser_en_jetons(job_id: int, tour: int, usage: dict, postes: dict, prise: dict,
                            cache_non_declare: bool) -> None:
     """Le tour au journal d'appels, EN JETONS (`tours_en_jetons.compter_tour`), AVANT le
-    budget d'unités : c'est là qu'il se compte, quel que soit le mode du budget. Le
-    modèle est celui que le worker dit servi, sinon celui du travail.
+    budget d'unités : c'est là qu'il se compte, quel que soit le mode du budget.
+
+    - **Le modèle qui fait foi est celui du travail** (`prise["model"]`), comme pour un
+      tour au coût (`_journaliser_un_tour`) : jamais celui que le worker DÉCLARE, qui
+      pourrait en nommer un moins cher. Ce qu'il déclare est gardé à part
+      (`args.servi`) ; un modèle déclaré autre que celui du travail (à la date de
+      version près) est signalé (`tours_en_jetons.signaler_modele_divergent`).
 
     - **Idempotent** : un rapport rejoué porte la même clé (`cle_du_tour`, la tentative
       en cours) et n'écrit pas le tour deux fois.
     - **Ne coupe jamais le tour** : l'appel a eu lieu ; une ligne qu'on ne peut écrire
       est signalée (suivi d'erreurs, compteur), dans tous les modes."""
+    uid = tours.cle_du_tour(job_id, prise["attempts"], tour)
     servi = usage.get("model")
+    servi = servi.strip() if isinstance(servi, str) and servi.strip() else None
+    meta = {"runner_job_id": int(job_id), "attempt": prise["attempts"], "turn": int(tour),
+            **({"servi": servi} if servi else {}),
+            **({"cache_non_declare": True} if cache_non_declare else {})}
+    tours_en_jetons.signaler_modele_divergent(
+        uid, servi=servi, attendu=prise.get("model"), org=prise["org_id"],
+        key_mode=prise["cle_partagee"].get("mode"), meta=meta)
     tours_en_jetons.compter_tour(
-        tours.cle_du_tour(job_id, prise["attempts"], tour),
-        model=servi if isinstance(servi, str) and servi.strip() else prise.get("model"),
-        sub=prise["sub"], org=prise["org_id"], run_id=prise.get("run_id"),
-        tokens=postes, key_mode=prise["cle_partagee"].get("mode"),
-        meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
-              "turn": int(tour),
-              **({"cache_non_declare": True} if cache_non_declare else {})})
+        uid, model=prise.get("model"), sub=prise["sub"], org=prise["org_id"],
+        run_id=prise.get("run_id"), tokens=postes,
+        key_mode=prise["cle_partagee"].get("mode"), meta=meta)
 
 
 def _journaliser_un_tour(job_id: int, tour: int, usage: dict, postes: dict,

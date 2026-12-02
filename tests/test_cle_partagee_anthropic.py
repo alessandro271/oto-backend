@@ -442,6 +442,26 @@ def test_un_tour_se_regle_a_ses_quatre_comptes_de_jetons(budget):
     assert {u: ligne["args"][u] for u in tokens} == tokens, "les mêmes jetons au journal"
 
 
+@pytest.mark.parametrize("declare, divergent", [
+    ("claude-haiku-4-5", True),                  # un modèle moins cher que celui du travail
+    ("claude-sonnet-5-20261001", False),         # le même, à sa date de version
+    (None, False)])
+def test_le_journal_garde_le_modele_du_travail_pas_celui_que_le_worker_declare(
+        monkeypatch, budget, declare, divergent):
+    """Le modèle qui fait foi est celui du travail (réservé et facturé à son prix) : ce
+    que le worker déclare est gardé à part (`servi`), et un autre modèle se signale."""
+    signaux = []
+    monkeypatch.setattr(RJ.tours_en_jetons.limite_refus_top, "noter_credits",
+                        lambda classe, payeur, mode, t: signaux.append((classe, payeur)))
+    usage = {k: v for k, v in _TOUR.items() if k != "model"}
+    RJ._jobs(_ctx(), RJ.JobsInput(op="meter", job_id=9, turn=3, result={
+        **usage, **({"model": declare} if declare else {})}))
+    [ligne] = budget["journal"]
+    assert ligne["args"]["model"] == "claude-sonnet-5"
+    assert ligne["args"].get("servi") == declare
+    assert signaux == ([("model_mismatch:anthropic", f"org:{ORG}")] if divergent else [])
+
+
 @pytest.mark.parametrize("poste", ["usage_input", "usage_output"])
 def test_un_tour_sans_entree_ou_sortie_est_REFUSE(budget, poste):
     """Le worker s'arrête sur ce refus : un travail ne continue pas sur notre clé
@@ -490,7 +510,8 @@ def test_un_journal_illisible_ne_coupe_jamais_le_tour_et_se_signale(monkeypatch,
     assert _metrer(3)["ok"] is True
     [(uid, k)] = signales
     assert uid == "runner:9:2:3" and k["org"] == ORG and k["model"] == "claude-sonnet-5"
-    assert k["meta"] == {"runner_job_id": 9, "attempt": 2, "turn": 3}
+    assert k["meta"] == {"runner_job_id": 9, "attempt": 2, "turn": 3,
+                         "servi": "claude-sonnet-5"}
     assert k["tokens"]["input_tokens"] == 100 and k["key_mode"] == "platform"
 
 

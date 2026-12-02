@@ -138,6 +138,7 @@ def test_chaque_tour_s_ecrit_une_fois_au_journal_quel_que_soit_le_mode(travail, 
         "ok": True, "quantity": None, "key_mode": "platform"}
     assert t0["run_id"] is not None
     assert t0["args"] == {"runner_job_id": jid, "attempt": 1, "turn": 0,
+                          "servi": "claude-sonnet-5-20261001",
                           "model": "claude-sonnet-5", "input_tokens": 100,
                           "output_tokens": 50, "cache_creation_input_tokens": 0,
                           "cache_read_input_tokens": 1000}
