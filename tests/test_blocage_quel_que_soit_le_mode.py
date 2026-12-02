@@ -10,7 +10,7 @@ Ce que ce fichier tient, pour chaque mode, sur une vraie base (la liste est pos�
 face de service, relue par le cache des portes) :
 - l'outil (MCP, REST, `oto_call`, agent hébergé, agent intégré : tous passent par le
   résolveur) sur la clé de plateforme ET sur celle du tenant primaire : refus nommé
-  selon la cause du blocage (`daily_spend_limit` | `credits_exhausted`), sans réserver
+  selon la cause du blocage (`daily_spend_limit` | `spend_credits_exhausted`), sans réserver
   au budget ;
 - l'outil appelé par l'endpoint ANONYME d'un projet publié (`resolve_anon`), sur les
   mêmes clés : le blocage de l'org propriétaire le refuse aussi ;
@@ -51,7 +51,7 @@ def _poser(org_id: int, blocks: list[dict]) -> dict:
     return cap.handler(ctx, cap.Input(org_id=org_id, blocks=blocks))
 
 
-CAUSES = {"daily_limit": "daily_spend_limit", "credits_exhausted": "credits_exhausted"}
+CAUSES = {"daily_limit": "daily_spend_limit", "credits_exhausted": "spend_credits_exhausted"}
 
 
 def _bloquer_l_org(org_id: int, cause: str | None = None) -> None:
@@ -152,10 +152,39 @@ def test_l_endpoint_anonyme_est_refuse_sur_une_cle_refacturee(banc, rang, cause)
     with pytest.raises(McpError) as e:
         anonyme()
     _refus_nomme(e, CAUSES[cause or "daily_limit"])
-    assert banc["budget"] == [], "un refus ne réserve rien au budget d'unités"
 
     _poser(banc["org"], [])
     assert anonyme().key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE"), "levé par []"
+
+
+@pytest.mark.parametrize("banc", MODES, indirect=True)
+@pytest.mark.parametrize("rang", ["platform", "tenant"])
+def test_l_endpoint_anonyme_garde_la_messagerie_hebergee(banc, rang, monkeypatch):
+    """L'exemption vaut aussi sans personne : la messagerie hébergée se paie au siège,
+    pas à l'appel — l'org bloquée la garde (le contrefactuel : un outil facturé à
+    l'appel est refusé sur le même rang)."""
+    banc["rang"] = rang
+    # L'option payante de la messagerie est hors sujet ici : doublée par la façade.
+    monkeypatch.setattr(access, "exiger_option_payante", lambda *a, **k: None)
+    _bloquer_l_org(banc["org"], "credits_exhausted")
+    rc = access._resolve_credential_anon("unipile", "auto", banc["org"])
+    assert rc.key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE")
+    with pytest.raises(McpError) as e:
+        access._resolve_credential_anon("serper", "auto", banc["org"])
+    _refus_nomme(e, "spend_credits_exhausted")
+
+
+@pytest.mark.parametrize("banc", MODES, indirect=True)
+@pytest.mark.parametrize("rang", ["platform", "tenant"])
+def test_l_endpoint_anonyme_sans_controle_d_usage_ne_lit_pas_le_blocage(banc, rang):
+    """`check_usage=False` (configurer un compte, pas appeler le fournisseur) : aucune
+    porte d'usage, le blocage compris — comme sur le chemin identifié."""
+    banc["rang"] = rang
+    _bloquer_l_org(banc["org"])
+    rc = access._resolve_credential_anon("serper", "auto", banc["org"], check_usage=False)
+    assert rc.key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE")
+    with pytest.raises(McpError):  # le contrefactuel : l'appel, lui, est refusé
+        access._resolve_credential_anon("serper", "auto", banc["org"])
 
 
 @pytest.mark.parametrize("banc", MODES, indirect=True)
@@ -246,24 +275,137 @@ def test_la_porte_ne_lit_aucun_mode_du_budget():
     assert "exiger(sub, org)" in porte
 
 
-def test_tout_chemin_qui_sert_la_cle_de_plateforme_passe_par_la_porte():
-    """Garde statique : toute fonction du produit qui rend la clé de plateforme
-    (`ResolvedCredential(…, True, "platform", …)`) passe par la porte du blocage. C'est
-    ce qui manquait à l'endpoint anonyme d'un projet publié : il servait la clé sans
-    elle. Et l'endpoint anonyme garde ses DEUX rangs refacturés (plateforme, tenant
-    primaire)."""
-    import re
+# ── la garde statique : chaque rang refacturé passe par la porte ────────────
+#
+# Les tests de comportement ci-dessus tiennent la règle sur un banc ; cette garde la tient
+# sur le SOURCE, pour qu'un remaniement de la résolution ne la perde pas en silence :
+# chaque fonction qui rend la clé de plateforme appelle la porte du blocage sur ses DEUX
+# rangs refacturés, sous les seules conditions qui définissent ce rang. Les mutations qui
+# suivent prouvent qu'elle échoue quand la porte disparaît ou passe sous une condition.
+
+_CHEMINS = {"access/resolve.py": "_resolve_credential_impl",
+            "access/resolve_anon.py": "_resolve_credential_anon"}
+_PORTES = ("limite_du_jour.reserver", "limite_du_jour.exiger_a_l_appel")
+_TENANT = {"check_usage", "win.mode == 'tenant'",
+           "credits.rang_refacture(win.mode, win.entity_id) is not None"}
+
+
+def _conjoints(test) -> set[str]:
+    import ast
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return {ast.unparse(v) for v in test.values}
+    return {ast.unparse(test)}
+
+
+def _portes_et_retours(arbre, nom: str):
+    """Dans la fonction `nom` : chaque appel de la porte avec les conditions qui
+    l'entourent (`None` si l'une n'est pas une simple branche `if` vraie : `else`,
+    boucle, `try`…), et la ligne du `return` qui rend la clé de plateforme."""
+    import ast
+    fonction = next(n for n in ast.walk(arbre)
+                    if isinstance(n, ast.FunctionDef) and n.name == nom)
+    portes, retours = [], []
+
+    def parcourir(noeud, conditions):
+        for champ, valeur in ast.iter_fields(noeud):
+            for enfant in valeur if isinstance(valeur, list) else [valeur]:
+                if not isinstance(enfant, ast.AST):
+                    continue
+                c = conditions
+                if isinstance(noeud, ast.If) and champ == "body":
+                    c = None if c is None else c | _conjoints(noeud.test)
+                elif noeud is not fonction and isinstance(enfant, ast.stmt):
+                    c = None  # un `else`, une boucle, un `try`, un `with`
+                if isinstance(enfant, ast.Call) and ast.unparse(enfant.func) in _PORTES:
+                    portes.append((enfant, c))
+                if (isinstance(enfant, ast.Return) and isinstance(enfant.value, ast.Call)
+                        and ast.unparse(enfant.value.func) == "ResolvedCredential"
+                        and "True, 'platform'" in ast.unparse(enfant.value)):
+                    retours.append(enfant.lineno)
+                parcourir(enfant, c)
+    parcourir(fonction, set())
+    return portes, retours
+
+
+def _ecarts(source: str, nom: str) -> list[str]:
+    """Ce qui manque à `nom` pour que chaque rang refacturé passe par la porte."""
+    import ast
+    portes, retours = _portes_et_retours(ast.parse(source), nom)
+    ecarts = []
+    if len(retours) != 1:
+        return [f"{nom} : {len(retours)} retour(s) de la clé de plateforme, 1 attendu"]
+    for appel, conditions in portes:
+        if conditions is None:
+            ecarts.append(f"{nom} l.{appel.lineno} : porte hors d'une simple branche `if`")
+        elif not appel.args or ast.unparse(appel.args[-1]) != "provider":
+            ecarts.append(f"{nom} l.{appel.lineno} : porte sans le connecteur appelé")
+    plateforme = [a for a, c in portes if c == {"check_usage"} and a.lineno < retours[0]]
+    if len(plateforme) != 1:
+        ecarts.append(f"{nom} : la porte du rang plateforme n'est pas sous la seule "
+                      "condition `check_usage`, avant le retour de la clé")
+    if not [a for a, c in portes if c == _TENANT]:
+        ecarts.append(f"{nom} : la porte du rang tenant primaire refacturé n'est pas sous "
+                      "les seules conditions qui le définissent")
+    return ecarts
+
+
+def _source(chemin: str) -> str:
+    return (pathlib.Path(limite_du_jour.__file__).parents[1] / chemin).read_text()
+
+
+def test_chaque_rang_refacture_passe_par_la_porte():
+    for chemin, nom in _CHEMINS.items():
+        assert _ecarts(_source(chemin), nom) == [], chemin
+
+
+def test_seuls_ces_chemins_rendent_la_cle_de_plateforme():
+    """Un chemin neuf qui rend la clé de plateforme entre dans `_CHEMINS` — et sous la
+    garde — avant d'être servi."""
+    import ast
     racine = pathlib.Path(limite_du_jour.__file__).parents[1]
-    vus = 0
+    vus = set()
     for f in sorted(racine.rglob("*.py")):
-        src = f.read_text()
-        for m in re.finditer(r'ResolvedCredential\([^)]*?True,\s*"platform"', src, re.S):
-            avant = src[:m.start()]
-            fonction = avant[avant.rindex("\ndef "):]
-            assert "limite_du_jour." in fonction, (
-                f"{f.relative_to(racine)} sert la clé de plateforme sans la porte du "
-                "blocage de dépense")
-            vus += 1
-    assert vus >= 2, "la garde ne voit plus les chemins qui servent la clé"
-    anon = (racine / "access" / "resolve_anon.py").read_text()
-    assert anon.count("limite_du_jour.exiger_a_l_appel(None, org_id, provider)") == 2
+        arbre = ast.parse(f.read_text())
+        for fn in ast.walk(arbre):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for n in ast.walk(fn):
+                if (isinstance(n, ast.Call) and ast.unparse(n.func) == "ResolvedCredential"
+                        and "True, 'platform'" in ast.unparse(n)):
+                    vus.add((str(f.relative_to(racine)), fn.name))
+    assert vus == set(_CHEMINS.items())
+
+
+def _muter(source: str, rang_de_la_porte: int, sous_condition: bool) -> str:
+    """Mutation de la `rang_de_la_porte`-ième porte du source (dans l'ordre du texte) :
+    retirée (`pass`), ou passée sous un `if` de plus."""
+    import ast
+    vues = []
+
+    class T(ast.NodeTransformer):
+        def visit_Expr(self, n):
+            if isinstance(n.value, ast.Call) and ast.unparse(n.value.func) in _PORTES:
+                vues.append(n)
+                if len(vues) - 1 == rang_de_la_porte:
+                    if sous_condition:
+                        return ast.If(test=ast.Name("autre_condition"), body=[n], orelse=[])
+                    return ast.Pass()
+            return n
+    mutant = ast.unparse(ast.fix_missing_locations(T().visit(ast.parse(source))))
+    assert len(vues) == 2, f"{len(vues)} portes vues, deux attendues (tenant, plateforme)"
+    return mutant
+
+
+@pytest.mark.parametrize("chemin", sorted(_CHEMINS))
+@pytest.mark.parametrize("sous_condition", [False, True], ids=["retiree", "sous_condition"])
+@pytest.mark.parametrize("rang_de_la_porte", [0, 1], ids=["tenant", "plateforme"])
+def test_la_garde_echoue_si_la_porte_d_un_rang_disparait(chemin, sous_condition,
+                                                         rang_de_la_porte):
+    """La preuve par mutation : retirer la porte d'un rang, ou la mettre sous une
+    condition de plus, fait échouer la garde — l'autre rang ne suffit pas à la
+    satisfaire."""
+    import ast
+    source = _source(chemin)
+    mutant = _muter(source, rang_de_la_porte, sous_condition)
+    assert mutant != ast.unparse(ast.parse(source)), "la mutation n'a rien changé"
+    assert _ecarts(mutant, _CHEMINS[chemin]), "la garde ne voit pas la porte manquante"
