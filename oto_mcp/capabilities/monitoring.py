@@ -102,7 +102,7 @@ class RateLimitTopRow(BaseModel):
     # (`bornes_processus`) : corps → defaut|upload, outil → l'outil, sql → la fonction
     # appelante, session → mcp ; credits (budget d'unités, des SIGNAUX : `refus` y
     # compte les signaux) → unpriced:<connector>.<function> | unreported:<outil>
-    # spend_blocks (lectures manquées de la liste des blocages de dépense, fail-open) →
+    # spend_blocks (lectures manquées de la liste des blocages de dépense) →
     # relecture_illisible | jamais_lue
     classe: str
     cle: str                      # empreinte (sha256 tronqué) ; `*` = clés au-delà de la borne

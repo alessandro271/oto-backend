@@ -23,6 +23,8 @@ def refus(code: str, message: str) -> AuthzDenied:
         return AuthzDenied(402, "spend_credits_exhausted", message)
     if code == "daily_spend_limit":
         return AuthzDenied(429, "daily_spend_limit", message)
+    if code == "spend_blocks_unavailable":
+        return AuthzDenied(503, "spend_blocks_unavailable", message)
     raise ValueError(f"{code!r} n'est pas un refus de blocage de dépense")
 
 

@@ -19,9 +19,10 @@ l'ancien code l'ignore (il n'écrit pas la colonne, le défaut la remplit).
 Retour arrière : retire la colonne — **seulement APRÈS le retour du code d'avant**. Le
 code de ce lot lit la colonne : sans elle, la lecture de la liste des blocages échoue.
 Un processus qui tourne garde alors la dernière liste lue ; un processus qui (re)démarre
-n'en a aucune et n'applique plus AUCUN blocage tant que la lecture échoue (fail-open,
-`access/limite_du_jour`, classe `jamais_lue`, alerte Sentry). Sous le code d'avant, les
-blocages restent posés et leur refus redevient celui d'une limite du jour.
+n'en a aucune et REFUSE tous les appels payants (`spend_blocks_unavailable`, 503) tant
+que la lecture échoue (`access/limite_du_jour`, classe `jamais_lue`, alerte Sentry).
+Sous le code d'avant, les blocages restent posés et leur refus redevient celui d'une
+limite du jour.
 
 Révision : 20261202_1148_cause_blocages
 Précédente : 20261201_1720_agents_sans_office

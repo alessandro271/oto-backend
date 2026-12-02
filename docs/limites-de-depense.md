@@ -69,6 +69,7 @@ commerce, et le refus la dit — code, statut et message distincts, déclarés a
 |---|---|---|
 | `daily_limit` (défaut : un blocage poussé sans `cause`) | une limite de dépense du jour fixée par un admin de l'org est atteinte | `daily_spend_limit`, 429 — « limite posée par un admin, reprise à `until` » |
 | `credits_exhausted` | les crédits qui paient ces appels sont épuisés | `spend_credits_exhausted`, 402 — « crédits épuisés, reprise une fois rechargés » |
+| — (pas un blocage posé) | le processus n'a encore JAMAIS lu la liste des blocages depuis son démarrage | `spend_blocks_unavailable`, 503 — « à réessayer dans quelques secondes » (§ 5) |
 
 Le code `spend_credits_exhausted` est à lui : `credits_exhausted` est déjà le refus d'un
 connecteur décrit dont le compte chez le FOURNISSEUR est à sec — un client qui branche sur
@@ -82,12 +83,12 @@ repousse tant que le solde reste vide.
 
 | porte | garde | refus (selon la cause) |
 |---|---|---|
-| outil (direct, `oto_call`, agent hébergé) | `access/resolve.py`, quand la clé de plateforme ou celle du tenant primaire gagne, avant la réservation | `daily_spend_limit` \| `spend_credits_exhausted` (`ErrorData.data.code`, `cause`, `scope`, `until`) |
+| outil (direct, `oto_call`, agent hébergé) | `access/resolve.py`, quand la clé de plateforme ou celle du tenant primaire gagne, avant la réservation | `daily_spend_limit` \| `spend_credits_exhausted` (`ErrorData.data.code`, `cause`, `scope`, `until`) \| `spend_blocks_unavailable` |
 | outil par l'endpoint anonyme d'un projet publié | `access/resolve_anon.py`, quand la clé de plateforme ou celle du tenant primaire gagne : sans personne, seul le blocage de l'org propriétaire le touche | idem |
-| travail d'agent hébergé, à sa réservation | `runner_jobs` (clé partagée refacturée), avant le plancher | travail arrêté, raison `daily_spend_limit : …` \| `spend_credits_exhausted : …` |
-| tour de modèle d'un agent hébergé | `runner_jobs._reserver_un_tour` | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 |
-| agent intégré, avant le flux | `copilot/routes._limite_du_jour` (après `_plafond`), qui résout la clé seulement si un blocage vise la personne | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 |
-| tour de l'agent intégré, en plein flux | `copilot/cle.reserver`, à chaque appel au modèle | événement `error` avec `code: daily_spend_limit` \| `spend_credits_exhausted`, dans la réponse 200 |
+| travail d'agent hébergé, à sa réservation | `runner_jobs` (clé partagée refacturée), avant le plancher | travail arrêté, raison `daily_spend_limit : …` \| `spend_credits_exhausted : …` ; liste jamais lue : rendu à la file |
+| tour de modèle d'un agent hébergé | `runner_jobs._reserver_un_tour` | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 \| `spend_blocks_unavailable` 503 |
+| agent intégré, avant le flux | `copilot/routes._limite_du_jour` (après `_plafond`), qui résout la clé seulement si un blocage vise la personne | `daily_spend_limit` 429 \| `spend_credits_exhausted` 402 \| `spend_blocks_unavailable` 503 |
+| tour de l'agent intégré, en plein flux | `copilot/cle.reserver`, à chaque appel au modèle | événement `error` avec `code: daily_spend_limit` \| `spend_credits_exhausted` \| `spend_blocks_unavailable`, dans la réponse 200 |
 
 Une route REST qui résout une clé pour son propre compte relaie le refus **tel quel**,
 code et statut : la transcription (`me.transcription.create` et le dépôt direct,
@@ -107,16 +108,19 @@ délégation de clé). Tout autre connecteur sur une clé refacturée est refus�
 
 ## 5. Choix assumés
 
-- **Fail-open**, à l'inverse de la suspension : une limite est un garde-fou que le client
-  se pose. Une liste illisible ne bloque personne ; la dernière liste lue reste servie.
-  **Mais elle se voit** : chaque lecture manquée compte dans le palmarès `spend_blocks`
+- **Une liste illisible** : déjà lue au moins une fois par le processus, la dernière
+  liste lue reste servie (classe `relecture_illisible`). **Jamais lue** depuis le
+  démarrage (classe `jamais_lue`), le processus ne sait pas qui est bloqué : il
+  **refuse les appels payants** — tout appel qu'une porte du tableau ci-dessus examine,
+  dans une org — de `spend_blocks_unavailable` (503, `retryable: true`), distinct du
+  refus d'un blocage, jusqu'à la première lecture réussie (décision du 02/12/2026). Le
+  démarrage n'en dépend pas : la liste se lit au premier appel payant. Un travail
+  d'agent hébergé n'est pas arrêté : il retourne à la file. **Et elle se voit** : chaque lecture manquée compte dans le palmarès `spend_blocks`
   (`limite_refus_top`, lu par `oto_admin_monitoring op=transport`, `rate_limit_top`), et
   part à Sentry en `error` (étiquette `oto.limite_du_jour=liste_illisible`, au plus une
   fois par 5 min et par processus tant que l'épisode dure ; ni texte d'erreur ni
-  identifiant). Deux classes : `relecture_illisible` (une liste déjà lue reste servie) et
-  `jamais_lue` — **un processus qui démarre sans pouvoir lire la liste n'applique aucun
-  blocage** tant qu'elle reste illisible (la liste se lit au premier appel qui la
-  consulte, puis se relit toutes les 5 s jusqu'à ce qu'elle réponde).
+  identifiant). La liste se lit au premier appel qui la consulte, puis se relit toutes
+  les 5 s jusqu'à ce qu'elle réponde.
 - **Aucune lecture de base par appel** : la liste des blocages en cours est en mémoire,
   relue toutes les 30 s par processus (`limite_du_jour.TTL_S`), comme celle des orgs
   suspendues. Un blocage atteint les autres processus en 30 s au plus.

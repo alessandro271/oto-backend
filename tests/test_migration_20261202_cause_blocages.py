@@ -82,7 +82,7 @@ def test_le_blocage_d_avant_est_une_limite_du_jour_et_le_retour_arriere_le_garde
         assert c.execute("SELECT count(*) FROM spend_blocks WHERE org_id = %s",
                          (oid,)).fetchone()[0] == 1, "le blocage reste posé"
     # Le code de ce lot sur la base sans la colonne (retour arrière joué trop tôt) : la
-    # liste est illisible, un processus qui n'en a jamais lu n'applique AUCUN blocage —
+    # liste est illisible, un processus qui n'en a jamais lu refuse les appels payants —
     # et le dit (compteur `jamais_lue`). C'est pourquoi la révision ne se défait qu'après
     # le retour du code d'avant.
     from oto_mcp import limite_refus_top
@@ -92,7 +92,7 @@ def test_le_blocage_d_avant_est_une_limite_du_jour_et_le_retour_arriere_le_garde
                         lambda classe, t: vu.append(classe))
     monkeypatch.setattr(limite_du_jour, "_cache",
                         {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
-    assert limite_du_jour.blocage("u-1", oid) is None
+    assert limite_du_jour.blocage("u-1", oid)["cause"] == limite_du_jour.LISTE_INCONNUE
     assert vu == ["jamais_lue"]
     command.upgrade(_alembic(), _REVISION)
     limite_du_jour.invalider()

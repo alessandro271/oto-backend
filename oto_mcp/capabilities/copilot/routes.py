@@ -12,7 +12,8 @@ token would turn the panel into a model endpoint paid by the instance, driven by
 And never past the account's daily spend ceiling (429 `copilot_daily_cap`, `depense.py`).
 Nor past a daily spend limit an org admin set, on a key the operator re-bills (429
 `daily_spend_limit`, `access/limite_du_jour`), nor past a block for credits used up
-(402 `spend_credits_exhausted`, same module).
+(402 `spend_credits_exhausted`, same module), nor while this server has not yet read
+the list of blocks (503 `spend_blocks_unavailable`).
 
 Every refusal that happens once the stream is open comes as an `error` event followed
 by `done`, inside a 200: the panel shows it in the conversation. Only the refusals that
@@ -163,7 +164,7 @@ class CopilotEvent(BaseModel):
     last. `audio` (only when the request asked `speak`): the final answer read aloud —
     `url` (signed, temporary), `content_type`, `chars` (characters read). `error` carries
     `code` when the step was refused for a named reason (`daily_spend_limit`,
-    `spend_credits_exhausted`, `insufficient_credits`, `no_model_key`…), so a client tells a refusal from a failure."""
+    `spend_credits_exhausted`, `spend_blocks_unavailable`, `insufficient_credits`, `no_model_key`…), so a client tells a refusal from a failure."""
     type: str
     thread_id: Optional[str] = None
     text: Optional[str] = None
@@ -510,12 +511,16 @@ _CREDITS_EPUISES = DeclaredError(402, "spend_credits_exhausted",
                                  "on a key the operator re-bills, a block for credits used "
                                  "up concerns the person or the org "
                                  "(`access/limite_du_jour`)")
+_LISTE_INCONNUE = DeclaredError(503, "spend_blocks_unavailable",
+                                "on a key the operator re-bills, this server has not yet "
+                                "read the list of spend blocks since it started: retry "
+                                "shortly (`access/limite_du_jour`)")
 
 CAPABILITIES += [
     Capability(
         key="copilot.turn", handler=_turn, Input=TurnInput, Output=CopilotEvent,
         authz=ORG_MEMBER, mcp=None,
-        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES,
+        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES, _LISTE_INCONNUE,
                 DeclaredError(400, "unknown_attachment",
                               "an id of `attachments` is not the caller's in this org, or "
                               "does not exist")),
@@ -528,7 +533,7 @@ CAPABILITIES += [
     Capability(
         key="copilot.client_result", handler=_client_result, Input=ClientResultInput,
         Output=CopilotEvent, authz=ORG_MEMBER, mcp=None,
-        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES),
+        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES, _LISTE_INCONNUE),
         rest=RestBinding("POST", "/api/copilot/threads/{thread_id}/client-results",
                          media=_SSE, provisoire=True,
                          allow_api_token=False),
@@ -537,7 +542,7 @@ CAPABILITIES += [
     Capability(
         key="copilot.approval", handler=_approval, Input=ApprovalInput,
         Output=CopilotEvent, authz=ORG_MEMBER, mcp=None,
-        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES),
+        errors=(*_PORTE, _PLAFOND, _LIMITE_DU_JOUR, _CREDITS_EPUISES, _LISTE_INCONNUE),
         rest=RestBinding("POST", "/api/copilot/threads/{thread_id}/approvals/{approval_id}",
                          media=_SSE, provisoire=True,
                          allow_api_token=False),

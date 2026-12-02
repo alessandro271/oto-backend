@@ -1,8 +1,9 @@
 """Les limites de dépense du jour (`docs/limites-de-depense.md`) : le cœur APPLIQUE la liste
 de blocages que pousse le commerce, il ne compte rien.
 
-1. la liste en mémoire (`access/limite_du_jour`) : qui est bloqué, jusqu'à quand, et
-   fail-open quand elle est illisible ;
+1. la liste en mémoire (`access/limite_du_jour`) : qui est bloqué, jusqu'à quand ;
+   illisible, la dernière liste lue reste servie, et un processus qui ne l'a JAMAIS lue
+   refuse les appels payants jusqu'à sa première lecture ;
 2. la face de service (`service.org.spend_blocks.*`) : ce qu'elle refuse à la saisie ;
 3. les trois portes — l'outil (le résolveur), le tour d'un agent hébergé (à la réservation
    du travail et à chaque tour), le tour de l'agent intégré ;
@@ -90,18 +91,48 @@ def test_la_liste_est_lue_une_fois_par_fenetre(liste):
     assert liste["lectures"] == 2
 
 
-def test_une_liste_jamais_lue_et_illisible_ne_bloque_personne(liste):
-    """FAIL-OPEN, à l'inverse de la suspension : une limite est un garde-fou du client."""
+def test_une_liste_jamais_lue_refuse_les_appels_payants_jusqu_a_sa_lecture(liste):
+    """Décision du 02/12/2026 : un processus qui n'a JAMAIS lu la liste ne sait pas qui est
+    bloqué — il refuse les appels payants d'un refus à lui, à réessayer, distinct de celui
+    d'un blocage. La première lecture réussie le lève (la liste vide : tout passe)."""
     liste["panne"] = RuntimeError("base injoignable")
+    b = limite_du_jour.blocage("u-1", 7)
+    assert b["cause"] == limite_du_jour.LISTE_INCONNUE
+    assert (limite_du_jour.code(b), limite_du_jour.statut(b)) == (
+        "spend_blocks_unavailable", 503)
+    with pytest.raises(McpError) as e:
+        limite_du_jour.exiger("u-1", 7)
+    assert e.value.error.data == {"code": "spend_blocks_unavailable", "retryable": True}
+    assert "Retry" in e.value.error.message
+    assert limite_du_jour.blocage("u-1", None) is None, "sans org, aucun blocage possible"
+    # La lecture se retente toutes les `RETRY_S` secondes : la panne levée, la liste lue
+    # lève le refus.
+    liste["panne"] = None
+    limite_du_jour.invalider()
     assert limite_du_jour.blocage("u-1", 7) is None
+    limite_du_jour.exiger("u-1", 7)
+    assert limite_du_jour._cache["lue"] is True
+
+
+def test_une_liste_jamais_lue_ne_fait_rien_planter(liste):
+    """Le refus est un refus nommé, jamais une exception de la base : le démarrage et la
+    porte n'en dépendent pas (la liste se lit au premier appel payant, pas avant)."""
+    liste["panne"] = OSError("connexion refusée")
+    assert liste["lectures"] == 0, "rien n'est lu avant le premier appel"
+    for _ in range(3):
+        assert limite_du_jour.blocage("u-1", 7)["cause"] == limite_du_jour.LISTE_INCONNUE
+    assert liste["lectures"] == 1, "relue au plus toutes les `RETRY_S` secondes"
 
 
 def test_une_relecture_illisible_garde_la_derniere_liste(liste):
+    """Une fois la liste lue, une lecture qui échoue garde la dernière connue : la
+    personne bloquée l'est encore, son collègue passe — pas de refus « liste inconnue »."""
     liste["blocs"] = [_bloc(7, "u-1", "member")]
     assert limite_du_jour.blocage("u-1", 7) is not None
     limite_du_jour.invalider()
     liste["panne"] = RuntimeError("base injoignable")
-    assert limite_du_jour.blocage("u-1", 7) is not None
+    assert limite_du_jour.blocage("u-1", 7)["cause"] == "daily_limit"
+    assert limite_du_jour.blocage("u-2", 7) is None
 
 
 def test_le_refus_d_outil_est_nomme_et_dit_quand_ca_reprend(liste):
@@ -137,9 +168,12 @@ def test_le_refus_pour_credits_epuises_dit_sa_cause(liste):
 
 def test_chaque_cause_a_son_refus():
     from oto_mcp.db import spend_blocks as sb
-    assert set(limite_du_jour.REFUS) == set(sb.CAUSES)
+    assert set(limite_du_jour.REFUS) == set(sb.CAUSES) | {limite_du_jour.LISTE_INCONNUE}
+    assert limite_du_jour.LISTE_INCONNUE not in sb.CAUSES, "jamais une cause posée"
     assert limite_du_jour.REFUS[sb.LIMITE_DU_JOUR] == ("daily_spend_limit", 429)
     assert limite_du_jour.REFUS[sb.CREDITS_EPUISES] == ("spend_credits_exhausted", 402)
+    assert limite_du_jour.REFUS[limite_du_jour.LISTE_INCONNUE] == (
+        "spend_blocks_unavailable", 503)
 
 
 def test_aucun_code_du_blocage_n_a_deja_un_autre_sens():
@@ -208,15 +242,15 @@ def _alertes(vu) -> list[dict]:
 
 
 def test_un_processus_qui_demarre_sans_liste_le_dit(liste, signaux):
-    """Aujourd'hui (fail-open) : jamais lue et illisible, la liste ne bloque PERSONNE.
-    Ce n'est plus silencieux : une alerte `error` étiquetée et un compteur, classe
-    `jamais_lue` — même après plusieurs essais (l'instant de relecture n'en fait pas une
-    liste lue)."""
+    """Jamais lue et illisible, la liste fait refuser les appels payants — et le dit :
+    une alerte `error` étiquetée et un compteur, classe `jamais_lue` — même après
+    plusieurs essais (l'instant de relecture n'en fait pas une liste lue)."""
     liste["blocs"] = [_bloc(7)]
     liste["panne"] = RuntimeError("connexion à db.exemple.test:5432 refusée pour alice")
-    assert limite_du_jour.blocage("u-1", 7) is None
+    inconnue = limite_du_jour.LISTE_INCONNUE
+    assert limite_du_jour.blocage("u-1", 7)["cause"] == inconnue
     limite_du_jour.invalider()
-    assert limite_du_jour.blocage("u-1", 7) is None
+    assert limite_du_jour.blocage("u-1", 7)["cause"] == inconnue
     assert signaux["compteur"] == ["jamais_lue", "jamais_lue"]
     alertes = _alertes(signaux)
     assert len(alertes) == 1, "une alerte par fenêtre, pas une par lecture"
@@ -275,7 +309,7 @@ def test_le_compteur_est_un_palmares_du_processus():
     top.noter_blocages_illisibles("jamais_lue", 0.0)
     assert top.PALMARES_BLOCAGES in top.palmares_du_processus()
     assert top.PALMARES_BLOCAGES.compteurs == {
-        ("jamais_lue", top.empreinte("instance")): [1, 0.0, 0.0, "fail_open"]}
+        ("jamais_lue", top.empreinte("instance")): [1, 0.0, 0.0, "enforce"]}
 
 
 # ── 2. la face de service ───────────────────────────────────────────────────
@@ -611,7 +645,8 @@ def test_chaque_porte_http_declare_chaque_cause():
 
 @pytest.mark.parametrize("cause, attendu", [("daily_limit", (429, "daily_spend_limit")),
                                              ("credits_exhausted",
-                                              (402, "spend_credits_exhausted"))])
+                                              (402, "spend_credits_exhausted")),
+                                             (None, (503, "spend_blocks_unavailable"))])
 def test_la_transcription_relaie_le_refus_tel_quel(liste, monkeypatch, cause, attendu):
     """La transcription résout la clé de plateforme pour son propre compte : un blocage
     y rend son refus, code et statut — pas un `credential_unavailable` 400 qui
@@ -623,7 +658,10 @@ def test_la_transcription_relaie_le_refus_tel_quel(liste, monkeypatch, cause, at
     from oto_mcp.capabilities.docs import common as docs_common
     monkeypatch.setattr(docs_common, "can", lambda *a: True)
     fichier = SimpleNamespace(data=b"audio", filename="a.mp3", mime="audio/mpeg")
-    liste["blocs"] = [_bloc(7, cause=cause)]
+    if cause is None:  # la liste jamais lue
+        liste["panne"] = RuntimeError("base injoignable")
+    else:
+        liste["blocs"] = [_bloc(7, cause=cause)]
 
     def bloque(*a, **k):
         limite_du_jour.exiger("u-1", 7)
@@ -640,17 +678,80 @@ def test_la_transcription_relaie_le_refus_tel_quel(liste, monkeypatch, cause, at
     assert (e.value.status, e.value.code) == (400, "credential_unavailable")
 
 
+def test_chaque_porte_refuse_tant_que_la_liste_n_a_jamais_ete_lue(tour, liste,
+                                                                   monkeypatch):
+    """Chaque porte oppose le refus de la liste inconnue tant que ce processus ne l'a
+    jamais lue — l'outil sans rien réserver, le tour d'un agent hébergé, l'agent intégré
+    avant le flux et en plein flux — puis passe dès la première lecture réussie."""
+    from oto_mcp.access import credits
+    from oto_mcp.capabilities.copilot import cle as copilot_cle
+    from oto_mcp.capabilities.copilot import routes
+    from oto_mcp.capabilities.copilot.cle import Cle
+    vu = []
+    monkeypatch.setattr(credits, "reserver", lambda *a: vu.append(("outil", *a)))
+    monkeypatch.setattr(routes.cles, "resoudre", lambda org, sub: Cle("sk", None, "platform"))
+    monkeypatch.setattr(copilot_cle.tours, "reserver_tour",
+                        lambda *a, **k: vu.append(("copilot", *a)) or {"held": True})
+    liste["panne"] = RuntimeError("base injoignable")
+
+    with pytest.raises(McpError) as e:
+        limite_du_jour.reserver("u-1", 7, "platform", "serper")
+    assert e.value.error.data["code"] == "spend_blocks_unavailable"
+    with pytest.raises(AuthzDenied) as e:
+        tour._reserver_un_tour(_Ctx(), 5, 0, 1000)
+    assert (e.value.status, e.value.code) == (503, "spend_blocks_unavailable")
+    with pytest.raises(AuthzDenied) as e:
+        routes._limite_du_jour(_ctx_copilot())
+    assert (e.value.status, e.value.code) == (503, "spend_blocks_unavailable")
+    with pytest.raises(copilot_cle.SansCle) as e:
+        copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
+                             "claude-sonnet-5", 1000)
+    assert (e.value.code, e.value.statut) == ("spend_blocks_unavailable", 503)
+    assert vu == [], "un refus ne réserve rien"
+    # La messagerie hébergée (facturée au siège) et la clé de l'org restent servies.
+    monkeypatch.setattr(limite_du_jour, "facture_a_l_appel", lambda c: c != "unipile")
+    limite_du_jour.reserver("u-1", 7, "platform", "unipile")
+    copilot_cle.reserver(Cle("sk", None, None), "copilot:t:000002", "u-1", 7,
+                         "claude-sonnet-5", 1000)
+
+    liste["panne"] = None
+    limite_du_jour.invalider()
+    vu.clear()
+    limite_du_jour.reserver("u-1", 7, "platform", "serper")
+    assert tour._reserver_un_tour(_Ctx(), 5, 1, 1000)["held"] is True
+    assert routes._limite_du_jour(_ctx_copilot()) is None
+    # `tours` est le même module pour le runner et l'agent intégré.
+    assert [v[0] for v in vu] == ["outil", "copilot"] and vu[0][1:] == ("u-1", 7, "platform")
+
+
+def test_un_travail_attend_la_liste_au_lieu_d_etre_arrete():
+    """À la réservation du travail, la liste jamais lue ne l'arrête pas : rien à lui
+    reprocher, il retourne à la file sans compter la tentative."""
+    from oto_mcp.capabilities import runner_jobs
+    src = pathlib.Path(runner_jobs.__file__).read_text()
+    branche = src[src.index('bloc := limite_du_jour.refus(job.get("sub"), job["org_id"])'):
+                  src.index("_refuser_sans_cle(job, appelant, _limite_du_jour(job, bloc))")]
+    assert "limite_du_jour.code(bloc) == limite_du_jour.CODE_LISTE_INCONNUE" in branche
+    assert ("db.rendre_a_la_file(job[\"id\"], appelant, _ATTEND_LA_LISTE_DES_BLOCAGES)"
+            in branche)
+
+
 # ── 3 bis. sans aucune limite posée : rien ne change ───────────────────────
 
 @pytest.mark.parametrize("panne", [None, RuntimeError("base injoignable")])
 def test_sans_aucune_limite_aucune_porte_ne_change_rien(tour, liste, monkeypatch, panne):
-    """La limite est ÉTEINTE PAR DÉFAUT : sans blocage poussé (ou liste illisible), chaque
+    """La limite est ÉTEINTE PAR DÉFAUT : sans blocage poussé (ou une relecture illisible
+    d'une liste vide), chaque
     porte fait exactement ce qu'elle faisait — l'outil réserve, le tour d'un agent
     hébergé réserve, l'agent intégré réserve, et avant le flux AUCUNE clé n'est résolue."""
     from oto_mcp.access import credits
     from oto_mcp.capabilities.copilot import cle as copilot_cle
     from oto_mcp.capabilities.copilot import routes
     from oto_mcp.capabilities.copilot.cle import Cle
+    if panne is not None:
+        # Une liste déjà lue (vide), puis illisible : la dernière connue reste servie.
+        assert limite_du_jour.blocage("u-1", 7) is None
+        limite_du_jour.invalider()
     liste["panne"] = panne
     vu = []
     monkeypatch.setattr(credits, "reserver", lambda *a: vu.append(("outil", *a)))

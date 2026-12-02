@@ -272,6 +272,10 @@ _REFUS_DEPOT = (
     DeclaredError(402, "spend_credits_exhausted",
                   "sur la clé de plateforme, un blocage de dépense pour crédits épuisés "
                   "vise la personne ou l'org (`access/limite_du_jour`)"),
+    DeclaredError(503, "spend_blocks_unavailable",
+                  "sur la clé de plateforme, ce serveur n'a encore jamais lu la liste des "
+                  "blocages de dépense depuis son démarrage : à réessayer "
+                  "(`access/limite_du_jour`)"),
 )
 
 CAPABILITIES += [

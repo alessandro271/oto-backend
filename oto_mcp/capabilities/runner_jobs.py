@@ -784,6 +784,12 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
                 return None
             if payeur is not None and (
                     bloc := limite_du_jour.refus(job.get("sub"), job["org_id"])) is not None:
+                if limite_du_jour.code(bloc) == limite_du_jour.CODE_LISTE_INCONNUE:
+                    # Ce processus ne sait pas encore qui est bloqué : pas notre clé
+                    # maintenant, mais rien à reprocher au travail — il retourne à la
+                    # file, sans compter la tentative.
+                    db.rendre_a_la_file(job["id"], appelant, _ATTEND_LA_LISTE_DES_BLOCAGES)
+                    return None
                 # LA LIMITE DU JOUR : un admin de l'org a fixé une limite de dépense que
                 # la personne sous le compte de laquelle l'agent tourne (ou l'org entière)
                 # a atteinte. Le travail ne part pas sur notre clé ; la clé de l'org, elle,
@@ -922,7 +928,9 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
     - Refusé quel que soit le mode, selon la cause du blocage poussé
       (`access/limite_du_jour`) : `daily_spend_limit` (429), la personne sous le compte
       de laquelle l'agent tourne ou son org a atteint une limite de dépense du jour ;
-      `spend_credits_exhausted` (402), les crédits qui paient sont épuisés.
+      `spend_credits_exhausted` (402), les crédits qui paient sont épuisés ;
+      `spend_blocks_unavailable` (503), ce processus n'a encore jamais lu la liste des
+      blocages (à réessayer).
     - **Idempotent** : le même tour redemandé rend la même réponse.
     - Un travail servi par la clé de SON org n'a rien à réserver : `held: false`."""
     prise = _tentative_partagee(ctx, job_id)
@@ -1329,6 +1337,10 @@ def _limite_du_jour(job: dict, bloc: dict) -> str:
             f"l'org, jusqu'à {fin}. Travail non exécuté sur la clé partagée. Un admin peut "
             f"relever la limite (Réglages → Usage) ; sinon {suite}")
 
+
+_ATTEND_LA_LISTE_DES_BLOCAGES = (
+    "en attente de la liste des blocages de dépense, pas encore lue par ce serveur : la "
+    "clé partagée n'est servie qu'une fois sue la limite du jour.")
 
 _ATTEND_UN_WORKER_QUI_MESURE = (
     "en attente d'un worker qui mesure chaque appel au modèle : la clé partagée n'est "
@@ -2036,6 +2048,11 @@ CAPABILITIES += [
                           "pour crédits épuisés vise la personne sous le compte de "
                           "laquelle l'agent tourne ou l'org (`access/limite_du_jour`) : "
                           "l'appel n'est pas envoyé, le worker s'arrête (4xx, non rejoué)"),
+            DeclaredError(503, "spend_blocks_unavailable",
+                          "`reserve` d'un tour sur une clé refacturée quand ce processus "
+                          "n'a encore jamais lu la liste des blocages de dépense depuis "
+                          "son démarrage (`access/limite_du_jour`) : l'appel n'est pas "
+                          "envoyé, à réessayer"),
             DeclaredError(409, "fleet_not_serving",
                           "`enqueue fleet_id=` désignant une automatisation ni armée ni en "
                           "cours (`draft`, `stopping`, `stopped`…) : l'exécution "

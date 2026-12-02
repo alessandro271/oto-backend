@@ -31,10 +31,11 @@ semaine, qui aurait été coupé, combien de fois, par jour et par limiteur.
   s'écrire, `tours_en_jetons.signaler_perte` : jamais un refus) ; clé = empreinte
   du payeur `org:<id>` ou `user:<sub>`. Le compte `refus` y compte les signaux.
 - `spend_blocks` — les lectures MANQUÉES de la liste des blocages de dépense
-  (`access/limite_du_jour`, fail-open) : classe `relecture_illisible` (la dernière liste
-  lue reste servie) ou `jamais_lue` (le processus n'a encore lu aucune liste : aucun
-  blocage n'est appliqué) ; clé = empreinte de `instance` (aucun porteur : c'est le
-  processus qui ne lit pas), mode `fail_open`. Un signal, pas un refus.
+  (`access/limite_du_jour`) : classe `relecture_illisible` (la dernière liste lue reste
+  servie, mode `last_known`) ou `jamais_lue` (le processus n'a encore lu aucune liste :
+  les appels payants sont refusés, mode `enforce`) ; clé = empreinte de `instance`
+  (aucun porteur : c'est le processus qui ne lit pas). Le compte `refus` y compte les
+  lectures manquées, pas les appels refusés.
 
 Jamais un jeton, une adresse, un e-mail ni un identifiant en clair : une empreinte se
 VÉRIFIE (on calcule celle d'un candidat, `empreinte("org:42")`), elle ne se lit pas.
@@ -236,6 +237,8 @@ def noter_credits(classe: str, payeur: str, mode: str, maintenant: float) -> Non
 
 
 def noter_blocages_illisibles(classe: str, maintenant: float) -> None:
-    """Une lecture manquée de la liste des blocages de dépense (`relecture_illisible` |
-    `jamais_lue`), sous le mode `fail_open` : la porte laisse passer."""
-    publier(PALMARES_BLOCAGES.noter(classe, empreinte("instance"), "fail_open", maintenant))
+    """Une lecture manquée de la liste des blocages de dépense : `relecture_illisible`
+    (mode `last_known` : la dernière liste lue reste servie) | `jamais_lue` (mode
+    `enforce` : les appels payants sont refusés)."""
+    mode = "enforce" if classe == "jamais_lue" else "last_known"
+    publier(PALMARES_BLOCAGES.noter(classe, empreinte("instance"), mode, maintenant))
