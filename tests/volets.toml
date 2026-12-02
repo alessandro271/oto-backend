@@ -524,6 +524,8 @@ sources = [
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
   "oto_mcp/tours_au_cout.py",
+  # Le tour d'un modèle Anthropic compté en jetons au journal (runner et agent intégré).
+  "oto_mcp/tours_en_jetons.py",
   # Où une org laisse tourner les modèles de ses agents (`orgs.allow_cn_models`).
   "oto_mcp/db/regions_de_modeles.py",
   # Les modèles qu'un admin a éteints pour les agents de l'org (`orgs.disabled_models`).
@@ -562,6 +564,7 @@ tests = [
   "tests/**/test_migration_20261201_agents_sans_office.py",
   "tests/**/test_partage_par_defaut.py",
   "tests/**/test_tours_au_cout*.py",
+  "tests/**/test_cle_partagee_anthropic*.py",
   "tests/**/test_regions_de_modeles*.py",
   "tests/api/test_regions_de_modeles_rest.py",
   "tests/**/test_modeles_eteints*.py",

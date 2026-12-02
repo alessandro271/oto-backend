@@ -229,8 +229,8 @@ identité de service (`docs/auth-logto.md` §Identité de service). REST seule, 
 
 | Route | Rend |
 |---|---|
-| `GET /api/service/orgs` | orgs non archivées par id, curseur `after_id` |
-| `GET /api/service/orgs/{id}/members` | membres **par ancienneté** (`joined_at`), email, langue choisie (`locale`, `null` si jamais choisie) ; par défaut les membres seuls, sans lire l'activité ; `?activity=true` : la dernière activité sous l'org, lue sur les totaux par jour (`docs/monitoring.md`), 503 `aggregate_incomplete` si le registre est en retard |
+| `GET /api/service/orgs` | orgs non archivées par id, curseur `after_id`, avec le compte créateur (`created_by`, `null` sans compte) et le tenant effectif |
+| `GET /api/service/orgs/{id}/members` | membres **par ancienneté** (`joined_at`), email, langue choisie (`locale`, `null` si jamais choisie), compte en pause (`suspended`, comme la fiche d'org : un membre en pause reste listé) ; par défaut les membres seuls, sans lire l'activité ; `?activity=true` : la dernière activité sous l'org, lue sur les totaux par jour (`docs/monitoring.md`), 503 `aggregate_incomplete` si le registre est en retard |
 | `GET /api/service/orgs/{id}/usage` | par personne sur `[since, until)` (défaut : le mois en cours) : appels réussis, dont sur clé de plateforme |
 | `GET /api/service/orgs/{id}/entitlements` | `list_for_org` |
 | `PUT /api/service/orgs/{id}/entitlements/{right_key}/{source}` | `grant`, `granted_by = service:<client_id>` ; rend la ligne |

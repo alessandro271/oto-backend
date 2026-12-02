@@ -1303,8 +1303,12 @@ l'org à la réservation suivante, ses agents compris.
 - **Le contrôle qui ne fait pas confiance à la mesure** : `oto_admin_model_spend`
   (`GET /api/admin/platform-keys/model-spend?day=`, admin plateforme) lit le relevé
   d'usage d'Anthropic pour un jour UTC (clé d'admin `OTO_ANTHROPIC_ADMIN_KEY`) et le
-  rapproche, EN JETONS et unité par unité, des règlements `anthropic.messages:<modèle>`
-  du rang plateforme (`meta.tokens`). Il rend l'écart par unité, au total et par modèle
+  rapproche, EN JETONS et unité par unité, des tours de modèle que le JOURNAL D'APPELS
+  a comptés au rang plateforme (`tours_en_jetons` : une ligne `tool_calls`
+  `kind='settlement'`, outil `anthropic`, par tour du runner ou de l'agent intégré sur
+  une clé refacturée, quel que soit le mode du budget d'unités ; jetons et modèle dans
+  `args`). Un jour au-delà de la rétention en ligne du journal est refusé
+  (`day_beyond_journal_retention`). Il rend l'écart par unité, au total et par modèle
   (`by_model`, le modèle sans sa date des deux côtés), et les jetons de toute AUTRE clé
   de l'organisation Anthropic (un worker sur sa clé d'environnement, la Console) ;
   aucun tarif. La clé de plateforme est reconnue par son

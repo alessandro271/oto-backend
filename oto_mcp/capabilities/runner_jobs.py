@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import (_abonnement, _acces_agent, _cle_exigee, _limites_du_run,
                _lignes_reservables, _modele, _ordre_de_service, _temps_gagne_borne)
 from .. import (db, outils_du_travail, runner_consigne, runner_models, time_saved, tool_alias,
-               tours_au_cout)
+               tours_au_cout, tours_en_jetons)
 from ..db import user_subscriptions
 from ..access import credits as budget
 from ..access import credits_tours as tours
@@ -968,8 +968,10 @@ def _exiger_quota_du_tour(prise: dict) -> None:
 def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> dict:
     """L'usage d'UN appel au modèle, payé par une clé PARTAGÉE, réglé au budget d'unités
     — AVANT que le worker continue (18/10/2026) : ses quatre comptes de jetons, chacun
-    sous sa ligne du barème (`access/credits_tours.regler_tour`). L'entrée et le cache, qui
-    ne se réservent pas, se règlent au-delà de la réservation (`exceeded`).
+    sous sa ligne du barème (`access/credits_tours.regler_tour`), après les avoir écrits
+    au journal d'appels (`_journaliser_en_jetons`, quel que soit le mode). L'entrée et
+    le cache, qui ne se réservent pas, se règlent au-delà de la réservation
+    (`exceeded`).
 
     - **Refusé** (422) quand l'entrée ou la sortie n'est pas déclarée : rien ne se
       règle, et le worker s'arrête. Le cache non déclaré se lit zéro, et le règlement
@@ -995,6 +997,7 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
     est = prise["cle_partagee"]
     if tours_au_cout.au_cout(prise.get("model")):
         return _journaliser_un_tour(job_id, tour, usage, postes, prise)
+    _journaliser_en_jetons(job_id, tour, usage, postes, prise, cache_non_declare)
     try:
         r = tours.regler_tour(
             tours.cle_du_tour(job_id, prise["attempts"], tour), prise["sub"], prise["org_id"],
@@ -1016,6 +1019,27 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
         return {"ok": True, "metered": False}
     return {"ok": True, "metered": True, "amount": r["amount"], "exceeded": r["exceeded"],
             "duplicate": not r["settled"]}
+
+
+def _journaliser_en_jetons(job_id: int, tour: int, usage: dict, postes: dict, prise: dict,
+                           cache_non_declare: bool) -> None:
+    """Le tour au journal d'appels, EN JETONS (`tours_en_jetons.compter_tour`), AVANT le
+    budget d'unités : c'est là qu'il se compte, quel que soit le mode du budget. Le
+    modèle est celui que le worker dit servi, sinon celui du travail.
+
+    - **Idempotent** : un rapport rejoué porte la même clé (`cle_du_tour`, la tentative
+      en cours) et n'écrit pas le tour deux fois.
+    - **Ne coupe jamais le tour** : l'appel a eu lieu ; une ligne qu'on ne peut écrire
+      est signalée (suivi d'erreurs, compteur), dans tous les modes."""
+    servi = usage.get("model")
+    tours_en_jetons.compter_tour(
+        tours.cle_du_tour(job_id, prise["attempts"], tour),
+        model=servi if isinstance(servi, str) and servi.strip() else prise.get("model"),
+        sub=prise["sub"], org=prise["org_id"], run_id=prise.get("run_id"),
+        tokens=postes, key_mode=prise["cle_partagee"].get("mode"),
+        meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
+              "turn": int(tour),
+              **({"cache_non_declare": True} if cache_non_declare else {})})
 
 
 def _journaliser_un_tour(job_id: int, tour: int, usage: dict, postes: dict,

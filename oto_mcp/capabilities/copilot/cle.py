@@ -9,7 +9,8 @@ Same decision order as a hosted agent's job (`runner_jobs._avec_cle`):
    RE-BILLED one (the platform's, or the primary tenant's — `credits.rang_refacture`),
    every model call is reserved BEFORE it is sent (its `max_tokens` of output, at the
    model's scale lines) and settled at the four token counts the provider answered —
-   the hosted-agent turn path (`access/credits_tours`), keyed `copilot:<thread>:<n>`.
+   the hosted-agent turn path (`access/credits_tours`), keyed `copilot:<thread>:<n>`;
+   and every such call is written to the call journal in tokens (`journaliser`).
 3. Neither: refused, named.
 
 **Never run free on a re-billed key.** A reservation that the ledger could not hold
@@ -24,6 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
+from ... import tours_en_jetons
 from ...access import credits as budget
 from ...access import credits_tours as tours
 from ...access import limite_du_jour
@@ -130,6 +132,19 @@ def regler(cle: Cle, uid: str, sub: str, org_id: Optional[int], modele: str,
     except Exception:
         logger.exception("copilot : appel %s NON réglé (jetons %s) — l'échéance de la "
                          "réservation le règlera au montant réservé", uid, jetons)
+
+
+def journaliser(cle: Cle, uid: str, sub: str, org_id: int, modele: str, usage: dict,
+                thread_id: str, run_id: Optional[str]) -> None:
+    """Writes one call on a re-billed key to the call journal, in tokens
+    (`tours_en_jetons.compter_tour`), whatever the units budget does with it — finished
+    or cut mid-stream, at what the provider reported. Never raises: the call has
+    happened; a line that cannot be written is reported (error tracker, counter)."""
+    if cle.payeur is None or not any(usage.get(u) for u in tours.UNITES_DU_MODELE):
+        return
+    tours_en_jetons.compter_tour(
+        uid, model=modele, sub=sub, org=org_id, run_id=run_id, tokens=usage,
+        key_mode=cle.payeur, meta={"copilot_thread": thread_id})
 
 
 def clore(cle: Optional[Cle], uid: str) -> None:

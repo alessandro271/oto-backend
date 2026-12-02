@@ -62,6 +62,46 @@ def test_chaque_capacite_est_ouverte_au_service_et_a_lui_seul(cle, monkeypatch):
     assert refus.value.code == "service_required"
 
 
+def _porte(modele, cible) -> bool:
+    """`modele` contient-il `cible`, à quelque profondeur que ce soit (listes comprises) ?"""
+    from typing import get_args
+    from pydantic import BaseModel
+
+    vus, a_voir = set(), [modele]
+    while a_voir:
+        m = a_voir.pop()
+        if m is cible:
+            return True
+        if isinstance(m, type) and issubclass(m, BaseModel) and m not in vus:
+            vus.add(m)
+            a_voir += [f.annotation for f in m.model_fields.values()]
+        else:
+            a_voir += list(get_args(m))
+    return False
+
+
+def test_le_createur_d_une_org_n_est_servi_qu_au_service():
+    """`created_by` désigne un compte : il ne sort que par la face de service. Aucune
+    capacité ne rend la ligne de service d'une org (`ServiceOrgRow`) ailleurs que sous
+    `/api/service/`, ni comme outil MCP ; et la lecture du store qui la nourrit
+    (`list_orgs_page`) n'a pas d'autre appelant."""
+    import pathlib
+    from oto_mcp.capabilities import service_commerce as sc
+
+    servent = [c for c in registry.CAPABILITIES
+               if c.handler is sc._orgs or (c.Output and _porte(c.Output, sc.ServiceOrgRow))]
+    assert [c.key for c in servent] == ["service.orgs.list"]
+    for cap in servent:
+        assert cap.mcp is None
+        liaisons = cap.rest if isinstance(cap.rest, tuple) else (cap.rest,)
+        assert all(r.path.startswith("/api/service/") for r in liaisons)
+        assert _authz.accepts_service(cap.authz)
+    racine = pathlib.Path(sc.__file__).resolve().parents[1]
+    appelants = sorted(str(f.relative_to(racine)) for f in racine.rglob("*.py")
+                       if "list_orgs_page(" in f.read_text(encoding="utf-8"))
+    assert appelants == ["capabilities/service_commerce.py", "org_store/orgs.py"]
+
+
 def test_une_date_sans_fuseau_sort_en_utc_explicite():
     """#1073 : une colonne de la base servie rendait `created_at` sans fuseau, et le
     commerce ne pouvait pas la comparer à une date réelle."""
@@ -193,6 +233,41 @@ def test_chaque_membre_porte_sa_langue_choisie(registre_a_jour, activity):
                                        activity=activity)["members"]}
     assert out[fr]["locale"] == "fr"
     assert out[sans]["locale"] is None, "jamais choisie : None, pas une langue devinée"
+
+
+@pytest.mark.parametrize("activity", [False, True], ids=["membres_seuls", "activite"])
+def test_un_membre_en_pause_reste_liste_et_le_dit(registre_a_jour, activity):
+    """`suspended` : le compte en pause (`users.suspended_at`), comme la fiche d'org ; il
+    reste dans la liste. Un membre sans ligne `users` n'est pas en pause."""
+    org = _org()
+    en_pause, actif = _membre(org, T0), _membre(org, T0 + timedelta(days=1))
+    db.suspend_account(en_pause, by="u-operateur", reason="test")
+    sans_compte = f"u-{uuid.uuid4().hex[:8]}"
+    with _connect() as conn:
+        conn.execute("INSERT INTO org_members (org_id, sub, org_role, joined_at) "
+                     "VALUES (%s, %s, 'org_member', %s)",
+                     (org, sans_compte, T0 + timedelta(days=2)))
+    if activity:
+        registre_a_jour()
+    out = {m["sub"]: m for m in _appel("service.org.members", org_id=org,
+                                       activity=activity)["members"]}
+    assert out[en_pause]["suspended"] is True
+    assert out[actif]["suspended"] is False
+    assert out[sans_compte]["suspended"] is False and out[sans_compte]["email"] is None
+
+
+def test_chaque_org_porte_son_createur(live):
+    """`created_by` : le compte qui a créé l'org, `None` pour une org créée sans compte."""
+    createur = f"u-{uuid.uuid4().hex[:8]}"
+    sans = _org()
+    with _connect() as conn:
+        avec = conn.execute(
+            "INSERT INTO orgs (name, created_by) VALUES (%s, %s) RETURNING id",
+            (f"org-{uuid.uuid4().hex[:8]}", createur)).fetchone()["id"]
+    page = _appel("service.orgs.list", after_id=sans - 1, limit=1000)
+    par_id = {o["id"]: o for o in page["orgs"]}
+    assert par_id[sans]["created_by"] is None
+    assert par_id[avec]["created_by"] == createur
 
 
 def test_une_org_archivee_ou_inconnue_est_un_404_nomme(live):
