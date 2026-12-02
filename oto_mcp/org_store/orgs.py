@@ -246,7 +246,7 @@ def list_orgs_page(after_id: int, limit: int) -> list[dict]:
     la liste paginée par curseur du service commerce (`service.orgs.list`)."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, name, created_at FROM orgs "
+            "SELECT id, name, created_at, created_by FROM orgs "
             "WHERE archived_at IS NULL AND id > %s ORDER BY id LIMIT %s",
             (int(after_id), int(limit)),
         ).fetchall()
