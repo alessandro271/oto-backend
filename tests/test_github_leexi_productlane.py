@@ -623,9 +623,17 @@ def test_source_url_commite_le_base64_des_octets_telecharges(reseau):
     (corps,) = _puts(reseau)
     assert base64.b64decode(corps["content"]) == _IMAGE
     assert corps["branch"] == "b" and corps["message"] == "hero"
-    assert out["source"] == {"url": "https://cdn.example.com/img/abc.png",
-                             "bytes": len(_IMAGE), "content_type": "image/png"}
+    assert out["source"] == {"bytes": len(_IMAGE), "content_type": "image/png"}
     assert out["commit"] == {"sha": "c1"}
+
+
+def test_le_journal_masque_source_url():
+    """Une URL d'image est souvent pré-signée, son accès dans le chemin ou la query."""
+    from oto_mcp.calllog import truncated_args
+    logged = truncated_args({"op": "write", "path": "a.png",
+                             "source_url": "https://cdn.example.com/s/s3cr3t/a.png"},
+                            tool="github_files")
+    assert "s3cr3t" not in str(logged) and logged["path"] == "a.png"
 
 
 @pytest.mark.parametrize("kw", [

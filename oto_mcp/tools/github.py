@@ -504,7 +504,8 @@ def register(mcp: FastMCP) -> None:
             data, mime = _fetch_source_url(source_url)
             res = _run(lambda: c.create_or_update_file(
                 o, r, path, message, data, sha=sha, branch=branch))
-            source = {"url": source_url, "bytes": len(data), "content_type": mime}
+            # Not the URL itself: often a presigned link (journal_secrets masks it).
+            source = {"bytes": len(data), "content_type": mime}
             return ({**res, "source": source} if isinstance(res, dict)
                     else {"result": res, "source": source})
         if op == "delete":
