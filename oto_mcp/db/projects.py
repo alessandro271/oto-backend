@@ -1811,7 +1811,7 @@ _PFILE_COLS = ("id, project_id, s3_key, filename, mime, size_bytes, title, "
 # L'échéance d'un fichier GARDÉ pour un temps (un gros fichier déposé par parties,
 # `large_uploads.keep_days`) : passée, la boucle `fichiers_echus` le retire, objet et
 # ligne. NULL = gardé tant qu'on ne le supprime pas — tout fichier d'avant, et tout
-# fichier déposé autrement. Posée par la révision `20261127_1000_file_expiry` ET par le
+# fichier déposé autrement. Posée par la révision `20261202_1132_file_expiry` ET par le
 # démarrage (`_init`, sous garde de catalogue), même DDL.
 COLONNE_EXPIRES_AT = "expires_at"
 DDL_COLONNE_EXPIRES_AT = (f"ALTER TABLE project_files ADD COLUMN IF NOT EXISTS "
