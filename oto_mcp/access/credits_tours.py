@@ -284,13 +284,21 @@ def regler_tour(uid: str, sub: str, org: Optional[int], tokens: dict,
     return {"settled": True, "amount": montant, "exceeded": depasse}
 
 
+def journaliser_le_tour_clos(uid: str, hold: dict, origine: str) -> Optional[bool]:
+    """A hold closed WITHOUT a response — at the end of its attempt or call
+    (`clore_les_tours`), at its deadline (`credits.echoir`): a model turn nobody
+    reported, written to the call journal (`tours_en_jetons.journaliser_non_rapporte`);
+    a tool's hold has no such line. Never raises."""
+    from .. import tours_en_jetons
+    return tours_en_jetons.journaliser_non_rapporte(uid, hold, origine)
+
+
 def clore_les_tours(prefixe: str, key_mode: Optional[str]) -> int:
     """At the end of an attempt, the turns reserved and never reported (the call that
     cut the loop, a worker that died between the call and its report) settle at the
     amount reserved, marked `unreported`, under the rung of the attempt's key, and are
-    written to the call journal (`tours_en_jetons.journaliser_non_rapporte`). Returns
-    how many. Never raises."""
-    from .. import tours_en_jetons
+    written to the call journal (`journaliser_le_tour_clos`). Returns how many. Never
+    raises."""
     n = 0
     try:
         for uid in db_credits.reservations_ouvertes(prefixe):
@@ -299,7 +307,7 @@ def clore_les_tours(prefixe: str, key_mode: Optional[str]) -> int:
                                            "from": "unreported", "exceeded": False})
             if hold:
                 n += 1
-                tours_en_jetons.journaliser_non_rapporte(uid, hold, "unreported")
+                journaliser_le_tour_clos(uid, hold, "unreported")
     except Exception:  # noqa: BLE001 — the holds stay open; their deadline settles them
         logger.warning("crédits : tours %s* non clos (leur échéance les règle)", prefixe,
                        exc_info=True)
