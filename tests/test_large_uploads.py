@@ -544,7 +544,8 @@ def test_fichiers_echus_retire_objet_puis_ligne(monkeypatch):
     ordre = []
     monkeypatch.setattr("oto_mcp.db.project_files_expired", lambda n: [
         {"id": 5, "project_id": 7, "s3_key": "project-files/7/x/film.mp4",
-         "filename": "film.mp4", "title": None}])
+         "filename": "film.mp4", "title": None,
+         "expires_at": datetime.now(timezone.utc) - timedelta(days=1)}])
     monkeypatch.setattr("oto_mcp.media_store.supprimer_toutes_versions",
                         lambda k: ordre.append(("objet", k)) or 1)
     monkeypatch.setattr("oto_mcp.db.delete_project_file",
@@ -589,7 +590,8 @@ def test_la_boucle_abandonne_les_depots_echus(monkeypatch):
 def test_fichier_echu_dont_le_stockage_refuse_garde_sa_ligne(monkeypatch):
     from oto_mcp import fichiers_echus
     monkeypatch.setattr("oto_mcp.db.project_files_expired", lambda n: [
-        {"id": 5, "project_id": 7, "s3_key": "k", "filename": "f.mp4", "title": None}])
+        {"id": 5, "project_id": 7, "s3_key": "k", "filename": "f.mp4", "title": None,
+         "expires_at": datetime.now(timezone.utc) - timedelta(days=1)}])
 
     def refuse(k):
         raise media_store.MediaError(500, "delete_failed", "refusé")
@@ -832,3 +834,70 @@ def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch, pg_
         f.join(10)
     assert sorted(issues) == ["ouvert", "too_many_large_uploads"]
     assert len(s3.depots) == 1
+
+
+# ── Toutes les voies de suppression d'un fichier de projet passent par UNE fonction ─────
+
+def test_retirer_fichier_projet_selon_le_genre(s3, monkeypatch):
+    s3.versions = {"project-files/7/a/film.mp4": ["v1", "v2"]}
+    s3.objets["project-files/7/a/film.mp4"] = {"Body": b"x"}
+    gros = {"id": 1, "s3_key": "project-files/7/a/film.mp4",
+            "expires_at": datetime.now(timezone.utc)}
+    assert media_store.retirer_fichier_projet(gros) is True
+    assert s3.versions["project-files/7/a/film.mp4"] == []
+    # Un fichier ordinaire part par sa clé.
+    cles = []
+    monkeypatch.setattr(media_store, "delete_by_key", cles.append)
+    assert media_store.retirer_fichier_projet(
+        {"id": 2, "s3_key": "project-files/7/b/doc.pdf", "expires_at": None}) is True
+    assert cles == ["project-files/7/b/doc.pdf"]
+    # Un refus du stockage est journalisé et rendu False, jamais levé.
+
+    def refuse(k):
+        raise media_store.MediaError(500, "delete_failed", "refusé")
+
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse)
+    assert media_store.retirer_fichier_projet(gros) is False
+
+
+def test_la_route_de_suppression_retire_toutes_les_versions(monkeypatch):
+    from oto_mcp.capabilities import media_and_files as M
+    from oto_mcp.capabilities._types import ResolvedCtx
+    fichier = {"id": 1, "project_id": 7, "s3_key": "project-files/7/a/film.mp4",
+               "title": None, "filename": "film.mp4",
+               "expires_at": datetime.now(timezone.utc)}
+    retires, lignes = [], []
+    monkeypatch.setattr(M, "_fichier", lambda ctx, pid, fid: dict(fichier))
+    monkeypatch.setattr(M.db, "delete_project_file", lignes.append)
+    monkeypatch.setattr(M.db, "log_project_activity", lambda *a, **k: None)
+    monkeypatch.setattr(media_store, "retirer_fichier_projet", retires.append)
+    assert M._file_delete(ResolvedCtx(sub="u1", org_id=42),
+                          M.ProjectFileInput(project_id=7, file_id=1)) == {"ok": True}
+    assert lignes == [1] and [r["s3_key"] for r in retires] == [fichier["s3_key"]]
+
+
+def test_toute_voie_qui_retire_la_ligne_retire_l_objet_par_la_voie_commune():
+    """Garde mécanique : toute fonction d'`oto_mcp` qui appelle `delete_project_file`
+    appelle aussi `retirer_fichier_projet`, et jamais `delete_by_key` ni
+    `supprimer_toutes_versions` en direct — une voie neuve ne peut pas oublier les
+    versions d'un gros fichier."""
+    import ast
+    from pathlib import Path
+    racine = Path(__file__).resolve().parents[1] / "oto_mcp"
+    voies, fautes = [], []
+    for chemin in racine.rglob("*.py"):
+        arbre = ast.parse(chemin.read_text(encoding="utf-8"))
+        for fn in ast.walk(arbre):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            appels = {n.func.attr if isinstance(n.func, ast.Attribute) else
+                      getattr(n.func, "id", None)
+                      for n in ast.walk(fn) if isinstance(n, ast.Call)}
+            if "delete_project_file" not in appels:
+                continue
+            voies.append(f"{chemin.relative_to(racine)}:{fn.name}")
+            if ("retirer_fichier_projet" not in appels
+                    or appels & {"delete_by_key", "supprimer_toutes_versions"}):
+                fautes.append(f"{chemin.relative_to(racine)}:{fn.name}")
+    assert len(voies) >= 3, voies          # l'outil, la route, l'échéance
+    assert not fautes, fautes

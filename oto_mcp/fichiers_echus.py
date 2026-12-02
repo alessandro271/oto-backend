@@ -37,10 +37,7 @@ def purger(lot: int = _LOT) -> int:
     from . import db, media_store
     retires = 0
     for f in db.project_files_expired(lot):
-        try:
-            media_store.supprimer_toutes_versions(f["s3_key"])
-        except media_store.MediaError as e:
-            logger.warning("fichiers_echus: objet du fichier %s non retiré : %s", f["id"], e)
+        if not media_store.retirer_fichier_projet(f):
             continue
         if db.delete_project_file(int(f["id"])):
             db.log_project_activity(int(f["project_id"]), None, "project.file_expired",

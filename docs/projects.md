@@ -341,8 +341,10 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > d'`oto_upload_url` (`kept_days`, `notice`, et la consigne de le dire à l'utilisateur), la
 > page d'upload (avant et après le dépôt), l'accusé de clôture (`expires_at`, `notice`), et
 > `expires_at` dans les listes de fichiers (`oto_project_files`, REST). La copie d'un projet
-> garde la même échéance. Supprimé à la main (`me.project_file.delete`), un gros fichier
-> part aussi avec toutes ses versions. Il ne s'ouvre jamais au web
+> ne recopie PAS un gros fichier (le droit et le plafond de l'org ne se jugent qu'au
+> dépôt) : un avertissement de la réponse le dit. Supprimé à la main (`oto_project_files
+> op=delete` ou `me.project_file.delete`), un gros fichier part aussi avec toutes ses
+> versions : toutes les voies passent par `media_store.retirer_fichier_projet`. Il ne s'ouvre jamais au web
 > (`me.project_file.set_public` : 409 `large_file_not_public`) : il se partage par son URL
 > signée.
 

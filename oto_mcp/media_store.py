@@ -21,6 +21,7 @@ qu'à l'upload, jamais au boot ni sur `/api/me`).
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -1044,6 +1045,26 @@ def supprimer_toutes_versions(key: str) -> int:
             params["VersionIdMarker"] = page.get("NextVersionIdMarker") or ""
     except Exception as e:  # boto / réseau
         raise MediaError(500, "delete_failed", str(e)) from None
+
+
+def retirer_fichier_projet(fichier: dict) -> bool:
+    """Retire du stockage l'objet d'un fichier de projet — LA voie de toutes les
+    suppressions (à la main, par l'outil ou la route, et à échéance). Un gros fichier
+    (`expires_at` renseigné, `large_uploads`) part avec TOUTES ses versions, sinon le
+    seau versionné garderait ses Go ; un fichier ordinaire, par sa clé (best-effort).
+    Rend False si le stockage a refusé, journalisé — jamais levé."""
+    key = fichier.get("s3_key")
+    if fichier.get("expires_at") is None:
+        delete_by_key(key)
+        return True
+    try:
+        supprimer_toutes_versions(key)
+        return True
+    except MediaError as e:
+        logging.getLogger(__name__).warning(
+            "fichier de projet %s : versions du gros fichier non retirées : %s",
+            fichier.get("id"), e)
+        return False
 
 
 def client_et_seau():

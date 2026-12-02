@@ -45,7 +45,8 @@ def _project_files(ctx: ResolvedCtx, inp: ProjectFilesInput) -> dict:
         if not ownership.can_access(ctx.sub, _projects.RTYPE, str(inp.project_id), "write"):
             raise AuthzDenied(403, "forbidden", "Écriture refusée sur ce projet.")
         db.delete_project_file(inp.file_id)
-        media_store.delete_by_key(existing["s3_key"])
+        # Un gros fichier part avec toutes ses versions (`retirer_fichier_projet`).
+        media_store.retirer_fichier_projet(existing)
         db.log_project_activity(inp.project_id, ctx.sub, "project.file_delete",
                                 existing.get("title") or existing.get("filename"))
         return {"ok": True}

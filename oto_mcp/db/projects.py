@@ -1854,7 +1854,7 @@ def project_files_expired(limit: int = 50) -> list[dict]:
     """Les fichiers dont l'échéance est passée, les plus anciens d'abord."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, project_id, s3_key, filename, title FROM project_files "
+            "SELECT id, project_id, s3_key, filename, title, expires_at FROM project_files "
             "WHERE expires_at IS NOT NULL AND expires_at <= NOW() "
             "ORDER BY expires_at LIMIT %s", (limit,),
         ).fetchall()
@@ -2030,7 +2030,8 @@ def duplicate_project(src_id: int, new_name: str, owner_type: str, owner_id: str
                       lisible: Callable[[str, str], bool]) -> int:
     """Copie un projet en un NOUVEAU projet possédé par `(owner_type, owner_id)` :
     brief + arbre des docs (hiérarchie préservée) + liens (label/role/config) +
-    fichiers bruts (copie S3, repartis PRIVÉS). Un lien `procedure` vers une procédure
+    fichiers bruts (copie S3, repartis PRIVÉS ; un gros fichier temporaire n'est pas
+    copié, un avertissement le dit). Un lien `procedure` vers une procédure
     d'une AUTRE org est COPIÉ dans l'org cible (non destructif, slug suffixé) et le lien
     repointé dessus (sinon le lien pendrait sur l'org source, illisible / fuite) ; une
     procédure déjà dans l'org cible garde son pointeur (savoir partagé). Un lien `tableau` est par défaut un
@@ -2183,6 +2184,13 @@ def duplicate_project(src_id: int, new_name: str, owner_type: str, owner_id: str
 
     # Fichiers bruts : copie S3 server-side, la copie repart privée (public=false).
     for f in list_project_files(src_id):
+        if f.get("expires_at") is not None:
+            # Un gros fichier (`large_uploads`) n'est jamais recopié : il ne vit que par
+            # le droit et sous le plafond de son org, jugés au dépôt — une copie les
+            # contournerait (et `copy_object` s'arrête à 5 Go).
+            warnings.append(f"fichier « {f.get('title') or f['filename']} » : gros "
+                            "fichier temporaire, non copié (le redéposer dans la copie).")
+            continue
         try:
             new_key = media_store.copy_object(f["s3_key"], "project-files", str(new_id))
         except Exception:
@@ -2190,9 +2198,7 @@ def duplicate_project(src_id: int, new_name: str, owner_type: str, owner_id: str
             continue
         add_project_file(new_id, new_key, f["filename"], mime=f.get("mime"),
                          size_bytes=f.get("size_bytes"), title=f.get("title"),
-                         description=f.get("description"), created_by=copied_by,
-                         # La copie d'un fichier gardé pour un temps part le même jour.
-                         expires_at=f.get("expires_at"))
+                         description=f.get("description"), created_by=copied_by)
 
     log_project_activity(new_id, copied_by, "project.copy", f"from #{src_id}")
     return new_id, warnings

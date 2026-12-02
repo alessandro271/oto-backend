@@ -31,8 +31,6 @@ cinq-là sont les chemins du dashboard.
 """
 from __future__ import annotations
 
-import logging
-
 from typing import Any, Optional
 from urllib.parse import urljoin, urlsplit
 
@@ -307,18 +305,8 @@ def _file_delete(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
     from .. import media_store
     existing = _fichier(ctx, inp.project_id, inp.file_id)
     db.delete_project_file(inp.file_id)
-    if existing.get("expires_at") is not None:
-        # Un gros fichier (`large_uploads`) part avec TOUTES ses versions : le seau
-        # versionné garderait sinon ses Go. La ligne est déjà partie : un refus du
-        # stockage est journalisé, pas rendu.
-        try:
-            media_store.supprimer_toutes_versions(existing["s3_key"])
-        except media_store.MediaError as e:
-            logging.getLogger(__name__).warning(
-                "project_file.delete: versions du gros fichier %s non retirées : %s",
-                inp.file_id, e)
-    else:
-        media_store.delete_by_key(existing["s3_key"])
+    # La ligne est déjà partie : un refus du stockage est journalisé, pas rendu.
+    media_store.retirer_fichier_projet(existing)
     db.log_project_activity(inp.project_id, ctx.sub, "project.file_delete",
                             existing.get("title") or existing.get("filename"))
     return {"ok": True}
