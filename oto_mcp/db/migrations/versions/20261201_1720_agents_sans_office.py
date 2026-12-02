@@ -13,11 +13,12 @@ personnel `oto_trigger op=default_sharing`). Cette révision traite ce qu'ils on
    et les admins de l'org ne perdent rien (leur droit ne passe pas par ce partage).
    `granted_by` est gardé : la marque dit d'où vient la ligne. Un partage reposé par une
    personne a perdu la marque (l'upsert réécrit `granted_by`) et ne bouge pas, comme
-   tout partage nommé. Dans la même instruction, chaque partage rabattu s'écrit dans la
+   tout partage nommé ; un partage échu ne donne plus rien et n'est pas touché. Dans
+   la même instruction, chaque partage rabattu s'écrit dans la
    table NEUVE `partages_d_agents_rabattus` (agent, org bénéficiaire, rôle et permission
    d'avant, marque, date ; `db/schema/grants.py`, posée aussi par le démarrage, même
    DDL) : de quoi redonner l'écriture à qui la réclame. Le choix des lignes est celui du
-   compte à blanc (`db/agents_sans_office.CRITERE`, `oto-mcp maintenance
+   compte à blanc (`db/agents_sans_office.partages_choisis`, `oto-mcp maintenance
    agents-sans-office`), à lire sur chaque instance avant de la jouer.
 2. **La clé `agent` du réglage d'org, et la porte des préréglages (`preset_agent`),
    sortent de `orgs.default_sharing`** ; la clé `app` reste. Un réglage qui n'a plus

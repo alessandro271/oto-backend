@@ -1,6 +1,6 @@
 """Les partages d'agents posés d'office : leur compte à blanc, leur passage en lecture.
 
-Un seul choix de lignes (`CRITERE`) sert les deux : ce que le compte à blanc annonce sur
+Un seul choix de lignes (`partages_choisis`) sert les deux : ce que le compte à blanc annonce sur
 une instance (`oto-mcp maintenance agents-sans-office`, lecture seule) est ce que la
 révision `20261201_1720_agents_sans_office` rabat en lecture. Un partage choisi : le
 partage d'un agent (`runner_trigger`) à une org entière, encore en écriture, sous l'une
@@ -20,14 +20,21 @@ le code qui posait ces marques disparaît.
 from __future__ import annotations
 
 from ._conn import _connect
+from ._partage_vivant import PARTAGE_VIVANT
 
 #: Les `granted_by` des partages d'agents posés d'office, sans geste d'une personne.
 MARQUES_D_OFFICE = ("migration:0035_agents_partages_a_l_org", "reglage:partage_par_defaut")
 
-#: Les partages d'agents qu'on rabat : le seul critère, pour le compte et la révision.
-CRITERE = ("resource_type = 'runner_trigger' AND principal_type = 'org' "
-           "AND permission = 'write' "
-           f"AND granted_by IN ({', '.join(repr(m) for m in MARQUES_D_OFFICE)})")
+def partages_choisis(colonnes: str) -> str:
+    """Les partages d'agents qu'on rabat — le SEUL choix, pour le compte et la révision :
+    le partage d'un agent à une org entière, en écriture, sous une marque d'office, et
+    vivant (un partage échu ne donne plus rien, `PARTAGE_VIVANT` : ni compté ni rabattu)."""
+    return (f"SELECT {colonnes} FROM resource_grants "
+            "WHERE resource_type = 'runner_trigger' AND principal_type = 'org' "
+            "AND permission = 'write' "
+            f"AND granted_by IN ({', '.join(repr(m) for m in MARQUES_D_OFFICE)}) "
+            f"AND {PARTAGE_VIVANT}")
+
 
 #: Les réglages d'org qui portent une clé d'agent retirée.
 REGLAGES_A_NETTOYER = ("jsonb_typeof(default_sharing) = 'object' "
@@ -36,18 +43,17 @@ REGLAGES_A_NETTOYER = ("jsonb_typeof(default_sharing) = 'object' "
 #: Lecture seule : combien d'agents perdraient l'écriture de leur partage d'org, dans
 #: combien d'orgs, et combien de réglages d'org perdraient leur clé d'agent.
 COMPTER = (
-    "SELECT (SELECT count(DISTINCT resource_id) FROM resource_grants "
-    f"        WHERE {CRITERE}) AS agents, "
-    "       (SELECT count(DISTINCT principal_id) FROM resource_grants "
-    f"        WHERE {CRITERE}) AS orgs, "
+    "SELECT (SELECT count(DISTINCT resource_id) FROM ("
+    f"{partages_choisis('resource_id')}) p) AS agents, "
+    "       (SELECT count(DISTINCT principal_id) FROM ("
+    f"{partages_choisis('principal_id')}) p) AS orgs, "
     f"       (SELECT count(*) FROM orgs WHERE {REGLAGES_A_NETTOYER}) AS reglages")
 
 #: La révision : rabat en lecture et journalise ce qui était, en une instruction.
 RABATTRE_ET_JOURNALISER = (
     "WITH avant AS ("
-    "  SELECT resource_type, resource_id, principal_type, principal_id, role, permission, "
-    "         granted_by "
-    f"  FROM resource_grants WHERE {CRITERE} FOR UPDATE"
+    + partages_choisis("resource_type, resource_id, principal_type, principal_id, role, "
+                       "permission, granted_by") + " FOR UPDATE"
     "), rabattus AS ("
     "  UPDATE resource_grants g SET role = 'viewer', permission = 'read' FROM avant a "
     "  WHERE g.resource_type = a.resource_type AND g.resource_id = a.resource_id "

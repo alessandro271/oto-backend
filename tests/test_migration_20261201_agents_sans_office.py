@@ -166,6 +166,7 @@ def test_la_revision_et_le_compte_partagent_le_meme_critere():
     from oto_mcp.db import agents_sans_office as aso
     rev = ScriptDirectory.from_config(_alembic()).get_revision(_REVISION).module
     assert rev.RABATTRE_ET_JOURNALISER is aso.RABATTRE_ET_JOURNALISER
-    assert aso.CRITERE in aso.RABATTRE_ET_JOURNALISER and aso.CRITERE in aso.COMPTER
+    choix = aso.partages_choisis("resource_id").split(" WHERE ", 1)[1]
+    assert choix in aso.RABATTRE_ET_JOURNALISER and choix in aso.COMPTER
     assert aso.REGLAGES_A_NETTOYER in rev.RETIRER_LES_CLES_D_AGENT
     assert aso.REGLAGES_A_NETTOYER in aso.COMPTER
