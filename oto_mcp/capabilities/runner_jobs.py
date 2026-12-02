@@ -919,9 +919,10 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
 
     - Refusé en `enforce` seulement : `insufficient_credits` (402), `credits_unpriced`
       (422), `spend_ledger_unavailable` (503, rejouable). `report` réserve quand même.
-    - Refusé quel que soit le mode : `daily_spend_limit` (429), la personne sous le
-      compte de laquelle l'agent tourne ou son org a atteint une limite de dépense du
-      jour (`access/limite_du_jour`).
+    - Refusé quel que soit le mode, selon la cause du blocage poussé
+      (`access/limite_du_jour`) : `daily_spend_limit` (429), la personne sous le compte
+      de laquelle l'agent tourne ou son org a atteint une limite de dépense du jour ;
+      `credits_exhausted` (402), les crédits qui paient sont épuisés.
     - **Idempotent** : le même tour redemandé rend la même réponse.
     - Un travail servi par la clé de SON org n'a rien à réserver : `held: false`."""
     prise = _tentative_partagee(ctx, job_id)
@@ -931,6 +932,8 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
     # commerce) : l'agent compte pour la personne sous le compte de laquelle il tourne
     # (`runner_jobs.sub`), et l'org entière peut être bloquée.
     if (bloc := limite_du_jour.refus(prise["sub"], prise["org_id"])) is not None:
+        if limite_du_jour.code(bloc) == "credits_exhausted":
+            raise AuthzDenied(402, "credits_exhausted", limite_du_jour.message(bloc))
         raise AuthzDenied(429, "daily_spend_limit", limite_du_jour.message(bloc))
     if tours_au_cout.au_cout(prise.get("model")):
         # Un modèle journalisé AU COÛT ne se réserve pas — son prix n'est connu qu'après —,
@@ -1311,8 +1314,16 @@ _PORTEE_DU_JOUR = {"member": f"celle de {_PERSONNE_DU_TRAVAIL}",
 
 
 def _limite_du_jour(job: dict, bloc: dict) -> str:
-    """La raison d'un travail arrêté par une limite de dépense du jour."""
+    """La raison d'un travail arrêté par un blocage de dépense, selon sa cause : une
+    limite de dépense du jour, ou les crédits épuisés."""
     fin = bloc["until"].strftime("%Y-%m-%d %H:%M UTC")
+    if limite_du_jour.code(bloc) == limite_du_jour.CODE_CREDITS:
+        suite = (_SUITE_RECURRENT if _agent_a_horloge(job)
+                 else "relance ce travail une fois les crédits rechargés.")
+        return (f"{limite_du_jour.CODE_CREDITS} : crédits épuisés "
+                f"({_PORTEE_DU_JOUR.get(bloc['scope'], 'une portée')}), jusqu'à {fin} au "
+                f"plus tard. Travail non exécuté sur la clé partagée. Un admin peut "
+                f"recharger les crédits ; sinon {suite}")
     suite = (_SUITE_RECURRENT if _agent_a_horloge(job)
              else f"relance ce travail après {fin}.")
     return (f"{limite_du_jour.CODE} : limite de dépense du jour atteinte "
@@ -2022,6 +2033,11 @@ CAPABILITIES += [
                           "l'org a atteint une limite de dépense du jour "
                           "(`access/limite_du_jour`) : l'appel n'est pas envoyé, le worker "
                           "s'arrête (4xx, non rejoué)"),
+            DeclaredError(402, "credits_exhausted",
+                          "`reserve` d'un tour sur une clé refacturée quand un blocage "
+                          "pour crédits épuisés vise la personne sous le compte de "
+                          "laquelle l'agent tourne ou l'org (`access/limite_du_jour`) : "
+                          "l'appel n'est pas envoyé, le worker s'arrête (4xx, non rejoué)"),
             DeclaredError(409, "fleet_not_serving",
                           "`enqueue fleet_id=` désignant une automatisation ni armée ni en "
                           "cours (`draft`, `stopping`, `stopped`…) : l'exécution "

@@ -30,6 +30,11 @@ semaine, qui aurait été coupé, combien de fois, par jour et par limiteur.
   `unjournaled:anthropic` (un tour de modèle payé dont la ligne de journal n'a pas pu
   s'écrire, `tours_en_jetons.signaler_perte` : jamais un refus) ; clé = empreinte
   du payeur `org:<id>` ou `user:<sub>`. Le compte `refus` y compte les signaux.
+- `spend_blocks` — les lectures MANQUÉES de la liste des blocages de dépense
+  (`access/limite_du_jour`, fail-open) : classe `relecture_illisible` (la dernière liste
+  lue reste servie) ou `jamais_lue` (le processus n'a encore lu aucune liste : aucun
+  blocage n'est appliqué) ; clé = empreinte de `instance` (aucun porteur : c'est le
+  processus qui ne lit pas), mode `fail_open`. Un signal, pas un refus.
 
 Jamais un jeton, une adresse, un e-mail ni un identifiant en clair : une empreinte se
 VÉRIFIE (on calcule celle d'un candidat, `empreinte("org:42")`), elle ne se lit pas.
@@ -70,6 +75,8 @@ DEBIT, PLATEFORME = "debit", "platform_rate"
 CORPS, OUTIL, SQL, SESSION = "corps", "outil", "sql", "session"
 #: Le relevé du budget d'unités : des signaux, pas des refus de limiteur.
 CREDITS = "credits"
+#: Les lectures manquées de la liste des blocages de dépense : des signaux.
+BLOCAGES = "spend_blocks"
 #: Clés distinctes retenues par limiteur et par minute ; au-delà, `DEBORDEMENT`.
 MAX_CLES = 1000
 #: La clé qui reçoit les refus des clés au-delà de `MAX_CLES` (jamais une empreinte).
@@ -148,6 +155,8 @@ PALMARES_BORNES = {limiteur: Palmares(limiteur)
                    for limiteur in (CORPS, OUTIL, SQL, SESSION)}
 #: Celui du budget d'unités, par processus.
 PALMARES_CREDITS = Palmares(CREDITS)
+#: Celui de la liste des blocages de dépense, par processus.
+PALMARES_BLOCAGES = Palmares(BLOCAGES)
 
 
 def palmares_du_processus() -> tuple[Palmares, ...]:
@@ -156,7 +165,8 @@ def palmares_du_processus() -> tuple[Palmares, ...]:
     signal isolé reste en mémoire et se perd à l'arrêt (vu en prod sur `credits`, absent
     de cette liste jusqu'au 20/10/2026). Tout palmarès de module s'y ajoute — garde :
     `test_tout_palmares_du_module_est_bascule`. Lu à l'appel, pas figé à l'import."""
-    return (PALMARES_PLATEFORME, *PALMARES_BORNES.values(), PALMARES_CREDITS)
+    return (PALMARES_PLATEFORME, *PALMARES_BORNES.values(), PALMARES_CREDITS,
+            PALMARES_BLOCAGES)
 
 _FILE: queue.Queue = queue.Queue(maxsize=FILE_MAX)
 _FIL: Optional[threading.Thread] = None
@@ -223,3 +233,9 @@ def noter_credits(classe: str, payeur: str, mode: str, maintenant: float) -> Non
     `unreported:<outil>`) pour `payeur` (`org:<id>` | `user:<sub>`, haché ici), sous le
     mode du budget (`OTO_CREDITS_MODE`)."""
     publier(PALMARES_CREDITS.noter(classe, empreinte(payeur), mode, maintenant))
+
+
+def noter_blocages_illisibles(classe: str, maintenant: float) -> None:
+    """Une lecture manquée de la liste des blocages de dépense (`relecture_illisible` |
+    `jamais_lue`), sous le mode `fail_open` : la porte laisse passer."""
+    publier(PALMARES_BLOCAGES.noter(classe, empreinte("instance"), "fail_open", maintenant))

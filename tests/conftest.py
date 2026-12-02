@@ -292,6 +292,7 @@ def _palmares_neufs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(top, "PALMARES_BORNES",
                         {lim: top.Palmares(lim) for lim in top.PALMARES_BORNES})
     monkeypatch.setattr(top, "PALMARES_CREDITS", top.Palmares(top.CREDITS))
+    monkeypatch.setattr(top, "PALMARES_BLOCAGES", top.Palmares(top.BLOCAGES))
 
 
 #: La clé maître d'un banc qui scelle des jetons de lien (`db/jetons_de_lien.py`).

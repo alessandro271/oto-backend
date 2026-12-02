@@ -30,9 +30,9 @@ DEMAIN = (MAINTENANT + timedelta(days=1)).replace(hour=0, minute=0, second=0,
                                                  microsecond=0)
 
 
-def _bloc(org_id, sub="", scope="org", group_id=None, until=DEMAIN):
+def _bloc(org_id, sub="", scope="org", group_id=None, until=DEMAIN, cause="daily_limit"):
     return {"org_id": org_id, "sub": sub, "scope": scope, "group_id": group_id,
-            "until": until}
+            "until": until, "cause": cause}
 
 
 @pytest.fixture
@@ -46,7 +46,8 @@ def liste(monkeypatch):
             raise etat["panne"]
         return list(etat["blocs"])
     monkeypatch.setattr(spend_blocks, "actifs", actifs)
-    monkeypatch.setattr(limite_du_jour, "_cache", {"par_org": {}, "lu_a": None})
+    monkeypatch.setattr(limite_du_jour, "_cache",
+                        {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
     return etat
 
 
@@ -113,6 +114,146 @@ def test_le_refus_d_outil_est_nomme_et_dit_quand_ca_reprend(liste):
     assert "personal daily credit limit" in e.value.error.message
     assert "still work" in e.value.error.message, "ses propres clés restent servies"
     limite_du_jour.exiger("u-2", 7)  # le contrefactuel : un collègue passe
+    assert data["cause"] == "daily_limit"
+
+
+def test_le_refus_pour_credits_epuises_dit_sa_cause(liste):
+    """Un blocage poussé pour crédits épuisés ne parle pas d'une limite posée par un
+    admin : code, statut et message à lui."""
+    liste["blocs"] = [_bloc(7, cause="credits_exhausted")]
+    with pytest.raises(McpError) as e:
+        limite_du_jour.exiger("u-1", 7)
+    data, msg = e.value.error.data, e.value.error.message
+    assert (data["code"], data["cause"], data["scope"]) == (
+        "credits_exhausted", "credits_exhausted", "org")
+    assert "credits are used up" in msg and "admin of your organization" not in msg
+    assert "daily credit limit" not in msg
+    assert "still work" in msg, "ses propres clés restent servies"
+    b = limite_du_jour.blocage("u-1", 7)
+    assert (limite_du_jour.code(b), limite_du_jour.statut(b)) == ("credits_exhausted", 402)
+
+
+def test_chaque_cause_a_son_refus():
+    from oto_mcp.db import spend_blocks as sb
+    assert set(limite_du_jour.REFUS) == set(sb.CAUSES)
+    assert limite_du_jour.REFUS[sb.LIMITE_DU_JOUR] == ("daily_spend_limit", 429)
+    assert limite_du_jour.REFUS[sb.CREDITS_EPUISES] == ("credits_exhausted", 402)
+
+
+def test_les_causes_sont_les_memes_partout():
+    """Les valeurs de la cause vivent à trois endroits qui doivent dire la même chose : la
+    base (CHECK), l'entrée de la face de service (Literal), le module (`CAUSES`)."""
+    import re
+    import typing
+    from oto_mcp.db import spend_blocks as sb
+    from oto_mcp.db.schema import credits as schema_credits
+    check = re.search(r"cause IN \(([^)]*)\)", schema_credits.CAUSE_DES_BLOCAGES).group(1)
+    assert tuple(v.strip().strip("'") for v in check.split(",")) == sb.CAUSES
+    assert f"DEFAULT '{sb.LIMITE_DU_JOUR}'" in schema_credits.CAUSE_DES_BLOCAGES
+    annot = service_credits.SpendBlock.model_fields["cause"]
+    assert typing.get_args(annot.annotation) == sb.CAUSES
+    assert annot.default == sb.LIMITE_DU_JOUR, "sans cause : le comportement d'avant"
+
+
+# ── 1 bis. une liste illisible se voit ───────────────────────────────────────
+
+@pytest.fixture
+def signaux(monkeypatch):
+    """Ce qui part à Sentry et au compteur, capté. Sentry RÉEL : un client dont le
+    transport est une liste, le `before_send` de production — une alerte jetée deux
+    gardes plus loin ne réveillerait personne. La requête en cours porte une personne et
+    une miette nominative : rien ne doit en partir."""
+    import sentry_sdk
+    from oto_mcp import limite_refus_top, sentry_setup
+    vu = {"events": [], "compteur": []}
+    monkeypatch.setattr(limite_refus_top, "noter_blocages_illisibles",
+                        lambda classe, t: vu["compteur"].append(classe))
+    client = sentry_sdk.Client(dsn="https://cle@sentry.invalid/1",
+                               transport=vu["events"].append,
+                               before_send=sentry_setup._before_send,
+                               default_integrations=False)
+    with sentry_sdk.isolation_scope() as scope:
+        scope.set_client(client)
+        scope.set_user({"id": "alice-sub", "email": "alice@exemple.test"})
+        scope.add_breadcrumb(category="log", message="appel de alice@exemple.test",
+                             level="info")
+        yield vu
+
+
+def _alertes(vu) -> list[dict]:
+    return [(e.get("level"), e.get("message") or (e.get("logentry") or {}).get("message"),
+             e.get("tags") or {}, e) for e in vu["events"]]
+
+
+def test_un_processus_qui_demarre_sans_liste_le_dit(liste, signaux):
+    """Aujourd'hui (fail-open) : jamais lue et illisible, la liste ne bloque PERSONNE.
+    Ce n'est plus silencieux : une alerte `error` étiquetée et un compteur, classe
+    `jamais_lue` — même après plusieurs essais (l'instant de relecture n'en fait pas une
+    liste lue)."""
+    liste["blocs"] = [_bloc(7)]
+    liste["panne"] = RuntimeError("connexion à db.exemple.test:5432 refusée pour alice")
+    assert limite_du_jour.blocage("u-1", 7) is None
+    limite_du_jour.invalider()
+    assert limite_du_jour.blocage("u-1", 7) is None
+    assert signaux["compteur"] == ["jamais_lue", "jamais_lue"]
+    alertes = _alertes(signaux)
+    assert len(alertes) == 1, "une alerte par fenêtre, pas une par lecture"
+    niveau, msg, tags, event = alertes[0]
+    assert niveau == "error" and "jamais_lue" in msg
+    assert tags["oto.limite_du_jour"] == "liste_illisible"
+    assert tags["oto.limite_du_jour.classe"] == "jamais_lue"
+    assert tags["oto.limite_du_jour.erreur"] == "RuntimeError"
+    assert not event.get("user"), "la personne de la requête n'est pas partie"
+    tout = repr(event)
+    for fuite in ("alice", "db.exemple.test", "5432"):
+        assert fuite not in tout, f"{fuite} est parti à Sentry"
+
+
+def test_une_relecture_illisible_le_dit_aussi(liste, signaux):
+    liste["blocs"] = [_bloc(7, "u-1", "member")]
+    assert limite_du_jour.blocage("u-1", 7) is not None
+    assert signaux["compteur"] == [] and signaux["events"] == []
+    limite_du_jour.invalider()
+    liste["panne"] = RuntimeError("base injoignable")
+    assert limite_du_jour.blocage("u-1", 7) is not None, "la dernière liste reste servie"
+    assert signaux["compteur"] == ["relecture_illisible"]
+    alertes = _alertes(signaux)
+    assert [a[0] for a in alertes] == ["error"]
+    assert alertes[0][2]["oto.limite_du_jour.classe"] == "relecture_illisible"
+
+
+def test_l_alerte_repart_a_chaque_episode_et_par_fenetre(liste, signaux, monkeypatch):
+    liste["panne"] = RuntimeError("base injoignable")
+    limite_du_jour.blocage("u-1", 7)
+    limite_du_jour.invalider()
+    limite_du_jour.blocage("u-1", 7)
+    assert len(signaux["events"]) == 1
+    # La fenêtre passée, l'épisode qui dure alerte à nouveau.
+    limite_du_jour._cache["alerte_a"] -= limite_du_jour.ALERTE_S
+    limite_du_jour.invalider()
+    limite_du_jour.blocage("u-1", 7)
+    assert len(signaux["events"]) == 2
+    # La liste relue clôt l'épisode : la panne suivante alerte aussitôt.
+    liste["panne"] = None
+    limite_du_jour.invalider()
+    limite_du_jour.blocage("u-1", 7)
+    assert limite_du_jour._cache["alerte_a"] is None and limite_du_jour._cache["lue"]
+    liste["panne"] = RuntimeError("base injoignable")
+    limite_du_jour.invalider()
+    limite_du_jour.blocage("u-1", 7)
+    assert len(signaux["events"]) == 3
+    assert signaux["compteur"] == ["jamais_lue"] * 3 + ["relecture_illisible"]
+
+
+def test_le_compteur_est_un_palmares_du_processus():
+    """Le compteur est celui des limiteurs (`limite_refus_top`) : écrit à la minute
+    close, lu par `oto_admin_monitoring op=transport` — jamais une empreinte d'une
+    personne : il n'y a pas de porteur, c'est le processus qui ne lit pas."""
+    from oto_mcp import limite_refus_top as top
+    top.noter_blocages_illisibles("jamais_lue", 0.0)
+    assert top.PALMARES_BLOCAGES in top.palmares_du_processus()
+    assert top.PALMARES_BLOCAGES.compteurs == {
+        ("jamais_lue", top.empreinte("instance")): [1, 0.0, 0.0, "fail_open"]}
 
 
 # ── 2. la face de service ───────────────────────────────────────────────────
@@ -153,6 +294,23 @@ def test_une_liste_se_pose_et_dit_ce_qui_est_actif(sans_base):
     assert [(b["sub"], b["scope"], b["active"]) for b in r["blocks"]] == [
         (None, "org", True), ("u-1", "group", True)]
     assert [l["sub"] for l in sans_base[7]] == ["", "u-1"], "l'org = sub vide en base"
+
+
+def test_la_cause_se_pose_et_se_relit(sans_base):
+    r = _poser([{"scope": "org", "until": DEMAIN.isoformat(),
+                 "cause": "credits_exhausted"},
+                {"sub": "u-1", "scope": "member", "until": DEMAIN.isoformat()}])
+    assert [(b["sub"], b["cause"]) for b in r["blocks"]] == [
+        (None, "credits_exhausted"), ("u-1", "daily_limit")], "sans cause : la limite du jour"
+    assert [l["cause"] for l in sans_base[7]] == ["credits_exhausted", "daily_limit"]
+
+
+def test_une_cause_inconnue_est_refusee():
+    import pydantic
+    cap = _cap("service.org.spend_blocks.put")
+    with pytest.raises(pydantic.ValidationError):
+        cap.Input(org_id=7, blocks=[{"scope": "org", "until": DEMAIN.isoformat(),
+                                     "cause": "autre"}])
 
 
 @pytest.mark.parametrize("bloc, code", [
@@ -270,6 +428,14 @@ def test_le_tour_d_un_agent_compte_pour_la_personne_sous_qui_il_tourne(tour, lis
     assert (e.value.status, e.value.code) == (429, "daily_spend_limit")
 
 
+def test_le_tour_d_un_agent_dit_les_credits_epuises(tour, liste):
+    liste["blocs"] = [_bloc(7, cause="credits_exhausted")]
+    with pytest.raises(AuthzDenied) as e:
+        tour._reserver_un_tour(_Ctx(), 5, 1, 1000)
+    assert (e.value.status, e.value.code) == (402, "credits_exhausted")
+    assert "credits are used up" in str(e.value.message)
+
+
 def test_le_tour_d_un_agent_sur_la_cle_de_l_org_n_est_jamais_bloque(tour, liste,
                                                                   monkeypatch):
     liste["blocs"] = [_bloc(7)]
@@ -295,6 +461,28 @@ def test_la_raison_d_un_travail_arrete_dit_quand_relancer():
     raison = runner_jobs._limite_du_jour({"id": 1}, _bloc(7, "u-1", "member"))
     assert raison.startswith("daily_spend_limit : ")
     assert DEMAIN.strftime("%Y-%m-%d %H:%M UTC") in raison
+
+
+def test_la_raison_d_un_travail_arrete_dit_les_credits_epuises():
+    from oto_mcp.capabilities import runner_jobs
+    raison = runner_jobs._limite_du_jour({"id": 1}, _bloc(7, cause="credits_exhausted"))
+    assert raison.startswith("credits_exhausted : crédits épuisés")
+    assert "limite de dépense" not in raison
+
+
+def test_l_agent_integre_dit_les_credits_epuises(liste, monkeypatch):
+    from oto_mcp.capabilities.copilot import cle as copilot_cle
+    from oto_mcp.capabilities.copilot import routes
+    from oto_mcp.capabilities.copilot.cle import Cle
+    monkeypatch.setattr(routes.cles, "resoudre", lambda org, sub: Cle("sk", None, "platform"))
+    liste["blocs"] = [_bloc(7, cause="credits_exhausted")]
+    with pytest.raises(AuthzDenied) as e:
+        routes._limite_du_jour(_ctx_copilot())
+    assert (e.value.status, e.value.code) == (402, "credits_exhausted")
+    with pytest.raises(copilot_cle.SansCle) as e:
+        copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
+                             "claude-sonnet-5", 1000)
+    assert (e.value.code, e.value.statut) == ("credits_exhausted", 402)
 
 
 def test_l_agent_integre_est_refuse_sur_la_cle_refacturee_seulement(liste):
@@ -373,9 +561,27 @@ def test_le_code_litteral_est_celui_du_module():
     from oto_mcp.capabilities import runner_jobs
     from oto_mcp.capabilities.copilot import routes
     assert limite_du_jour.CODE == "daily_spend_limit"
+    assert limite_du_jour.CODE_CREDITS == "credits_exhausted"
     for mod in (runner_jobs, routes):
-        assert 'AuthzDenied(429, "daily_spend_limit"' in pathlib.Path(
-            mod.__file__).read_text()
+        src = pathlib.Path(mod.__file__).read_text()
+        for code_, statut_ in limite_du_jour.REFUS.values():
+            assert f'AuthzDenied({statut_}, "{code_}", limite_du_jour.message(bloc))' in src
+        assert 'if limite_du_jour.code(bloc) == "credits_exhausted":' in src
+
+
+def test_chaque_porte_http_declare_chaque_cause():
+    """Les capacités qui lèvent le refus le déclarent pour CHAQUE cause, au statut du
+    module : le contrat promet ce que le serveur rend."""
+    from oto_mcp.capabilities import registry as reg
+    attendus = set(limite_du_jour.REFUS.values())
+    for cle in ("copilot.turn", "copilot.client_result"):
+        cap = next(c for c in reg.CAPABILITIES if c.key == cle)
+        assert attendus <= {(e.code, e.status) for e in cap.errors}, cle
+    portes = [c for c in reg.CAPABILITIES
+              if any(e.code == "daily_spend_limit" for e in c.errors)]
+    assert len(portes) >= 3
+    for cap in portes:
+        assert attendus <= {(e.code, e.status) for e in cap.errors}, cap.key
 
 
 # ── 3 bis. sans aucune limite posée : rien ne change ───────────────────────
@@ -421,18 +627,42 @@ def _org() -> int:
 def test_la_liste_se_remplace_d_un_bloc_et_finit_seule(live):
     org = _org()
     spend_blocks.remplacer(org, [
-        {"sub": "u-1", "scope": "member", "group_id": None, "until": DEMAIN},
+        {"sub": "u-1", "scope": "member", "group_id": None, "until": DEMAIN,
+         "cause": "daily_limit"},
         {"sub": "u-2", "scope": "member", "group_id": None,
-         "until": MAINTENANT - timedelta(minutes=1)}])
+         "until": MAINTENANT - timedelta(minutes=1), "cause": "daily_limit"}])
     assert {b["sub"] for b in spend_blocks.de_l_org(org)} == {"u-1", "u-2"}
     actifs = [b for b in spend_blocks.actifs() if b["org_id"] == org]
     assert [b["sub"] for b in actifs] == ["u-1"], "un blocage fini n'est plus actif"
     assert actifs[0]["until"] == DEMAIN and actifs[0]["until"].tzinfo is not None
     spend_blocks.remplacer(org, [{"sub": "", "scope": "org", "group_id": None,
-                                  "until": DEMAIN}])
+                                  "until": DEMAIN, "cause": "daily_limit"}])
     assert [(b["sub"], b["scope"]) for b in spend_blocks.de_l_org(org)] == [("", "org")]
     spend_blocks.remplacer(org, [])
     assert spend_blocks.de_l_org(org) == []
+
+
+def test_la_cause_se_garde_en_base(live):
+    import psycopg
+    from oto_mcp.db._conn import _connect
+    org = _org()
+    spend_blocks.remplacer(org, [
+        {"sub": "", "scope": "org", "group_id": None, "until": DEMAIN,
+         "cause": "credits_exhausted"},
+        {"sub": "u-1", "scope": "member", "group_id": None, "until": DEMAIN,
+         "cause": "daily_limit"}])
+    assert [(b["sub"], b["cause"]) for b in spend_blocks.de_l_org(org)] == [
+        ("", "credits_exhausted"), ("u-1", "daily_limit")]
+    assert {b["cause"] for b in spend_blocks.actifs() if b["org_id"] == org} == {
+        "credits_exhausted", "daily_limit"}
+    # Une ligne écrite sans la colonne (l'ancien code) est une limite du jour.
+    with _connect() as conn:
+        conn.execute("INSERT INTO spend_blocks (org_id, sub, scope, until) "
+                     "VALUES (%s, 'u-2', 'member', %s)", (org, DEMAIN))
+    assert {b["sub"]: b["cause"] for b in spend_blocks.de_l_org(org)}["u-2"] == "daily_limit"
+    with pytest.raises(psycopg.errors.CheckViolation):
+        spend_blocks.remplacer(org, [{"sub": "", "scope": "org", "group_id": None,
+                                      "until": DEMAIN, "cause": "autre"}])
 
 
 def test_la_base_refuse_une_portee_incoherente(live):
@@ -440,7 +670,7 @@ def test_la_base_refuse_une_portee_incoherente(live):
     org = _org()
     with pytest.raises(psycopg.errors.CheckViolation):
         spend_blocks.remplacer(org, [{"sub": "", "scope": "member", "group_id": None,
-                                      "until": DEMAIN}])
+                                      "until": DEMAIN, "cause": "daily_limit"}])
 
 
 def test_le_mouvement_d_un_appel_dit_qui_l_a_fait(live, monkeypatch):

@@ -10,7 +10,10 @@ Ce que ce fichier tient, pour chaque mode, sur une vraie base (la liste est pos�
 face de service, relue par le cache des portes) :
 - l'outil (MCP, REST, `oto_call`, agent hébergé, agent intégré : tous passent par le
   résolveur) sur la clé de plateforme ET sur celle du tenant primaire : refus nommé
-  `daily_spend_limit`, sans réserver au budget ;
+  selon la cause du blocage (`daily_spend_limit` | `credits_exhausted`), sans réserver
+  au budget ;
+- l'outil appelé par l'endpoint ANONYME d'un projet publié (`resolve_anon`), sur les
+  mêmes clés : le blocage de l'org propriétaire le refuse aussi ;
 - le tour de modèle d'un agent hébergé : 429 `daily_spend_limit` ;
 - l'agent intégré, avant le flux et en plein flux : `daily_spend_limit` ;
 - la clé de l'org reste servie (le contrefactuel) ;
@@ -48,9 +51,16 @@ def _poser(org_id: int, blocks: list[dict]) -> dict:
     return cap.handler(ctx, cap.Input(org_id=org_id, blocks=blocks))
 
 
-def _bloquer_l_org(org_id: int) -> None:
+CAUSES = {"daily_limit": "daily_spend_limit", "credits_exhausted": "credits_exhausted"}
+
+
+def _bloquer_l_org(org_id: int, cause: str | None = None) -> None:
+    """Sans cause : le geste d'aujourd'hui (une limite du jour)."""
     fin = datetime.now(timezone.utc) + timedelta(hours=20)
-    _poser(org_id, [{"scope": "org", "until": fin.isoformat()}])
+    bloc = {"scope": "org", "until": fin.isoformat()}
+    if cause is not None:
+        bloc["cause"] = cause
+    _poser(org_id, [bloc])
 
 
 def _barreau(rang: str):
@@ -88,7 +98,8 @@ def banc(live, monkeypatch, request):
     vrai = credits.reserver
     monkeypatch.setattr(credits, "reserver",
                         lambda *a: etat["budget"].append(("outil", *a)) or vrai(*a))
-    monkeypatch.setattr(limite_du_jour, "_cache", {"par_org": {}, "lu_a": None})
+    monkeypatch.setattr(limite_du_jour, "_cache",
+                        {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
     return etat
 
 
@@ -96,8 +107,8 @@ def _resoudre(sub: str = "u-1"):
     return access.resolve._resolve_credential_impl("serper", "auto", sub, check_usage=True)
 
 
-def _refus_nomme(e) -> None:
-    assert e.value.error.data["code"] == "daily_spend_limit"
+def _refus_nomme(e, code: str = "daily_spend_limit") -> None:
+    assert e.value.error.data["code"] == code
     assert e.value.error.data["scope"] == "org"
 
 
@@ -105,20 +116,61 @@ def _refus_nomme(e) -> None:
 
 @pytest.mark.parametrize("banc", MODES, indirect=True)
 @pytest.mark.parametrize("rang", ["platform", "tenant"])
-def test_l_outil_est_refuse_sur_une_cle_refacturee(banc, rang):
+@pytest.mark.parametrize("cause", [None, *CAUSES])
+def test_l_outil_est_refuse_sur_une_cle_refacturee(banc, rang, cause):
     banc["rang"] = rang
     assert _resoudre().key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE")
     banc["budget"].clear()
 
-    _bloquer_l_org(banc["org"])
+    _bloquer_l_org(banc["org"], cause)
     for sub in ("u-1", "u-2"):  # chaque membre : le blocage vise toute l'org
         with pytest.raises(McpError) as e:
             _resoudre(sub)
-        _refus_nomme(e)
+        _refus_nomme(e, CAUSES[cause or "daily_limit"])
     assert banc["budget"] == [], "un refus ne réserve rien au budget d'unités"
 
     _poser(banc["org"], [])
     assert _resoudre().key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE"), "levé par []"
+
+
+# ── l'endpoint anonyme d'un projet publié ───────────────────────────────────
+
+@pytest.mark.parametrize("banc", MODES, indirect=True)
+@pytest.mark.parametrize("rang", ["platform", "tenant"])
+@pytest.mark.parametrize("cause", [None, *CAUSES])
+def test_l_endpoint_anonyme_est_refuse_sur_une_cle_refacturee(banc, rang, cause,
+                                                              monkeypatch):
+    """Un visiteur sans compte d'un projet publié appelle sur la clé que l'opérateur
+    refacture à l'org propriétaire : le blocage de cette org le refuse, comme chaque
+    autre porte — il n'y a pas de personne, seul le blocage de l'org le touche."""
+    from oto_mcp.access import resolve_anon
+    banc["rang"] = rang
+    monkeypatch.setattr(resolve_anon.cascade, "cascade_winner",
+                        lambda *a, **k: _barreau(banc["rang"]))
+
+    def anonyme():
+        return access._resolve_credential_anon("serper", "auto", banc["org"])
+    assert anonyme().key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE")
+
+    _bloquer_l_org(banc["org"], cause)
+    with pytest.raises(McpError) as e:
+        anonyme()
+    _refus_nomme(e, CAUSES[cause or "daily_limit"])
+    assert banc["budget"] == [], "un refus ne réserve rien au budget d'unités"
+
+    _poser(banc["org"], [])
+    assert anonyme().key in ("CLE-PLATEFORME", "CLE-TENANT-PRIMAIRE"), "levé par []"
+
+
+@pytest.mark.parametrize("banc", MODES, indirect=True)
+def test_l_endpoint_anonyme_garde_la_cle_de_l_org(banc, monkeypatch):
+    from oto_mcp.access import resolve_anon
+    banc["rang"] = "org"
+    monkeypatch.setattr(resolve_anon.cascade, "cascade_winner",
+                        lambda *a, **k: _barreau(banc["rang"]))
+    _bloquer_l_org(banc["org"], "credits_exhausted")
+    rc = access._resolve_credential_anon("serper", "auto", banc["org"])
+    assert rc.key == "CLE-PROPRE" and rc.is_platform is False
 
 
 @pytest.mark.parametrize("banc", MODES, indirect=True)
@@ -195,4 +247,30 @@ def test_la_porte_ne_lit_aucun_mode_du_budget():
         assert lecture not in src, lecture
     # Le blocage est opposé AVANT le budget (qui, lui, lit le mode).
     corps = src[src.index("def reserver("):]
-    assert corps.index("exiger(sub, org)") < corps.index("credits.reserver(")
+    assert corps.index("exiger_a_l_appel(sub, org, connecteur)") < corps.index(
+        "credits.reserver(")
+    porte = src[src.index("def exiger_a_l_appel("):src.index("def reserver(")]
+    assert "exiger(sub, org)" in porte
+
+
+def test_tout_chemin_qui_sert_la_cle_de_plateforme_passe_par_la_porte():
+    """Garde statique : toute fonction du produit qui rend la clé de plateforme
+    (`ResolvedCredential(…, True, "platform", …)`) passe par la porte du blocage. C'est
+    ce qui manquait à l'endpoint anonyme d'un projet publié : il servait la clé sans
+    elle. Et l'endpoint anonyme garde ses DEUX rangs refacturés (plateforme, tenant
+    primaire)."""
+    import re
+    racine = pathlib.Path(limite_du_jour.__file__).parents[1]
+    vus = 0
+    for f in sorted(racine.rglob("*.py")):
+        src = f.read_text()
+        for m in re.finditer(r'ResolvedCredential\([^)]*?True,\s*"platform"', src, re.S):
+            avant = src[:m.start()]
+            fonction = avant[avant.rindex("\ndef "):]
+            assert "limite_du_jour." in fonction, (
+                f"{f.relative_to(racine)} sert la clé de plateforme sans la porte du "
+                "blocage de dépense")
+            vus += 1
+    assert vus >= 2, "la garde ne voit plus les chemins qui servent la clé"
+    anon = (racine / "access" / "resolve_anon.py").read_text()
+    assert anon.count("limite_du_jour.exiger_a_l_appel(None, org_id, provider)") == 2
