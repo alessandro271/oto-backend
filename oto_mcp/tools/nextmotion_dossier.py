@@ -149,7 +149,7 @@ def _read(op: str, args: Dict[str, Optional[str]], limit: Optional[int],
     org = _admin_or_refuse()
     paging = _paging(limit, offset) if spec["paged"] else {}
     call: Callable[..., Any] = spec["call"]
-    out = _run(lambda: call(_org_client(org), args, paging), upstream_body=False)
+    out = _run(lambda: call(_org_client(org), args, paging))
     if fields is None or output_projection.RAW in fields:
         return out
     # `fields` only REMOVES from what the library kept: never a way around its allow-list.
@@ -185,7 +185,8 @@ def register(mcp: FastMCP) -> None:
         sent and signed dates). Photos, recordings and documents: METADATA only
         (count, type, size, date) — never a link, a preview nor the file. An image
         pasted in a note or an answer is replaced by a marker. Each record names its
-        patient by id: resolve the identity with `nextmotion_patient(op="get")`.
+        patient by id; the identity is read with `nextmotion_patient(op="get")`, served
+        under the same rule (the org's admins, on a direct call).
 
         `op`: "visits" (default; `clinic_id` + `patient_id` and/or `visit_date`
         YYYY-MM-DD) | "visit" (`item_id`) | "consultations" (`clinic_id` +

@@ -55,37 +55,19 @@ declarer(LectureSensible(
 - `args_empreintes` : ces arguments partent en empreinte dans le journal d'appels
   (`journal_secrets.secret_arg_names`), sur l'appel direct comme sous `oto_call`.
 
-### Deux modes d'accès (`acces`)
+### Qui lit : un administrateur de l'org, en appel direct
 
-| `acces` | qui lit | ce qui n'est jamais gardé |
-| --- | --- | --- |
-| `ACCES_ADMIN_DIRECT` (défaut) | un administrateur MEMBRE de l'org de l'appel, en appel direct | tout ce qui suit sous « Ce qui n'est jamais conservé » |
-| `ACCES_JOURNALISE` | tout appelant que l'outil sert déjà : membre, agent hébergé, recette, agent intégré | journal d'appels et Sentry seulement (empreintes, erreur tue, événement muet) |
+Toute lecture marquée est RÉSERVÉE : servie à un administrateur MEMBRE de l'org de
+l'appel, appelant directement (MCP direct, `oto_call`, REST), et rien de ce qu'elle sert
+n'est gardé (voir « Ce qui n'est jamais conservé »). Une recette, une fonction, un agent
+hébergé ou l'agent intégré sont refusés avant le connecteur. Les deux outils marqués de
+l'instance, `nextmotion_dossier` (le contenu d'un dossier) et `nextmotion_patient`
+(l'identité d'un patient, ses écritures comprises ; décision du 01/12/2026), suivent
+cette règle. Un mode « journalisé », ouvert à tout appelant, a existé du 29/11 au
+01/12/2026 pour `nextmotion_patient` ; il est retiré.
 
-`ACCES_JOURNALISE` sert un outil OUVERT dont la décision est de tracer chaque lecture
-sans le fermer (décision du 29/11/2026 : l'identité d'un patient, d'abord). Tout le
-reste est identique : journal écrit et validé AVANT de rendre, journal en échec = rien
-rendu, une ligne par patient servi, références opaques, `patient_exige`. Seules les
-deux gardes d'accès (appel direct, administrateur membre) tombent ; une org d'appel
-résolue reste exigée, sans elle la lecture ne peut pas être journalisée
-(`sensitive_read_journal_failed`). Les exclusions de conservation (agent intégré, fil
-des runs, `data_write(via=…)`) ne valent que pour une marque réservée
-(`marque.est_reservee`) : un outil journalisé reste servi partout où il l'était.
-
-**Conséquence assumée** (validée le 30/11/2026, dans le sens de la décision : l'usage en
-place ne change pas, on ajoute le journal) : ce qu'un outil `ACCES_JOURNALISE` a servi
-PEUT être conservé ailleurs que dans ce journal. Les fils de l'agent intégré
-(`copilot_threads`, 30 jours) et des runs (`run_messages`, 30 jours) gardent ses
-résultats comme ceux de tout outil, et `data_write(via=<outil>)` écrit dans un tableau.
-Seuls le journal d'appels (empreintes, erreur tue) et Sentry se taisent, comme pour
-toute marque. Un outil qui ne doit rien laisser derrière lui se déclare
-`ACCES_ADMIN_DIRECT`.
-
-Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : un agent hébergé y
-apparaît sous le compte qui l'a délégué, `token_kind` `delegation`. Une recette ou
-l'agent intégré lancés par une personne sont journalisés sous elle, avec le genre de
-son jeton, sans les distinguer d'un appel direct : **limite connue**, le journal ne
-dit pas si la personne a lu elle-même ou par une recette ou l'agent intégré.
+Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : la personne qui a
+appelé, et le genre de son jeton.
 
 ## L'ordre d'un appel (`oto_mcp/lectures_sensibles/garde.py`)
 
@@ -153,6 +135,35 @@ n'exécute pas non plus d'outil.
 Ce qui reste hors de portée du serveur : ce que l'agent recopie lui-même (un résumé de
 run, un document), et l'historique du client MCP de la personne.
 
+### Servi sans conservation (`Connector.sans_conservation`)
+
+Un connecteur peut être déclaré SERVI SANS CONSERVATION dans son entrée du registre
+(`providers/<nom>.py`), sans marquer ses outils un par un : `sans_conservation=True`,
+`conserves=(…)` (les outils qui restent hors du mode, nommés un par un) et
+`args_empreintes=(…)`. Chacun de ses autres outils reste appelable par qui il sert ; son
+résultat atteint l'appelant et n'est pas gardé ensuite. Le prédicat
+`garde.sans_conservation(outil)` répond pour un tel outil ET pour une lecture sensible ;
+l'outil se rattache à son connecteur par son espace de noms
+(`providers.connector_for_namespace`), sans liste recopiée.
+
+- **Fil des runs** : l'appel reste au fil (nom, succès), le résultat devient un marqueur
+  (`lectures_sensibles.resultats.MARQUEUR`), échec compris. La cible d'un `oto_call` se lit
+  dans le tour assistant qui précède ; introuvable, le résultat ne se garde pas.
+- **Agent intégré** (`copilot_threads`, dont les conversations nées dans Slack) : ce qui
+  s'écrit en base porte le marqueur dès le pas qui a reçu le résultat
+  (`boucle.sans_resultats_non_conserves`, appliqué par `boucle.sauver`) ; le résultat ne
+  vit qu'en mémoire, le temps de la requête. Un échange qui s'étale sur plusieurs requêtes
+  (une carte d'approbation, un outil de la page) reprend avec le marqueur : le modèle
+  rappelle l'outil s'il en a besoin. La compaction ne relit que ce qui est en base.
+- **Refus de Nextmotion** : le message servi dit le statut et les codes d'erreur, jamais
+  le corps de la réponse (`nextmotion_garde._upstream_message`).
+- **Tableaux** : `data_write(via=<outil>)` est refusé (`result_not_kept`) ; une recette qui
+  appelle l'outil est refusée à la publication, à l'exécution et depuis une recette-code.
+- **Journal d'appels** : les `args_empreintes` du connecteur partent en empreinte pour
+  chacun de ses outils hors `sauf`, en direct, via `oto_call` et en REST. Une écriture
+  attribuée à un tel outil (`via=`) ne garde en clair que `via`, `datastore`, `op` et
+  `name` (`journal_secrets.args_attribues`), refusée ou non.
+
 ## Le journal (`lectures_sensibles`)
 
 | colonne | |
@@ -161,7 +172,7 @@ run, un document), et l'historique du client MCP de la personne.
 | `lu_le` | horodatage de l'écriture (UTC) |
 | `org_id` | l'org de l'appel |
 | `utilisateur_id`, `courriel` | le sub CANONIQUE et l'adresse du compte, figés à la lecture |
-| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST), `delegation` (agent hébergé, marque `ACCES_JOURNALISE` seulement) |
+| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST), `delegation` (inutilisé : un agent hébergé est refusé) |
 | `outil`, `connecteur`, `nature` | l'outil, son connecteur, ce qui est lu |
 | `dossier`, `patient` | les références opaques |
 | `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |
@@ -187,7 +198,7 @@ un fait du journal d'audit de l'org (`tool_calls`, outil
 `org.connector_reads.retention.set`, `args` = `{org_id, avant, apres}`, `sub` = qui), écrit
 dans la même transaction que la durée, donc lisible par `org.audit_log.export`.
 L'administrateur de l'org garde la lecture : `GET /api/orgs/{id}/connector-reads/retention`.
-Sans durée posée, rien n'est purgé. La purge est le travail de maintenance
+Sans durée posée, la purge garde un an (`JOURS_DEFAUT`, 365 jours). La purge est le travail de maintenance
 `lectures-sensibles` (timer quotidien, prod seulement : la préprod partage la base).
 
 **Effacement d'une org : le journal reste.** `org_id` n'a ni clé étrangère ni cascade ;
@@ -275,6 +286,7 @@ sautée. Et une transaction longue étrangère au journal ne retient rien.
 | `sensitive_read_patient_unknown` | trois chemins | la réponse sert un dossier sans patient nommable |
 | `sensitive_read_journal_failed` | trois chemins | le journal n'a pas pu être écrit : rien n'est rendu |
 | `sensitive_read_not_kept` | `oto_run_thread op=append` | un tour d'outils porte le résultat d'un outil marqué |
+| `result_not_kept` | `data_write(via=…)`, recettes | l'outil nommé est servi sans conservation |
 | `service_org_not_allowed` | route de service | l'org n'est pas liée au client |
 | `invalid_cursor` | route de service | `after` illisible, d'une autre org, ou d'un autre filtre `connector` |
 | `retention_below_minimum` | pose de la durée | moins de 180 jours |

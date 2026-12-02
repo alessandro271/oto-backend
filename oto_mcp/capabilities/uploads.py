@@ -580,7 +580,20 @@ def _import(ctx: ResolvedCtx, inp: ImportInput) -> dict:
         if inp.target == "project_file":
             if not inp.filename:
                 target["filename"] = rf.filename
-            row = upload_tokens.deposer_fichier_projet(sub, target, rf.data, rf.mime)
+            try:
+                row = upload_tokens.deposer_fichier_projet(sub, target, rf.data, rf.mime)
+            except upload_tokens.UploadError as e:
+                from .. import media_store  # lazy : boto3 n'est chargé qu'à l'upload
+                if e.code == "file_type" and not media_store.extension_finale(
+                        target.get("filename")):
+                    # Le nom tiré de la source (une URL sans extension) ne dit pas le
+                    # format : c'est `filename` qui le nomme.
+                    raise AuthzDenied(e.status, e.code, (
+                        f"{e.message} The name taken from the source "
+                        f"(`{target.get('filename')}`) has no extension: pass `filename` "
+                        "with the file's extension (e.g. `rapport.pdf`)."),
+                        details=e.details) from None
+                raise
             return {"ok": True, "kind": "project_file", "file_id": row["id"],
                     "project_id": row["project_id"], "filename": row["filename"],
                     "bytes": len(rf.data), "source": src_info}
@@ -642,8 +655,9 @@ CAPABILITIES += [
                           "`target=image`: over the image bound (2 MB), never resized"),
             DeclaredError(500, "upload_failed", "`target=image`: the image store failed"),
             DeclaredError(415, "file_type",
-                          "`target=project_file`: a file type a project doesn't accept, "
-                          "judged on the bytes (`media_store.PROJECT_FILE_TYPES`)"),
+                          "`target=project_file`: a file name extension a project "
+                          "doesn't accept, or bytes that aren't that extension's "
+                          "(`media_store.PROJECT_FILE_EXTENSIONS`)"),
             DeclaredError(400, "unknown_format", "the format can't be told: pass `format`"),
             DeclaredError(400, "not_a_data_file",
                           "the link returned a web page (a private Google Sheet, a login)"),

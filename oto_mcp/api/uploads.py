@@ -359,10 +359,9 @@ _REFUS_DE_LA_RECEPTION = (
                   "rien n'est écrit ; la déclarer (`PATCH …/schema`) puis renvoyer"),
     DeclaredError(413, "image_too_large", "`image` : au-delà de 2 Mo"),
     DeclaredError(415, "file_type",
-                  "`project_file` : type non accepté, jugé sur les octets "
-                  "(`media_store.PROJECT_FILE_TYPES` : PDF, Office, OpenDocument, texte, "
-                  "CSV, TSV, Markdown, JSON, images, audio, vidéo) — le jeton n'est pas "
-                  "consommé"),
+                  "`project_file` : extension du nom hors de "
+                  "`media_store.PROJECT_FILE_EXTENSIONS`, ou octets qui ne sont pas ceux "
+                  "de l'extension — le jeton n'est pas consommé"),
     DeclaredError(400, "unsupported_type",
                   "`image` : ni png, ni jpeg, ni gif, ni webp (jugé sur les octets)"),
 )

@@ -281,6 +281,18 @@ class Connector:
     # description cannot say, such as which sibling connector of THIS platform to take
     # instead. Empty = the description's text alone. Set by `_decrit` only.
     tool_note: str = ""
+    # No tool of the connector leaves its error MESSAGE in the call log nor in Sentry,
+    # only its code (`lectures_sensibles.garde.erreur_tue`): an upstream answer quoted in
+    # a message may name a person.
+    erreurs_tues: bool = False
+    # Served without retention: a tool's result reaches its caller and is not kept
+    # afterwards (a run's thread, the built-in agent's stored conversation, a table) —
+    # `lectures_sensibles.garde.sans_conservation`. `conserves`: the tools that stay out
+    # (named one by one); `args_empreintes`: arguments fingerprinted in the call log for
+    # every other tool of the connector.
+    sans_conservation: bool = False
+    conserves: frozenset = frozenset()
+    args_empreintes: frozenset = frozenset()
 
     @property
     def org_shareable(self) -> bool:
@@ -605,7 +617,8 @@ def _c(name, namespaces, *, availability="self_serve", auth_modes=(), keyed=Fals
        account_noun="",
        field_discriminator="", credential_of=None, hosted_channel=None,
        spends_keys_of=(), grant_quota_unit="", grant_quota_per="",
-       decrit=False, tool_note="") -> Connector:
+       decrit=False, tool_note="", erreurs_tues=False, sans_conservation=False,
+       conserves=(), args_empreintes=()) -> Connector:
     """Factory for a registry entry — called by `providers/<name>.py`.
 
     Adding a FIELD per connector = adding it to `Connector` AND here, then
@@ -629,6 +642,8 @@ def _c(name, namespaces, *, availability="self_serve", auth_modes=(), keyed=Fals
         credential_of=credential_of, hosted_channel=hosted_channel,
         spends_keys_of=tuple(spends_keys_of), grant_quota_unit=grant_quota_unit,
         grant_quota_per=grant_quota_per, decrit=decrit, tool_note=tool_note,
+        erreurs_tues=erreurs_tues, sans_conservation=sans_conservation,
+        conserves=frozenset(conserves), args_empreintes=frozenset(args_empreintes),
     )
 
 

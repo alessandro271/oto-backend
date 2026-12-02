@@ -1201,8 +1201,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_access_shadow": {"lire": "read"},
     "oto_admin_account": {"ecrire": "resume", "detruire": "suspend"},
     "oto_admin_agent_repair": {"lire": "list get diagnose causes", "ecrire": "close add_tool set_cause", "envoyer": "rerun escalate"},
-    # dark-launched capabilities (feature flag): declared before they mount
-    "oto_admin_cancel_contract": "detruire",
     # free-string `op`
     "oto_admin_connector_setting": {"lire": "list", "ecrire": "reload", "detruire": "set clear"},
     "oto_admin_guide": {"lire": "get list", "detruire": "set delete"},
@@ -1217,9 +1215,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_org_member": {"lire": "list connectors events", "envoyer": "add", "detruire": "remove set_role"},
     "oto_admin_platform_balances": "lire",
     "oto_admin_platform_instructions": {"lire": "list get drift", "detruire": "set"},
-    "oto_admin_set_contract": "detruire",
     "oto_admin_set_option": "detruire",
-    "oto_admin_set_plan": "detruire",
     "oto_admin_signal": {"lire": "list notify_preview", "ecrire": "set_status reroute", "envoyer": "notify_send"},
     "oto_admin_tenant": {"lire": "list get keys admins org_grants", "ecrire": "reload enable", "envoyer": "admin_add org_grant", "detruire": "key_clear admin_remove org_revoke disable"},
     "oto_admin_unipile_seat": {"lire": "list", "detruire": "release"},

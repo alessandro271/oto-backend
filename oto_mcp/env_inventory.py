@@ -917,13 +917,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_BILLING_RUNNER_ENABLED", Classe.REGLAGE, "1",
-             "Boucle de fond : runner de facturation — AGIT sur un tiers "
-             "(prélèvement), donc lu aussi par `est_la_production()`.",
-             ("oto_mcp/boucles_de_fond.py:126",)),
-    Variable("OTO_BILLING_ENABLED", Classe.REGLAGE, "0",
-             "Expose la facturation (REST/MCP/dashboard/runner) — off par défaut.",
-             ("oto_mcp/billing.py:78",)),
     Variable("OTO_FERME_URL", Classe.REQUISE, None,
              "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
              "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
@@ -1054,8 +1047,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "la route refuse toute livraison (`503 logto_webhook_not_configured`) — "
              "jamais une acceptation non signée.",
              ("oto_mcp/auth/revocation_mot_de_passe.py:80",)),
-    Variable("MOLLIE_API_KEY", Classe.REGLAGE, None,
-             "Clé Mollie plateforme (ADR 0043).", ("oto_mcp/mollie_client.py:58",)),
     Variable("OTO_MCP_S3_PUBLIC_BASE_URL", Classe.REGLAGE, None,
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",

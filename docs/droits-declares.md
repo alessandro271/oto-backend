@@ -211,8 +211,8 @@ et en vue complète `org_name`, `org_created_at`, `email`, `granted_by`, `grante
 | fiche de compte | `GET /api/admin/users/{sub}`, `oto_admin_user op=get` | `entitlements` : les lignes posées sur la personne, dans ses orgs et partout, échues comprises, vue complète |
 
 Même contrôle d'accès que la fiche d'org : admin plateforme. ⚠️ **Rien ne lit
-`option_comps`, `org_subscriptions` ni `billing*`** — ils partent du cœur avec le lot 6
-(oto-backend#1104) ; le banc `tests/test_droits_admin_live.py` le juge sur le SQL
+`option_comps`, `org_subscriptions` ni `billing*`** — tables sans écrivain depuis le lot 6
+(oto-backend#1104), en attente de leur export puis de leur retrait ; le banc `tests/test_droits_admin_live.py` le juge sur le SQL
 réellement exécuté, et y borne le nombre de requêtes. Ces lectures n'appliquent rien.
 
 L'inventaire des sièges unipile (`oto_admin_unipile_seat op=list`) dit aussi **ce qui
@@ -229,8 +229,8 @@ identité de service (`docs/auth-logto.md` §Identité de service). REST seule, 
 
 | Route | Rend |
 |---|---|
-| `GET /api/service/orgs` | orgs non archivées par id, curseur `after_id` |
-| `GET /api/service/orgs/{id}/members` | membres **par ancienneté** (`joined_at`), email, langue choisie (`locale`, `null` si jamais choisie) ; par défaut les membres seuls, sans lire l'activité ; `?activity=true` : la dernière activité sous l'org, lue sur les totaux par jour (`docs/monitoring.md`), 503 `aggregate_incomplete` si le registre est en retard |
+| `GET /api/service/orgs` | orgs non archivées par id, curseur `after_id`, avec le compte créateur (`created_by`, `null` sans compte) et le tenant effectif |
+| `GET /api/service/orgs/{id}/members` | membres **par ancienneté** (`joined_at`), email, langue choisie (`locale`, `null` si jamais choisie), compte en pause (`suspended`, comme la fiche d'org : un membre en pause reste listé) ; par défaut les membres seuls, sans lire l'activité ; `?activity=true` : la dernière activité sous l'org, lue sur les totaux par jour (`docs/monitoring.md`), 503 `aggregate_incomplete` si le registre est en retard |
 | `GET /api/service/orgs/{id}/usage` | par personne sur `[since, until)` (défaut : le mois en cours) : appels réussis, dont sur clé de plateforme |
 | `GET /api/service/orgs/{id}/entitlements` | `list_for_org` |
 | `PUT /api/service/orgs/{id}/entitlements/{right_key}/{source}` | `grant`, `granted_by = service:<client_id>` ; rend la ligne |
@@ -245,7 +245,7 @@ identité de service (`docs/auth-logto.md` §Identité de service). REST seule, 
 | `GET /api/service/orgs/{id}/monitoring/runs` | une page de runs de l'org, comme `GET /api/orgs/{id}/monitoring/runs` à un org_admin (mêmes filtres, même curseur) |
 | `POST /api/service/orgs/{id}/connectors/{name}/bulk-select` | ajoute un connecteur au kit de l'org, comme `POST /api/orgs/{id}/connectors/{name}/bulk-select` |
 | `PUT /api/service/orgs/{id}/connectors/{name}/activation` | force un connecteur ON/OFF pour l'org (`{"enabled": bool}`), comme `PUT /api/orgs/{id}/connectors/{name}/activation` ; `set_by = service:<client_id>` |
-| `GET /api/service/billing/export` | **temporaire** (#1085) : l'état de facturation du cœur (factures et PDF compris), pour sa reprise par le commerce ; part avec le retrait |
+| `GET /api/service/billing/export` | **temporaire** (#1085) : l'état de facturation du cœur (factures et PDF compris), lu dans ses tables figées, pour sa reprise par le commerce ; part quand le commerce ne l'appelle plus |
 
 Les cinq routes-sœurs ci-dessus (usage par outil, connexions, runs, ajout au kit,
 activation) prennent le **même handler**, la même entrée et la même sortie que la route
@@ -259,10 +259,10 @@ dans toutes ses orgs : elle doit avoir un compte (`404 unknown_user`), pas une
 appartenance. **Chaque ligne se liste par une seule route** : une ligne d'org ou de
 personne dans l'org par l'org, une ligne de personne partout par la personne (la valeur
 effective ne liste pas : elle nomme les lignes valides qui entrent dans UNE lecture). `source`
-est prise dans la liste fermée `entitlements_catalogue.SOURCES`.
-Depuis la coupure du cœur (#1097), plus rien dans le cœur ne retire une ligne que le
-service a posée : il écrit sous n'importe quelle source de la liste fermée, à toutes les
-portées.
+est une étiquette OBLIGATOIRE, choisie par le producteur : le cœur n'en tient aucune liste
+(#1104) et refuse seulement une étiquette vide, bordée de blancs ou de plus de 64
+caractères (`400 invalid_source`). Depuis la coupure du cœur (#1097), plus rien dans le
+cœur ne retire une ligne que le service a posée.
 
 ### La valeur effective d'un droit (#1096)
 
@@ -325,8 +325,8 @@ typiquement sans aucune de nos clés de plateforme.
 
 ## Le producteur : oto-commerce, et ce que la coupure a laissé en base
 
-oto-commerce pose et retire les droits par l'API de service, sous les étiquettes de la
-liste fermée `subscription`, `trial`, `offered`, `partner`, `contract`.
+oto-commerce pose et retire les droits par l'API de service, sous ses propres
+étiquettes (aujourd'hui `subscription`, `trial`, `offered`, `partner`, `contract`).
 
 ⚠️ **Les lignes posées AVANT la coupure restent** : la réconciliation interne en avait
 posé sous `subscription`, `offered`, `partner` et `contract`, à la portée org, et plus
@@ -348,19 +348,12 @@ seule fabrique, déclarée sur chaque capacité) :
 
 | capacité | refusé |
 |---|---|
-| `billing.subscribe`, `billing.confirm`, `billing.method_change{,_confirm}` | toujours |
-| `billing.cancel`, `billing.resume` | toujours |
-| `billing.admin_set_plan` (`oto_admin_set_plan`, plan offert ou retiré) | toujours |
-| `billing.admin_set_contract`, `billing.admin_cancel_contract` | toujours |
 | `platform.option.set` (`oto_admin_set_option`) | pour une clé du catalogue ; `beta`, `claude_subscription`… restent posables, org et personne |
 | `platform.connector.access_set` | pour un connecteur dont l'option est une clé du catalogue (`unipile`) ; la clé de plateforme se partage alors par `platform.org.grant_key` (une org) ou `platform.key.grant` (un compte) |
 
-Le runner de facturation est gelé (`OTO_BILLING_RUNNER_ENABLED=0`) ; s'il tourne quand
-même, il refuse chaque échéance due et le journalise en erreur, jamais un débit
-(`billing_runner._refuser_l_echeance`). `confirm` lui-même, encore atteint par le webhook
-et le rattrapage du runner, grave un encaissement puis refuse, sans ouvrir d'abonnement
-(une erreur au journal nomme l'org et le paiement). Restent servis : `billing.status`, le
-catalogue, les paiements, les factures, le webhook Mollie.
+Le code de facturation du cœur est retiré (#1104) : plus de capacité `billing*`, de
+runner, de webhook Mollie ni de route de facture. Ses tables restent en base, sans
+écrivain, jusqu'à leur export puis leur retrait.
 
 **Un seul écrivain** : seule l'API de service (`capabilities/service_commerce.py`)
 appelle `db/entitlements.grant` et `revoke` — un banc AST le tient, quel que soit l'alias

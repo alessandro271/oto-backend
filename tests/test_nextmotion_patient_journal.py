@@ -1,15 +1,17 @@
-"""`nextmotion_patient` — l'identité d'un patient, lecture JOURNALISÉE (décision du 29/11/2026).
+"""`nextmotion_patient` — l'identité d'un patient, lecture sensible RÉSERVÉE (décision du 01/12/2026,
+après la lecture journalisée du 29/11).
 
 Ce que ce fichier verrouille :
-- la déclaration : `ACCES_JOURNALISE` (servi à qui l'outil sert déjà), `nature` par op,
+- la déclaration : réservée (un admin de l'org, en appel direct), `nature` par op,
   filtres de recherche et charge d'une écriture empreintés ;
 - `servis` : une entrée par patient rendu (page, fiche, réponse d'une écriture, fiche
   courante d'un aperçu), aucune pour un aperçu de création ou un 204, une erreur pour
   une autre forme ;
 - la clé détenue dans l'org de l'appel (membre de cette org, équipe de cette org, org),
   toute autre refusée avant de construire le client ;
-- de bout en bout, par le middleware du serveur : un simple membre et un agent hébergé
-  sont servis, une ligne par patient écrite avant le rendu ; journal en échec = rien.
+- de bout en bout, par le middleware du serveur : un admin est servi, une ligne par
+  patient écrite avant le rendu ; un simple membre et un agent hébergé sont refusés avant
+  tout appel ; journal en échec = rien.
 
 Toutes les valeurs sont factices.
 """
@@ -35,11 +37,11 @@ def _marque():
     return marque.marque_de("nextmotion_patient")
 
 
-def test_declared_a_logged_read_open_to_whoever_it_served():
+def test_declared_a_reserved_read_for_the_org_admins():
     from oto_mcp.lectures_sensibles import marque
 
     m = _marque()
-    assert m.acces == marque.ACCES_JOURNALISE and not marque.est_reservee(m)
+    assert marque.est_reservee("nextmotion_patient")
     assert m.connecteur == "nextmotion" and m.patient_exige is None
     assert {m.nature({}), m.nature({"op": "get"}), m.nature({"op": "update"})} == {
         "patient_list", "patient_get", "patient_update"}
@@ -47,20 +49,26 @@ def test_declared_a_logged_read_open_to_whoever_it_served():
 
 
 
-@pytest.mark.parametrize("outil,arguments", [
+@pytest.mark.parametrize("outil,arguments,en_clair", [
     ("nextmotion_patient", {"op": "update", "patient_id": P,
                             "data": {"first_name": "Jeanne", "email": "j@exemple.test",
-                                     "address": "1 rue Fictive"}}),
+                                     "address": "1 rue Fictive"}}, None),
     ("oto_call", {"name": "nextmotion_patient", "arguments": {
-        "op": "create", "clinic_id": C, "data": {"last_name": "Jeanne"}}}),
+        "op": "create", "clinic_id": C, "data": {"last_name": "Jeanne"}}}, C),
 ])
-def test_the_identity_a_write_carries_never_reaches_the_call_log(outil, arguments):
+def test_the_identity_a_write_carries_never_reaches_the_call_log(outil, arguments, en_clair):
+    """La charge et le `patient_id` partent en empreinte (le second, pour tout le
+    connecteur) ; la clinique reste en clair."""
     from oto_mcp import calllog
 
     _marque()
     texte = json.dumps(calllog.truncated_args(arguments, tool=outil), default=str)
     assert "Jeanne" not in texte and "exemple.test" not in texte and "Fictive" not in texte
-    assert P in texte or C in texte
+    assert P not in texte
+    if en_clair is not None:
+        assert en_clair in texte
+    else:
+        assert json.loads(texte)["patient_id"].startswith("#")
 
 @pytest.mark.parametrize("charge,patients", [
     ({"count": 2, "has_more": False, "patients": [{"id": P}, {"id": Q}]}, [P, Q]),
@@ -154,18 +162,19 @@ def test_no_org_for_the_call_is_refused(cle, monkeypatch):
 
 @pytest.fixture
 def serveur(monkeypatch, cle):
-    """Un simple MEMBRE de l'org 7 (pas admin) ; `axes` = ce que porte son jeton."""
+    """Un ADMIN de l'org 7 (`role` pour en faire un simple membre) ; `axes` = ce que porte
+    son jeton."""
     from oto_mcp import access, db, org_store, roles, verrou_org
     from oto_mcp.auth import hooks
     from oto_mcp.db import lectures_sensibles as journal
 
-    etat = SimpleNamespace(axes={}, travail=None, ecrit=[])
+    etat = SimpleNamespace(axes={}, travail=None, ecrit=[], role=roles.ORG_ADMIN)
     monkeypatch.setattr(hooks, "current_user_sub_from_token", lambda: "sub-1")
     monkeypatch.setattr(hooks, "current_token_axes", lambda: dict(etat.axes))
     monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: etat.travail)
     monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
     monkeypatch.setattr(org_store, "get_org_role",
-                        lambda org, sub: roles.ORG_MEMBER if org == ORG else None)
+                        lambda org, sub: etat.role if org == ORG else None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: False)
@@ -190,7 +199,7 @@ def _par_le_serveur(**arguments):
     return asyncio.run(appel())
 
 
-def test_end_to_end_a_member_is_served_one_line_per_patient(serveur, cle, monkeypatch):
+def test_end_to_end_an_admin_is_served_one_line_per_patient(serveur, cle, monkeypatch):
     inst = MagicMock(**{"list_patients.return_value": {"count": 2, "next": None, "data": [
         {"id": P, "last_name": "A"}, {"id": Q, "last_name": "B"}]}})
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
@@ -202,11 +211,20 @@ def test_end_to_end_a_member_is_served_one_line_per_patient(serveur, cle, monkey
     assert "Dupont" not in json.dumps(serveur.ecrit, default=str)
 
 
-def test_end_to_end_a_hosted_agent_is_served_and_logged(serveur, cle):
-    serveur.axes = {"token_kind": "delegation"}
-    out = _par_le_serveur(op="get", patient_id=P)
-    assert out.structured_content["patient"]["id"] == P
-    assert [(l["patient"], l["token_kind"]) for l in serveur.ecrit[0]] == [(P, "delegation")]
+@pytest.mark.parametrize("qui,code", [
+    ({"role": "org_member"}, "sensitive_read_admin_only"),
+    ({"axes": {"token_kind": "delegation"}}, "sensitive_read_direct_only"),
+])
+def test_end_to_end_a_member_or_a_hosted_agent_is_refused_before_any_call(
+        serveur, cle, monkeypatch, qui, code):
+    inst = MagicMock()
+    monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
+    for k, v in qui.items():
+        setattr(serveur, k, v)
+    with pytest.raises(Exception) as e:
+        _par_le_serveur(op="get", patient_id=P)
+    assert code in str(e.value)
+    assert inst.method_calls == [] and serveur.ecrit == []
 
 
 def test_end_to_end_a_failing_log_returns_nothing(serveur, cle, monkeypatch):

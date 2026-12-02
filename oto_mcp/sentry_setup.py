@@ -175,6 +175,14 @@ def _before_send(event, hint):
     return event
 
 
+def _before_breadcrumb(crumb, hint):
+    """Aucune miette n'est enregistrée pendant l'appel d'un outil qui tait ses erreurs
+    (`lectures_sensibles/garde.en_cours`) : l'URL d'une requête à l'amont peut porter une
+    recherche par nom, et une miette reste sur la portée après l'appel."""
+    from .lectures_sensibles import garde
+    return None if garde.outil_en_cours() is not None else crumb
+
+
 #: Ce qui remplace tout texte d'un événement né pendant une lecture sensible.
 TU = "[sensitive read: withheld]"
 
@@ -190,7 +198,7 @@ def _taire_lecture_sensible(event) -> None:
         return
     outil = (event.get("tags") or {}).get("mcp.tool") if isinstance(
         event.get("tags"), dict) else None
-    if garde.outil_en_cours() is None and not marque.est_marque(outil):
+    if garde.outil_en_cours() is None and not garde.erreur_tue(outil):
         return
     for exc in ((event.get("exception") or {}).get("values") or []):
         if isinstance(exc, dict) and exc.get("value"):
@@ -331,6 +339,8 @@ def init_sentry() -> bool:
         # Ne pas reporter les erreurs gérées (4xx amont + refus d'entrée/config
         # user McpError) : pas des bugs backend.
         before_send=_before_send,
+        # Pendant l'appel d'un outil qui tait ses erreurs, aucune miette.
+        before_breadcrumb=_before_breadcrumb,
         # Une transaction (si le traçage est activé) porte aussi l'URL de la requête.
         before_send_transaction=_before_send_transaction,
         # oto-backend#869 — le SDK AUTO-ACTIVE `MCPIntegration` dès `mcp>=1.15.0`

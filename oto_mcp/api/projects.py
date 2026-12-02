@@ -6,7 +6,7 @@ document » (ADR 0032 §3).
 - `POST     /api/me/projects/{project_id}/files/{file_id}/public` → bascule le partage
 - `GET      /api/me/projects/{id}/export`                       → ZIP markdown de la KB
 
-Upload multipart (PDF, Office, texte, images, audio/vidéo — `media_store.PROJECT_FILE_TYPES`, jugé sur les octets) → hors couche capacité (corps binaire, pas JSON).
+Upload multipart (extension et octets jugés par `media_store.PROJECT_FILE_EXTENSIONS`) → hors couche capacité (corps binaire, pas JSON).
 Blob DURABLE + privé en Object Storage ; accès par presigned à la lecture. Le
 RESTE du domaine projet est déjà en capacités (`POST /api/me/projects` sert tout le
 métier en `op=`) — ces quatre chemins-là ne le sont pas encore.
@@ -48,7 +48,8 @@ def _signed(row: dict) -> dict:
     from .. import media_store
     key = row.pop("s3_key", None)
     try:
-        row["download_url"] = media_store.presign_get(key) if key else None
+        row["download_url"] = (media_store.presign_fichier_projet(
+            key, row.get("mime"), row.get("filename")) if key else None)
     except media_store.MediaError:
         row["download_url"] = None
     return row
@@ -75,9 +76,9 @@ async def project_files_upload(request: Request, *, verifier: JWTVerifier) -> JS
         return _json_error(request, e.status,
                            "file_too_large" if e.status == 413 else e.code)
     filename = getattr(upload, "filename", None) or "file"
-    # Le type décidé sur le contenu (#562) — le déclaré du navigateur, puis l'extension,
-    # ne font que départager — et ATTENDU : hors `media_store.PROJECT_FILE_TYPES`, 415
-    # `file_type` (CASA 5.2.1), avant toute écriture.
+    # L'extension du nom, dans `media_store.PROJECT_FILE_EXTENSIONS`, et les octets
+    # qu'elle exige (CASA 5.2.1) ; le type déclaré du navigateur n'entre pas dans la
+    # décision. Sinon 415 `file_type`, avant toute écriture.
     try:
         content_type = await run_in_threadpool(
             media_store.type_de_fichier_projet, data,
@@ -90,8 +91,8 @@ async def project_files_upload(request: Request, *, verifier: JWTVerifier) -> JS
     try:
         # Le plafond d'un FICHIER DE PROJET, le même que le dépôt par lien signé : sans
         # lui, `upload_object` retombe sur celui d'une image (2 Mo).
-        key = media_store.upload_object("project-files", str(pid), data, content_type,
-                                        filename, max_bytes=upload_tokens.max_bytes())
+        key = media_store.upload_fichier_projet(pid, data, content_type, filename,
+                                                max_bytes=upload_tokens.max_bytes())
     except media_store.MediaError as e:
         return _json_error(request, e.status, e.code)
     row = db.add_project_file(pid, key, filename, mime=content_type,
@@ -140,16 +141,17 @@ async def me_project_export(request: Request, *, verifier: JWTVerifier) -> Respo
 project_files_upload.contrat = ContratDeRoute(
     description=(
         "Dépose un fichier brut dans un projet (droit d'écriture requis). Corps "
-        "multipart : une partie `file` (le fichier, son type est jugé sur les octets : "
-        "PDF, Word, Excel, PowerPoint, OpenDocument, texte, CSV, TSV, Markdown, JSON, "
-        "images, audio, vidéo — autre chose est refusé 415 `file_type`), "
+        "multipart : une partie `file` (le fichier : l'extension de son nom doit être "
+        "dans la liste des fichiers de projet — documents, messages, texte, données, "
+        "code, archives, images, audio, vidéo — et ses octets doivent être ceux de cette "
+        "extension, sinon 415 `file_type`), "
         "et en option `title` et `description`. Rend la fiche du fichier, avec une "
         "adresse de téléchargement signée."),
     errors=(
         DeclaredError(415, "file_type",
-                      "type non accepté, jugé sur les octets "
-                      "(`media_store.PROJECT_FILE_TYPES`) : HTML, SVG, XML, script, "
-                      "exécutable, archive, ou octets qui ne sont pas ce qu'ils disent"),
+                      "extension hors de `media_store.PROJECT_FILE_EXTENSIONS` (dont "
+                      "exécutables Windows et SVG), ou octets qui ne sont pas ceux de "
+                      "l'extension ; rien n'est écrit"),
     ),
     corps={"POST": {"multipart/form-data": {
         "type": "object", "required": ["file"],
