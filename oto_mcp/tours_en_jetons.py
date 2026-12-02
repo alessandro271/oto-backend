@@ -23,10 +23,10 @@ costs is the commerce's.
 (`credits_tours.cle_du_tour`) or `copilot:<conversation>:<rank>` (`copilot/cle.uid_du_tour`),
 built from what identifies ONE paid call, never from the clock or a random draw. A report
 the runner's worker replays (it got no answer) is the same call of the same attempt: same
-key, written once (`usage.inserer_tour_en_jetons`). A new attempt runs the agent again
-and pays new calls: they are new turns, under new keys. A reader that sees the same key
-twice — a page read twice, a line written twice more than a day apart — is looking at
-ONE turn.
+key, written once (`usage.inserer_tour_en_jetons`, over `fenetre_de_rejeu` days). A new
+attempt runs the agent again and pays new calls: they are new turns, under new keys. A
+reader that sees the same key twice — a page read twice, a line written twice further
+apart than that window — is looking at ONE turn.
 
 **A line that cannot be written never cuts the turn** (`compter_tour`): the call has
 happened and been paid. Since this line is the trace of a paid turn, its loss is never
@@ -35,18 +35,35 @@ turn (its key, org, job or conversation, model, token counts — never any conte
 a count in the units budget's signals (`limite_refus_top.noter_credits`,
 `unjournaled:anthropic`, read by `oto_admin_monitoring op=transport`).
 
+**A turn nobody reports is written too** (`journaliser_non_rapporte`): the call that
+cut the loop, a worker that died between the call and its report, a report refused
+because the job is no longer its sender's, an in-app call cut before the provider said
+its usage. Such a turn was reserved before it was sent (`credits_tours.reserver_tour`),
+and its hold keeps what its line needs (`credits_tours.contexte_du_tour`, and the account
+in `acting_sub`). When that hold
+closes WITHOUT a response — at the end of the attempt or call
+(`credits_tours.clore_les_tours`, `from: unreported`) or at its deadline
+(`credits.echoir`, `from: hold_expired`) — the line is written under the SAME key, at what
+the budget charges for it: the `max_tokens` reserved as output, nothing else known
+(`args.unreported: true`). No double count: a hold closes once (`state = 'open'` in the
+write itself), and a reported turn closes it with its response, so it is never closed
+again as unreported; and if both lines are attempted (a late report racing the deadline),
+they carry the same key and only the first is written.
+
 What this does NOT count: a turn on the org's OWN key (the org pays its provider, and
-the runner's worker does not report it), nor a turn the worker never reported (it died
-between the call and the report).
+the runner's worker does not report it), nor an unreported turn that was never reserved
+(the units budget in `off`: no hold, nothing to close).
 """
 from __future__ import annotations
 
 import logging
+import math
 import time
 from datetime import date
 from typing import Optional
 
 from . import limite_refus_top
+from .access import credits as budget
 from .access import credits_tours as tours
 from .calllog import truncated_args
 from .db import usage
@@ -59,6 +76,18 @@ logger = logging.getLogger(__name__)
 OUTIL = usage.OUTIL_TOURS_EN_JETONS
 #: The signal counted when a turn's line could not be written.
 SIGNAL_PERTE = f"unjournaled:{OUTIL}"
+#: Where the line of a turn nobody reported comes from (`args.from`): the end of its
+#: attempt or call (`credits_tours.clore_les_tours`), its hold's deadline
+#: (`credits.echoir`).
+ORIGINES_NON_RAPPORTEES = ("unreported", "hold_expired")
+
+
+def fenetre_de_rejeu() -> int:
+    """How many days back a turn's key is looked up before its line is written: at least
+    `usage.FENETRE_DE_REJEU_JOURS`, and longer than a hold may stay open
+    (`credits.hold_max_s`) — the line of a reported turn whose settlement failed must
+    still be found when its hold reaches its deadline and is closed as unreported."""
+    return max(usage.FENETRE_DE_REJEU_JOURS, math.ceil(budget.hold_max_s() / 86400) + 1)
 
 
 def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,
@@ -76,7 +105,7 @@ def journaliser_tour(uid: str, *, model: Optional[str], sub: str, org: int,
         "args": truncated_args({**meta, **jetons,
                                 "model": tours.cle_du_modele(model) if model else None}),
     }
-    return usage.inserer_tour_en_jetons(ligne)
+    return usage.inserer_tour_en_jetons(ligne, fenetre_de_rejeu())
 
 
 def jetons_du_jour(key_mode: str, jour: date) -> dict[Optional[str], dict[str, int]]:
@@ -99,7 +128,35 @@ def compter_tour(uid: str, *, model: Optional[str], sub: str, org: int,
         return None
 
 
-def signaler_perte(uid: str, *, model: Optional[str], org: int, tokens: dict,
+def journaliser_non_rapporte(uid: str, hold: dict, origine: str) -> Optional[bool]:
+    """The journal line of a model turn whose hold closed WITHOUT a response (`hold` as
+    `db.credits.regler` returns it; `origine` in `ORIGINES_NON_RAPPORTEES`): same key as
+    the report would have had, the `max_tokens` reserved as output tokens, the other
+    units 0, `args.unreported: true`. A tool's hold is not a turn: None. A turn hold
+    without its context (`credits_tours.contexte_du_tour`) cannot be written: its loss
+    is reported (`signaler_perte`). Never raises."""
+    if hold.get("connector") != tours.MODELE_CONNECTOR:
+        return None
+    if origine not in ORIGINES_NON_RAPPORTEES:
+        raise ValueError(f"unreported turn {uid}: unknown origin {origine!r}")
+    fonction = hold.get("function") or ""
+    model = (fonction[len(tours.PREFIXE_DES_MODELES):]
+             if fonction.startswith(tours.PREFIXE_DES_MODELES) else None)
+    jetons = {u: 0 for u in tours.UNITES_DU_MODELE}
+    jetons[tours._UNITE_RESERVEE] = int(hold.get("quantity") or 0)
+    meta = {"from": origine, "unreported": True}
+    contexte = (hold.get("job") or {}).get("tour")
+    if not isinstance(contexte, dict) or contexte.get("org_id") is None:
+        signaler_perte(uid, model=model, org=None, tokens=jetons, key_mode=None,
+                       meta={**meta, "no_context": True})
+        return None
+    return compter_tour(uid, model=model, sub=hold.get("acting_sub"),
+                        org=contexte["org_id"], run_id=contexte.get("run_id"),
+                        tokens=jetons, key_mode=contexte.get("key_mode"),
+                        meta={**(contexte.get("meta") or {}), **meta})
+
+
+def signaler_perte(uid: str, *, model: Optional[str], org: Optional[int], tokens: dict,
                    key_mode: str, meta: dict) -> None:
     """A paid turn whose line is lost: logged, sent to the error tracker with the turn,
     and counted as a signal. Only identifiers and counts — `meta` carries the job,
@@ -120,7 +177,9 @@ def signaler_perte(uid: str, *, model: Optional[str], org: int, tokens: dict,
         pass
     try:
         mode = tours.mode_du_modele(model, tours.surface_du_tour(uid))
-        limite_refus_top.noter_credits(SIGNAL_PERTE, f"org:{int(org)}", mode, time.time())
+        limite_refus_top.noter_credits(
+            SIGNAL_PERTE, f"org:{int(org)}" if org is not None else "org:unknown", mode,
+            time.time())
     # noqa: SILENT — le compteur indisponible ne coupe pas le tour (le journal l'a dit)
     except Exception:
         logger.warning("tour %s : signal de perte non compté", uid, exc_info=True)

@@ -411,7 +411,23 @@ suivi d'erreurs avec le tour (clé, org, travail ou conversation, modèle, jeton
 contenu) et se compte en signal `unjournaled:anthropic` (`limite_refus_top.noter_credits`,
 lu par `oto_admin_monitoring op=transport`). Un 503 en `enforce` ne vient que du registre
 des crédits. L'agent intégré écrit le sien à ce que le
-fournisseur a rendu, appel fini ou coupé, et ne lève jamais. Le rapprochement avec le
+fournisseur a rendu, appel fini ou coupé, et ne lève jamais.
+**Un tour que personne ne rapporte s'écrit aussi** (`tours_en_jetons.journaliser_non_rapporte`) :
+l'appel qui a coupé la boucle, un worker mort entre l'appel et son rapport, un rapport
+refusé faute de bail, un appel de l'agent intégré coupé avant que le fournisseur dise son
+usage. La réservation du tour garde de quoi écrire sa ligne (`job.tour` :
+org, run, rang de la clé, travail/tentative/tour ou conversation,
+`credits_tours.contexte_du_tour` ; le compte est son `acting_sub`) ; quand elle se ferme SANS réponse — à la conclusion
+(`clore_les_tours`, `from: unreported`) ou à son échéance (`credits.echoir`,
+`from: hold_expired`) —, la ligne s'écrit sous la MÊME clé, au montant que le budget
+facture : le `max_tokens` réservé en sortie, le reste à 0, `args.unreported: true`.
+**Sans double compte** : une réservation ne se ferme qu'une fois (`state = 'open'` dans
+l'écriture même) et le rapport la ferme avec sa réponse, donc un tour rapporté n'est jamais
+clos comme non rapporté ; et si les deux lignes se tentent (un rapport tardif contre
+l'échéance, ou un rapport dont le règlement a échoué), elles portent la même clé et la
+première seule s'écrit — la recherche remonte plus loin que l'échéance d'une réservation
+(`tours_en_jetons.fenetre_de_rejeu`). Un tour jamais réservé (budget en `off`) n'a pas de
+réservation à fermer : non rapporté, il n'a pas de ligne. Le rapprochement avec le
 relevé d'Anthropic se fait sur ces lignes, en jetons, au total et par modèle
 (`oto_admin_model_spend`, `by_model`).
 

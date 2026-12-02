@@ -336,11 +336,12 @@ def _prise(**kw):
 def budget(monkeypatch):
     """Le budget doublé : ce que la capacité lui demande, et ce qu'il rend."""
     from oto_mcp.access import credits_tours as tours
-    vu = {"reserver": [], "regler": [], "clore": [], "journal": [],
+    vu = {"reserver": [], "regler": [], "clore": [], "journal": [], "contexte": [],
           "rendu": {"settled": True, "amount": 7, "exceeded": True}}
     monkeypatch.setattr(RJ.db, "tentative_en_cours", lambda job_id, sub: _prise())
-    monkeypatch.setattr(tours, "reserver_tour", lambda uid, sub, org, n, model:
+    monkeypatch.setattr(tours, "reserver_tour", lambda uid, sub, org, n, model, *, tour:
                         vu["reserver"].append((uid, sub, org, n, model))
+                        or vu["contexte"].append(tour)
                         or {"held": True, "reserved": 3})
     monkeypatch.setattr(tours, "regler_tour", lambda uid, sub, org, tokens, meta, model:
                         vu["regler"].append((uid, sub, org, tokens, meta, model))
@@ -348,7 +349,7 @@ def budget(monkeypatch):
     monkeypatch.setattr(tours, "clore_les_tours", lambda prefixe, key_mode:
                         vu["clore"].append((prefixe, key_mode)) or 0)
     monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
-                        lambda row: vu["journal"].append(row) or True)
+                        lambda row, _fenetre: vu["journal"].append(row) or True)
     return vu
 
 
@@ -356,13 +357,13 @@ def _ctx():
     return ResolvedCtx(sub="worker:banc", org_id=ORG)
 
 
-def _reserver_tour(tour=0, max_tokens=4096):
+def _reserver_tour(tour=0, max_tokens=4096, **kw):
     return RJ._jobs(_ctx(), RJ.JobsInput(op="reserve", job_id=9, turn=tour,
-                                         max_tokens=max_tokens))
+                                         max_tokens=max_tokens, **kw))
 
 
-def _metrer(tour=0, **usage):
-    return RJ._jobs(_ctx(), RJ.JobsInput(op="meter", job_id=9, turn=tour,
+def _metrer(tour=0, attempt=None, **usage):
+    return RJ._jobs(_ctx(), RJ.JobsInput(op="meter", job_id=9, turn=tour, attempt=attempt,
                                          result={**_TOUR, **usage}))
 
 
@@ -372,6 +373,42 @@ def test_un_tour_se_reserve_a_son_max_tokens_avant_l_appel(budget):
         ("runner:9:2:3", "alexis", ORG, 8000, "claude-sonnet-5")], \
         "le travail, la tentative, le tour ; le demandeur et l'org du travail paient, " \
         "au prix du modèle que nomme le travail"
+    assert budget["contexte"] == [{
+        "org_id": ORG, "run_id": None, "key_mode": "platform",
+        "meta": {"runner_job_id": 9, "attempt": 2, "turn": 3}}], \
+        "la réservation garde de quoi journaliser le tour s'il n'est jamais rapporté"
+
+
+# ── la tentative que dit le worker (`attempt`) ──────────────────────────────
+
+@pytest.mark.parametrize("op", ["reserve", "meter"])
+def test_une_tentative_passee_est_refusee_409(budget, op):
+    """Le worker dit la tentative de son tour : une autre que celle en cours (un rapport
+    d'une tentative passée, arrivé après une nouvelle prise) est refusée, rien n'est
+    réservé, réglé ni journalisé."""
+    from oto_mcp.capabilities._types import AuthzDenied
+    with pytest.raises(AuthzDenied) as e:
+        if op == "reserve":
+            _reserver_tour(3, attempt=1)
+        else:
+            _metrer(3, attempt=1)
+    assert (e.value.status, e.value.code) == (409, "attempt_mismatch")
+    assert budget["reserver"] == budget["regler"] == budget["journal"] == []
+
+
+def test_la_tentative_en_cours_ou_absente_passe(budget):
+    assert _reserver_tour(3, attempt=2)["held"] is True
+    assert _reserver_tour(4)["held"] is True
+    assert _metrer(3, attempt=2)["metered"] is True
+    assert _metrer(4)["metered"] is True
+    assert [r[0] for r in budget["reserver"]] == ["runner:9:2:3", "runner:9:2:4"]
+    assert [r[0] for r in budget["regler"]] == ["runner:9:2:3", "runner:9:2:4"]
+
+
+def test_le_refus_de_tentative_est_declare():
+    from oto_mcp.capabilities.registry import by_key
+    declares = {(e.status, e.code) for e in by_key("runner.jobs").errors}
+    assert (409, "attempt_mismatch") in declares
 
 
 @pytest.mark.parametrize("code, statut", [("insufficient_credits", 402),
@@ -381,7 +418,7 @@ def test_un_tour_refuse_arrete_le_worker(monkeypatch, budget, code, statut):
     from oto_mcp.access import credits_tours as tours
     from oto_mcp.capabilities._types import AuthzDenied
 
-    def refuse(*a):
+    def refuse(*a, **k):
         raise tours.TourRefuse(code, "non", code == "spend_ledger_unavailable")
     monkeypatch.setattr(tours, "reserver_tour", refuse)
     with pytest.raises(AuthzDenied) as e:
@@ -444,7 +481,7 @@ def test_un_journal_illisible_ne_coupe_jamais_le_tour_et_se_signale(monkeypatch,
     dans aucun mode, et sa perte remonte avec le tour (clé, org, job, modèle, jetons)."""
     monkeypatch.setenv("OTO_CREDITS_MODE", mode)
 
-    def panne(row):
+    def panne(row, _fenetre):
         raise RuntimeError("base")
     signales = []
     monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons", panne)
@@ -600,8 +637,8 @@ def test_en_report_aucun_tour_n_est_jamais_refuse(monkeypatch, cas):
     monkeypatch.setattr(db_credits, "regler", lambda uid, **k: {"ok": 1})
     journal = []
     monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
-                        (lambda row: 1 / 0) if cas == "registre_qui_leve"
-                        else (lambda row: journal.append(row) or True))
+                        (lambda row, _fenetre: 1 / 0) if cas == "registre_qui_leve"
+                        else (lambda row, _fenetre: journal.append(row) or True))
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True      # ne lève pas : le tour part
@@ -627,7 +664,7 @@ def test_en_off_un_tour_n_ecrit_rien(monkeypatch):
                             lambda *a, _e=ecriture, **k: pytest.fail(f"{_e} en off"))
     journal = []
     monkeypatch.setattr(RJ.tours_en_jetons.usage, "inserer_tour_en_jetons",
-                        lambda row: journal.append(row) or True)
+                        lambda row, _fenetre: journal.append(row) or True)
     credits.oublier()
     try:
         assert _reserver_tour(0, 4096)["ok"] is True
@@ -761,8 +798,10 @@ def bareme_par_modele(monkeypatch):
 
 def test_un_tour_se_reserve_au_prix_de_son_modele(bareme_par_modele):
     from oto_mcp.access import credits_tours as tours
-    assert tours.reserver_tour("runner:1:1:1", "s", ORG, 400, "claude-sonnet-5")["reserved"] == 40
-    assert tours.reserver_tour("copilot:th:000002", "s", ORG, 400, "claude-opus-5")["reserved"] == 100
+    assert tours.reserver_tour("runner:1:1:1", "s", ORG, 400, "claude-sonnet-5",
+                               tour={})["reserved"] == 40
+    assert tours.reserver_tour("copilot:th:000002", "s", ORG, 400, "claude-opus-5",
+                               tour={})["reserved"] == 100
     assert [r["function"] for r in bareme_par_modele["reserver"]] == [
         "messages:claude-sonnet-5", "messages:claude-opus-5"]
 
@@ -771,7 +810,7 @@ def test_un_tour_se_reserve_au_prix_de_son_modele(bareme_par_modele):
 def test_un_modele_sans_ses_lignes_est_sans_bareme(bareme_par_modele, model):
     from oto_mcp.access import credits_tours as tours
     with pytest.raises(tours.TourRefuse) as e:
-        tours.reserver_tour("runner:1:1:1", "s", ORG, 400, model)
+        tours.reserver_tour("runner:1:1:1", "s", ORG, 400, model, tour={})
     assert e.value.code == "credits_unpriced" and bareme_par_modele["reserver"] == []
     assert bareme_par_modele["notes"] == [
         f"unpriced:anthropic.messages:{model or '(no model)'}"]
@@ -805,3 +844,93 @@ def test_un_tour_clos_dit_son_travail_sa_tentative_son_tour_et_sa_cle(monkeypatc
         "runner_job_id": 9, "attempt": 2, "turn": 0, "key_mode": "tenant",
         "from": "unreported", "exceeded": False})
     assert tours.appariement("c0ffee") == {"call_id": "c0ffee"}
+
+
+# ── le tour jamais rapporté : sa ligne au journal, à la clôture de sa réservation ──
+
+def _hold_du_tour(**kw):
+    """Une réservation de tour telle que `db.credits.regler` la rend en la fermant."""
+    return {"payer": f"org:{ORG}", "connector": "anthropic",
+            "function": "messages:claude-sonnet-5", "unit": "output_tokens",
+            "quantity": 4096, "reserved": 410, "scale_version": 1, "acting_sub": "alexis",
+            "job": {"tour": {"org_id": ORG, "run_id": "r-1",
+                             "key_mode": "platform",
+                             "meta": {"runner_job_id": 9, "attempt": 2, "turn": 3}}},
+            **kw}
+
+
+@pytest.mark.parametrize("origine", ["unreported", "hold_expired"])
+def test_un_tour_jamais_rapporte_s_ecrit_sous_sa_cle_au_max_tokens(monkeypatch, origine):
+    from oto_mcp import tours_en_jetons
+    vu = []
+    monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda row, fenetre: vu.append((row, fenetre)) or True)
+    assert tours_en_jetons.journaliser_non_rapporte(
+        "runner:9:2:3", _hold_du_tour(), origine) is True
+    [(row, fenetre)] = vu
+    assert fenetre >= 2, "la recherche de la clé remonte plus loin que l'échéance (24 h)"
+    assert {k: row[k] for k in ("kind", "tool", "call_uid", "org_id", "sub", "run_id",
+                                "key_mode", "ok")} == {
+        "kind": "settlement", "tool": "anthropic", "call_uid": "runner:9:2:3",
+        "org_id": ORG, "sub": "alexis", "run_id": "r-1", "key_mode": "platform",
+        "ok": True}
+    assert row["args"] == {"runner_job_id": 9, "attempt": 2, "turn": 3,
+                           "from": origine, "unreported": True,
+                           "model": "claude-sonnet-5", "input_tokens": 0,
+                           "output_tokens": 4096, "cache_creation_input_tokens": 0,
+                           "cache_read_input_tokens": 0}
+
+
+def test_la_reservation_d_un_outil_n_est_pas_un_tour(monkeypatch):
+    from oto_mcp import tours_en_jetons
+    monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda *a: pytest.fail("un outil n'a pas de ligne de tour"))
+    assert tours_en_jetons.journaliser_non_rapporte(
+        "call-1", _hold_du_tour(connector="serper", function="search"),
+        "hold_expired") is None
+
+
+def test_un_tour_sans_contexte_se_signale_perdu(monkeypatch):
+    """Une réservation posée sans ce que la ligne exige (avant ce lot) : la ligne ne
+    peut pas s'écrire, la perte se signale — jamais en silence, jamais en levant."""
+    from oto_mcp import tours_en_jetons
+    signales = []
+    monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons",
+                        lambda *a: pytest.fail("rien à écrire sans org"))
+    monkeypatch.setattr(tours_en_jetons, "signaler_perte",
+                        lambda uid, **k: signales.append((uid, k)))
+    assert tours_en_jetons.journaliser_non_rapporte(
+        "runner:9:2:3", _hold_du_tour(job=None), "hold_expired") is None
+    [(uid, k)] = signales
+    assert uid == "runner:9:2:3" and k["org"] is None and k["model"] == "claude-sonnet-5"
+    assert k["meta"] == {"from": "hold_expired", "unreported": True, "no_context": True}
+
+
+def test_la_cloture_journalise_seulement_ce_qu_elle_ferme(monkeypatch):
+    """`clore_les_tours` : une réservation que le rapport a déjà fermée n'est pas rendue
+    par `regler` (None) — rien n'est écrit pour elle ; celle qu'elle ferme s'écrit."""
+    from oto_mcp import tours_en_jetons
+    from oto_mcp.access import credits_tours as tours
+    monkeypatch.setattr(tours.db_credits, "reservations_ouvertes",
+                        lambda prefixe: ["runner:9:2:3", "runner:9:2:4"])
+    monkeypatch.setattr(tours.db_credits, "regler",
+                        lambda uid, **k: None if uid.endswith(":3") else _hold_du_tour())
+    ecrits = []
+    monkeypatch.setattr(tours_en_jetons, "journaliser_non_rapporte",
+                        lambda uid, hold, origine: ecrits.append((uid, origine)))
+    assert tours.clore_les_tours("runner:9:2:", "platform") == 1
+    assert ecrits == [("runner:9:2:4", "unreported")]
+
+
+def test_l_echeance_journalise_seulement_les_tours_qu_elle_ferme(monkeypatch):
+    from oto_mcp import tours_en_jetons
+    from oto_mcp.access import credits
+    monkeypatch.setattr(credits.db_credits, "reservations_echues",
+                        lambda limite: ["runner:9:2:3", "runner:9:2:4"])
+    monkeypatch.setattr(credits.db_credits, "regler",
+                        lambda uid, **k: None if uid.endswith(":3") else _hold_du_tour())
+    ecrits = []
+    monkeypatch.setattr(tours_en_jetons, "journaliser_non_rapporte",
+                        lambda uid, hold, origine: ecrits.append((uid, origine)))
+    assert credits.echoir() == 1
+    assert ecrits == [("runner:9:2:4", "hold_expired")]

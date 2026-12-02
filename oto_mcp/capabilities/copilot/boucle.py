@@ -247,7 +247,8 @@ async def _un_appel(fil: dict, b: Boite, cle: cles.Cle, sortie: dict) -> AsyncIt
     uid = cles.uid_du_tour(fil["id"], rang)
     nom = palier.modele_du_fil(fil)
     await run_in_threadpool(cles.reserver, cle, uid, fil["sub"], fil["org_id"],
-                            nom, modele.MAX_TOKENS)
+                            nom, modele.MAX_TOKENS, thread_id=fil["id"],
+                            run_id=fil.get("run_id"))
     fil["model_calls"] = rang
     await sauver(fil)
     tampon: list[dict] = []
