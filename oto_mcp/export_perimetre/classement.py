@@ -287,6 +287,8 @@ CLASSEMENT: dict[str, Table] = {
                              "par empreinte de motif, sans org ni propriétaire : la boucle "
                              "le remplit sur la cible, un opérateur y redécide"),
     "access_requests": possedee(ParOrg()),
+    "partages_d_agents_rabattus": possedee(ParOrg(), "journal des partages d'agents de "
+                                           "l'org rabattus en lecture le 01/12/2026"),
     "copilot_threads": exclue(ParOrg(), "conversation de l'agent intégré : un état de travail éphémère (le journal des appels, lui, part)"),
     "copilot_undos": exclue(ParSub(), "annulation offerte, valable une heure"),
     "copilot_spend": exclue(ParSub(), "dépense du jour de l'agent intégré : le plafond ne lit que le jour courant"),

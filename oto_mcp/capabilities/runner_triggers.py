@@ -145,7 +145,11 @@ class TriggerInput(BaseModel):
                 # est partagé en écriture, sous son modèle du moment (le prêt nommé, à
                 # une personne, n'en a pas besoin), et le reprendre — un geste du TITULAIRE seul, jamais d'un
                 # réglage d'admin ni d'un admin (`_acces_agent`, tête de module ; 29/10/2026).
-                "lend", "unlend"]
+                "lend", "unlend",
+                # RETIRÉ le 01/12/2026 : le préréglage personnel qui partageait d'office
+                # les agents de son auteur. Gardé dans l'énuméré pour être REFUSÉ
+                # nommément (`agent_default_sharing_removed`), jamais accepté puis ignoré.
+                "default_sharing"]
     trigger_id: Optional[int] = None
     trigger_ids: Optional[list[int]] = Field(None, description=(
         f"update, IN BULK (≤ {_LOT_MAX}): file these agents under `folder` in one call — "
@@ -211,6 +215,16 @@ class TriggerInput(BaseModel):
     # ne touche à rien ; `""` sur `update` = revenir au modèle du worker.
     model: Optional[str] = None
     enabled: Optional[bool] = None
+    # RETIRÉS le 01/12/2026 avec le préréglage personnel : un agent naît privé, toujours.
+    # Déclarés pour être refusés NOMMÉMENT (`agent_default_sharing_removed`) plutôt
+    # qu'ignorés ; `private=true` dit ce qui se passe déjà, il est accepté.
+    private: Optional[bool] = Field(default=None, description=(
+        "Retired: an agent is always born private. `true` is accepted and changes "
+        "nothing; `false` is refused (`agent_default_sharing_removed`). Share it by "
+        "name with op=share."))
+    default_sharing: Optional[Literal["private", "shared"]] = Field(default=None, description=(
+        "Retired with op=default_sharing: any value is refused "
+        "(`agent_default_sharing_removed`). Share an agent by name with op=share."))
     keep_previous_owner: Optional[bool] = Field(default=None, description=(
         "op=give only: keeps you as a named editor of the agent you give (default true; "
         "`false` leaves no share behind). That share never lends the new owner's plan: on "
@@ -668,6 +682,15 @@ class TriggerOut(BaseModel):
     #: posée est celle demandée, la personne la repose avec ceux-là si elle le veut.
     #: Absent quand rien ne manque.
     tools_to_add: Optional[list[str]] = None
+    #: Le partage d'office retiré (01/12/2026), rendu à la face REST seule pour les
+    #: fronts qui le lisent encore (`_PARTAGE_D_OFFICE_REST`).
+    default_sharing: Optional[str] = Field(default=None, description=(
+        "Always `private` since 01/12/2026: an agent is born private and nothing shares "
+        "it by default. Kept for the clients that still read it; removed once none "
+        "does."))
+    default_sharing_refused: Optional[bool] = Field(default=None, description=(
+        "Always null since 01/12/2026: there is no default sharing left to refuse. "
+        "Kept for the clients that still read it; removed once none does."))
     #: `link` / `unlink` : le lien posé ou retiré ; `links` / `graph` : ceux de l'org
     #: que l'appelant voit (les deux agents visibles). `{id, from_trigger_id,
     #: to_trigger_id, kind, condition, created_by, created_at}`.
@@ -730,6 +753,9 @@ class TriggerOut(BaseModel):
     #: nommé (`keep_previous_owner=true`) ; le prêt de l'ancien propriétaire, en
     #: vigueur, éteint par le don ; et la phrase qui dit qui peut encore le modifier.
     kept_previous_owner: Optional[bool] = None
+    preset_applied: Optional[bool] = Field(default=None, description=(
+        "Always false since 01/12/2026: giving an agent shares nothing with the org. "
+        "Kept for the clients that still read it; removed once none does."))
     lend_ended: Optional[bool] = None
     handover_note: Optional[str] = None
     #: `shares` / `share` / `unshare` : avec qui l'agent est partagé.
@@ -1611,6 +1637,14 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     (`_ajouter_tool_warnings`)."""
     if not ctx.org_id:
         raise AuthzDenied(400, "org_required", "les automatisations sont org-scopées")
+    # Le partage d'office retiré (01/12/2026) : refusé nommément, AVANT toute branche —
+    # jamais un réglage qui semble enregistré et ne fait rien.
+    retire = ("`op=default_sharing`" if inp.op == "default_sharing"
+              else "`default_sharing`" if inp.default_sharing is not None
+              else "`private=false`" if inp.private is False else None)
+    if retire:
+        raise AuthzDenied(410, "agent_default_sharing_removed",
+                          _acces_agent.motif_partage_d_office(retire))
     inp = _noms_canoniques(ctx, inp)
     # Le lot ne vaut que pour `update` — refusé AVANT les branches `create` et `list`,
     # qui sinon l'ignoreraient sans rien dire (un rangement demandé, un autre geste fait).
@@ -2978,7 +3012,18 @@ async def _triggers(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     # d'écritures, dont la résolution des noms — est ICI hors de la
     # boucle (le serveur est mono-loop : `docs/event-loop-perf.md`).
     rep = await run_in_threadpool(_triggers_et_acces, ctx, inp)
-    return _sans_adresse_brute(await _ajouter_tool_warnings(ctx, rep))
+    rep = _sans_adresse_brute(await _ajouter_tool_warnings(ctx, rep))
+    if ctx.channel == "rest":
+        rep.update(_PARTAGE_D_OFFICE_REST)
+    return rep
+
+
+#: Les trois champs du partage d'office retiré (01/12/2026), servis à la face REST
+#: SEULE et toujours à vide, pour les fronts qui les lisent encore : un agent naît
+#: privé (`private`), aucun refus d'admin n'a plus d'objet (`None`), rien n'est
+#: partagé au don (`False`). À retirer quand plus aucun front ne les lit (#2080).
+_PARTAGE_D_OFFICE_REST = {"default_sharing": "private", "default_sharing_refused": None,
+                          "preset_applied": False}
 
 
 CAPABILITIES += [
@@ -2998,6 +3043,8 @@ CAPABILITIES += [
                           "opération sur une automatisation sans `trigger_id`, ou "
                           "`rerun` sans `job_id`"),
             DeclaredError(400, "bulk_unsupported", "`trigger_ids` sur un autre geste qu'`update`"),
+            DeclaredError(410, _acces_agent.PARTAGE_D_OFFICE_RETIRE,
+                          _acces_agent.PARTAGE_D_OFFICE_RETIRE_DECLARE),
             DeclaredError(400, "link_fields_link_only",
                           "`to_trigger_id`/`link_kind`/`condition`/`link_id` hors de "
                           "`op=link`/`unlink`"),
@@ -3299,7 +3346,9 @@ CAPABILITIES += [
             "for any the sender would not remove. "
             "ACCESS: an agent belongs to its owner and runs AS them. It is always born "
             "private (its owner and org admins): sharing an agent lets others act with "
-            "its owner's connectors, so only a named share opens it. list/get only "
+            "its owner's connectors, so only a named share opens it (op=default_sharing, "
+            "`default_sharing` and `private=false` are retired and refused: "
+            "`agent_default_sharing_removed`). list/get only "
             "return agents you own, that are shared with you, or all of them for an "
             "org admin; each carries `my_access` (owner/admin/editor/viewer), "
             "`can_edit`, `can_share`, and `visibility` ({org: editor|viewer|null, "

@@ -8,8 +8,9 @@ réglage : `aucun` pour chaque type.
 ⚠️ **Un agent n'a pas de partage par défaut** (01/12/2026) : ce qui se partage, ce sont
 les connecteurs de quelqu'un, et partager un agent, c'est laisser d'autres agir avec les
 siens. Aucun réglage, ni d'org ni personnel, ne le partage à sa naissance : il naît
-privé, et son propriétaire le partage nommément (`oto_trigger op=share`). Les partages
-qu'un réglage avait posés d'office ont été rabattus en lecture par la révision
+privé, et son propriétaire le partage nommément (`oto_trigger op=share`). Poser la clé
+`agent` (ou `preset_agent`) est refusé nommément (`agent_default_sharing_removed`). Les
+partages qu'un réglage avait posés d'office ont été rabattus en lecture par la révision
 `20261201_1720_agents_sans_office`.
 
 Une app accepte `ecriture` : elle n'a pas d'identité à elle — chaque geste d'une app
@@ -35,12 +36,17 @@ from __future__ import annotations
 from typing import Optional
 
 from ... import db
+from .. import _acces_agent
 from .._types import AuthzDenied
 
 AUCUN, LECTURE, ECRITURE = "aucun", "lecture", "ecriture"
 
 #: Par type d'objet : les valeurs qu'il accepte.
 TYPES: dict[str, tuple[str, ...]] = {"app": (AUCUN, LECTURE, ECRITURE)}
+
+#: Les clés d'agent retirées le 01/12/2026 : les poser est refusé NOMMÉMENT
+#: (`agent_default_sharing_removed`), pas comme un type inconnu.
+RETIRES = ("agent", "preset_agent")
 
 #: Ce que vaut un type non posé. Égal à son défaut, il ne se stocke pas.
 DEFAUTS: dict[str, str] = {"app": AUCUN}
@@ -86,6 +92,10 @@ def poser(org_id: int, partage: Optional[dict]) -> dict[str, str]:
                           "`partage` requis pour set : {type: valeur}, "
                           f"types : {', '.join(TYPES)}.")
     for t, v in partage.items():
+        if t in RETIRES:
+            raise AuthzDenied(410, "agent_default_sharing_removed",
+                              _acces_agent.motif_partage_d_office(
+                                  f"La clé `{t}` du partage par défaut"))
         if t not in TYPES:
             raise AuthzDenied(400, "unknown_type",
                               f"Type inconnu : {t} — connus : {', '.join(TYPES)}. "

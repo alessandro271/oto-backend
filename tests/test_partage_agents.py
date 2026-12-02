@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from pydantic import ValidationError
 
 from oto_mcp import ownership, roles
 from oto_mcp.capabilities import _acces_agent as A
@@ -197,10 +196,58 @@ def test_un_agent_nait_prive_et_rien_ne_l_ouvre_d_office(creation, monkeypatch):
     assert (e.status, e.code) == (404, "trigger_not_found")
 
 
-def test_le_prereglage_personnel_n_existe_plus(org):
-    """`op=default_sharing` (le préréglage personnel) est retiré : l'op est inconnue."""
-    with pytest.raises(ValidationError):
-        RT.TriggerInput(op="default_sharing")
+@pytest.mark.parametrize("kw,geste", [
+    ({"op": "default_sharing"}, "`op=default_sharing`"),
+    ({"op": "default_sharing", "default_sharing": "shared"}, "`op=default_sharing`"),
+    ({"op": "create", "default_sharing": "private"}, "`default_sharing`"),
+    ({"op": "create", "private": False}, "`private=false`"),
+    ({"op": "list", "private": False}, "`private=false`"),
+])
+def test_le_partage_d_office_retire_est_refuse_nommement(creation, monkeypatch, kw, geste):
+    """Le préréglage personnel et `private=false` sont retirés (01/12/2026) : refusés
+    NOMMÉMENT, jamais acceptés puis ignorés — et rien n'est créé."""
+    for nom in ("famille_declaree", "exige_un_modele", "exige_un_runner", "exige_servi"):
+        monkeypatch.setattr(RT._modele, nom, lambda *a, **k: None)
+    e = _refus(PROPRIETAIRE, procedure="veille", cron="0 8 * * *", tools=["a"], **kw)
+    assert (e.status, e.code) == (410, "agent_default_sharing_removed")
+    assert geste in e.message and "op=share" in e.message
+    assert creation["cree"] is False and creation["partages"] == {}
+
+
+def test_private_true_dit_ce_qui_se_passe_deja_et_passe(creation, monkeypatch):
+    """`private=true` est le comportement : accepté, sans effet."""
+    t = _creer(monkeypatch, private=True)
+    assert creation["cree"] is True and creation["partages"] == {}
+    assert t["visibility"] == {"org": None, "people": 0}
+
+
+def test_le_refus_est_declare_au_contrat():
+    cap = next(c for c in RT.CAPABILITIES if c.key == "runner.triggers")
+    assert ("agent_default_sharing_removed", 410) in {(e.code, e.status) for e in cap.errors}
+
+
+# ── la face REST garde les trois champs retirés, toujours à vide ──────────────
+
+@pytest.mark.parametrize("canal,attendu", [
+    ("rest", {"default_sharing": "private", "default_sharing_refused": None,
+              "preset_applied": False}),
+    ("mcp", {}),
+])
+def test_les_champs_retires_ne_sont_servis_qu_en_rest_et_a_vide(org, canal, attendu):
+    rep = asyncio.run(RT._triggers(ResolvedCtx(sub=PROPRIETAIRE, org_id=ORG, channel=canal),
+                                   RT.TriggerInput(op="list")))
+    servis = {k: rep[k] for k in ("default_sharing", "default_sharing_refused",
+                                  "preset_applied") if k in rep}
+    assert servis == attendu
+    assert len(rep["triggers"]) == 1
+
+
+def test_le_contrat_rest_porte_toujours_les_trois_champs():
+    """Les fronts les épinglent (contrat avant déploiement) : le schéma de la réponse les
+    garde, et dit qu'ils sont vides depuis le 01/12/2026."""
+    props = RT.TriggerOut.model_json_schema()["properties"]
+    for champ in ("default_sharing", "default_sharing_refused", "preset_applied"):
+        assert "01/12/2026" in props[champ]["description"], champ
 
 
 # ── modifier ─────────────────────────────────────────────────────────────────

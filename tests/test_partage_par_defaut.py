@@ -2,10 +2,10 @@
 
 Privé par défaut, toujours : seul ce réglage, posé par un admin de l'org, ouvre d'office
 un objet neuf — `{app: aucun|lecture|ecriture}`. Un agent n'en a plus (01/12/2026) : la
-clé `agent` et la porte des préréglages personnels (`preset_agent`) sont des types
-inconnus. Une valeur stockée illisible lève, et un membre qui n'est pas admin ne le pose
-pas. La naissance d'une app sous ce réglage : `test_apps.py` ; en base :
-`test_agents_org_default_db.py`.
+clé `agent` et la porte des préréglages personnels (`preset_agent`) sont refusées
+nommément (`agent_default_sharing_removed`, 410). Une valeur stockée illisible lève, et
+un membre qui n'est pas admin ne le pose pas. La naissance d'une app sous ce réglage :
+`test_apps.py` ; en base : `test_agents_org_default_db.py`.
 """
 from __future__ import annotations
 
@@ -64,19 +64,26 @@ def test_une_app_peut_naitre_partagee_en_ecriture(stockage):
     assert P.role_a_la_naissance(ORG, "app") == "editor"
 
 
-@pytest.mark.parametrize("partage,code", [
-    ({"agent": "lecture"}, "unknown_type"),
-    ({"preset_agent": "refuse"}, "unknown_type"),
-    ({"tableau": "lecture"}, "unknown_type"),
-    ({"app": "tous"}, "invalid_default_sharing"),
-    ({}, "missing_default_sharing"),
-    (None, "missing_default_sharing"),
+@pytest.mark.parametrize("partage,statut,code", [
+    ({"agent": "lecture"}, 410, "agent_default_sharing_removed"),
+    ({"agent": "aucun", "app": "lecture"}, 410, "agent_default_sharing_removed"),
+    ({"preset_agent": "refuse"}, 410, "agent_default_sharing_removed"),
+    ({"tableau": "lecture"}, 400, "unknown_type"),
+    ({"app": "tous"}, 400, "invalid_default_sharing"),
+    ({}, 400, "missing_default_sharing"),
+    (None, 400, "missing_default_sharing"),
 ])
-def test_set_refuse_avant_toute_ecriture(stockage, partage, code):
+def test_set_refuse_avant_toute_ecriture(stockage, partage, statut, code):
     with pytest.raises(AuthzDenied) as e:
         _console("set", partage=partage)
-    assert (e.value.status, e.value.code) == (400, code)
+    assert (e.value.status, e.value.code) == (statut, code)
     assert stockage["ecrit"] == 0, "rien n'est écrit sur un refus"
+
+
+def test_la_cle_d_agent_retiree_est_declaree_au_contrat():
+    from oto_mcp.capabilities import org_console
+    cap = next(c for c in org_console.CAPABILITIES if c.key == "org.settings.console")
+    assert ("agent_default_sharing_removed", 410) in {(e.code, e.status) for e in cap.errors}
 
 
 @pytest.mark.parametrize("stocke", [{"agent": "lecture"}, {"preset_agent": "refuse"},

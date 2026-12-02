@@ -66,6 +66,26 @@ from ._types import AuthzDenied, ResolvedCtx
 
 KIND = "runner_trigger"
 
+#: Le refus de tout geste qui réglerait un partage d'agent posé d'office, retiré le
+#: 01/12/2026 : `oto_trigger op=default_sharing`, `default_sharing` ou `private=false`
+#: envoyés à l'outil, la clé `agent` ou `preset_agent` du réglage d'org
+#: `partage_par_defaut`. Refusé nommément, jamais accepté puis ignoré : un réglage qui
+#: semble enregistré mais ne fait rien trompe celui qui le pose.
+PARTAGE_D_OFFICE_RETIRE = "agent_default_sharing_removed"
+PARTAGE_D_OFFICE_RETIRE_DECLARE = (
+    "un partage d'agent posé d'office (`op=default_sharing`, `default_sharing`, "
+    "`private=false`, clé `agent` ou `preset_agent` de `partage_par_defaut`) : retiré le "
+    "01/12/2026, un agent naît privé et se partage nommément (`op=share`)")
+
+
+def motif_partage_d_office(geste: str) -> str:
+    """Le motif du refus `PARTAGE_D_OFFICE_RETIRE` (410), qui dit quoi faire à la place.
+    Chaque appelant lève lui-même `AuthzDenied(410, "agent_default_sharing_removed", …)` :
+    le refus déclaré reste atteignable depuis sa capacité."""
+    return (f"{geste} : retiré le 01/12/2026. Un agent naît privé, toujours ; son "
+            "propriétaire le partage nommément (`oto_trigger op=share`). Rien n'a été "
+            "modifié.")
+
 Acces = Literal["owner", "admin", "editor", "viewer"]
 ECRIRE: tuple[str, ...] = ("owner", "admin", "editor")
 GOUVERNER: tuple[str, ...] = ("owner", "admin")

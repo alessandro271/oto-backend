@@ -2488,8 +2488,15 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
   31/10/2026, qui partageait en écriture à l'org et prêtait le forfait à la naissance)
   avec sa porte d'admin (`preset_agent`), le champ `private` de `create`, et le partage à
   l'org que `give` posait au nom du destinataire selon son préréglage (`preset_applied`).
-  La colonne `org_members.agent_preset_shared` n'est plus lue ni posée ; une révision
-  d'un lot suivant la retire, une fois ce code servi partout.
+  Ce qui les posait est REFUSÉ nommément, jamais accepté puis ignoré :
+  `op=default_sharing`, `default_sharing` ou `private=false` sur `oto_trigger` (et
+  `POST /api/me/runner/triggers`), la clé `agent` ou `preset_agent` posée par
+  `oto_org_settings domain=partage_par_defaut` : 410 `agent_default_sharing_removed`,
+  déclaré au contrat. `private=true`, qui dit ce qui se passe déjà, passe. La face REST
+  rend encore `default_sharing` (`private`), `default_sharing_refused` (null) et
+  `preset_applied` (false), toujours à vide, pour les fronts qui les lisent ; ils partent
+  quand plus aucun ne les lit. La colonne `org_members.agent_preset_shared` n'est plus
+  lue ni posée ; une révision d'un lot suivant la retire, une fois ce code servi partout.
 - **Chaque agent servi dit qui le voit** : `visibility = {org: editor|viewer|null,
   people: n}` sur `list`/`get`/`create` (`db.visibilites_d_agents`, une lecture pour
   toute la liste). `org=null, people=0` = privé (propriétaire et admins seuls) ; le front
@@ -2503,8 +2510,13 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
   confie nommément (`op=share`) ; le propriétaire et les admins de l'org n'y perdent rien.
   Un partage reposé par une personne avait perdu la marque et ne bouge pas. La même
   révision retire les clés `agent` et `preset_agent` des réglages `orgs.default_sharing`
-  (le code les tient pour illisibles), et se joue avant le code de ce lot. Elle remplace
-  le geste `oto-mcp maintenance partages-office`, retiré. Les partages que le préréglage
+  (le code les tient pour illisibles), et se joue avant le code de ce lot. Chaque partage
+  rabattu est journalisé dans `partages_d_agents_rabattus` (agent, org, rôle et permission
+  d'avant, marque, date) : on redonne l'écriture à qui la réclame, par un partage nommé.
+  Avant le tag, sur chaque instance, `oto-mcp maintenance agents-sans-office` en donne le
+  compte à blanc (lecture seule, même critère, `db/agents_sans_office.py`) : `agents=`,
+  `orgs=`, `reglages=`, des nombres seuls. Elle remplace le geste
+  `oto-mcp maintenance partages-office`, retiré. Les partages que le préréglage
   personnel a posés à la naissance portent le nom du propriétaire : indiscernables d'un
   partage nommé, ils restent.
 - **La file de l'org reste lisible, pas ce qu'un agent exécute** : `runner.jobs`

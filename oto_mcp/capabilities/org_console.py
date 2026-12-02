@@ -30,7 +30,8 @@ from ._authz import (
     SUB_ONLY,
 )
 from ..db import org_subscription_pool
-from ._types import AuthzDenied, Capability, ResolvedCtx
+from . import _acces_agent
+from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx
 from .registry import CAPABILITIES
 
 
@@ -175,11 +176,13 @@ def _temps_gagne(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
 
 def _partage_par_defaut(inp: OrgSettingsInput) -> dict:
     """Ce qu'un objet NEUF de l'org reçoit d'office (`orgs/partage_par_defaut.py`)."""
-    ppd = orgs_partage_par_defaut
+    # Le module nommé tel quel, sans alias local : le relevé des refus atteignables
+    # (`tests/_refus_atteignables.py`) suit `module.fonction`, pas une variable.
     if inp.op == "get":
-        return ppd.servi(inp.org_id, ppd.lire(inp.org_id))
+        return orgs_partage_par_defaut.servi(inp.org_id, orgs_partage_par_defaut.lire(inp.org_id))
     if inp.op == "set":
-        return ppd.servi(inp.org_id, ppd.poser(inp.org_id, inp.partage))
+        return orgs_partage_par_defaut.servi(
+            inp.org_id, orgs_partage_par_defaut.poser(inp.org_id, inp.partage))
     raise AuthzDenied(400, "unsupported_op", "preview n'existe que pour field_filters.")
 
 
@@ -440,6 +443,12 @@ CAPABILITIES += [
         key="org.settings.console", handler=_org_settings, Input=OrgSettingsInput,
         authz=BY_OP({"get": ORG_MEMBER_OF("org_id"), "set": ORG_ADMIN_OF("org_id"),
                      "preview": ORG_MEMBER_OF("org_id")}),
+        # Le seul refus publié : la clé d'agent retirée du partage par défaut, pour qu'un
+        # client qui la pose encore sache qu'elle n'existe plus (01/12/2026).
+        errors=(
+            DeclaredError(410, _acces_agent.PARTAGE_D_OFFICE_RETIRE,
+                          _acces_agent.PARTAGE_D_OFFICE_RETIRE_DECLARE),
+        ),
         description=(
             "Org settings, by domain. domain=email (per-connector senders + quiet hours: "
             "set takes `connector` scaleway|resend, `senders` [{email,name?,reply_to?}], "
@@ -475,7 +484,8 @@ CAPABILITIES += [
             "default, per type: set takes `partage` {app: aucun|lecture|ecriture}; "
             "default `aucun` = born private; `lecture` = the whole org may open new apps; "
             "`ecriture` = it may also edit them. Agents have no default: always born "
-            "private, their owner shares them by name) | apify_charge_cap (the "
+            "private, their owner shares them by name; an `agent` key is refused, "
+            "`agent_default_sharing_removed`) | apify_charge_cap (the "
             "org's ceiling per Apify run, $25 by default: set takes `usd`; at most the "
             "platform maximum without an Apify key of the org's own, at most the "
             "platform's safety bound with one; get also returns the bound and the "

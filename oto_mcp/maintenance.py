@@ -94,6 +94,12 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             la joue AVANT `migrer upgrade head`
                                             (une révision de renommage lit ces
                                             copies) — PAS un travail : voir plus bas
+    oto-mcp maintenance agents-sans-office
+                                            compte à blanc (lecture seule) de la
+                                            révision 20261201_1720_agents_sans_office :
+                                            agents dont le partage d'org passerait en
+                                            lecture, leurs orgs, réglages à nettoyer —
+                                            des nombres, PAS un travail
     oto-mcp maintenance empreintes-2fa [--appliquer]
                                             pose l'empreinte de double authentification
                                             des comptes qui n'en ont pas, lue chez
@@ -1247,6 +1253,35 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
     return LECTEURS_RESTE if lecteurs.reste(rapport) else LECTEURS_FAIT
 
 
+# Codes de sortie d'`agents-sans-office`. Pas un travail : une lecture d'exploitant, jouée
+# sur chaque instance avant le tag qui porte la révision, dont l'issue se lit au code.
+AGENTS_SANS_OFFICE_FAIT = 0
+AGENTS_SANS_OFFICE_ERREUR = 2   # base injoignable ou lecture en échec
+
+
+def agents_sans_office(argv: list[str]) -> int:
+    """`oto-mcp maintenance agents-sans-office` : le compte à blanc de la révision
+    `20261201_1720_agents_sans_office` (`db.agents_sans_office`, le même critère). Lecture
+    seule (`READ ONLY`, `statement_timeout` 15 s) ; imprime des nombres, jamais un
+    identifiant ni un contenu."""
+    from .db import agents_sans_office as aso
+    argparse.ArgumentParser(
+        prog="oto-mcp maintenance agents-sans-office",
+        description=("Compte à blanc, en lecture seule : les agents dont le partage d'org "
+                     "posé d'office passerait de l'écriture à la lecture, leurs orgs, et "
+                     "les réglages d'org qui perdraient leur clé d'agent.")).parse_args(argv)
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        compte = aso.compter_a_blanc()
+    except Exception:
+        logger.error("agents-sans-office : ERREUR — lecture en échec", exc_info=True)
+        return AGENTS_SANS_OFFICE_ERREUR
+    print(f"agents={compte['agents']} orgs={compte['orgs']} reglages={compte['reglages']}")
+    return AGENTS_SANS_OFFICE_FAIT
+
+
 # Codes de sortie d'`empreintes-2fa` — ceux d'`orphelins`. Un geste d'exploitant joué
 # une fois depuis le commit, hors `all` et hors timer.
 EMPREINTES_FAIT = 0
@@ -1300,6 +1335,8 @@ def main(argv: list[str] | None = None) -> int:
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":
         return apps_lecteurs_actifs(argv[1:])
+    if argv and argv[0] == "agents-sans-office":
+        return agents_sans_office(argv[1:])
     if argv and argv[0] == "empreintes-2fa":
         return empreintes_2fa(argv[1:])
     p = argparse.ArgumentParser(
