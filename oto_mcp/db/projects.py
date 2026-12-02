@@ -18,7 +18,7 @@ import psycopg
 
 logger = logging.getLogger(__name__)
 
-from ._conn import _connect
+from ._conn import _connect, transaction_d_ecriture
 from . import jetons_de_lien as _jetons
 from ._partage_vivant import PARTAGE_VIVANT, PARTAGE_VIVANT_G
 from . import backlinks as _backlinks
@@ -1854,7 +1854,8 @@ def project_files_expired(limit: int = 50) -> list[dict]:
     """Les fichiers dont l'échéance est passée, les plus anciens d'abord."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, project_id, s3_key, filename, title, expires_at FROM project_files "
+            "SELECT id, project_id, s3_key, filename, title, expires_at, "
+            "expires_at < NOW() - INTERVAL '24 hours' AS en_retard FROM project_files "
             "WHERE expires_at IS NOT NULL AND expires_at <= NOW() "
             "ORDER BY expires_at LIMIT %s", (limit,),
         ).fetchall()
@@ -1872,15 +1873,32 @@ def project_files_large_active() -> list[dict]:
         return [dict(r) for r in rows]
 
 
+class VerrouOccupe(Exception):
+    """Le verrou d'un périmètre de gros fichiers n'a pas été obtenu dans le délai."""
+
+
+#: Le délai d'attente du verrou (ms) : la section qu'il protège ne fait que des
+#: lectures et une écriture en base, jamais d'appel au stockage.
+VERROU_GROS_FICHIERS_MS = 2000
+
+
 @contextmanager
 def verrou_gros_fichiers(perimetre: str) -> Iterator[None]:
-    """Le verrou consultatif d'un PÉRIMÈTRE de gros fichiers (une org), tenu le temps du
-    bloc — une transaction ouverte, `pg_advisory_xact_lock` : le contrôle du plafond et
-    l'écriture qu'il autorise (l'ouverture d'un dépôt, la ligne d'un fichier) ne se
-    croisent jamais entre deux appels du même périmètre (`large_uploads`)."""
-    with _connect() as conn, conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                     ("large_project_files:" + perimetre,))
+    """Le verrou consultatif d'un PÉRIMÈTRE de gros fichiers (une org), pris DANS la
+    transaction d'écriture du bloc (`transaction_d_ecriture`) : chaque `_connect()`
+    imbriqué — le droit, les octets actifs, le jeton, la ligne — réutilise la même
+    connexion, et l'écriture est validée avec le verrou, à la sortie du bloc. Une
+    seule connexion du pool par appel. Attente bornée (`VERROU_GROS_FICHIERS_MS`) :
+    au-delà, `VerrouOccupe`. Le bloc ne fait AUCUN appel au stockage."""
+    with transaction_d_ecriture():
+        with _connect() as conn:
+            conn.execute(f"SET LOCAL lock_timeout = {int(VERROU_GROS_FICHIERS_MS)}")
+            try:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                             ("large_project_files:" + perimetre,))
+            except psycopg.errors.LockNotAvailable:
+                raise VerrouOccupe(perimetre) from None
+            conn.execute("SET LOCAL lock_timeout = 0")
         yield
 
 

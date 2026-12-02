@@ -472,8 +472,13 @@ large_complete.contrat = ContratDeRoute(
                       "retiré pendant le dépôt — le dépôt est abandonné, rien n'est rangé"),
         DeclaredError(413, "large_files_quota_exceeded",
                       "avec ce fichier, les gros fichiers non échus de l'org dépasseraient "
-                      "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` — rien n'est clos, le même lien "
-                      "reprend quand de la place s'est libérée"),
+                      "`OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` — jugé avant de clore : rien "
+                      "n'est clos, le même lien reprend quand de la place s'est libérée ; "
+                      "la place prise entre-temps par un autre dépôt de l'org : le dépôt "
+                      "est abandonné"),
+        DeclaredError(429, "large_upload_busy",
+                      "une autre clôture de l'org s'écrit en ce moment — le même lien "
+                      "reprend dans quelques secondes"),
         DeclaredError(415, "file_type",
                       "le début du fichier n'est pas celui de son extension "
                       "(`media_store.PROJECT_FILE_EXTENSIONS`) : le fichier est retiré"),

@@ -15,10 +15,10 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
-from .. import db, media_store, ownership
+from .. import db, large_uploads, media_store, ownership
 from . import projects as _projects
 from ._authz import SUB_ONLY
-from ._types import AuthzDenied, Capability, ResolvedCtx
+from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx
 from .registry import CAPABILITIES
 
 
@@ -44,9 +44,11 @@ def _project_files(ctx: ResolvedCtx, inp: ProjectFilesInput) -> dict:
             raise AuthzDenied(404, "unknown_file", f"Fichier #{inp.file_id} inconnu sur ce projet.")
         if not ownership.can_access(ctx.sub, _projects.RTYPE, str(inp.project_id), "write"):
             raise AuthzDenied(403, "forbidden", "Écriture refusée sur ce projet.")
-        db.delete_project_file(inp.file_id)
-        # Un gros fichier part avec toutes ses versions (`retirer_fichier_projet`).
-        media_store.retirer_fichier_projet(existing)
+        # Un gros fichier : l'objet (toutes versions) d'abord, puis la ligne.
+        if not large_uploads.supprimer_fichier_projet(existing):
+            raise AuthzDenied(500, "delete_failed",
+                              "The stored file could not be removed: it is kept, try again "
+                              "later.")
         db.log_project_activity(inp.project_id, ctx.sub, "project.file_delete",
                                 existing.get("title") or existing.get("filename"))
         return {"ok": True}
@@ -78,5 +80,10 @@ CAPABILITIES += [
             "or `oto_upload_url target=project_file` (a file you push)."
         ),
         mcp="oto_project_files",
+        errors=(
+            DeclaredError(500, "delete_failed",
+                          "`op=delete` : le stockage a refusé de retirer un gros fichier "
+                          "(toutes ses versions) : le fichier est gardé, réessayer plus tard"),
+        ),
     ),
 ]

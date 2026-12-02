@@ -105,6 +105,23 @@ def test_delete_d_un_gros_fichier_retire_toutes_ses_versions(delete_seams, monke
     assert versions == ["project-files/7/a/film.mp4"] and delete_seams["s3"] == []
 
 
+def test_delete_d_un_gros_fichier_que_le_stockage_refuse_garde_la_ligne(delete_seams,
+                                                                        monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(P.db, "get_project_file", lambda fid: {
+        "id": fid, "project_id": 7, "s3_key": "project-files/7/a/film.mp4",
+        "filename": "film.mp4", "title": None, "expires_at": datetime.now(timezone.utc)})
+
+    def refuse(key):
+        raise P.media_store.MediaError(500, "delete_failed", "refusé")
+
+    monkeypatch.setattr(P.media_store, "supprimer_toutes_versions", refuse)
+    with pytest.raises(AuthzDenied) as e:
+        P._project_files(CTX, P.ProjectFilesInput(op="delete", project_id=7, file_id=1))
+    assert (e.value.status, e.value.code) == (500, "delete_failed")
+    assert delete_seams["deleted"] == [] and delete_seams["activity"] == []
+
+
 def test_delete_requires_file_id(delete_seams):
     with pytest.raises(AuthzDenied) as e:
         P._project_files(CTX, P.ProjectFilesInput(op="delete", project_id=7))

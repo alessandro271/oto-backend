@@ -307,11 +307,18 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > (`servi_fichier_projet`). **Plafond d'une org** (l'org où vit le projet), jugé à
 > l'ouverture et à la clôture : `OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN` dépôts ouverts (3 ;
 > 429 `too_many_large_uploads`) et `OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` octets de gros
-> fichiers non échus (20 Gio ; 413 `large_files_quota_exceeded` — à la clôture, rien
-> n'est clos ni consommé, le même lien reprend). Le droit, le plafond et l'écriture
-> qu'ils autorisent (l'ouverture du dépôt ; la ligne du fichier) se décident sous un
-> verrou consultatif par org (`db.verrou_gros_fichiers`, `pg_advisory_xact_lock`) : deux
-> appels simultanés ne passent pas tous deux la dernière place. Le client demande l'URL présignée de chaque partie (`GET
+> fichiers non échus (20 Gio ; 413 `large_files_quota_exceeded`, qui ne dit que le
+> plafond — à la clôture, jugé avant de clore : rien n'est clos ni consommé, le même lien
+> reprend). Un dépôt compte tant qu'un lien peut le clore (vie du jeton + une heure d'URL
+> de partie + une heure de marge, 26 h), la même borne que leur abandon. **Aucun verrou
+> tenu pendant un appel au stockage** : à l'ouverture, le dépôt ouvert se rejuge sur
+> l'ordre des dépôts de l'org (ancienneté, puis identifiant) et renonce s'il dépasse le
+> plafond — deux ouvertures simultanées voient le même ordre. À la clôture, le dépôt est
+> clos et son début contrôlé HORS verrou ; puis, sous un verrou consultatif par org pris
+> DANS la transaction d'écriture (`db.verrou_gros_fichiers`, `transaction_d_ecriture`,
+> une seule connexion du pool), le droit et le plafond se rejugent, le jeton est consommé
+> et la ligne écrite, ensemble. Attente du verrou bornée à 2 s : au-delà, 429
+> `large_upload_busy`, et le même lien reprend. Le client demande l'URL présignée de chaque partie (`GET
 > /api/upload/large/<token>/part/<n>?size=<octets>`, en texte) et y `PUT` les octets
 > bruts : l'URL vit une heure et sa LONGUEUR est signée (`Content-Length`, de 1 à
 > `part_size`, la partie finissant sous le plafond) — un jeton ne peut donc rien déposer
@@ -344,7 +351,10 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > ne recopie PAS un gros fichier (le droit et le plafond de l'org ne se jugent qu'au
 > dépôt) : un avertissement de la réponse le dit. Supprimé à la main (`oto_project_files
 > op=delete` ou `me.project_file.delete`), un gros fichier part aussi avec toutes ses
-> versions : toutes les voies passent par `media_store.retirer_fichier_projet`. Il ne s'ouvre jamais au web
+> versions, l'objet D'ABORD puis la ligne (un refus du stockage garde la ligne : 500
+> `delete_failed`) — toutes les voies passent par `large_uploads.supprimer_fichier_projet`.
+> Un fichier échu que le stockage refuse de retirer plus d'un jour lève une alerte
+> (`fichiers_echus`). Il ne s'ouvre jamais au web
 > (`me.project_file.set_public` : 409 `large_file_not_public`) : il se partage par son URL
 > signée.
 

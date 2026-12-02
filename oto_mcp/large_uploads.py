@@ -155,17 +155,31 @@ def _juger_droit(org: Optional[int]) -> None:
             "through the regular upload (25 MB), or ask the platform to enable them.")
 
 
-def _depots_ouverts(org: int, connus: dict) -> int:
-    """Les dépôts encore clôturables (ouverts depuis moins que la vie d'un jeton) des
-    projets de cette org."""
-    limite = datetime.now(timezone.utc) - timedelta(seconds=ttl())
-    n = 0
+def _vie_d_un_depot() -> int:
+    """Combien de secondes un dépôt ouvert peut encore être clos : la vie d'un jeton,
+    plus celle d'une URL de partie, plus une heure de marge. La MÊME borne pour compter
+    les dépôts ouverts d'une org et pour abandonner ceux que plus aucun lien ne clôt."""
+    return ttl() + PART_URL_TTL + 3600
+
+
+def _depots_de_l_org(org: int, connus: dict) -> list[dict]:
+    """Les dépôts encore clôturables des projets de cette org, du plus ancien au plus
+    récent (ex aequo départagés par leur identifiant, le même ordre pour tous)."""
+    limite = datetime.now(timezone.utc) - timedelta(seconds=_vie_d_un_depot())
+    depots = []
     for d in media_store.depots_multipart("project-files/"):
         segment = d["key"].split("/")[1]
         if (d["initiated"] >= limite and segment.isdigit()
                 and _org_du_projet(int(segment), connus) == org):
-            n += 1
-    return n
+            depots.append(d)
+    return sorted(depots, key=lambda d: (d["initiated"], d["upload_id"]))
+
+
+def _refuser_trop_de_depots() -> None:
+    raise upload_tokens.UploadError(
+        429, "too_many_large_uploads",
+        f"This organization already has {max_open_per_org()} large uploads open: "
+        "complete or abort one (or let its link expire), then try again.")
 
 
 def _octets_actifs(org: int, connus: dict) -> int:
@@ -174,47 +188,56 @@ def _octets_actifs(org: int, connus: dict) -> int:
                if _org_du_projet(int(f["project_id"]), connus) == org)
 
 
-def _juger_plafond_org(org: int, connus: dict, *, ajout: Optional[int]) -> None:
-    """À l'ouverture (`ajout=None`) : moins de `max_open_per_org()` dépôts ouverts, et des
-    octets actifs sous le plafond. À la clôture (`ajout` = la taille du fichier) : les
-    octets actifs plus ce fichier sous le plafond. Lève `UploadError` nommé. Appelé SOUS
-    le verrou de l'org (`db.verrou_gros_fichiers`), avec l'écriture qu'il autorise."""
-    if ajout is None and _depots_ouverts(org, connus) >= max_open_per_org():
-        raise upload_tokens.UploadError(
-            429, "too_many_large_uploads",
-            f"This organization already has {max_open_per_org()} large uploads open: "
-            "complete or abort one (or let its link expire), then try again.")
+def _juger_octets(org: int, connus: dict, *, ajout: Optional[int],
+                  repris: bool = True) -> None:
+    """Les octets de gros fichiers non échus de l'org sous `max_active_bytes_per_org()` :
+    à l'ouverture (`ajout=None`), il reste de la place ; à la clôture (`ajout` = la
+    taille du fichier), ce fichier y tient. Lève 413 `large_files_quota_exceeded`, qui ne
+    dit que le plafond. `repris` : le même lien reprend-il quand la place se libère ?"""
     actifs, plafond = _octets_actifs(org, connus), max_active_bytes_per_org()
     if (actifs >= plafond) if ajout is None else (actifs + ajout > plafond):
+        suite = (" — the same link completes this upload." if ajout is not None and repris
+                 else " — this upload was discarded." if ajout is not None else ".")
         raise upload_tokens.UploadError(
             413, "large_files_quota_exceeded",
-            f"This organization's large files already hold {actifs} bytes, ceiling "
-            f"{plafond}: delete some (or wait until they expire), then try again"
-            + ("." if ajout is None else " — the same link completes this upload."))
+            f"This organization's large files have reached their ceiling of {plafond} "
+            f"bytes: delete some (or wait until they expire), then try again{suite}")
 
 
 def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dict]:
     """Ouvre le dépôt multipart d'un fichier de projet et rend `(jeton, exp, cible)`.
-    Suppose l'autz déjà jugée (`check_target_access`). Le droit de l'org, le plafond et
-    l'ouverture se décident SOUS le verrou de l'org : deux ouvertures simultanées ne
-    passent pas toutes deux la dernière place."""
-    from . import db
+    Suppose l'autz déjà jugée (`check_target_access`).
+
+    Le nombre de dépôts ouverts d'une org se juge APRÈS avoir ouvert le sien, sur
+    l'ordre des dépôts (ancienneté, puis identifiant) : un dépôt au-delà de
+    `max_open_per_org()` est abandonné aussitôt. Deux ouvertures simultanées voient le
+    même ordre, la plus récente renonce — sans verrou tenu pendant les appels au
+    stockage."""
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
     connus: dict = {}
     org = _org_du_projet(pid, connus)
-    with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
-        _juger_droit(org)
-        # CASA 5.2.1 : l'extension du nom RANGÉ, hors des gros fichiers admis, 415
-        # `file_type` AVANT d'ouvrir quoi que ce soit ; le début du fichier la confirme
-        # à la clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
-        ext = media_store.extension_de_gros_fichier(filename)
-        mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
-        _juger_plafond_org(org, connus, ajout=None)
-        key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
-               f"{media_store.nom_sur(filename)}")
-        upload_id = media_store.ouvrir_multipart(
-            key, media_store.servi_fichier_projet(mime), filename)
+    _juger_droit(org)
+    # CASA 5.2.1 : l'extension du nom RANGÉ, hors des gros fichiers admis, 415
+    # `file_type` AVANT d'ouvrir quoi que ce soit ; le début du fichier la confirme à la
+    # clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
+    ext = media_store.extension_de_gros_fichier(filename)
+    mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
+    _juger_octets(org, connus, ajout=None)
+    if len(_depots_de_l_org(org, connus)) >= max_open_per_org():
+        _refuser_trop_de_depots()
+    key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
+           f"{media_store.nom_sur(filename)}")
+    upload_id = media_store.ouvrir_multipart(
+        key, media_store.servi_fichier_projet(mime), filename)
+    try:
+        rangs = [d["upload_id"] for d in _depots_de_l_org(org, connus)]
+        rang_ok = upload_id in rangs and rangs.index(upload_id) < max_open_per_org()
+    except media_store.MediaError:
+        rang_ok = False
+    if not rang_ok:
+        media_store.abandonner_multipart(key, upload_id)
+        _refuser_trop_de_depots()
     scelle = {**target, "kind": "project_file_large", "key": key, "upload_id": upload_id,
               "ext": ext, "served_type": mime, "part_size": part_size(),
               "max_bytes": max_bytes()}
@@ -287,29 +310,25 @@ def _juger_parties(parties: list[dict], taille_partie: int, plafond: int) -> int
 
 def terminer(payload: dict) -> dict:
     """Clôt le dépôt et range le fichier dans le projet. Rend l'accusé LÉGER du lien
-    signé (oto#86) : le nom et la taille, jamais un identifiant interne. Le droit de
-    l'org, son plafond et la ligne qu'ils autorisent se décident SOUS le verrou de l'org."""
-    from . import db
-    juger(payload)
-    pid = int(payload["target"]["project_id"])
-    connus: dict = {}
-    org = _org_du_projet(pid, connus)
-    with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
-        return _terminer(payload, org, connus)
+    signé (oto#86) : le nom et la taille, jamais un identifiant interne.
 
-
-def _terminer(payload: dict, org: Optional[int], connus: dict) -> dict:
+    Trois temps. (1) Hors verrou, le droit et le plafond de l'org se jugent d'abord :
+    refusé, rien n'est clos. (2) Hors verrou, le dépôt est clos au stockage et son début
+    contrôlé. (3) Sous le verrou de l'org, dans la transaction d'écriture, le droit et le
+    plafond se rejugent, le jeton est consommé et la ligne écrite — ensemble ou pas du
+    tout. Aucun appel au stockage ne se fait sous le verrou."""
     from . import db, redaction
+    juger(payload)
     sub, target = payload["sub"], payload["target"]
     key, upload_id = target["key"], target["upload_id"]
+    pid = int(target["project_id"])
+    connus: dict = {}
+    org = _org_du_projet(pid, connus)
     try:
         _juger_droit(org)
     except upload_tokens.UploadError:
-        # Le droit a été retiré pendant le dépôt : le dépôt s'arrête là — jeton
-        # consommé, parties libérées, objet déjà clos retiré.
-        if db.consume_upload_token(payload["jti"]):
-            media_store.abandonner_multipart(key, upload_id)
-            _retirer(key)
+        # Le droit a été retiré pendant le dépôt : le dépôt s'arrête là.
+        _abandonner_le_depot(payload)
         raise
     nb_parties = None
     try:
@@ -317,48 +336,104 @@ def _terminer(payload: dict, org: Optional[int], connus: dict) -> dict:
     except media_store.MediaError as e:
         if e.code != "upload_not_found":
             raise upload_tokens.UploadError(e.status, e.code, str(e))
-        # Le dépôt n'existe plus : déjà clos (une clôture précédente a échoué APRÈS la
-        # fermeture — reprise ici), ou abandonné (rien à ranger). L'objet le dit.
+        # Le dépôt n'existe plus : déjà clos (une clôture précédente s'est arrêtée APRÈS
+        # la fermeture — reprise ici), ou abandonné (rien à ranger). L'objet le dit.
         try:
             total = media_store.taille_objet(key)
         except media_store.MediaError:
             raise upload_tokens.UploadError(409, "token_already_used") from None
+        # Reprise comprise, le plafond se juge avec ce fichier.
+        _juger_octets(org, connus, ajout=total)
     else:
         total = _juger_parties(parties, int(target["part_size"]), int(target["max_bytes"]))
         nb_parties = len(parties)
         # Le plafond de l'org, avec ce fichier : refusé sans fermer ni consommer — le
         # même lien clôt quand de la place s'est libérée.
-        _juger_plafond_org(org, connus, ajout=total)
-        # FERMER d'abord, consommer ensuite : une panne passagère entre les deux laisse
-        # un objet clos que la clôture suivante range (branche ci-dessus) — l'inverse
-        # laissait un dépôt de 50 Go que plus aucun lien ne pouvait clore.
+        _juger_octets(org, connus, ajout=total)
         try:
             media_store.clore_multipart(key, upload_id, parties)
         except media_store.MediaError as e:
             raise upload_tokens.UploadError(e.status, e.code, str(e))
-    # Usage unique : deux clôtures concurrentes ne rangent qu'une ligne.
-    if not db.consume_upload_token(payload["jti"]):
-        raise upload_tokens.UploadError(409, "token_already_used")
-    # Le jeton est consommé : plus aucun lien ne rangera cet objet. Tout échec d'ici à
-    # la ligne le RETIRE — un objet de plusieurs Go ne reste jamais clos sans ligne.
-    pid = int(target["project_id"])
-    filename = target.get("filename") or "file"
-    echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
     try:
         servi = _juger_le_debut(target)
-        row = db.add_project_file(pid, key, filename, mime=servi, size_bytes=total,
-                                  title=target.get("title"),
-                                  description=target.get("description"), created_by=sub,
-                                  expires_at=echeance)
-    except Exception:
+    except upload_tokens.UploadError:
+        db.consume_upload_token(payload["jti"])
         _retirer(key)
         raise
+    filename = target.get("filename") or "file"
+    echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
+    refus, etape = None, "verrou"
+    try:
+        with db.verrou_gros_fichiers(_cle_de_verrou(org, pid)):
+            try:
+                _juger_droit(org)
+                _juger_octets(org, connus, ajout=total, repris=False)
+            except upload_tokens.UploadError as e:
+                refus = e
+            else:
+                # Usage unique : deux clôtures concurrentes ne rangent qu'une ligne. Un
+                # refus ici annule la transaction ; l'objet est à la clôture gagnante.
+                etape = "jeton"
+                if not db.consume_upload_token(payload["jti"]):
+                    raise upload_tokens.UploadError(409, "token_already_used")
+                etape = "ligne"
+                row = db.add_project_file(pid, key, filename, mime=servi,
+                                          size_bytes=total, title=target.get("title"),
+                                          description=target.get("description"),
+                                          created_by=sub, expires_at=echeance)
+    except db.VerrouOccupe:
+        raise upload_tokens.UploadError(
+            429, "large_upload_busy",
+            "Another large upload of this organization is completing: retry in a few "
+            "seconds — the same link completes this upload.") from None
+    except upload_tokens.UploadError:
+        raise
+    except Exception:
+        # Transaction annulée : ni jeton consommé ni ligne. La base injoignable (verrou,
+        # jeton), l'objet clos attend la reprise du même lien ; la LIGNE refusée, il ne
+        # reste pas.
+        if etape == "ligne":
+            _retirer(key)
+        raise
+    if refus is not None:
+        # Le droit ou la place a manqué entre le premier jugement et l'écriture : ce
+        # dépôt n'est pas rangé, et son objet ne reste pas.
+        if db.consume_upload_token(payload["jti"]):
+            _retirer(key)
+        raise refus
     db.log_project_activity(pid, sub, "project.file_add", target.get("title") or filename)
     return {"ok": True, "kind": "project_file",
             **redaction.champs_autorises(row, "filename"), "bytes": total,
             "expires_at": echeance.replace(microsecond=0).isoformat(),
             "notice": retention_notice(),
             **({"parts": nb_parties} if nb_parties is not None else {})}
+
+
+def supprimer_fichier_projet(fichier: dict) -> bool:
+    """Supprime un fichier de projet, sa ligne ET son objet — LA voie de toutes les
+    suppressions (l'outil, la route, l'échéance). Un gros fichier (`expires_at`
+    renseigné) : l'objet d'abord, TOUTES versions comprises, puis la ligne ; si le
+    stockage refuse, la ligne reste (rien n'est perdu de vue) et la fonction rend False.
+    Un fichier ordinaire : la ligne, puis son objet par sa clé (best-effort)."""
+    from . import db
+    if fichier.get("expires_at") is not None:
+        if not media_store.retirer_fichier_projet(fichier):
+            return False
+        db.delete_project_file(int(fichier["id"]))
+        return True
+    db.delete_project_file(int(fichier["id"]))
+    media_store.retirer_fichier_projet(fichier)
+    return True
+
+
+def _abandonner_le_depot(payload: dict) -> None:
+    """Arrête un dépôt pour de bon : jeton consommé, parties libérées, objet déjà clos
+    retiré (une reprise)."""
+    from . import db
+    target = payload["target"]
+    if db.consume_upload_token(payload["jti"]):
+        media_store.abandonner_multipart(target["key"], target["upload_id"])
+        _retirer(target["key"])
 
 
 def _retirer(key: str) -> None:
@@ -403,8 +478,7 @@ def abandonner_depots_echus() -> int:
     """Abandonne les dépôts par parties que plus aucun lien ne peut clore : ouverts
     depuis plus que la vie d'un jeton, plus celle d'une URL de partie, plus une heure de
     marge. Joué par la boucle `fichiers_echus` ; rend combien."""
-    return media_store.abandonner_depots_anciens("project-files/",
-                                                 ttl() + PART_URL_TTL + 3600)
+    return media_store.abandonner_depots_anciens("project-files/", _vie_d_un_depot())
 
 
 def libelle(target: dict, lang: str = "en") -> str:

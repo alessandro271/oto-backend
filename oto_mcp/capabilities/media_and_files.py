@@ -36,7 +36,7 @@ from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel
 
-from .. import access, db, org_store
+from .. import access, db, large_uploads, org_store
 from . import _publication
 from ._authz import SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -302,11 +302,10 @@ def _files_list(ctx: ResolvedCtx, inp: ProjectFilesListInput) -> dict:
 
 
 def _file_delete(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
-    from .. import media_store
     existing = _fichier(ctx, inp.project_id, inp.file_id)
-    db.delete_project_file(inp.file_id)
-    # La ligne est déjà partie : un refus du stockage est journalisé, pas rendu.
-    media_store.retirer_fichier_projet(existing)
+    if not large_uploads.supprimer_fichier_projet(existing):
+        raise AuthzDenied(500, "delete_failed",
+                          "The stored file could not be removed: it is kept, try again later.")
     db.log_project_activity(inp.project_id, ctx.sub, "project.file_delete",
                             existing.get("title") or existing.get("filename"))
     return {"ok": True}
@@ -415,7 +414,11 @@ CAPABILITIES += [
     Capability(
         key="me.project_file.delete", handler=_file_delete, Input=ProjectFileInput,
         authz=SUB_ONLY, Output=Cleared, description=_D_DELETE, mcp=None,
-        rest=RestBinding("DELETE", _FILE),
+        rest=RestBinding("DELETE", _FILE), errors=(
+            DeclaredError(500, "delete_failed",
+                          "le stockage a refusé de retirer un gros fichier (toutes ses "
+                          "versions) : le fichier est gardé, réessayer plus tard"),
+        ),
     ),
     Capability(
         key="me.project_file.set_public", handler=_file_public,

@@ -33,15 +33,20 @@ _LOT = 50
 def purger(lot: int = _LOT) -> int:
     """Retire un lot de fichiers échus ; rend combien ont été retirés. L'objet part avec
     TOUTES ses versions (un seau versionné garderait sinon le contenu) ; si le stockage
-    refuse, la ligne reste, et le tour suivant reprend ce fichier."""
-    from . import db, media_store
+    refuse, la ligne reste, et le tour suivant reprend ce fichier — une alerte le dit
+    passé un jour (`large_uploads.supprimer_fichier_projet`)."""
+    from . import db, large_uploads
     retires = 0
     for f in db.project_files_expired(lot):
-        if not media_store.retirer_fichier_projet(f):
+        if not large_uploads.supprimer_fichier_projet(f):
+            if f.get("en_retard"):
+                # Échu depuis plus d'un jour et toujours là : le stockage refuse de façon
+                # durable, et ce fichier reprend une place du lot à chaque tour.
+                logger.error("fichiers_echus: le fichier %s est échu depuis plus de 24 h "
+                             "et le stockage refuse toujours de le retirer", f["id"])
             continue
-        if db.delete_project_file(int(f["id"])):
-            db.log_project_activity(int(f["project_id"]), None, "project.file_expired",
-                                    f.get("title") or f.get("filename"))
+        db.log_project_activity(int(f["project_id"]), None, "project.file_expired",
+                                f.get("title") or f.get("filename"))
         retires += 1
     return retires
 

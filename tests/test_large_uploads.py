@@ -626,7 +626,7 @@ def test_plafond_des_depots_ouverts_par_org(s3, monde, monkeypatch):
     _ouvrir(project_id=9)                            # une autre org a son propre plafond
     # Un dépôt que plus aucun lien ne peut clore ne compte plus.
     vieux = next(iter(s3.depots))
-    s3.depots[vieux]["initie"] -= timedelta(seconds=large_uploads.ttl() + 1)
+    s3.depots[vieux]["initie"] -= timedelta(seconds=large_uploads._vie_d_un_depot() + 1)
     _ouvrir(project_id=8)
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "10")
     _ouvrir(project_id=7)
@@ -790,24 +790,106 @@ def test_droit_retire_pendant_le_depot(s3, monde):
     assert t["key"] not in s3.objets
 
 
-def test_le_verrou_de_l_org_tient_ouverture_et_cloture(s3, monde):
+def test_le_verrou_de_l_org_ne_tient_que_l_ecriture_de_la_cloture(s3, monde):
     monde["orgs"] = {7: 5}
     payload, _ = _ouvrir()
+    assert monde["verrous"] == []                    # l'ouverture ne prend aucun verrou
     s3.poser_partie(payload["target"]["upload_id"], 1, MP4)
     large_uploads.terminer(payload)
-    assert monde["verrous"] == ["org:5", "org:5"]
+    assert monde["verrous"] == ["org:5"]
 
 
-# ── Deux ouvertures simultanées, sur le VRAI verrou consultatif (Postgres) ─────────────
+def test_verrou_occupe_refus_nomme_et_le_meme_lien_reprend(s3, monde, monkeypatch):
+    from oto_mcp import db
+    occupe = {"fois": 1}
 
-def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch, pg_module_dsn):
-    """Plafond d'un dépôt ouvert : deux ouvertures qui se croisent ne passent pas toutes
-    deux. Le compte des dépôts est ralenti pour que, sans le verrou, les deux lisent
-    « 0 ouvert » avant que l'une n'ouvre."""
-    from oto_mcp.db import projects
-    monkeypatch.setenv("DATABASE_URL", pg_module_dsn)
+    @contextlib.contextmanager
+    def verrou(perimetre):
+        if occupe["fois"]:
+            occupe["fois"] -= 1
+            raise db.VerrouOccupe(perimetre)
+        yield
+
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", verrou)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (429, "large_upload_busy")
+    # Rien n'est consommé ni retiré : l'objet clos attend la reprise.
+    assert not monde["consommes"] and t["key"] in s3.objets and not monde["fichiers"]
+    assert large_uploads.terminer(payload)["bytes"] == len(MP4)
+    assert len(monde["fichiers"]) == 1
+
+
+def test_place_prise_entre_le_jugement_et_l_ecriture(s3, monde, monkeypatch):
+    """Le plafond se rejuge sous le verrou : la place prise entre-temps par une autre
+    clôture de l'org, ce dépôt n'est pas rangé et son objet ne reste pas."""
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", str(20 * MIB))
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4 + b"\x00" * (5 * MIB - len(MP4)))
+
+    @contextlib.contextmanager
+    def verrou(perimetre):
+        monde["actifs"] = [{"project_id": 7, "size_bytes": 18 * MIB}]
+        yield
+
+    monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", verrou)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (413, "large_files_quota_exceeded")
+    assert "discarded" in e.value.message
+    assert payload["jti"] in monde["consommes"] and not monde["fichiers"]
+    assert s3.versions.get(t["key"]) in (None, []) and t["key"] not in s3.objets
+
+
+def test_la_reprise_rejuge_le_plafond(s3, monde, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", str(20 * MIB))
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4 + b"\x00" * (5 * MIB - len(MP4)))
+    # Une clôture précédente a fermé le dépôt sans ranger la ligne.
+    media_store.clore_multipart(t["key"], t["upload_id"],
+                                media_store.parties_recues(t["key"], t["upload_id"]))
+    monde["actifs"] = [{"project_id": 7, "size_bytes": 18 * MIB}]
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (413, "large_files_quota_exceeded")
+    monde["actifs"] = []
+    assert large_uploads.terminer(payload)["bytes"] == 5 * MIB
+
+
+def test_le_refus_du_plafond_ne_dit_que_le_plafond(s3, monde, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", str(20 * MIB))
+    monde["actifs"] = [{"project_id": 7, "size_bytes": 20 * MIB + 12345}]
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir()
+    assert str(20 * MIB) in e.value.message
+    assert str(20 * MIB + 12345) not in e.value.message
+
+
+def test_un_depot_compte_tant_qu_un_lien_peut_le_clore(s3, monde, monkeypatch):
+    """La même borne pour compter et pour abandonner : la vie d'un jeton, d'une URL de
+    partie et une heure de marge (26 h par défaut), pas 24 h."""
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
-    monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", projects.verrou_gros_fichiers)
+    vieux = _ouvrir()[0]["target"]["upload_id"]
+    s3.depots[vieux]["initie"] -= timedelta(hours=25)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        _ouvrir()
+    assert e.value.code == "too_many_large_uploads"
+    s3.depots[vieux]["initie"] -= timedelta(hours=2)          # 27 h : plus clôturable
+    _ouvrir()
+
+
+# ── Deux ouvertures simultanées : l'ordre des dépôts tranche, sans verrou ──────────────
+
+def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch):
+    """Plafond d'un dépôt ouvert : deux ouvertures qui se croisent ne passent pas toutes
+    deux. La liste des dépôts est ralentie pour que les deux lisent « 0 ouvert » avant
+    que l'une n'ouvre ; chacune se rejuge sur l'ordre des dépôts après avoir ouvert."""
+    monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", "1")
     lister = media_store.depots_multipart
 
     def lent(prefix):
@@ -833,7 +915,7 @@ def test_deux_ouvertures_simultanees_une_seule_passe(s3, monde, monkeypatch, pg_
     for f in fils:
         f.join(10)
     assert sorted(issues) == ["ouvert", "too_many_large_uploads"]
-    assert len(s3.depots) == 1
+    assert len(s3.depots) == 1                       # celui qui renonce est abandonné
 
 
 # ── Toutes les voies de suppression d'un fichier de projet passent par UNE fonction ─────
@@ -845,13 +927,11 @@ def test_retirer_fichier_projet_selon_le_genre(s3, monkeypatch):
             "expires_at": datetime.now(timezone.utc)}
     assert media_store.retirer_fichier_projet(gros) is True
     assert s3.versions["project-files/7/a/film.mp4"] == []
-    # Un fichier ordinaire part par sa clé.
     cles = []
     monkeypatch.setattr(media_store, "delete_by_key", cles.append)
     assert media_store.retirer_fichier_projet(
         {"id": 2, "s3_key": "project-files/7/b/doc.pdf", "expires_at": None}) is True
     assert cles == ["project-files/7/b/doc.pdf"]
-    # Un refus du stockage est journalisé et rendu False, jamais levé.
 
     def refuse(k):
         raise media_store.MediaError(500, "delete_failed", "refusé")
@@ -860,44 +940,143 @@ def test_retirer_fichier_projet_selon_le_genre(s3, monkeypatch):
     assert media_store.retirer_fichier_projet(gros) is False
 
 
-def test_la_route_de_suppression_retire_toutes_les_versions(monkeypatch):
+def test_un_gros_fichier_part_objet_d_abord_puis_ligne(monkeypatch):
+    ordre = []
+    monkeypatch.setattr(media_store, "retirer_fichier_projet",
+                        lambda f: ordre.append("objet") or True)
+    monkeypatch.setattr("oto_mcp.db.delete_project_file",
+                        lambda i: ordre.append("ligne") or {"project_id": 7})
+    gros = {"id": 1, "s3_key": "k", "expires_at": datetime.now(timezone.utc)}
+    assert large_uploads.supprimer_fichier_projet(gros) is True
+    assert ordre == ["objet", "ligne"]
+    ordre.clear()
+    assert large_uploads.supprimer_fichier_projet({**gros, "expires_at": None}) is True
+    assert ordre == ["ligne", "objet"]
+    # Le stockage refuse : la ligne d'un gros fichier reste.
+    ordre.clear()
+    monkeypatch.setattr(media_store, "retirer_fichier_projet", lambda f: False)
+    assert large_uploads.supprimer_fichier_projet(gros) is False and ordre == []
+
+
+def test_la_route_de_suppression_passe_par_la_voie_commune(monkeypatch):
     from oto_mcp.capabilities import media_and_files as M
-    from oto_mcp.capabilities._types import ResolvedCtx
+    from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
     fichier = {"id": 1, "project_id": 7, "s3_key": "project-files/7/a/film.mp4",
                "title": None, "filename": "film.mp4",
                "expires_at": datetime.now(timezone.utc)}
-    retires, lignes = [], []
+    voie = []
     monkeypatch.setattr(M, "_fichier", lambda ctx, pid, fid: dict(fichier))
-    monkeypatch.setattr(M.db, "delete_project_file", lignes.append)
     monkeypatch.setattr(M.db, "log_project_activity", lambda *a, **k: None)
-    monkeypatch.setattr(media_store, "retirer_fichier_projet", retires.append)
+    monkeypatch.setattr(large_uploads, "supprimer_fichier_projet",
+                        lambda f: voie.append(f["s3_key"]) or True)
     assert M._file_delete(ResolvedCtx(sub="u1", org_id=42),
                           M.ProjectFileInput(project_id=7, file_id=1)) == {"ok": True}
-    assert lignes == [1] and [r["s3_key"] for r in retires] == [fichier["s3_key"]]
+    assert voie == [fichier["s3_key"]]
+    monkeypatch.setattr(large_uploads, "supprimer_fichier_projet", lambda f: False)
+    with pytest.raises(AuthzDenied) as e:
+        M._file_delete(ResolvedCtx(sub="u1", org_id=42),
+                       M.ProjectFileInput(project_id=7, file_id=1))
+    assert (e.value.status, e.value.code) == (500, "delete_failed")
 
 
-def test_toute_voie_qui_retire_la_ligne_retire_l_objet_par_la_voie_commune():
-    """Garde mécanique : toute fonction d'`oto_mcp` qui appelle `delete_project_file`
-    appelle aussi `retirer_fichier_projet`, et jamais `delete_by_key` ni
-    `supprimer_toutes_versions` en direct — une voie neuve ne peut pas oublier les
-    versions d'un gros fichier."""
+def test_fichier_echu_depuis_plus_d_un_jour_alerte(monkeypatch, caplog):
+    import logging
+    from oto_mcp import fichiers_echus
+    monkeypatch.setattr("oto_mcp.db.project_files_expired", lambda n: [
+        {"id": 5, "project_id": 7, "s3_key": "k", "filename": "f.mp4", "title": None,
+         "expires_at": datetime.now(timezone.utc) - timedelta(days=2), "en_retard": True}])
+    monkeypatch.setattr(large_uploads, "supprimer_fichier_projet", lambda f: False)
+    with caplog.at_level(logging.ERROR, logger="oto_mcp.fichiers_echus"):
+        assert fichiers_echus.purger() == 0
+    assert any("plus de 24 h" in r.getMessage() for r in caplog.records)
+
+
+def test_une_seule_fonction_retire_la_ligne_d_un_fichier_de_projet():
+    """Garde mécanique : `delete_project_file` et `retirer_fichier_projet` ne s'appellent
+    que depuis `large_uploads.supprimer_fichier_projet` — une voie neuve de suppression
+    ne peut pas oublier l'ordre ni les versions d'un gros fichier."""
     import ast
     from pathlib import Path
     racine = Path(__file__).resolve().parents[1] / "oto_mcp"
-    voies, fautes = [], []
+    appelants: dict = {"delete_project_file": set(), "retirer_fichier_projet": set(),
+                       "supprimer_fichier_projet": set()}
     for chemin in racine.rglob("*.py"):
         arbre = ast.parse(chemin.read_text(encoding="utf-8"))
         for fn in ast.walk(arbre):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            appels = {n.func.attr if isinstance(n.func, ast.Attribute) else
-                      getattr(n.func, "id", None)
-                      for n in ast.walk(fn) if isinstance(n, ast.Call)}
-            if "delete_project_file" not in appels:
-                continue
-            voies.append(f"{chemin.relative_to(racine)}:{fn.name}")
-            if ("retirer_fichier_projet" not in appels
-                    or appels & {"delete_by_key", "supprimer_toutes_versions"}):
-                fautes.append(f"{chemin.relative_to(racine)}:{fn.name}")
-    assert len(voies) >= 3, voies          # l'outil, la route, l'échéance
-    assert not fautes, fautes
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Call):
+                    nom = (n.func.attr if isinstance(n.func, ast.Attribute)
+                           else getattr(n.func, "id", None))
+                    if nom in appelants:
+                        appelants[nom].add(f"{chemin.relative_to(racine)}:{fn.name}")
+    seule = {"large_uploads.py:supprimer_fichier_projet"}
+    assert appelants["delete_project_file"] == seule
+    assert appelants["retirer_fichier_projet"] == seule
+    assert appelants["supprimer_fichier_projet"] >= {
+        "capabilities/project_files.py:_project_files",
+        "capabilities/media_and_files.py:_file_delete",
+        "fichiers_echus.py:purger"}
+
+
+# ── Le verrou sur la vraie base : une connexion du pool par clôture ───────────────────
+
+def test_clotures_concurrentes_avec_un_pool_reduit(s3, monkeypatch, live):
+    """Pool de DEUX connexions, six clôtures simultanées d'une même org : le verrou est
+    pris dans la transaction d'écriture, les lectures et l'écriture qu'il couvre la
+    réutilisent — aucune clôture n'attend une seconde connexion. Toutes rangent leur
+    ligne (ou, au pire, un refus `large_upload_busy` nommé), jamais une attente du pool
+    épuisé."""
+    import uuid
+    from oto_mcp import db
+    from oto_mcp.db import _conn as dbconn
+    from oto_mcp.db import _connect
+    from oto_mcp.db import entitlements as db_entitlements
+    with _connect() as conn:
+        org = conn.execute("INSERT INTO orgs (name) VALUES (%s) RETURNING id",
+                           ("org " + uuid.uuid4().hex[:6],)).fetchone()["id"]
+    db_entitlements.grant(org, "large_project_files", "contract", value=1)
+    pid = db.create_project("org", str(org), "Projet " + uuid.uuid4().hex[:6])
+    monkeypatch.setattr("oto_mcp.capabilities.apps_manifeste.org_du_projet",
+                        lambda p: org)
+    monkeypatch.setattr("oto_mcp.garde_identite.refus", lambda sub: None)
+    monkeypatch.setattr(upload_tokens, "check_target_access", lambda sub, target: None)
+    payloads = []
+    for i in range(6):
+        jeton, _exp, scelle = large_uploads.ouvrir(
+            "sub-a", org, _cible(project_id=pid, filename=f"film{i}.mp4"))
+        payloads.append(large_uploads.verifier(jeton))
+        s3.poser_partie(scelle["upload_id"], 1, MP4)
+    # Un pool neuf de deux connexions, l'ancien remis à la sortie.
+    pool_avant = dbconn._pool
+    dbconn._pool = None
+    monkeypatch.setenv("OTO_MCP_DB_POOL_MAX", "2")
+    monkeypatch.setenv("OTO_MCP_DB_POOL_TIMEOUT", "3")
+    depart = threading.Barrier(len(payloads))
+    issues: list = []
+
+    def clore(p):
+        depart.wait()
+        try:
+            large_uploads.terminer(p)
+            issues.append("rangé")
+        except upload_tokens.UploadError as e:
+            issues.append(e.code)
+        except Exception as e:  # noqa: BLE001 — le banc nomme ce qui a échoué
+            issues.append(type(e).__name__)
+
+    try:
+        fils = [threading.Thread(target=clore, args=(p,)) for p in payloads]
+        for f in fils:
+            f.start()
+        for f in fils:
+            f.join(60)
+    finally:
+        if dbconn._pool is not None:
+            dbconn._pool.close()
+        dbconn._pool = pool_avant
+    assert set(issues) <= {"rangé", "large_upload_busy"}, issues
+    assert issues.count("rangé") >= 1
+    ranges = [f for f in db.list_project_files(pid)]
+    assert len(ranges) == issues.count("rangé")
