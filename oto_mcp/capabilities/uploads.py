@@ -23,7 +23,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import config, file_source, upload_tokens
+from .. import config, file_source, large_uploads, upload_tokens
 from ..datastore import schema as dsv2
 from ..datastore import upsert_implicite as upi
 from ._authz import SUB_ONLY
@@ -78,8 +78,8 @@ class UploadUrlInput(BaseModel):
     large: bool = Field(default=False, description=(
         "project_file only: a BIG file (a video of several GB, up to the `max_bytes` the "
         "answer gives). The bytes go straight to storage in parts, never through oto: "
-        "the answer gives `part_size`, `part_url` (GET `…/part/<n>` → the URL to PUT part "
-        "n on) and `complete_url` (POST once every part is sent). Valid 24 h, the file "
+        "the answer gives `part_size`, `part_url` (GET `…/part/<n>?size=<bytes>` → the URL "
+        "to PUT part n on, for exactly that many bytes) and `complete_url` (POST once every part is sent). Valid 24 h, the file "
         "lands in the project at completion. A large file is TEMPORARY: it is deleted "
         "automatically after `kept_days` (14 by default; `notice` says it) — tell the user."))
 
@@ -107,8 +107,9 @@ class UploadUrlOutput(BaseModel):
         "`large` : la taille EXACTE de chaque partie, sauf la dernière (plus courte)"))
     max_parts: Optional[int] = Field(None, description="`large` : parties au plus")
     part_url: Optional[str] = Field(None, description=(
-        "`large` : `GET` en remplaçant `{n}` (1, 2…) rend, en texte, l'URL où `PUT` la "
-        "partie n (présignée, une heure, sans `Content-Type`)"))
+        "`large` : `GET` en remplaçant `{n}` (1, 2…) et `{size}` (la longueur EXACTE de "
+        "la partie n, en octets) rend, en texte, l'URL où `PUT` la partie n (présignée, "
+        "une heure, pour ce nombre d'octets seulement, sans `Content-Type`)"))
     complete_url: Optional[str] = Field(None, description=(
         "`large` : `POST` une fois toutes les parties envoyées → l'accusé ; une partie "
         "manquante est nommée, et le même lien la reprend"))
@@ -141,9 +142,10 @@ _REFUS_DU_MINT = (
     DeclaredError(400, "large_needs_project_file",
                   "`large=true` ne vaut que pour `target=project_file`"),
     DeclaredError(415, "file_type",
-                  "`large=true` : type que le dépôt par parties n'accepte pas "
-                  "(`media_store.GROS_FICHIER_TYPES` : vidéo, audio, images, PDF, texte "
-                  "passif — un document Office passe par le dépôt ordinaire)"),
+                  "`large=true` : extension du nom rangé hors de "
+                  "`media_store.GROS_FICHIER_EXTENSIONS` (vidéo, audio, images, PDF, texte "
+                  "de données — un document Office, un message ou une archive passe par "
+                  "le dépôt ordinaire) ; rien n'est ouvert au stockage"),
     DeclaredError(400, "upsert_without_key",
                   "`upsert=true` sur un tableau sans clé métier, et sans `key` : il n'y "
                   "aurait rien sur quoi fusionner"),
@@ -290,7 +292,7 @@ def _upload_url(ctx: ResolvedCtx, inp: UploadUrlInput) -> dict:
 
 def _large_upload_url(ctx: ResolvedCtx, target: dict) -> dict:
     """Un gros fichier de projet : dépôt multipart direct au stockage (`large_uploads`)."""
-    from .. import large_uploads, media_store
+    from .. import media_store
     try:
         token, exp, scelle = large_uploads.ouvrir(ctx.sub, ctx.org_id, target)
     except media_store.MediaError as e:
@@ -306,20 +308,22 @@ def _large_upload_url(ctx: ResolvedCtx, target: dict) -> dict:
         "headers": {},
         "part_size": taille,
         "max_parts": large_uploads.MAX_PARTS,
-        "part_url": f"{base}/part/{{n}}",
+        "part_url": f"{base}/part/{{n}}?size={{size}}",
         "complete_url": f"{base}/complete",
         "abort_url": base,
         "kept_days": large_uploads.keep_days(),
         "notice": large_uploads.retention_notice(),
         "hint": (
             f"Split the file in parts of exactly {taille} bytes ({mio} MiB; the last one "
-            "shorter), PUT each one on its own URL, then POST complete. With a shell: "
-            f"`B='{base}'; F=FILE; P=$(( ($(wc -c < \"$F\") + {taille} - 1) / {taille} )); "
-            "for n in $(seq 1 $P); do dd if=\"$F\" bs=1M skip=$(( (n-1)*"
+            "shorter), get each part's URL with its exact byte length (`size`), PUT the "
+            "part on it, then POST complete. With a shell: "
+            f"`B='{base}'; F=FILE; S=$(wc -c < \"$F\"); P=$(( (S + {taille} - 1) / {taille} )); "
+            f"for n in $(seq 1 $P); do L=$(( S - (n-1)*{taille} )); "
+            f"[ $L -gt {taille} ] && L={taille}; dd if=\"$F\" bs=1M skip=$(( (n-1)*"
             f"{mio} )) count={mio} 2>/dev/null | curl -sf -X PUT -H 'Content-Type:' "
             "--data-binary @- "
-            "\"$(curl -sf \"$B/part/$n\")\" -o /dev/null || echo \"part $n failed\"; done; "
-            "curl -s -X POST \"$B/complete\"`. A failed part is sent again the same way; "
+            "\"$(curl -sf \"$B/part/$n?size=$L\")\" -o /dev/null || echo \"part $n failed\"; "
+            "done; curl -s -X POST \"$B/complete\"`. A failed part is sent again the same way; "
             "complete names any missing part. Without a shell, hand the URL to the user: "
             "opening it in a browser shows an upload form that does all of it. Valid 24 h, "
             "single completion; the bytes never pass through oto. "

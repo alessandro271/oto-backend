@@ -20,7 +20,6 @@ qu'à l'upload, jamais au boot ni sur `/api/me`).
 """
 from __future__ import annotations
 
-import codecs
 import hashlib
 import os
 import re
@@ -601,10 +600,18 @@ def upload_fichier_projet(project_id: int | str, data: bytes, ctype: str,
                           filename: str, *, max_bytes: int) -> str:
     """Range un fichier de projet déjà jugé (`type_de_fichier_projet`) et rend sa clé :
     écrit sous son type s'il est servi en ligne, sinon neutre et en téléchargement."""
-    servi = (TypeServi(ctype, attachment=False) if servi_en_ligne(ctype)
-             else TypeServi(_NEUTRE_EN_TELECHARGEMENT, attachment=True))
     return upload_object("project-files", str(project_id), data, ctype, filename,
-                         max_bytes=max_bytes, servi=servi)
+                         max_bytes=max_bytes, servi=servi_fichier_projet(ctype))
+
+
+def servi_fichier_projet(ctype: str) -> TypeServi:
+    """Les en-têtes qu'un objet de fichier de projet reçoit à son écriture : son type
+    s'il est servi en ligne, sinon neutre et en téléchargement — la même règle que
+    `presign_fichier_projet`, pour l'objet lui-même (un fichier rendu public est servi
+    sur ses propres en-têtes)."""
+    if servi_en_ligne(ctype):
+        return TypeServi(ctype, attachment=False)
+    return TypeServi(_NEUTRE_EN_TELECHARGEMENT, attachment=True)
 
 
 def presign_fichier_projet(key: str, ctype: str | None, filename: str | None, *,
@@ -1068,15 +1075,16 @@ def make_private(key: str) -> None:
 # backend ne fait qu'ouvrir, lister et clore (`large_uploads.py`). Limites Scaleway :
 # 1 000 parties, 5 Mo à 5 Go chacune (la dernière exceptée), 5 To par objet.
 
-def ouvrir_multipart(key: str, content_type: str, attachment_name: str | None) -> str:
-    """Ouvre un dépôt multipart sur `key` (privé, durable) → son `UploadId`. Le type et
-    le téléchargement forcé sont posés ICI : un objet multipart les reçoit à l'ouverture."""
+def ouvrir_multipart(key: str, servi: TypeServi, filename: str) -> str:
+    """Ouvre un dépôt multipart sur `key` (privé, durable) → son `UploadId`. Le type
+    servi et le téléchargement forcé sont posés ICI : un objet multipart les reçoit à
+    l'ouverture (`servi_fichier_projet`)."""
     if key.split("/", 1)[0] not in PREFIXES_DURABLES:
         raise MediaError(500, "unknown_prefix", f"Préfixe durable inconnu : {key!r}.")
-    entetes = {"ContentType": content_type}
-    if attachment_name is not None:
+    entetes = {"ContentType": servi.content_type}
+    if servi.attachment:
         entetes["ContentDisposition"] = (
-            f"attachment; filename*=UTF-8''{quote(attachment_name, safe='')}")
+            f"attachment; filename*=UTF-8''{quote(filename or 'file', safe='')}")
     try:
         out = _get_client().create_multipart_upload(Bucket=_bucket(), Key=key, **entetes)
         return out["UploadId"]
@@ -1084,12 +1092,16 @@ def ouvrir_multipart(key: str, content_type: str, attachment_name: str | None) -
         raise MediaError(500, "upload_failed", str(e))
 
 
-def presign_partie(key: str, upload_id: str, numero: int, *, expiry: int) -> str:
-    """URL PUT présignée d'UNE partie (1-based). Le corps de la partie y va brut."""
+def presign_partie(key: str, upload_id: str, numero: int, taille: int, *,
+                   expiry: int) -> str:
+    """URL PUT présignée d'UNE partie (1-based), bornée en durée (`expiry`) et en TAILLE :
+    `Content-Length` est dans la signature (`X-Amz-SignedHeaders=content-length;host`),
+    le stockage refuse tout corps d'une autre longueur. Le corps y va brut."""
     try:
         return _get_client().generate_presigned_url(
             "upload_part", Params={"Bucket": _bucket(), "Key": key, "UploadId": upload_id,
-                                   "PartNumber": int(numero)}, ExpiresIn=expiry)
+                                   "PartNumber": int(numero),
+                                   "ContentLength": int(taille)}, ExpiresIn=expiry)
     except Exception as e:
         raise MediaError(500, "presign_failed", str(e))
 
@@ -1135,6 +1147,26 @@ def abandonner_multipart(key: str, upload_id: str) -> None:
         pass
 
 
+def abandonner_depots_anciens(prefix: str, age_s: int) -> int:
+    """Abandonne les dépôts multipart ouverts sous `prefix` depuis plus de `age_s`
+    secondes (leurs parties sont libérées) ; rend combien. Le nettoyage ne dépend pas
+    d'une règle de cycle de vie posée à la main sur le seau."""
+    from datetime import datetime, timedelta, timezone
+    limite = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+    client, nombre = _get_client(), 0
+    params = {"Bucket": _bucket(), "Prefix": prefix}
+    while True:
+        page = client.list_multipart_uploads(**params)
+        for depot in page.get("Uploads") or []:
+            if depot["Initiated"] < limite:
+                abandonner_multipart(depot["Key"], depot["UploadId"])
+                nombre += 1
+        if not page.get("IsTruncated"):
+            return nombre
+        params["KeyMarker"] = page.get("NextKeyMarker") or ""
+        params["UploadIdMarker"] = page.get("NextUploadIdMarker") or ""
+
+
 def lire_debut(key: str, n: int = 65536) -> bytes:
     """Les `n` premiers octets d'un objet (lecture par plage) : de quoi juger le type
     d'un fichier qu'on ne charge jamais en entier."""
@@ -1142,19 +1174,6 @@ def lire_debut(key: str, n: int = 65536) -> bytes:
         body = _get_client().get_object(Bucket=_bucket(), Key=key,
                                         Range=f"bytes=0-{n - 1}")["Body"]
         return body.read(n)
-    except Exception as e:  # boto / réseau / clé absente
-        if _absent(e):
-            raise MediaError(404, "not_found", "objet absent") from None
-        raise MediaError(500, "fetch_failed", str(e))
-
-
-def lire_plage(key: str, debut: int, fin: int) -> bytes:
-    """Les octets `[debut, fin]` (inclus) d'un objet — un morceau à la fois, pour
-    relayer un gros fichier sans jamais le tenir en mémoire."""
-    try:
-        body = _get_client().get_object(Bucket=_bucket(), Key=key,
-                                        Range=f"bytes={debut}-{fin}")["Body"]
-        return body.read()
     except Exception as e:  # boto / réseau / clé absente
         if _absent(e):
             raise MediaError(404, "not_found", "objet absent") from None
@@ -1172,51 +1191,57 @@ def taille_objet(key: str) -> int:
 
 
 # Un GROS fichier de projet (dépôt par parties, `large_uploads`) n'est jamais relu en
-# entier : n'y entrent que les types de `PROJECT_FILE_TYPES` que le DÉBUT du fichier
-# atteste — une signature de format, ou un texte passif (CASA 5.2.1). Les conteneurs
-# OOXML/ODF/OLE ne s'attestent que par leur structure (fin du ZIP, flux OLE) : ils
-# passent par le dépôt ordinaire, qui lit tout.
-GROS_FICHIER_TYPES = frozenset(t for t in PROJECT_FILE_TYPES
-                               if t not in _FAMILLE_ZIP and t not in _FAMILLE_OLE)
-
-# Un MOV ancien commence par un atome QuickTime, pas par `ftyp`.
-_ATOMES_QUICKTIME = (b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot")
-
-
-def type_de_gros_fichier_projet(declare: str | None, filename: str | None = None) -> str:
-    """Le type d'un gros fichier de projet, décidé à l'OUVERTURE du dépôt, avant le
-    moindre octet : le type déclaré s'il est de `GROS_FICHIER_TYPES`, sinon celui que
-    suggère l'extension ; sinon `MediaError(415, "file_type")`. Les octets le
-    confirment à la clôture (`debut_de_gros_fichier_atteste`) — ni le déclaré ni
-    l'extension ne font foi seuls."""
-    base = (declare or "").split(";")[0].strip().lower()
-    if base in GROS_FICHIER_TYPES:
-        return base
-    suggere = _EXTENSION_TYPE.get(os.path.splitext(filename or "")[1].lower())
-    if suggere in GROS_FICHIER_TYPES:
-        return suggere
-    raise MediaError(415, "file_type", (
-        "This file type isn't accepted for a large upload (judged on its bytes): "
-        "MP4/MOV/WebM video, MP3/WAV/OGG/FLAC/M4A audio, PNG/JPEG/GIF/WebP/HEIC/AVIF "
-        "images, PDF, or plain text/CSV/TSV/Markdown/JSON. A Word, Excel, PowerPoint or "
-        "OpenDocument file goes through the regular upload."))
+# entier : n'y entrent que les extensions de `PROJECT_FILE_EXTENSIONS` dont le contrôle
+# d'octets se juge sur le DÉBUT du fichier — une signature de format (PDF, image, audio,
+# vidéo) ou un texte de données. Les conteneurs (OOXML, ODF, OLE, messages, archives) ne
+# s'attestent que par leur structure, le balisage et le code ne sont pas des transits :
+# ils passent par le dépôt ordinaire, qui lit tout. Même table, même contrôle, même
+# service : seule la liste des extensions est plus courte (garde de test : chacune est
+# dans la table, aucune n'est refusée).
+GROS_FICHIER_EXTENSIONS = frozenset({
+    ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif",
+    ".mp3", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".weba",
+    ".mp4", ".m4v", ".mov", ".webm",
+    ".txt", ".text", ".log", ".csv", ".tsv", ".md", ".markdown", ".json", ".ndjson",
+    ".jsonl",
+})
 
 
-def debut_de_gros_fichier_atteste(data: bytes, ctype: str) -> bool:
-    """Le DÉBUT d'un gros fichier (`lire_debut`) atteste-t-il le type choisi à
-    l'ouverture ? Une signature de format égale à ce type, ou — pour un texte passif —
-    de l'UTF-8 sans NUL ni balisage actif (le dernier caractère peut être coupé)."""
-    if ctype in _TEXTE_PASSIF:
-        if b"\x00" in data:
-            return False
-        try:
-            codecs.getincrementaldecoder("utf-8")().decode(data, final=False)
-        except UnicodeDecodeError:
-            return False
-        return not _balisage_actif(data)
-    if _signature(data, ctype) == ctype:
-        return True
-    return ctype == "video/quicktime" and len(data) >= 8 and data[4:8] in _ATOMES_QUICKTIME
+def extension_de_gros_fichier(filename: str | None) -> str:
+    """L'extension du nom RANGÉ (`extension_finale`) d'un gros fichier de projet, jugée
+    à l'OUVERTURE du dépôt, avant le moindre octet : hors de `GROS_FICHIER_EXTENSIONS`
+    (ou refusée par principe), `MediaError(415, "file_type")`. Le type déclaré n'entre
+    pas dans la décision ; les octets la confirment à la clôture (`debut_atteste`)."""
+    ext = extension_finale(filename)
+    if ext in EXTENSIONS_REFUSEES or ext not in GROS_FICHIER_EXTENSIONS:
+        raise MediaError(415, "file_type", (
+            f"A large upload doesn't accept this file name's extension ({ext or 'none'}). "
+            f"Accepted: {' '.join(sorted(GROS_FICHIER_EXTENSIONS))}. A Word, Excel, "
+            "PowerPoint, OpenDocument, message or archive file goes through the regular "
+            "upload. Nothing was opened."))
+    return ext
+
+
+def _sans_caractere_coupe(data: bytes) -> bytes:
+    """`data` sans la séquence UTF-8 incomplète que la lecture d'un début a pu couper."""
+    for recul in range(1, min(4, len(data)) + 1):
+        octet = data[-recul]
+        if octet & 0xC0 != 0x80:  # premier octet d'un caractère
+            attendus = (1 if octet < 0x80 else 2 if octet >> 5 == 0b110
+                        else 3 if octet >> 4 == 0b1110 else 4)
+            return data[:-recul] if attendus > recul else data
+    return data
+
+
+def debut_atteste(ext: str, data: bytes, *, coupe: bool) -> bool:
+    """Le DÉBUT d'un gros fichier (`lire_debut`) passe-t-il le contrôle d'octets que la
+    table lie à son extension ? `coupe` : le début n'est pas le fichier entier — le
+    dernier caractère d'un texte peut y être tronqué, il ne compte pas."""
+    if ext not in GROS_FICHIER_EXTENSIONS:
+        return False
+    controle = PROJECT_FILE_EXTENSIONS[ext].octets
+    return controle(data) or (coupe and controle(_sans_caractere_coupe(data)))
 
 
 def origines_de_depot() -> list[str]:

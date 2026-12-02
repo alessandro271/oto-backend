@@ -2,10 +2,14 @@
 
 Sur le VRAI `media_store` (seul le client S3 est faux, il tient l'état multipart) :
 - l'ouverture scelle la clé et l'`UploadId` dans le jeton, le client n'en fournit aucun ;
-- une partie se demande par son numéro, bornée à 1 000 et au plafond ;
+- l'ouverture juge l'EXTENSION du nom rangé (la table des fichiers de projet, réduite aux
+  formats qu'un début atteste), jamais le type déclaré ;
+- une partie se demande par son numéro et sa longueur exacte, signée dans l'URL, bornée
+  à `part_size`, à 1 000 parties et au plafond ;
 - la clôture LISTE les parties côté serveur : trou, taille de partie, plafond refusés
   et réparables avec le même lien ; puis usage unique ;
-- un type passif déclaré dont le début est une page web : objet retiré, refus nommé ;
+- un début qui ne passe pas le contrôle d'octets de l'extension : objet retiré, refus
+  nommé ; tout échec après la consommation du jeton retire l'objet ;
 - l'identité et l'écriture du projet sont rejugées à chaque étape ;
 - la capacité rend le mode d'emploi, la page porte la taille des parties, la CSP
   autorise son script et l'origine du stockage ;
@@ -34,12 +38,24 @@ class _S3:
 
     def create_multipart_upload(self, *, Bucket, Key, **entetes):
         uid = f"up-{len(self.depots) + 1}"
-        self.depots[uid] = {"key": Key, "parts": {}, "entetes": entetes}
+        self.depots[uid] = {"key": Key, "parts": {}, "entetes": entetes,
+                            "initie": datetime.now(timezone.utc)}
         return {"UploadId": uid}
+
+    def list_multipart_uploads(self, *, Bucket, Prefix, KeyMarker="", UploadIdMarker=""):
+        tous = sorted((d["key"], uid, d["initie"]) for uid, d in self.depots.items()
+                      if d["key"].startswith(Prefix))
+        tous = [t for t in tous if (t[0], t[1]) > (KeyMarker, UploadIdMarker)]
+        page, reste = tous[:2], tous[2:]          # pages de deux : la pagination se lit
+        return {"Uploads": [{"Key": k, "UploadId": u, "Initiated": i} for k, u, i in page],
+                "IsTruncated": bool(reste),
+                "NextKeyMarker": page[-1][0] if page else "",
+                "NextUploadIdMarker": page[-1][1] if page else ""}
 
     def generate_presigned_url(self, op, *, Params, ExpiresIn):
         return (f"https://s3.exemple/{Params['Key']}?op={op}"
-                f"&n={Params.get('PartNumber')}&X-Amz-Expires={ExpiresIn}")
+                f"&n={Params.get('PartNumber')}&len={Params.get('ContentLength')}"
+                f"&X-Amz-Expires={ExpiresIn}")
 
     def poser_partie(self, uid, n, data):
         self.depots[uid]["parts"][n] = data
@@ -131,7 +147,7 @@ def test_ouverture_scelle_la_cle_et_le_depot(s3, monde):
     t = payload["target"]
     assert t["key"].startswith("project-files/7/") and t["key"].endswith("/film.mp4")
     assert t["upload_id"] in s3.depots and t["kind"] == "project_file_large"
-    assert t["served_type"] == "video/mp4"           # déduit du nom
+    assert t["served_type"] == "video/mp4" and t["ext"] == ".mp4"   # la table, par l'extension
     assert s3.depots[t["upload_id"]]["entetes"] == {"ContentType": "video/mp4"}
     assert t["part_size"] == 5 * MIB
     # un jeton d'upload ordinaire ne s'ouvre pas ici, ni l'inverse
@@ -139,48 +155,65 @@ def test_ouverture_scelle_la_cle_et_le_depot(s3, monde):
         "sub-a", 3, t, typ="upload_large")[0]) is None
 
 
-@pytest.mark.parametrize("filename,content_type", [
-    ("page.html", "text/html"), ("logo.svg", "image/svg+xml"), ("a.zip", None),
-    ("x.tar", "application/x-tar"), ("setup.exe", None), ("blob", None),
-    ("rapport.docx", None),           # un conteneur s'atteste en entier : dépôt ordinaire
-    ("page.mp4", "text/html"),        # l'extension départage, ne blanchit pas : rejugé à la clôture
+@pytest.mark.parametrize("filename", [
+    "page.html", "logo.svg", "a.zip", "x.tar", "setup.exe", "blob", "disque.vhdx",
+    "rapport.docx",          # un conteneur s'atteste en entier : dépôt ordinaire
+    "courrier.eml", "script.py",
+    "film.mp4.exe", "rapport.pdf.js",    # la dernière extension du nom rangé compte
 ])
-def test_ouverture_hors_liste_refusee_415(s3, monde, filename, content_type):
-    if filename == "page.mp4":
-        payload, _ = _ouvrir(filename=filename, content_type=content_type)
-        assert payload["target"]["served_type"] == "video/mp4"
-        return
+def test_ouverture_hors_liste_refusee_415(s3, monde, filename):
     with pytest.raises(media_store.MediaError) as e:
-        _ouvrir(filename=filename, content_type=content_type)
+        _ouvrir(filename=filename, content_type="video/mp4")
     assert (e.value.status, e.value.code) == (415, "file_type")
     assert not s3.depots                  # rien n'est ouvert au stockage
 
 
-@pytest.mark.parametrize("ctype,debut,ok", [
-    ("video/mp4", MP4, True),
-    ("video/quicktime", b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 40, True),
-    ("video/quicktime", b"\x00\x00\x00\x08wide\x00\x00\x00\x10mdat", True),
-    ("video/webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 40, True),
-    ("audio/mpeg", b"ID3\x04" + b"\x00" * 40, True),
-    ("application/pdf", b"%PDF-1.7\n", True),
-    ("image/png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, True),
-    ("text/csv", "nom;ville\nÉlise;Lyon\n".encode() + "é".encode()[:1], True),  # coupé
-    ("video/mp4", b"<!doctype html><script>alert(1)</script>", False),
-    ("video/mp4", b"PK\x03\x04" + b"\x00" * 40, False),
-    ("application/pdf", b"MZ\x90\x00", False),
-    ("text/csv", b"<html><script>alert(1)</script>", False),
-    ("text/plain", b"abc\x00def", False),
-    ("text/plain", b"\xff\xfe<\x00h\x00", False),
+def test_le_type_declare_n_entre_pas_en_compte(s3, monde):
+    payload, _ = _ouvrir(filename="page.mp4", content_type="text/html")
+    assert payload["target"]["served_type"] == "video/mp4"   # rejugé sur les octets à la clôture
+    payload, _ = _ouvrir(filename="film.mp4. ", content_type=None)
+    assert payload["target"]["ext"] == ".mp4"                # comme le nom rangé
+
+
+def test_gros_fichiers_sous_la_table():
+    """Chaque extension d'un gros fichier est dans la table, aucune n'est refusée."""
+    assert media_store.GROS_FICHIER_EXTENSIONS <= set(media_store.PROJECT_FILE_EXTENSIONS)
+    assert not media_store.GROS_FICHIER_EXTENSIONS & media_store.EXTENSIONS_REFUSEES
+
+
+@pytest.mark.parametrize("ext,debut,ok", [
+    (".mp4", MP4, True),
+    (".mov", b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 40, True),
+    (".mov", b"\x00\x00\x00\x08wide\x00\x00\x00\x10mdat", False),  # la table exige `ftyp`
+    (".webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 40, True),
+    (".mp3", b"ID3\x04" + b"\x00" * 40, True),
+    (".pdf", b"%PDF-1.7\n", True),
+    (".png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, True),
+    (".csv", "nom;ville\nŁukasz;Łódź\n".encode() + "Ł".encode()[:1], True),  # coupé
+    (".mp4", b"<!doctype html><script>alert(1)</script>", False),
+    (".mp4", b"PK\x03\x04" + b"\x00" * 40, False),
+    (".pdf", b"MZ\x90\x00", False),
+    (".txt", b"abc\x00def", False),
+    (".csv", b"%PDF-1.7\n", False),          # une signature binaire n'est pas un texte
+    (".docx", b"PK\x03\x04" + b"\x00" * 40, False),   # hors des gros fichiers
 ])
-def test_debut_atteste_le_type(ctype, debut, ok):
-    assert media_store.debut_de_gros_fichier_atteste(debut, ctype) is ok
+def test_debut_atteste_le_type(ext, debut, ok):
+    assert media_store.debut_atteste(ext, debut, coupe=True) is ok
+
+
+def test_un_caractere_coupe_ne_compte_que_si_le_debut_est_coupe():
+    tronque = "Łódź\n".encode() * 10 + "Ł".encode()[:1]
+    assert media_store.debut_atteste(".csv", tronque, coupe=True)
+    # Le fichier entier finit sur un caractère coupé : c'est ce qu'il est, pas une coupe.
+    assert media_store.debut_atteste(".csv", tronque, coupe=False) is \
+        media_store.PROJECT_FILE_EXTENSIONS[".csv"].octets(tronque)
 
 
 def test_parcours_complet_deux_parties(s3, monde):
     payload, _ = _ouvrir()
     t = payload["target"]
-    url = large_uploads.url_de_partie(payload, 2)
-    assert "op=upload_part" in url and "n=2" in url
+    url = large_uploads.url_de_partie(payload, 2, 3)
+    assert "op=upload_part" in url and "n=2" in url and "len=3" in url   # longueur signée
     s3.poser_partie(t["upload_id"], 1, MP4 + b"\x00" * (5 * MIB - len(MP4)))
     s3.poser_partie(t["upload_id"], 2, b"fin")
     avant = datetime.now(timezone.utc)
@@ -236,10 +269,14 @@ def test_plafond_tenu_aux_parties_et_a_la_cloture(s3, monde, monkeypatch):
     monkeypatch.setenv("OTO_MCP_LARGE_UPLOAD_MAX_BYTES", str(8 * MIB))
     payload, _ = _ouvrir()
     with pytest.raises(upload_tokens.UploadError) as e:
-        large_uploads.url_de_partie(payload, 3)       # commencerait à 10 Mio
+        large_uploads.url_de_partie(payload, 3, 1)    # commencerait à 10 Mio
     assert e.value.code == "content_too_large"
     with pytest.raises(upload_tokens.UploadError) as e:
-        large_uploads.url_de_partie(payload, 0)
+        large_uploads.url_de_partie(payload, 2, 4 * MIB)  # finirait à 9 Mio
+    assert e.value.code == "content_too_large"
+    assert "len=3145728" in large_uploads.url_de_partie(payload, 2, 3 * MIB)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.url_de_partie(payload, 0, 1)
     assert e.value.code == "bad_part_number"
     uid = payload["target"]["upload_id"]
     s3.poser_partie(uid, 1, MP4 + b"\x00" * (5 * MIB - len(MP4)))
@@ -247,6 +284,29 @@ def test_plafond_tenu_aux_parties_et_a_la_cloture(s3, monde, monkeypatch):
     with pytest.raises(upload_tokens.UploadError) as e:
         large_uploads.terminer(payload)
     assert e.value.code == "content_too_large"
+
+
+@pytest.mark.parametrize("taille", [None, 0, 5 * MIB + 1])
+def test_partie_sans_longueur_ou_trop_longue_refusee(s3, monde, taille):
+    payload, _ = _ouvrir()
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.url_de_partie(payload, 1, taille)
+    assert (e.value.status, e.value.code) == (400, "bad_part_size")
+
+
+def test_echec_apres_consommation_retire_l_objet(s3, monde, monkeypatch):
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+
+    def base_tombe(*a, **k):
+        raise RuntimeError("base injoignable")
+
+    monkeypatch.setattr("oto_mcp.db.add_project_file", base_tombe)
+    with pytest.raises(RuntimeError):
+        large_uploads.terminer(payload)
+    # Le jeton est consommé, plus rien ne rangerait l'objet : il est retiré.
+    assert t["key"] in s3.supprimes and t["key"] not in s3.objets
 
 
 def test_debut_qui_n_atteste_pas_le_type_est_retire(s3, monde):
@@ -262,7 +322,7 @@ def test_debut_qui_n_atteste_pas_le_type_est_retire(s3, monde):
 def test_acces_rejuge_a_chaque_etape(s3, monde):
     payload, _ = _ouvrir()
     monde["acces"] = False
-    for geste in (lambda: large_uploads.url_de_partie(payload, 1),
+    for geste in (lambda: large_uploads.url_de_partie(payload, 1, 5 * MIB),
                   lambda: large_uploads.terminer(payload),
                   lambda: large_uploads.abandonner(payload)):
         with pytest.raises(upload_tokens.UploadError) as e:
@@ -270,7 +330,7 @@ def test_acces_rejuge_a_chaque_etape(s3, monde):
         assert e.value.code == "forbidden"
     monde["acces"], monde["refus"] = True, ("account_paused", "Compte en pause.")
     with pytest.raises(upload_tokens.UploadError) as e:
-        large_uploads.url_de_partie(payload, 1)
+        large_uploads.url_de_partie(payload, 1, 5 * MIB)
     assert e.value.status == 403 and e.value.code == "account_paused"
 
 
@@ -285,7 +345,8 @@ def test_abandon_libere_le_depot(s3, monde):
 
 
 def test_liste_des_parties_paginee(s3):
-    uid = media_store.ouvrir_multipart("project-files/7/x/f.bin", "video/mp4", None)
+    uid = media_store.ouvrir_multipart("project-files/7/x/f.bin",
+                                       media_store.servi_fichier_projet("video/mp4"), "f.bin")
     for n in range(1, 1001):
         s3.poser_partie(uid, n, b"a")
     s3_list = s3.list_parts
@@ -316,7 +377,7 @@ def test_capacite_rend_le_mode_d_emploi(s3, monde, monkeypatch):
     out = cap._upload_url(Ctx(), cap.UploadUrlInput(
         target="project_file", project_id=7, filename="film.mp4", large=True))
     assert out["url"].startswith("https://mcp.exemple/api/upload/large/")
-    assert out["part_url"] == out["url"] + "/part/{n}"
+    assert out["part_url"] == out["url"] + "/part/{n}?size={size}"
     assert out["complete_url"] == out["url"] + "/complete"
     assert out["part_size"] == 5 * MIB and out["max_parts"] == 1000
     assert "key" not in out["target"] and "upload_id" not in out["target"]
@@ -399,6 +460,10 @@ def test_un_texte_passif_se_depose_par_parties(s3, monde):
     payload, _ = _ouvrir(filename="export.csv")
     t = payload["target"]
     assert t["served_type"] == "text/csv"
+    # Hors image, PDF, audio et vidéo : l'objet est écrit neutre, en téléchargement.
+    assert s3.depots[t["upload_id"]]["entetes"] == {
+        "ContentType": "application/octet-stream",
+        "ContentDisposition": "attachment; filename*=UTF-8''export.csv"}
     s3.poser_partie(t["upload_id"], 1, b"id;nom\n1;A\n")
     assert large_uploads.terminer(payload)["ok"] is True
     assert t["key"] not in s3.supprimes
@@ -413,8 +478,9 @@ def test_le_mode_d_emploi_shell_se_lit(s3, monde, monkeypatch):
 
     hint = cap._upload_url(Ctx(), cap.UploadUrlInput(
         target="project_file", project_id=7, filename="film.mp4", large=True))["hint"]
-    assert "-H 'Content-Type:'" in hint and '"$(curl -sf "$B/part/$n")"' in hint
+    assert "-H 'Content-Type:'" in hint and '"$(curl -sf "$B/part/$n?size=$L")"' in hint
     assert 'dd if="$F" bs=1M skip=$(( (n-1)*5 )) count=5' in hint
+    assert f"L=$(( S - (n-1)*{5 * MIB} )); [ $L -gt {5 * MIB} ] && L={5 * MIB};" in hint
 
 
 def test_duree_de_garde_reglable_et_bornee(monkeypatch):
@@ -453,3 +519,33 @@ def test_fichiers_echus_retire_objet_puis_ligne(monkeypatch):
     assert fichiers_echus.purger() == 1
     assert ordre == [("objet", "project-files/7/x/film.mp4"), ("ligne", 5),
                      ("project.file_expired", "film.mp4")]
+
+
+def test_un_depot_que_plus_aucun_lien_ne_clot_est_abandonne(s3, monde):
+    vieux = [_ouvrir()[0]["target"]["upload_id"] for _ in range(3)]
+    frais, _ = _ouvrir()
+    for uid in vieux:
+        s3.depots[uid]["initie"] -= timedelta(seconds=large_uploads.ttl()
+                                              + large_uploads.PART_URL_TTL + 3601)
+    # Un dépôt hors des fichiers de projet n'est pas le nôtre.
+    autre = media_store._get_client().create_multipart_upload(Bucket="b", Key="avatars/x")
+    s3.depots[autre["UploadId"]]["initie"] -= timedelta(days=30)
+    assert large_uploads.abandonner_depots_echus() == 3
+    assert set(s3.depots) == {frais["target"]["upload_id"], autre["UploadId"]}
+
+
+def test_la_boucle_abandonne_les_depots_echus(monkeypatch):
+    import asyncio
+    from oto_mcp import fichiers_echus
+    appels = []
+    monkeypatch.setattr(fichiers_echus, "purger", lambda lot: 0)
+    monkeypatch.setattr(large_uploads, "abandonner_depots_echus",
+                        lambda: appels.append("abandon") or 0)
+
+    async def stop(_):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(fichiers_echus.asyncio, "sleep", stop)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(fichiers_echus.run_fichiers_echus_loop())
+    assert appels == ["abandon"]

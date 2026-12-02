@@ -293,27 +293,37 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > **Un GROS fichier de projet (une vidéo de plusieurs Go) ne passe pas par ce plafond :
 > il ne passe pas par le backend du tout** (`large_uploads.py`). `oto_upload_url
 > target=project_file large=true` ouvre un dépôt multipart S3 et scelle la clé et
-> l'`UploadId` dans un jeton `typ=upload_large` (24 h). Le client demande l'URL présignée
-> de chaque partie (`GET /api/upload/large/<token>/part/<n>`, en texte) et y `PUT` les
-> octets bruts — `OTO_MCP_LARGE_UPLOAD_PART_BYTES` (100 Mio), 1 000 parties au plus (limite
-> Scaleway), `OTO_MCP_LARGE_UPLOAD_MAX_BYTES` (50 Gio). La clôture (`POST …/complete`)
-> liste les parties CÔTÉ SERVEUR (aucun ETag à renvoyer), refuse un trou ou une partie de
-> mauvaise taille sans consommer le jeton (le même lien reprend), consomme, clôt, relit
-> les 64 premiers Kio (CASA 5.2.1 : le type se décide à l'ouverture dans
-> `media_store.GROS_FICHIER_TYPES` — `PROJECT_FILE_TYPES` sans les conteneurs OOXML/ODF/OLE,
-> qui ne s'attestent qu'en entier et passent par le dépôt ordinaire — sinon 415 `file_type`
-> sans rien ouvrir ; à la clôture, un début qui n'atteste pas ce type — signature de format,
-> ou texte passif UTF-8 sans balisage actif — fait RETIRER l'objet, 415 `file_type`) et range
+> l'`UploadId` dans un jeton `typ=upload_large` (24 h). L'EXTENSION du nom rangé
+> (`extension_finale`) se juge à l'ouverture, avant rien d'ouvrir au stockage :
+> `media_store.GROS_FICHIER_EXTENSIONS`, les lignes de `PROJECT_FILE_EXTENSIONS` dont le
+> contrôle d'octets se juge sur le DÉBUT du fichier (PDF, images, audio, vidéo, texte de
+> données txt/log/csv/tsv/md/json/ndjson) — ni conteneur (OOXML, ODF, OLE, message,
+> archive), ni balisage, ni code : ceux-là passent par le dépôt ordinaire, qui lit tout.
+> Hors liste ou refusée par principe : 415 `file_type`, le type déclaré n'y entre pas.
+> L'objet est ouvert avec les en-têtes de service de la table (`servi_fichier_projet` :
+> son type pour une image, un PDF, un audio, une vidéo ; sinon `application/octet-stream`
+> en téléchargement). Le client demande l'URL présignée de chaque partie (`GET
+> /api/upload/large/<token>/part/<n>?size=<octets>`, en texte) et y `PUT` les octets
+> bruts : l'URL vit une heure et sa LONGUEUR est signée (`Content-Length`, de 1 à
+> `part_size`, la partie finissant sous le plafond) — un jeton ne peut donc rien déposer
+> au-delà de `max_bytes`. `OTO_MCP_LARGE_UPLOAD_PART_BYTES` (100 Mio), 1 000 parties au
+> plus (limite Scaleway), `OTO_MCP_LARGE_UPLOAD_MAX_BYTES` (50 Gio). La clôture (`POST
+> …/complete`) liste les parties CÔTÉ SERVEUR (aucun ETag à renvoyer), refuse un trou ou
+> une partie de mauvaise taille sans consommer le jeton (le même lien reprend), clôt,
+> consomme, relit les 64 premiers Kio : le contrôle d'octets que la table lie à
+> l'extension (CASA 5.2.1) — sinon l'objet est RETIRÉ, 415 `file_type` — et range
 > la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
 > la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
 > navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis
-> l'origine du backend). Un dépôt jamais clos est abandonné par le cycle de vie du seau
-> (2 jours). L'extraction de texte saute un fichier au-delà de `max_bytes()`
-> (`unsupported`, sans le télécharger).
+> l'origine du backend). Une fois le jeton consommé, tout échec avant la ligne retire
+> l'objet. Un dépôt jamais clos est abandonné par la boucle `fichiers_echus` dès que plus
+> aucun lien ne peut le clore (vie du jeton + une heure d'URL de partie + une heure).
+> L'extraction de texte saute un fichier au-delà de `max_bytes()` (`unsupported`, sans le
+> télécharger).
 >
 > **Un gros fichier est un TRANSIT, pas une archive : il est gardé 14 jours après son
 > dépôt, puis supprimé automatiquement** (`OTO_MCP_LARGE_UPLOAD_KEEP_DAYS`, 1 à 365).
-> La clôture pose `project_files.expires_at` (révision `20261127_1000_file_expiry`, NULL =
+> La clôture pose `project_files.expires_at` (révision `20261202_1132_file_expiry`, NULL =
 > gardé sans limite, tout autre fichier) ; la boucle `fichiers_echus` (horaire,
 > `OTO_FILES_EXPIRY_ENABLED`) retire l'objet PUIS la ligne et l'écrit au journal du projet
 > (`project.file_expired`). La durée est DITE partout où le fichier se dépose : la réponse

@@ -7,6 +7,10 @@ les deux laisse une ligne échue que le tour suivant reprend (`delete_by_key` ne
 jamais sur un objet déjà parti), jamais un objet de plusieurs Go que plus rien ne
 désigne. Le journal du projet le dit (`project.file_expired`).
 
+Le même tour abandonne les dépôts par parties que plus aucun lien ne peut clore
+(`large_uploads.abandonner_depots_echus`) : aucune partie orpheline ne dépend d'une règle
+posée à la main sur le seau.
+
 N'écrit qu'en base et au stockage de l'instance : deux processus sur la même base
 retirent au pire deux fois le même objet (`tiers=False`). La versionnement du seau garde
 un objet retiré 30 jours (`infra/scaleway/media-versioning.sh`).
@@ -44,6 +48,8 @@ async def run_fichiers_echus_loop(interval: int = _POLL_S) -> None:
         try:
             if await run_in_threadpool(purger, _LOT) >= _LOT:
                 continue
+            from . import large_uploads
+            await run_in_threadpool(large_uploads.abandonner_depots_echus)
         except Exception as e:  # noqa: BLE001 — un tour raté ne tue pas la boucle
             logger.warning("fichiers_echus: tour en échec : %s", e)
         await asyncio.sleep(interval)

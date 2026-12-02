@@ -8,17 +8,24 @@ mémoire d'un serveur mono-boucle. Ici, les octets ne passent JAMAIS par le back
    dépôt multipart sur une clé qu'il choisit (`project-files/<projet>/<aléa>/<nom>`) et
    SCELLE la clé et l'`UploadId` dans un jeton signé (`typ=upload_large`). Le client ne
    fournit ni l'une ni l'autre : il ne peut viser que ce dépôt-là.
-2. **Parties** (`GET …/part/<n>`) : une URL PUT présignée par partie, à la demande (une
-   heure). Le client y envoie `PART_SIZE` octets bruts, la dernière partie est plus
-   courte. Rien ne se compte côté backend : le stockage tient l'état.
+   L'EXTENSION du nom rangé est jugée ici, avant d'ouvrir quoi que ce soit
+   (`media_store.extension_de_gros_fichier` : la table des fichiers de projet, réduite
+   aux formats qu'un début de fichier atteste) ; le type déclaré n'entre pas en compte.
+2. **Parties** (`GET …/part/<n>?size=<octets>`) : une URL PUT présignée par partie, à
+   la demande, bornée en DURÉE (une heure) et en TAILLE (`Content-Length` signé :
+   `PART_SIZE` au plus, et jamais au-delà du plafond compté depuis le début de la
+   partie). Le client y envoie ces octets bruts, la dernière partie est plus courte.
+   Rien ne se compte côté backend : le stockage tient l'état.
 3. **Clôture** (`POST …/complete`) : le backend LISTE lui-même les parties reçues (le
    client ne renvoie aucun ETag), vérifie qu'elles se suivent depuis 1, que toutes sauf
    la dernière font `PART_SIZE`, que le total tient sous le plafond, clôt, relit le
-   début du fichier (type, #562) et range la ligne `project_files`. Le jeton est
-   CONSOMMÉ ici (usage unique), pas à la première partie.
+   début du fichier (le contrôle d'octets que la table lie à l'extension, CASA 5.2.1)
+   et range la ligne `project_files`. Le jeton est CONSOMMÉ ici (usage unique), pas à
+   la première partie. Après la consommation, tout échec RETIRE l'objet : rien de clos
+   ne reste sans ligne.
 4. **Abandon** (`DELETE …`) : le dépôt est abandonné, ses parties libérées. Un dépôt
-   jamais clos est abandonné par la règle de cycle de vie du seau à 2 jours
-   (`infra/scaleway/media-versioning.sh`).
+   jamais clos est abandonné par la boucle `fichiers_echus` dès que plus aucun lien ne
+   peut le clore (`abandonner_depots_echus` : vie du jeton + une URL de partie + 1 h).
 
 5. **Échéance** : un gros fichier est un TRANSIT (le montrer, le relayer vers YouTube ou
    une autre plateforme), pas une archive. Il est rangé avec une échéance
@@ -37,7 +44,6 @@ clôture, et à chaque partie demandée (`n × PART_SIZE`).
 """
 from __future__ import annotations
 
-import mimetypes
 from datetime import datetime, timedelta, timezone
 import os
 import secrets
@@ -94,13 +100,9 @@ def retention_notice(lang: str = "en") -> str:
 
 #: Une URL de partie vit une heure : une partie de 100 Mio passe largement.
 PART_URL_TTL = 3600
-
-
-def _type_declare(target: dict) -> str:
-    declare = target.get("content_type")
-    if not declare:
-        declare = mimetypes.guess_type(target.get("filename") or "")[0]
-    return declare or "application/octet-stream"
+#: Le début relu à la clôture pour juger le type : 64 Kio (une signature, un en-tête,
+#: un échantillon de texte).
+_DEBUT_LU = 64 * 1024
 
 
 def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dict]:
@@ -108,14 +110,17 @@ def ouvrir(sub: str, org_id: Optional[int], target: dict) -> tuple[str, int, dic
     Suppose l'autz déjà jugée (`check_target_access`)."""
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
-    # CASA 5.2.1 : hors `media_store.GROS_FICHIER_TYPES`, 415 `file_type` AVANT
-    # d'ouvrir quoi que ce soit ; le début du fichier le confirme à la clôture.
-    servi = media_store.type_de_gros_fichier_projet(_type_declare(target), filename)
+    # CASA 5.2.1 : l'extension du nom RANGÉ, hors des gros fichiers admis, 415
+    # `file_type` AVANT d'ouvrir quoi que ce soit ; le début du fichier la confirme à la
+    # clôture. Le type déclaré (`content_type`) n'entre pas dans la décision.
+    ext = media_store.extension_de_gros_fichier(filename)
+    mime = media_store.PROJECT_FILE_EXTENSIONS[ext].type
     key = (f"project-files/{quote(str(pid), safe='')}/{secrets.token_hex(16)}/"
            f"{media_store.nom_sur(filename)}")
-    upload_id = media_store.ouvrir_multipart(key, servi, None)
+    upload_id = media_store.ouvrir_multipart(
+        key, media_store.servi_fichier_projet(mime), filename)
     scelle = {**target, "kind": "project_file_large", "key": key, "upload_id": upload_id,
-              "served_type": servi, "part_size": part_size(),
+              "ext": ext, "served_type": mime, "part_size": part_size(),
               "max_bytes": max_bytes()}
     jeton, exp = upload_tokens.sign(sub, org_id, scelle, ttl=ttl(), typ=TYP)
     return jeton, exp, scelle
@@ -134,19 +139,29 @@ def juger(payload: dict) -> None:
     upload_tokens.check_target_access(sub, {**target, "kind": "project_file"})
 
 
-def url_de_partie(payload: dict, numero: int) -> str:
+def url_de_partie(payload: dict, numero: int, taille: Optional[int]) -> str:
+    """L'URL présignée de la partie `numero`, pour un corps d'EXACTEMENT `taille` octets
+    (signée : le stockage refuse toute autre longueur). `taille` va de 1 à `part_size`,
+    et la partie finit sous le plafond : la somme de ce qu'un jeton peut déposer est donc
+    bornée par `max_bytes`, quoi que fasse le client."""
     target = payload["target"]
+    taille_partie, plafond = int(target["part_size"]), int(target["max_bytes"])
     if not 1 <= numero <= MAX_PARTS:
         raise upload_tokens.UploadError(400, "bad_part_number",
                                         f"Part numbers go from 1 to {MAX_PARTS}.")
-    if (numero - 1) * int(target["part_size"]) >= int(target["max_bytes"]):
+    if taille is None or not 1 <= taille <= taille_partie:
+        raise upload_tokens.UploadError(
+            400, "bad_part_size",
+            f"`size` (the exact byte length of part {numero}) is required: from 1 to "
+            f"{taille_partie} — every part but the last is exactly {taille_partie} bytes.")
+    if (numero - 1) * taille_partie + taille > plafond:
         raise upload_tokens.UploadError(
             413, "content_too_large",
-            f"Part {numero} would start beyond the {target['max_bytes']} bytes ceiling.")
+            f"Part {numero} would end beyond the {plafond} bytes ceiling.")
     juger(payload)
     try:
         return media_store.presign_partie(target["key"], target["upload_id"], numero,
-                                          expiry=PART_URL_TTL)
+                                          taille, expiry=PART_URL_TTL)
     except media_store.MediaError as e:
         raise upload_tokens.UploadError(e.status, e.code, str(e))
 
@@ -206,34 +221,43 @@ def terminer(payload: dict) -> dict:
     # Usage unique : deux clôtures concurrentes ne rangent qu'une ligne.
     if not db.consume_upload_token(payload["jti"]):
         raise upload_tokens.UploadError(409, "token_already_used")
-    servi = target["served_type"]
-    # CASA 5.2.1 (et #562) : le début du fichier doit ATTESTER le type choisi à
-    # l'ouverture — une signature de format, ou un texte passif sans balisage actif.
-    # Sinon l'objet est RETIRÉ : rien ne se renomme sur un objet de plusieurs Go.
-    try:
-        debut = media_store.lire_debut(key)
-    except media_store.MediaError as e:
-        media_store.delete_by_key(key)
-        raise upload_tokens.UploadError(e.status, e.code, str(e))
-    if not media_store.debut_de_gros_fichier_atteste(debut, servi):
-        media_store.delete_by_key(key)
-        raise upload_tokens.UploadError(
-            415, "file_type",
-            f"The file's bytes are not a {servi} file: it was removed. Large uploads "
-            "accept video, audio, images, PDF and plain text, judged on the bytes.")
+    # Le jeton est consommé : plus aucun lien ne rangera cet objet. Tout échec d'ici à
+    # la ligne le RETIRE — un objet de plusieurs Go ne reste jamais clos sans ligne.
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
     echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
-    row = db.add_project_file(pid, key, filename, mime=servi, size_bytes=total,
-                              title=target.get("title"),
-                              description=target.get("description"), created_by=sub,
-                              expires_at=echeance)
+    try:
+        servi = _juger_le_debut(target, total)
+        row = db.add_project_file(pid, key, filename, mime=servi, size_bytes=total,
+                                  title=target.get("title"),
+                                  description=target.get("description"), created_by=sub,
+                                  expires_at=echeance)
+    except Exception:
+        media_store.delete_by_key(key)
+        raise
     db.log_project_activity(pid, sub, "project.file_add", target.get("title") or filename)
     return {"ok": True, "kind": "project_file",
             **redaction.champs_autorises(row, "filename"), "bytes": total,
             "expires_at": echeance.replace(microsecond=0).isoformat(),
             "notice": retention_notice(),
             **({"parts": nb_parties} if nb_parties is not None else {})}
+
+
+def _juger_le_debut(target: dict, total: int) -> str:
+    """CASA 5.2.1 : le début du fichier clos passe le contrôle d'octets que la table lie
+    à son extension (signature de format, ou texte de données) — sinon 415 `file_type`.
+    Rend le type rangé."""
+    ext = target["ext"]
+    try:
+        debut = media_store.lire_debut(target["key"], _DEBUT_LU)
+    except media_store.MediaError as e:
+        raise upload_tokens.UploadError(e.status, e.code, str(e))
+    if not media_store.debut_atteste(ext, debut, coupe=total > len(debut)):
+        raise upload_tokens.UploadError(
+            415, "file_type",
+            f"The content of this file isn't a {ext} file (judged on its bytes): it was "
+            "removed. Name it after what it is.")
+    return target["served_type"]
 
 
 def abandonner(payload: dict) -> dict:
@@ -244,6 +268,14 @@ def abandonner(payload: dict) -> dict:
         raise upload_tokens.UploadError(409, "token_already_used")
     media_store.abandonner_multipart(target["key"], target["upload_id"])
     return {"ok": True, "kind": "project_file", "aborted": True}
+
+
+def abandonner_depots_echus() -> int:
+    """Abandonne les dépôts par parties que plus aucun lien ne peut clore : ouverts
+    depuis plus que la vie d'un jeton, plus celle d'une URL de partie, plus une heure de
+    marge. Joué par la boucle `fichiers_echus` ; rend combien."""
+    return media_store.abandonner_depots_anciens("project-files/",
+                                                 ttl() + PART_URL_TTL + 3600)
 
 
 def libelle(target: dict, lang: str = "en") -> str:

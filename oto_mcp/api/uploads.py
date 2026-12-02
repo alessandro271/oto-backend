@@ -37,7 +37,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from .. import db, geste, upload_tokens
+from .. import db, geste, large_uploads, media_store, upload_tokens
 from ..capabilities._types import ContratDeRoute, DeclaredError
 from .base import _file, _json, _json_error, _locale_from_accept_language
 from .upload_page import SCRIPT_UPLOAD, upload_page_html
@@ -207,23 +207,28 @@ async def upload_form(request: Request) -> Response:
 # ── Gros fichiers : dépôt multipart direct au stockage (`large_uploads`) ─────────────
 
 async def _large_payload(request: Request):
-    from .. import large_uploads
     payload = large_uploads.verifier(request.path_params.get("token", ""))
     if payload is None:
         return None, _json_error(request, 401, "invalid_or_expired_token")
     return payload, None
 
 
+def _taille_demandee(request: Request) -> int | None:
+    brut = request.query_params.get("size", "")
+    return int(brut) if brut.isdigit() else None
+
+
 async def large_part(request: Request) -> Response:
-    """`GET /api/upload/large/{token}/part/{n}` → en TEXTE, l'URL présignée où `PUT` la
-    partie n — lisible par `$(curl …)` sans parseur JSON."""
-    from .. import large_uploads
+    """`GET /api/upload/large/{token}/part/{n}?size=<octets>` → en TEXTE, l'URL
+    présignée où `PUT` la partie n, pour un corps d'exactement `size` octets (signé) —
+    lisible par `$(curl …)` sans parseur JSON."""
     payload, refus = await _large_payload(request)
     if refus:
         return refus
     try:
         url = await run_in_threadpool(large_uploads.url_de_partie, payload,
-                                      int(request.path_params["n"]))
+                                      int(request.path_params["n"]),
+                                      _taille_demandee(request))
     except upload_tokens.UploadError as e:
         return _json_error(request, e.status, e.code, e.message or None)
     return _file(request, url, media_type="text/plain",
@@ -232,7 +237,6 @@ async def large_part(request: Request) -> Response:
 
 async def large_complete(request: Request) -> JSONResponse:
     """`POST /api/upload/large/{token}/complete` : clôt le dépôt, range le fichier."""
-    from .. import large_uploads
     payload, refus = await _large_payload(request)
     if refus:
         return refus
@@ -246,7 +250,6 @@ async def large_complete(request: Request) -> JSONResponse:
 
 async def large_abort(request: Request) -> JSONResponse:
     """`DELETE /api/upload/large/{token}` : abandonne le dépôt et ses parties."""
-    from .. import large_uploads
     payload, refus = await _large_payload(request)
     if refus:
         return refus
@@ -260,7 +263,6 @@ async def large_abort(request: Request) -> JSONResponse:
 async def large_form(request: Request) -> Response:
     """La page d'upload d'un gros fichier (GET) : le navigateur découpe le fichier et
     envoie chaque partie au stockage lui-même. La CSP ouvre l'origine du stockage."""
-    from .. import large_uploads, media_store
     from ..entetes_securite import csp_upload_large
     from .upload_page import SCRIPT_UPLOAD_LARGE
     payload = large_uploads.verifier(request.path_params.get("token", ""))
@@ -401,6 +403,95 @@ upload_form.contrat = ContratDeRoute(
         "pas de shell. Aucun en-tête `Authorization`, et le jeton n'est PAS consommé : "
         "il ne l'est qu'au dépôt (`POST` du formulaire). Lien invalide ou expiré : la "
         "même page, en 401, sans formulaire."),
+    media="text/html",
+    authentifiee=False,
+)
+
+
+# ── Le contrat du dépôt par parties (`large_uploads`) ─────────────────────────────
+
+_REFUS_DU_JETON_LARGE = (
+    DeclaredError(401, "invalid_or_expired_token",
+                  "le jeton de l'adresse est illisible, falsifié, expiré (24 h) ou n'est "
+                  "pas celui d'un dépôt par parties (`oto_upload_url large=true`)"),
+    DeclaredError(403, "forbidden",
+                  "l'écriture du projet est RE-jugée à chaque appel : le compte qui a "
+                  "frappé le jeton ne l'a plus"),
+    DeclaredError(404, "unknown_project", "le projet visé n'existe plus"),
+)
+
+
+class AccuseDAbandon(BaseModel):
+    ok: bool
+    kind: Literal["project_file"]
+    aborted: bool = Field(description="le dépôt est abandonné, ses parties libérées")
+
+
+large_part.contrat = ContratDeRoute(
+    description=(
+        "L'adresse où déposer UNE partie d'un gros fichier de projet "
+        "(`oto_upload_url target=project_file large=true`), rendue en TEXTE brut : une "
+        "URL `PUT` présignée du stockage, valable une heure, pour un corps d'exactement "
+        "`size` octets (la longueur est signée : toute autre est refusée par le "
+        "stockage), sans `Content-Type`. `size` va de 1 à `part_size` ; toute partie "
+        "sauf la dernière fait exactement `part_size`. Aucun en-tête `Authorization` : "
+        "le jeton de l'adresse fait foi, et n'est pas consommé ici."),
+    errors=_REFUS_DU_JETON_LARGE + (
+        DeclaredError(400, "bad_part_number", "`n` hors de 1 à 1 000"),
+        DeclaredError(400, "bad_part_size",
+                      "`size` absent, nul ou au-delà de `part_size`"),
+        DeclaredError(413, "content_too_large",
+                      "la partie finirait au-delà de `max_bytes`"),
+    ),
+    media="text/plain",
+    authentifiee=False,
+)
+
+large_complete.contrat = ContratDeRoute(
+    description=(
+        "Clôt le dépôt par parties d'un gros fichier de projet et le range dans le "
+        "projet. Le serveur LISTE lui-même les parties reçues par le stockage (aucun "
+        "ETag à renvoyer) : elles doivent se suivre depuis 1, toutes sauf la dernière "
+        "de `part_size` octets, sous `max_bytes` — sinon un refus nommé, et le même lien "
+        "reprend. Puis le jeton est consommé, et le DÉBUT du fichier doit passer le "
+        "contrôle d'octets de son extension (sinon le fichier est retiré, 415). Le "
+        "fichier est gardé `kept_days` jours, puis supprimé automatiquement."),
+    Output=AccuseDeDepot,
+    errors=_REFUS_DU_JETON_LARGE + (
+        DeclaredError(409, "token_already_used",
+                      "le dépôt est déjà clos ou abandonné : en frapper un autre"),
+        DeclaredError(400, "empty_body", "le stockage n'a reçu aucune partie"),
+        DeclaredError(400, "missing_parts",
+                      "des parties manquent — `detail` les nomme ; les envoyer, puis clore"),
+        DeclaredError(400, "bad_part_size",
+                      "une partie autre que la dernière ne fait pas `part_size` octets — "
+                      "la renvoyer, puis clore"),
+        DeclaredError(413, "content_too_large", "le total dépasse `max_bytes`"),
+        DeclaredError(415, "file_type",
+                      "le début du fichier n'est pas celui de son extension "
+                      "(`media_store.PROJECT_FILE_EXTENSIONS`) : le fichier est retiré"),
+    ),
+    authentifiee=False,
+)
+
+large_abort.contrat = ContratDeRoute(
+    description=(
+        "Abandonne le dépôt par parties d'un gros fichier : ses parties sont libérées "
+        "au stockage, et le jeton est consommé."),
+    Output=AccuseDAbandon,
+    errors=_REFUS_DU_JETON_LARGE + (
+        DeclaredError(409, "token_already_used", "le dépôt est déjà clos ou abandonné"),
+    ),
+    authentifiee=False,
+)
+
+large_form.contrat = ContratDeRoute(
+    description=(
+        "La page HTML de dépôt d'un gros fichier — la voie d'un humain : le navigateur "
+        "découpe le fichier et envoie chaque partie AU STOCKAGE, puis clôt. Elle dit la "
+        "durée de garde avant et après le dépôt. Aucun en-tête `Authorization`, et le "
+        "jeton n'est pas consommé. Lien invalide ou expiré : la même page, en 401, sans "
+        "formulaire."),
     media="text/html",
     authentifiee=False,
 )

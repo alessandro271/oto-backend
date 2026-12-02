@@ -70,7 +70,8 @@ else{const c=j.error||r.status;err((T.msg[c]||T.fail(c))+(j.detail?" "+j.detail:
 """
 
 # Le script d'un GROS fichier (`large_uploads`) : le navigateur découpe le fichier en
-# parties de `data-ps` octets, demande l'URL présignée de chacune, l'envoie AU STOCKAGE
+# parties de `data-ps` octets, demande l'URL présignée de chacune pour sa longueur exacte
+# (`?size=`, signée), l'envoie AU STOCKAGE
 # (jamais au backend), puis clôt. Trois essais par partie ; la progression s'affiche sur
 # le bouton. Mêmes règles que `SCRIPT_UPLOAD` : tout passe par `textContent`.
 SCRIPT_UPLOAD_LARGE = """
@@ -105,9 +106,10 @@ const err=t=>{m.textContent=t;m.hidden=false;b.disabled=false;b.classList.remove
 const base=location.href.split(/[?#]/)[0];
 const refus=async r=>{const j=await r.json().catch(()=>({}));const c=j.error||r.status;
 return (T.msg[c]||T.fail(c))+(j.detail?" "+j.detail:"")};
-const partie=async(x,i)=>{for(let k=0;k<3;k++){
-const r=await fetch(base+"/part/"+i);if(!r.ok){throw new Error(await refus(r))}
-try{const p=await fetch(await r.text(),{method:"PUT",body:x.slice((i-1)*PS,Math.min(i*PS,x.size))});
+const partie=async(x,i)=>{const c=x.slice((i-1)*PS,Math.min(i*PS,x.size));
+for(let k=0;k<3;k++){
+const r=await fetch(base+"/part/"+i+"?size="+c.size);if(!r.ok){throw new Error(await refus(r))}
+try{const p=await fetch(await r.text(),{method:"PUT",body:c});
 if(p.ok){return}}catch(e){}}throw new Error(T.net)};
 f.addEventListener("submit",async e=>{e.preventDefault();const x=fi.files[0];if(!x){return}
 m.hidden=true;b.disabled=true;b.classList.add("busy");
