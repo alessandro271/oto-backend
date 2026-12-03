@@ -36,7 +36,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - "add this practitioner to all the pricings of a treatment type, keeping the others" → `nextmotion_catalog(kind="treatment_pricing", op="assign_distribution", data={"user": …, "accounting_distribution": …}, clinic_id=…, treatment_type_id=…)`, or `data={"user": …, "items": [{"id": <pricing>, "accounting_distribution": …}, …]}` when the split differs per line; remove with `op="unassign_distribution"`; audit a type first with `op="distributions", clinic_id=…, treatment_type_id=…`
 - "validate this quote, collect this invoice, make a credit note" → `nextmotion_quote(op="validate", quote_id=…)`, `nextmotion_invoice(op="pay", invoice_id=…, data={"card": "100.00"})`, `nextmotion_invoice(op="credit_note", clinic_id=…, data={"patient": …, "items": [...]})`
 - "add this prospect, convert them into a patient" → `nextmotion_lead(op="create", clinic_id=…, data={…})`, `nextmotion_lead(op="convert", lead_id=…)`
-- "log this call, send the quote by email" → `nextmotion_communication(kind="call"|"message", clinic_id=…, data={…})`
+- "log this call" → `nextmotion_communication(kind="call", clinic_id=…, data={…})`; no message (email, SMS, WhatsApp) is sent to a patient from oto
 - "what was noted at this patient's visits, which treatments, which prescriptions?" → `nextmotion_dossier(op="visits", clinic_id=…, patient_id=…)`, `op="treatments"|"prescriptions"|"medical_history"|"media"|"documents", patient_id=…`; one visit or prescription → `op="visit"|"prescription", item_id=…`; consent signatures → `op="consents", clinic_id=…, consent_form_id=<a treatment's consent_form>`
 
 ## note — invoices by period: a complete, bounded walk
@@ -82,7 +82,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - a quote or invoice line carries its price, quantity, discount, margin (`markup`), VAT and its sub-pricings (`subpricing`: nature, price, VAT, accounting code, clinic or practitioner share)
 - a payment carries the amount per means (card, cash, cheque, transfer, Stripe, credit note, custom means) and its invoice, projected as in `nextmotion_invoice`
 - statistics return charts (`title`, `labels`, `datasets`); the API's `meta` block, undescribed, is not served
-- communication and document templates, questionnaire models: metadata and merge fields on read (type, name, enabled), full body on write; webhooks: their headers, which usually carry a secret, can be written but are never returned, preview included
+- communication and document templates, questionnaire models: metadata and merge fields on read (type, name, enabled); document templates and questionnaire models are written whole, communication templates are never written; webhooks: their headers, which usually carry a secret, can be written but are never returned, preview included
 
 ## note — writes: a preview first
 
@@ -91,8 +91,8 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - a "complete" list replaces: a visit type's `sub_visit_types`, a treatment type's `pricings`, a package's `op="set_items"`, `op="set_distributions"` — an omitted element is deleted
 - `op="assign_distribution"` / `"unassign_distribution"` change ONE practitioner on up to 500 pricings or packages and rewrite every other practitioner as read: the preview lists each item's change (add, update, remove, unchanged), the write touches only the items that change, and an item that fails is listed in `failed` without stopping the others
 - a `null` value is not sent: a field cannot be emptied through this tool
-- `nextmotion_communication(kind="message")` **sends** an email, SMS or WhatsApp to the patient, for a quote, an invoice or an administrative document only — never a prescription, a consent or a medical document
-- **never an implicit notification**: editing an appointment would notify the patient by default (`send_appointment_modified_email|sms` are `true` in the spec); the tool sends them as `false` unless you pass them as `true`, and the preview says who would be notified (`notifie_le_patient`)
+- **no message is sent to a patient from oto**: Nextmotion's send (email, SMS, WhatsApp from a template) has no tool, and what Nextmotion sends on its own is never rewritten from oto (communication templates, a treatment type's follow-up and reminder emails: read only); the clinic manages them in Nextmotion
+- **never a notification to the patient from oto**: editing an appointment would notify the patient by default (`send_appointment_modified_email|sms` are `true` in the spec); the tool always sends them as `false` and refuses them if passed — the clinic tells the patient itself
 - whether Nextmotion notifies the patient on a reschedule or a deletion is not documented
 - the lines of a quote or invoice are not edited here: each requires the id of a clinical treatment; a credit-note line references neither a treatment nor an extracted package
 - `pay` and `credit_note` validate the document by default on the Nextmotion side (`do_validate: true`); pass `do_validate: false` to keep a draft

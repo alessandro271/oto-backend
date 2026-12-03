@@ -212,11 +212,10 @@ def register(mcp: FastMCP) -> None:
           "get" (`appointment_id`).
         - "update" (`appointment_id` + `data`, `calendar_event` with `start_time` /
           `end_time` required; its title and notes, and the link to a clinical visit,
-          are refused). ⚠️ Nextmotion
-          would email/SMS the patient by default: this tool sends
-          `send_appointment_modified_email` / `_sms` = false unless you pass true; the
-          preview lists who is notified (`notifie_le_patient`). `data` takes the fields the
-          Nextmotion spec accepts for the op; any other field is refused.
+          are refused). The patient is never notified from oto:
+          `send_appointment_modified_email` / `_sms` always go out as false and are
+          refused if passed; the clinic tells the patient itself. `data` takes the fields
+          the Nextmotion spec accepts for the op; any other field is refused.
         - "reschedule" (`appointment_id`, `visit_type_opening_hour_id` + `time_slot` from
           ONE `nextmotion_availability` entry). ⚠️ Touches a real patient.
         - "delete" (`appointment_id`). ⚠️ Touches a real patient; whether Nextmotion

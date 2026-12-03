@@ -707,16 +707,17 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "n8n_list_executions": "lire",
     "n8n_list_tags": "lire",
     "n8n_list_workflows": "lire",
-    # update may email/SMS the patient (send_appointment_modified_*); reschedule has no such flag.
-    "nextmotion_appointment": {"lire": "list get", "envoyer": "update reschedule", "detruire": "delete"},
+    # update never notifies the patient (send_appointment_modified_* forced to false);
+    # reschedule has no such flag and whether Nextmotion notifies on it is not documented.
+    "nextmotion_appointment": {"lire": "list get", "ecrire": "update", "envoyer": "reschedule", "detruire": "delete"},
     "nextmotion_availability": "lire",
     # create of an appointment_request may notify the requesting person.
     "nextmotion_calendar": {"lire": "list get", "ecrire": "update", "envoyer": "create", "detruire": "delete"},
     # items/distributions/post_treatment read; update replaces sub_visit_types/pricings; update_post_treatment configures patient emails.
-    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution", "envoyer": "update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
+    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
     "nextmotion_clinic": "lire",
-    # kind="message" sends an email/SMS/WhatsApp to the patient.
-    "nextmotion_communication": {"envoyer": "create"},
+    # logs a call at the clinic; no message is sent to a patient from oto.
+    "nextmotion_communication": {"ecrire": "create"},
     "nextmotion_device_usage": "lire",
     # the patient's file, read only — a sensitive read (lectures_sensibles), the org's members.
     "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},

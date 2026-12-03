@@ -12,8 +12,9 @@ Ce que ce fichier verrouille :
   du praticien, la photo ni les coordonnées GPS ; `doctor_comments` n'entre pas ;
 - les `headers` d'un webhook entrent mais ne sortent jamais, aperçu compris ;
 - un message ne s'envoie que pour une pièce commerciale ou administrative ;
-- **jamais de notification implicite** : la modification d'un rendez-vous part avec
-  `send_appointment_modified_email|sms = false` sauf demande explicite ;
+- **jamais de notification au patient depuis oto** (décision du 03/12) : la
+  modification d'un rendez-vous part toujours avec
+  `send_appointment_modified_email|sms = false`, et `true` est refusé par son nom ;
 - **aucun id de soin clinique n'entre** par une écriture de vente (lignes de devis ou
   de facture, références d'une ligne d'avoir) ;
 - l'aperçu valide les ids de chemin (UUID) comme l'écriture le ferait ;
@@ -169,10 +170,6 @@ _ECRITURES = [
     ("nextmotion_setting", {"kind": "payment_medium", "op": "create", "clinic_id": C,
                             "data": {"name": "Bon"}},
      "create_payment_medium", (C,), {"body": {"name": "Bon"}}),
-    ("nextmotion_setting", {"kind": "communication_template", "op": "update", "item_id": X,
-                            "data": {"template": {"html": "<p/>"}, "is_enabled": True}},
-     "update_communication_template", (X,),
-     {"body": {"template": {"html": "<p/>"}, "is_enabled": True}}),
     ("nextmotion_setting", {"kind": "document_template", "op": "create", "clinic_id": C,
                             "data": {"name": "D", "type": 1,
                                      "template": {"html": "<p/>", "subject": "s"}}},
@@ -194,13 +191,6 @@ _ECRITURES = [
     ("nextmotion_communication", {"kind": "call", "clinic_id": C,
                                   "data": {"patient": X, "direction": "incoming"}},
      "create_call", (C,), {"body": {"patient": X, "direction": "incoming"}}),
-    ("nextmotion_communication", {"kind": "message", "clinic_id": C,
-                                  "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "invoice",
-                                           "object": X}},
-     "create_communication_record", (C,),
-     {"body": {"communication_template_kind": "email",
-               "communication_template_type": "invoice", "object": X}}),
     ("nextmotion_patient", {"op": "create", "clinic_id": C,
                             "data": {"email": "e", "first_name": "f", "last_name": "l",
                                      "gender": "0", "zip_code": "00000"}},
@@ -355,10 +345,12 @@ def test_un_champ_inconnu_est_refuse_nommement(client, tool, kwargs, match):
      "requires `survey_type`"),
     ("nextmotion_setting", {"kind": "document_template", "op": "placeholders",
                             "survey_type": "bolt_note"}, "does not use `survey_type`"),
+    # No message is sent to a patient from oto (owner's decision of 2026-12-03).
     ("nextmotion_communication", {"kind": "message", "clinic_id": C,
                                   "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "prescription",
-                                           "object": X}}, "is not served"),
+                                           "communication_template_type": "quote",
+                                           "object": X}, "dry_run": False},
+     "unknown kind"),
 ])
 def test_refus_avant_tout_appel(client, tool, kwargs, match):
     with pytest.raises(McpError, match=match):
@@ -492,15 +484,18 @@ def test_une_modification_de_rendez_vous_ne_previent_personne_par_defaut(client)
         "send_appointment_modified_sms": False}
 
 
-def test_une_notification_demandee_explicitement_part_et_l_apercu_le_dit(client):
-    data = {"calendar_event": EVENT, "send_appointment_modified_sms": True}
-    out = _tool("nextmotion_appointment")(op="update", appointment_id=X, data=data)
-    assert out["notifie_le_patient"] == ["send_appointment_modified_sms"]
-    _tool("nextmotion_appointment")(op="update", appointment_id=X, data=data,
-                                    dry_run=False)
-    body = client.update_appointment.call_args.kwargs["body"]
-    assert body["send_appointment_modified_sms"] is True
-    assert body["send_appointment_modified_email"] is False
+@pytest.mark.parametrize("drapeau", ["send_appointment_modified_sms",
+                                     "send_appointment_modified_email"])
+@pytest.mark.parametrize("valeur", [True, False])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_aucune_notification_ne_peut_etre_demandee(client, drapeau, valeur, dry_run):
+    """Décision du 03/12 : jamais de notification au patient depuis oto. Le drapeau est
+    refusé par son nom, quelle que soit sa valeur, aperçu compris, et rien n'est écrit."""
+    with pytest.raises(McpError, match=f"not accepted.*{drapeau}|{drapeau}.*not accepted"
+                       f"|`{drapeau}`"):
+        _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=dry_run,
+                                        data={"calendar_event": EVENT, drapeau: valeur})
+    client.update_appointment.assert_not_called()
 
 
 @pytest.mark.parametrize("tool,kwargs,match", [
@@ -510,10 +505,8 @@ def test_une_notification_demandee_explicitement_part_et_l_apercu_le_dit(client)
     ("nextmotion_catalog", {"kind": "treatment_package_item", "op": "update",
                             "item_id": "../../x", "data": {"pricing": X}},
      "`item_id` must be a UUID"),
-    ("nextmotion_communication", {"kind": "message", "clinic_id": "zzz",
-                                  "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "quote",
-                                           "object": X}}, "`clinic_id` must be a UUID"),
+    ("nextmotion_communication", {"kind": "call", "clinic_id": "zzz",
+                                  "data": {"patient": X}}, "`clinic_id` must be a UUID"),
     ("nextmotion_quote", {"op": "delete", "quote_id": f"{X}/../x"},
      "`quote_id` must be a UUID"),
     ("nextmotion_invoice", {"op": "credit_note", "clinic_id": C,
@@ -618,3 +611,51 @@ def test_un_champ_simple_refuse_un_objet(client, valeur):
         _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
                                         data={"calendar_event": EVENT, "status": valeur})
     client.update_appointment.assert_not_called()
+
+
+def test_aucun_outil_n_envoie_de_message_a_un_patient():
+    """Pas d'envoi depuis oto (décision du 03/12) : l'outil n'a que le genre `call`, et
+    aucun module Nextmotion n'appelle l'envoi de l'API."""
+    import inspect
+    import typing
+
+    from oto_mcp.tools import (nextmotion, nextmotion_agenda, nextmotion_analyse,
+                               nextmotion_catalogue, nextmotion_crm, nextmotion_dossier,
+                               nextmotion_patient, nextmotion_ventes)
+    fn = _tool("nextmotion_communication")
+    assert typing.get_args(typing.get_type_hints(fn)["kind"]) == ("call",)
+    for module in (nextmotion, nextmotion_agenda, nextmotion_analyse, nextmotion_catalogue,
+                   nextmotion_crm, nextmotion_dossier, nextmotion_patient, nextmotion_ventes):
+        assert "create_communication_record" not in inspect.getsource(module), module
+
+
+@pytest.mark.parametrize("outil, args, motif", [
+    ("nextmotion_setting", {"kind": "communication_template", "op": "update", "item_id": X,
+                            "data": {"template": {"html": S}, "is_enabled": True}}, None),
+    ("nextmotion_catalog", {"kind": "treatment_type", "op": "update_post_treatment",
+                            "item_id": X, "data": {"reminder_email": {"is_enabled": True}}},
+     "not accepted"),
+    ("nextmotion_catalog", {"kind": "treatment_type", "op": "update_post_treatment",
+                            "item_id": X, "data": {"post_follow_up_email": {
+                                "survey_form": {"note_tmpl": {"template": {"html": S}}}}}},
+     "not accepted"),
+    ("nextmotion_quote", {"op": "update", "quote_id": X,
+                          "data": {"autocomplete": {"a": [{"q_id": "q", "val": S}]}}},
+     "not accepted"),
+    ("nextmotion_invoice", {"op": "credit_note", "clinic_id": C, "data": {
+        "patient": X, "items": [{"name": "x" * 201, "amount": "-1.00"}]}}, "at most"),
+])
+def test_rien_de_ce_que_nextmotion_envoie_aux_patients_ne_s_ecrit(client, outil, args, motif):
+    """Pas d'envoi aux patients depuis oto (décision du 03/12), ni par un modèle que
+    Nextmotion envoie lui-même ; aucun texte libre dans un document, un libellé borné."""
+    with pytest.raises(McpError, match=motif):
+        _tool(outil)(**args, dry_run=False)
+    for m in client.method_calls:
+        assert not m[0].startswith(("update_", "create_")), m
+
+
+def test_un_objet_entier_n_est_admis_que_pour_son_type(client):
+    """`headers` s'écrit entier sur un webhook, pas ailleurs."""
+    with pytest.raises(McpError, match="not an object|not accepted"):
+        _tool("nextmotion_setting")(kind="payment_medium", op="create", clinic_id=C,
+                                    dry_run=False, data={"name": {"headers": S}})

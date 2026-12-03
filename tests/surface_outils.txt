@@ -547,7 +547,7 @@ nextmotion_availability	-	8550a8232c193c81
 nextmotion_calendar	create delete get list update	c78b4b78c25be8dd
 nextmotion_catalog	add_item assign_distribution create delete distributions get items list post_treatment reorder set_distributions set_items unassign_distribution update update_post_treatment	75b9466188b1b757
 nextmotion_clinic	-	ec102bea5662706f
-nextmotion_communication	create	e61fde62502ba442
+nextmotion_communication	create	e566546e8c4df9c1
 nextmotion_device_usage	-	a03e697a2963b2b2
 nextmotion_dossier	consents consultation consultations documents media medical_history prescription prescriptions treatments visit visits	2379a3794f2212a9
 nextmotion_invoice	credit_note get list pay update validate	54959824a9953001
