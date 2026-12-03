@@ -4,9 +4,10 @@
    tourner un agent `sub:*` sur le forfait de son propriétaire : un partage en écriture
    que le PROPRIÉTAIRE a posé à l'org le rend modifiable et rallumable par un membre,
    sans `op=lend` — la pose se juge alors sur le propriétaire, et le modèle reste celui
-   du moment. Ne comptent jamais : un partage d'admin (la séquence de l'admin qui se
-   partage l'agent d'un membre) ni un partage d'org posé d'office (marqué : la révision
-   0035, le réglage d'org d'avant le 01/12/2026).
+   du moment. Compte aussi le partage d'org de la révision 0035 (posé d'office sur les
+   agents d'avant le 02/10, gardé tel quel le 03/12/2026 : l'existant ne bouge pour
+   personne, pool compris). Ne comptent jamais : un partage d'admin (la séquence de
+   l'admin qui se partage l'agent d'un membre) ni celui de l'ancien réglage d'org.
 2. Une org en `personnel`, ou qui n'a rien réglé, garde la règle du prêt : le partage
    collectif du propriétaire, sans `op=lend`, ne donne que la pause.
 3. Sur un agent servi par le pool, un partage en écriture DU PROPRIÉTAIRE ferme ses
@@ -145,18 +146,82 @@ def test_en_pool_un_partage_d_admin_REPOSE_sur_celui_du_proprietaire_le_ferme(or
         "can_edit"] is False
 
 
-@pytest.mark.parametrize("marque", [MARQUE_0035, "reglage:partage_par_defaut"])
-def test_en_pool_un_partage_d_org_pose_d_office_n_ouvre_pas_l_ecriture(org_reelle,
-                                                                       marque):
-    """Un partage d'org posé d'office (la révision 0035, l'ancien réglage d'org) n'est
-    pas un geste du propriétaire : même en écriture (la révision
-    `20261201_1720_agents_sans_office` les y laisse), il ne donne que la pause en pool."""
+def test_en_pool_le_partage_de_la_revision_0035_ouvre_l_ecriture(org_reelle):
+    """La révision 0035 (partage `editor` à l'org des agents d'avant le 02/10) : en
+    pool, il ouvre l'écriture comme celui du propriétaire (aucun forfait n'est en jeu).
+    Gardé le 03/12/2026 : l'existant ne bouge pour personne, pool compris."""
+    from oto_mcp import db
+    assert db.MARQUES_D_ORG_EN_POOL == (MARQUE_0035,)
+    org, _ = org_reelle
+    org_subscription_pool.poser_mode(org, FAMILLE, "pool", ADMIN)
+    t = _creer(org)
+    db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
+                      granted_by=MARQUE_0035)
+    vu = _appel(org, sub=MEMBRE, op="get", trigger_id=t["id"])["trigger"]
+    assert (vu["my_access"], vu["can_edit"]) == ("editor", True)
+    assert _appel(org, sub=MEMBRE, op="update", trigger_id=t["id"],
+                  input="par un collègue")["trigger"]["updated_by"] == MEMBRE
+
+
+@pytest.mark.parametrize("qui", [MEMBRE, ADMIN])
+def test_en_pool_sous_le_partage_0035_un_membre_ou_un_admin_agit_encore(org_reelle, qui):
+    """Le chemin d'autorisation, de bout en bout (03/12/2026 : l'existant ne bouge pour
+    personne) : sous le partage d'org de la révision 0035, en pool, un membre comme un
+    admin d'org modifie l'agent (consigne, horaire), l'éteint ET le rallume, le lance et
+    vide sa file — rien n'y répond `subscription_personal_only`."""
     from oto_mcp import db
     org, _ = org_reelle
     org_subscription_pool.poser_mode(org, FAMILLE, "pool", ADMIN)
     t = _creer(org)
     db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
-                      granted_by=marque)
+                      granted_by=MARQUE_0035)
+    tid = t["id"]
+    assert _appel(org, sub=qui, op="update", trigger_id=tid,
+                  input="par un collègue")["trigger"]["updated_by"] == qui
+    assert _appel(org, sub=qui, op="update", trigger_id=tid,
+                  cron="0 9 * * *")["trigger"]["cron"] == "0 9 * * *"
+    assert _appel(org, sub=qui, op="update", trigger_id=tid,
+                  enabled=True)["trigger"]["enabled"] is True, "le rallumage reste ouvert"
+    assert _appel(org, sub=qui, op="update", trigger_id=tid,
+                  enabled=False)["trigger"]["enabled"] is False
+    assert _appel(org, sub=qui, op="run_now", trigger_id=tid)
+    assert _appel(org, sub=qui, op="clear_queue", trigger_id=tid)["cleared"] == 1
+
+
+def test_en_pool_un_agent_neuf_ne_recoit_jamais_la_marque_0035(org_reelle):
+    """La remise de `MARQUES_D_ORG_EN_POOL` ne rouvre rien pour un agent neuf : il naît
+    privé, sans aucun partage, et un membre n'y peut que rien (ni le voir, ni le
+    modifier). Et aucun code vivant n'écrit la marque : hors de sa définition et du
+    compte à blanc (lecture seule), elle n'apparaît que dans les révisions."""
+    import pathlib
+
+    from oto_mcp import db
+    org, _ = org_reelle
+    org_subscription_pool.poser_mode(org, FAMILLE, "pool", ADMIN)
+    t = _creer(org)
+    assert t["visibility"] == {"org": None, "people": 0}
+    assert _refus(org, MEMBRE, op="update", trigger_id=t["id"],
+                  input="x").code == "trigger_not_found"
+
+    racine = pathlib.Path(db.__file__).resolve().parent.parent
+    porteurs = sorted(
+        str(f.relative_to(racine)) for f in racine.rglob("*.py")
+        if "migrations" not in f.parts
+        and (MARQUE_0035 in f.read_text(encoding="utf-8")
+             or "MARQUE_MIGRATION_0035" in f.read_text(encoding="utf-8")))
+    assert porteurs == ["db/agents_sans_office.py", "db/runner_triggers.py"], porteurs
+
+
+def test_en_pool_le_partage_du_reglage_n_ouvre_pas_l_ecriture(org_reelle):
+    """L'ancien réglage `partage_par_defaut` était un réglage d'admin, pas un geste du
+    propriétaire : même en écriture (la révision `20261201_1720_agents_sans_office` l'y
+    laisse), son partage ne donne que la pause en pool."""
+    from oto_mcp import db
+    org, _ = org_reelle
+    org_subscription_pool.poser_mode(org, FAMILLE, "pool", ADMIN)
+    t = _creer(org)
+    db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
+                      granted_by=db.MARQUE_PARTAGE_PAR_DEFAUT)
     vu = _appel(org, sub=MEMBRE, op="get", trigger_id=t["id"])["trigger"]
     assert (vu["my_access"], vu["can_edit"]) == ("editor", False)
     assert _refus(org, MEMBRE, op="update", trigger_id=t["id"],
@@ -267,12 +332,17 @@ def test_en_pool_le_partage_du_PROPRIETAIRE_ferme_les_outils_plateforme(org_reel
                       granted_by=ADMIN)
     assert db.outils_plateforme_du_travail(travail()) == liste, (
         "un partage d'admin n'ouvre pas l'écriture : la liste reste ouverte")
-    for marque in (MARQUE_0035, db.MARQUE_PARTAGE_PAR_DEFAUT):
-        db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
-                          granted_by=marque)
-        assert db.outils_plateforme_du_travail(travail()) == liste, (
-            f"un partage d'org posé d'office ({marque}) n'ouvre pas l'écriture : la "
-            "liste reste ouverte")
+    db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
+                      granted_by=MARQUE_0035)
+    assert db.outils_plateforme_du_travail(travail()) == [], (
+        "pool + partage d'org de la révision 0035 : il ouvre l'écriture, la liste se ferme")
+    db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
+                      granted_by=ADMIN)
+    assert db.outils_plateforme_du_travail(travail()) == liste, "reposé par l'admin : rouverte"
+    db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
+                      granted_by=db.MARQUE_PARTAGE_PAR_DEFAUT)
+    assert db.outils_plateforme_du_travail(travail()) == liste, (
+        "le partage du réglage n'ouvre pas l'écriture : la liste reste ouverte")
     db.grant_resource("runner_trigger", str(t["id"]), "org", str(org), role="editor",
                       granted_by=PROPRIO)
     assert db.outils_plateforme_du_travail(travail()) == [], "pool + partage du propriétaire"

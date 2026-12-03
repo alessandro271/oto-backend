@@ -2434,10 +2434,13 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
     alors modifiable par leurs membres, sans `op=lend`. Ouvre aussi l'écriture, à lui
     seul, le partage que le DON a laissé à celui qui donne (`MARQUE_GARDE_AU_DON`, voir
     `give`) : qui a construit et donné l'agent continue de le maintenir, tant que le
-    nouveau propriétaire ne le retire pas (`_partage_ouvrant_le_pool`). Ne comptent
+    nouveau propriétaire ne le retire pas (`_partage_ouvrant_le_pool`). Compte aussi le
+    partage d'org que la révision 0035 a posé d'office sur les agents d'avant le 02/10
+    (03/11/2026, `MARQUES_D_ORG_EN_POOL`), gardé le 03/12/2026 : l'existant ne bouge pour
+    personne, pool compris. Ne comptent
     jamais : un partage d'ADMIN (la séquence de l'admin qui se partage l'agent d'un
-    membre), un partage d'org posé d'office (marqué ; le partage de la révision 0035
-    comptait en pool du 03/11 au 01/12/2026) et les partages collectifs d'un ancien propriétaire — le
+    membre), le partage de l'ancien réglage d'org (marqué `reglage:partage_par_defaut`) et
+    les partages collectifs d'un ancien propriétaire — le
     pool retire le forfait du jeu, pas l'identité sous laquelle l'agent agit (ses
     connexions personnelles). Hors pool, rien ne change : seul le consentement du
     propriétaire prête son forfait. Sans un tel partage, pause seule. Lié au modèle comme le prêt collectif : qui modifie par le pool
@@ -2521,9 +2524,9 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
   gardent leur marque (`granted_by` = `migration:0035_agents_partages_a_l_org` ou
   `reglage:partage_par_defaut`), qui les distingue d'un partage voulu ; leur sort se
   règle plus tard, avec celui du réglage d'org. Un partage reposé par une personne a perdu
-  la marque (l'upsert réécrit `granted_by`) : il est voulu. Ce qui change pour eux dans ce
-  lot : en pool exclusif, le partage de la révision 0035 n'ouvre plus l'écriture sans
-  `op=lend` (il comptait du 03/11 au 01/12/2026, ci-dessus). La révision
+  la marque (l'upsert réécrit `granted_by`) : il est voulu. Rien ne change pour eux, pool
+  compris : en pool exclusif, le partage de la révision 0035 ouvre toujours l'écriture
+  sans `op=lend` (`MARQUES_D_ORG_EN_POOL`, ci-dessus). La révision
   `20261201_1720_agents_sans_office` ne touche aucun partage : elle retire les clés
   `agent` et `preset_agent` des réglages `orgs.default_sharing` (le code les ignore), dans
   un ordre indifférent avec le code de ce lot. `oto-mcp maintenance agents-sans-office`

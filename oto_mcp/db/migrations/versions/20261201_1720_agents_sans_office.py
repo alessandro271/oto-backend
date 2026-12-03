@@ -33,7 +33,9 @@ plutôt qu'une file de lectures bloquées.
 clés (un agent naît privé, les préréglages restent permis) ; le code de ce lot ignore une
 clé encore stockée. Ce que l'ancien code repose entre la révision et la montée se voit au
 compte à blanc rejoué après la montée (`reglages=` non nul) : la révision, idempotente,
-se rejoue alors (`alembic stamp 20261129_1200_lectures_sensibles` puis `upgrade`).
+se rejoue alors SEULE — `alembic stamp 20261129_1200_lectures_sensibles`, `alembic upgrade
+20261201_1720_agents_sans_office`, puis `alembic stamp` de la révision que portait la base
+(un `upgrade head` rejouerait aussi les révisions qui la suivent).
 
 **Retour arrière : refusé.** Les clés retirées ne se reconstituent pas, et le code de ce
 lot les ignore. `downgrade` lève.
