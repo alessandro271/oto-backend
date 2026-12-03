@@ -95,13 +95,12 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             (une révision de renommage lit ces
                                             copies) — PAS un travail : voir plus bas
     oto-mcp maintenance agents-sans-office
-                                            compte à blanc (lecture seule) de la
-                                            révision 20261201_1720_agents_sans_office :
-                                            agents dont le partage d'org passerait en
-                                            lecture, leurs orgs, forfaits prêtés,
-                                            réglages à nettoyer, partages restés en
-                                            écriture — des nombres, rejouable après la
-                                            montée, PAS un travail
+                                            compte à blanc (lecture seule) : partages
+                                            d'agents posés d'office encore en écriture,
+                                            leurs agents et orgs, forfaits prêtés,
+                                            réglages d'org qui portent encore une clé
+                                            d'agent, partages en écriture sans marque —
+                                            des nombres, rejouable, PAS un travail
     oto-mcp maintenance empreintes-2fa [--appliquer]
                                             pose l'empreinte de double authentification
                                             des comptes qui n'en ont pas, lue chez
@@ -1256,25 +1255,27 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
 
 
 # Codes de sortie d'`agents-sans-office`. Pas un travail : une lecture d'exploitant, jouée
-# sur chaque instance avant le tag qui porte la révision, dont l'issue se lit au code.
+# sur une instance avant comme après la révision, dont l'issue se lit au code.
 AGENTS_SANS_OFFICE_FAIT = 0
 AGENTS_SANS_OFFICE_ERREUR = 2   # base injoignable ou lecture en échec
 
 
 def agents_sans_office(argv: list[str]) -> int:
-    """`oto-mcp maintenance agents-sans-office` : le compte à blanc de la révision
-    `20261201_1720_agents_sans_office` (`db.agents_sans_office`, le même critère). Lecture
-    seule (`READ ONLY`, `statement_timeout` 15 s) ; imprime des nombres, jamais un
-    identifiant ni un contenu."""
+    """`oto-mcp maintenance agents-sans-office` : le compte à blanc des partages d'agents
+    posés d'office encore en écriture et des réglages d'org qui portent encore une clé
+    d'agent (`db.agents_sans_office`). Lecture seule (`READ ONLY`, `statement_timeout`
+    15 s) ; imprime des nombres, jamais un identifiant ni un contenu."""
     from .db import agents_sans_office as aso
     argparse.ArgumentParser(
         prog="oto-mcp maintenance agents-sans-office",
-        description=("Compte à blanc, en lecture seule, avant comme après la révision : "
-                     "les agents dont le partage d'org posé d'office passerait de "
-                     "l'écriture à la lecture, leurs orgs, ceux dont le forfait est prêté, "
-                     "les réglages d'org qui portent une clé d'agent, et les partages "
-                     "d'agents à l'org qui restent en écriture (posés par le propriétaire, "
-                     "ou par un autre).")).parse_args(argv)
+        description=("Compte à blanc, en lecture seule, avant comme après la révision "
+                     "20261201_1720_agents_sans_office, qui ne touche aucun partage : les "
+                     "partages d'agents posés d'office encore en écriture (marque de la "
+                     "révision 0035 ou de l'ancien réglage d'org), leurs agents, leurs "
+                     "orgs, ceux dont le forfait est prêté, les réglages d'org qui portent "
+                     "encore une clé d'agent, et les partages d'agents à l'org en écriture "
+                     "sans marque (posés par le propriétaire, ou par un autre)."
+                     )).parse_args(argv)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")

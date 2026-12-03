@@ -261,25 +261,3 @@ CREATE INDEX IF NOT EXISTS idx_access_requests_demandeur
 CREATE INDEX IF NOT EXISTS idx_access_requests_decideur
     ON access_requests (decided_by);
 """
-
-# partages d'agents rabattus en lecture : le journal de la révision qui l'a fait
-PARTAGES_D_AGENTS_RABATTUS = """
--- Les partages d'agents posés d'office et RABATTUS en lecture par la révision
--- `20261201_1720_agents_sans_office` (`db/agents_sans_office.py`) : une ligne par partage
--- rabattu — l'agent, l'org bénéficiaire, le rôle et la permission d'avant, la marque qui
--- disait d'où il venait, la date. Écrite par cette révision seule ; lue pour redonner
--- l'écriture à qui la réclame (un partage nommé, `oto_trigger op=share`).
--- `agent_id` = `resource_grants.resource_id`. Aucune clé étrangère : un partage
--- orphelin se journalise aussi, et la ligne reste lisible sans les autres tables.
-CREATE TABLE IF NOT EXISTS partages_d_agents_rabattus (
-    id BIGSERIAL PRIMARY KEY,
-    agent_id TEXT NOT NULL,
-    org_id BIGINT NOT NULL,
-    role_avant TEXT NOT NULL,
-    permission_avant TEXT NOT NULL,
-    marque TEXT NOT NULL,
-    rabattu_le TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_partages_d_agents_rabattus_org
-    ON partages_d_agents_rabattus (org_id, agent_id);
-"""

@@ -149,9 +149,8 @@ def test_en_pool_un_partage_d_admin_REPOSE_sur_celui_du_proprietaire_le_ferme(or
 def test_en_pool_un_partage_d_org_pose_d_office_n_ouvre_pas_l_ecriture(org_reelle,
                                                                        marque):
     """Un partage d'org posé d'office (la révision 0035, l'ancien réglage d'org) n'est
-    pas un geste du propriétaire : même en écriture, il ne donne que la pause en pool.
-    La révision `20261201_1720_agents_sans_office` les a de toute façon rabattus en
-    lecture."""
+    pas un geste du propriétaire : même en écriture (la révision
+    `20261201_1720_agents_sans_office` les y laisse), il ne donne que la pause en pool."""
     from oto_mcp import db
     org, _ = org_reelle
     org_subscription_pool.poser_mode(org, FAMILLE, "pool", ADMIN)

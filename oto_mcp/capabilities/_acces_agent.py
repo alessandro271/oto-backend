@@ -35,7 +35,7 @@ agent (`forfaits_pretes`) — c'est à lui seul de le prêter, agent par agent. 
   ni ne se retire que par le titulaire (ni admin d'org, ni éditeur, ni admin de
   plateforme), et n'est jamais rétroactif. `op=lend` est le geste.
 Ne prêtent jamais : un partage posé par un admin (`granted_by` ≠ propriétaire), ceux
-qu'un réglage avait posés d'office (marqués, rabattus en lecture le 01/12/2026), ceux
+qu'une révision ou un réglage avait posés d'office (marqués), ceux
 d'un ancien propriétaire.
 ⚠️ **Quand son org le sert par son POOL exclusif** (l'org a réglé `mode = pool` pour la
 famille où l'agent tourne, `org_subscription_pool`), ses travaux ne tournent que sur des

@@ -1,18 +1,20 @@
 """La révision `20261201_1720_agents_sans_office`, jouée sur une vraie base.
 
-1. Les partages d'org d'un agent posés d'office en écriture (marque de la révision 0035,
-   marque de l'ancien réglage d'org) passent en `viewer`/`read`, marque gardée, et
-   chacun s'écrit au journal `partages_d_agents_rabattus` ; un partage posé par une
-   personne, un partage d'équipe, un partage déjà en lecture, et le partage d'org
-   marqué d'un objet qui n'est pas un agent ne bougent pas. Le compte à blanc
-   (`db.agents_sans_office.compter_a_blanc`) annonce, avant, exactement ce qu'elle rabat,
-   et rejoué après, rend zéro à rabattre et zéro réglage.
+Décision du 03/12/2026 : l'existant n'est pas rabattu.
+
+1. Aucun partage n'est touché : un partage d'org d'un agent posé d'office en écriture
+   (marque de la révision 0035, marque de l'ancien réglage d'org) le reste, permission,
+   rôle et MARQUE (`granted_by`) intacts — la suite a besoin de la marque pour le
+   reconnaître ; les autres partages (nommé, d'équipe, en lecture, d'une app, reposé par
+   un admin) non plus. Le compte à blanc (`db.agents_sans_office.compter_a_blanc`) les
+   chiffre, et rend les mêmes nombres avant et après, `reglages` mis à part.
 2. Les clés `agent` et `preset_agent` sortent de `orgs.default_sharing` ; `app` reste ;
    un réglage vidé devient NULL ; une valeur qui n'est pas un objet n'est pas touchée.
-3. Rejouée, elle ne change plus rien (le journal non plus) ; son retour arrière lève.
+3. Rejouée, elle ne change plus rien ; son retour arrière lève.
 """
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
@@ -26,20 +28,20 @@ _REGLAGE = "reglage:partage_par_defaut"
 
 #: (type, id, type de principal, principal, rôle, posé par) — l'état d'avant.
 _AVANT = [
-    ("runner_trigger", "9101", "org", "10", "editor", _M0035),      # rabattu
-    ("runner_trigger", "9102", "org", "20", "editor", _M0035),      # rabattu
-    ("runner_trigger", "9103", "org", "20", "editor", _REGLAGE),    # rabattu
-    ("runner_trigger", "9104", "org", "20", "editor", "u-proprio"),  # nommé : intact
-    ("runner_trigger", "9105", "group", "7", "editor", _M0035),     # équipe : intact
-    ("runner_trigger", "9106", "org", "30", "viewer", _REGLAGE),    # lecture : intact
-    ("app", "9107", "org", "30", "editor", _REGLAGE),               # une app : intacte
+    ("runner_trigger", "9101", "org", "10", "editor", _M0035),      # d'office, écriture
+    ("runner_trigger", "9102", "org", "20", "editor", _M0035),      # d'office, écriture
+    ("runner_trigger", "9103", "org", "20", "editor", _REGLAGE),    # d'office, écriture
+    ("runner_trigger", "9104", "org", "20", "editor", "u-proprio"),  # nommé
+    ("runner_trigger", "9105", "group", "7", "editor", _M0035),     # équipe
+    ("runner_trigger", "9106", "org", "30", "viewer", _REGLAGE),    # lecture
+    ("app", "9107", "org", "30", "editor", _REGLAGE),               # une app
     ("runner_trigger", "9108", "org", "30", "editor", "u-admin"),   # reposé par un admin
 ]
-#: Les agents (id, propriétaire, forfait prêté) : 9101 rabattu et prêté ; 9104 partagé à
-#: l'org par son propriétaire et 9108 par un admin restent en écriture.
+#: Les agents (id, propriétaire, forfait prêté) : 9101 posé d'office et prêté ; 9104
+#: partagé à l'org par son propriétaire, 9108 par un admin.
 _AGENTS = [(9101, "u-proprio", "claude-sonnet-5"), (9102, "u-proprio", None),
            (9103, "u-proprio", None), (9104, "u-proprio", None), (9108, "u-proprio", None)]
-_RABATTUS = {"9101", "9102", "9103"}
+_D_OFFICE = {"9101": _M0035, "9102": _M0035, "9103": _REGLAGE}
 
 #: (réglage stocké avant, réglage attendu après).
 _REGLAGES = [
@@ -51,6 +53,12 @@ _REGLAGES = [
     (None, None),
     ("lecture", "lecture"),
 ]
+
+#: Le compte à blanc de cette base : 3 partages d'office en écriture (3 agents, 2 orgs,
+#: 1 prêté), 4 réglages qui portent une clé d'agent, et 9104 (le propriétaire) et 9108
+#: (un admin) en écriture sans marque.
+_COMPTE_AVANT = {"office_en_ecriture": 3, "agents": 3, "orgs": 2, "pretes": 1,
+                 "reglages": 4, "sans_marque_proprietaire": 1, "sans_marque_autres": 1}
 
 
 def _alembic():
@@ -71,13 +79,6 @@ def _partages(c) -> dict:
                                r["role"], r["permission"], r["granted_by"])
             for r in c.execute("SELECT * FROM resource_grants "
                                "WHERE resource_id LIKE '91__'").fetchall()}
-
-
-def _journal(c) -> list[tuple]:
-    return [(r["agent_id"], r["org_id"], r["role_avant"], r["permission_avant"],
-             r["marque"], r["rabattu_le"] is not None)
-            for r in c.execute("SELECT * FROM partages_d_agents_rabattus "
-                               "WHERE agent_id LIKE '91__' ORDER BY agent_id").fetchall()]
 
 
 def _reglages(c, orgs: list[int]) -> list:
@@ -112,46 +113,37 @@ def base_d_avant(live, pg_module_dsn):
     return pg_module_dsn, orgs, avant
 
 
-def test_les_partages_d_office_passent_en_lecture_et_les_cles_d_agent_sortent(
+def test_les_partages_d_office_gardent_ecriture_et_marque_les_cles_d_agent_sortent(
         base_d_avant):
     from alembic import command
     from oto_mcp.db import agents_sans_office
     dsn, orgs, avant = base_d_avant
-    # Le compte à blanc, avant : 3 agents, 2 orgs, et les 4 réglages qui portent une clé
-    # d'agent — rien n'est écrit.
-    assert agents_sans_office.compter_a_blanc() == {
-        "agents": 3, "orgs": 2, "pretes": 1, "reglages": 4,
-        "restes_proprietaire": 1, "restes_autres": 1}
+    # La prémisse : les trois partages d'office sont bien en écriture et marqués.
+    for rid, marque in _D_OFFICE.items():
+        assert avant[rid][3:] == ("editor", "write", marque), rid
+    # Le compte à blanc, avant — rien n'est écrit.
+    assert agents_sans_office.compter_a_blanc() == _COMPTE_AVANT
     with _connexion(dsn) as c:
         assert _partages(c) == avant
     command.upgrade(_alembic(), _REVISION)
     with _connexion(dsn) as c:
         apres = _partages(c)
         reglages = _reglages(c, orgs)
-        journal = _journal(c)
-    for rid in _RABATTUS:
-        rt, pt, pid, _, _, par = avant[rid]
-        assert apres[rid] == (rt, pt, pid, "viewer", "read", par), rid
-    for rid in set(avant) - _RABATTUS:
-        assert apres[rid] == avant[rid], rid
+    # Aucun partage n'a bougé : permission, rôle et marque intacts, ceux d'office compris.
+    assert apres == avant
+    for rid, marque in _D_OFFICE.items():
+        assert apres[rid][3:] == ("editor", "write", marque), rid
     assert reglages == [apres for _, apres in _REGLAGES]
-    # Le journal : chaque partage rabattu, son org, ce qu'il donnait avant, sa marque.
-    assert journal == [("9101", 10, "editor", "write", _M0035, True),
-                       ("9102", 20, "editor", "write", _M0035, True),
-                       ("9103", 20, "editor", "write", _REGLAGE, True)]
-    # Rejoué après : plus rien à rabattre, aucun réglage à nettoyer ; ce qui reste en
-    # écriture n'a pas bougé.
-    assert agents_sans_office.compter_a_blanc() == {
-        "agents": 0, "orgs": 0, "pretes": 0, "reglages": 0,
-        "restes_proprietaire": 1, "restes_autres": 1}
+    # Rejoué après : plus aucun réglage à nettoyer ; les partages d'office encore en
+    # écriture sont toujours là, reconnus par leur marque.
+    assert agents_sans_office.compter_a_blanc() == {**_COMPTE_AVANT, "reglages": 0}
 
     # Rejouée, elle ne change plus rien.
     command.stamp(_alembic(), _PRECEDENTE)
     command.upgrade(_alembic(), _REVISION)
     with _connexion(dsn) as c:
-        assert _partages(c) == apres
+        assert _partages(c) == avant
         assert _reglages(c, orgs) == reglages
-        assert _journal(c) == journal
 
 
 def test_le_retour_arriere_leve(base_d_avant):
@@ -162,16 +154,18 @@ def test_le_retour_arriere_leve(base_d_avant):
 
 
 def test_la_commande_a_blanc_n_imprime_que_des_nombres(monkeypatch, capsys):
-    """`oto-mcp maintenance agents-sans-office` : le compte du même critère que la
-    révision, des nombres seuls ; une lecture en échec sort en 2."""
+    """`oto-mcp maintenance agents-sans-office` : des nombres seuls, dans l'ordre
+    déclaré ; une lecture en échec sort en 2."""
     from oto_mcp import maintenance
     from oto_mcp.db import agents_sans_office
     monkeypatch.setattr(agents_sans_office, "compter_a_blanc",
-                        lambda: {"agents": 101, "orgs": 7, "pretes": 3, "reglages": 2,
-                                 "restes_proprietaire": 5, "restes_autres": 1})
+                        lambda: {"office_en_ecriture": 120, "agents": 101, "orgs": 7,
+                                 "pretes": 3, "reglages": 2,
+                                 "sans_marque_proprietaire": 5, "sans_marque_autres": 1})
     assert maintenance.main(["agents-sans-office"]) == maintenance.AGENTS_SANS_OFFICE_FAIT
-    assert capsys.readouterr().out == ("agents=101 orgs=7 pretes=3 reglages=2 "
-                                       "restes_proprietaire=5 restes_autres=1\n")
+    assert capsys.readouterr().out == (
+        "office_en_ecriture=120 agents=101 orgs=7 pretes=3 reglages=2 "
+        "sans_marque_proprietaire=5 sans_marque_autres=1\n")
 
     def _panne():
         raise RuntimeError("base injoignable")
@@ -179,13 +173,18 @@ def test_la_commande_a_blanc_n_imprime_que_des_nombres(monkeypatch, capsys):
     assert maintenance.main(["agents-sans-office"]) == maintenance.AGENTS_SANS_OFFICE_ERREUR
 
 
-def test_la_revision_et_le_compte_partagent_le_meme_critere():
-    """Un seul choix de lignes : ce que le compte annonce est ce que la révision rabat."""
+def test_la_revision_ne_touche_que_les_reglages_d_org():
+    """La révision n'écrit que `RETIRER_LES_CLES_D_AGENT`, sur `orgs`, du même critère que
+    le compte ; rien d'elle ne vise `resource_grants`, ni ne crée de table : les marques
+    des partages d'office survivent par construction (le banc sur base le prouve)."""
     from alembic.script import ScriptDirectory
     from oto_mcp.db import agents_sans_office as aso
     rev = ScriptDirectory.from_config(_alembic()).get_revision(_REVISION).module
-    assert rev.RABATTRE_ET_JOURNALISER is aso.RABATTRE_ET_JOURNALISER
-    choix = aso.partages_choisis("resource_id").split(" WHERE ", 1)[1]
-    assert choix in aso.RABATTRE_ET_JOURNALISER and choix in aso.COMPTER
-    assert aso.REGLAGES_A_NETTOYER in rev.RETIRER_LES_CLES_D_AGENT
+    assert rev.RETIRER_LES_CLES_D_AGENT is aso.RETIRER_LES_CLES_D_AGENT
+    assert aso.RETIRER_LES_CLES_D_AGENT.lstrip().startswith("UPDATE orgs ")
+    assert aso.REGLAGES_A_NETTOYER in aso.RETIRER_LES_CLES_D_AGENT
     assert aso.REGLAGES_A_NETTOYER in aso.COMPTER
+    source = inspect.getsource(rev)
+    code = source[source.index('"""', 3) + 3:]   # hors de l'en-tête
+    for interdit in ("resource_grants", "granted_by", "CREATE TABLE", "DELETE"):
+        assert interdit not in code, interdit
