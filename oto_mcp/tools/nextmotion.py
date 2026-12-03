@@ -247,8 +247,8 @@ def register(mcp: FastMCP) -> None:
           `send_appointment_modified_email` / `_sms` always go out as false and are
           refused if passed; the clinic tells the patient itself. A status that cancels,
           marks absent or confirms the appointment (`canceled_last_minute`, `absent`,
-          `suspended`, `deleted`, `confirmed`) is refused, and so is a clinic's
-          `custom_status`.
+          `suspended`, `deleted`, `confirmed`, `waiting_for_confirmation`) is refused, and
+          so is a clinic's `custom_status`.
           `data` takes the fields the Nextmotion spec accepts for the op; any other field
           is refused.
         Moving (reschedule) or deleting an appointment is not offered: whether

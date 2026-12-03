@@ -737,7 +737,7 @@ def test_aucun_consentement_de_contact_n_entre(client, consentement, op, args):
 
 
 @pytest.mark.parametrize("statut", ["canceled_last_minute", "absent", "suspended",
-                                    "deleted", "confirmed"])
+                                    "deleted", "confirmed", "waiting_for_confirmation"])
 @pytest.mark.parametrize("champ", ["status", "statuses"])
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_un_rendez_vous_ne_s_annule_pas_par_son_statut(client, statut, champ, dry_run):

@@ -75,12 +75,12 @@ _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_vi
 #: clinic's own status (`custom_status`, a free label) is not accepted, its meaning
 #: being unknown.
 STATUTS_REFUSES = frozenset({"canceled_last_minute", "absent", "suspended", "deleted",
-                             "confirmed"})
+                             "confirmed", "waiting_for_confirmation"})
 #: The values a write accepts, an allowlist: a value Nextmotion adds tomorrow is refused
 #: until it is reviewed.
 STATUTS_ADMIS = frozenset({"none", "waiting_room", "with_provider", "seen_by_provider"})
-ETIQUETTES_ADMISES = STATUTS_ADMIS | {"waiting_for_confirmation", "treatment_room", "paid",
-                                      "late", "package", "new_patient", "internet_booking"}
+ETIQUETTES_ADMISES = STATUTS_ADMIS | {"treatment_room", "paid", "late", "package",
+                                      "new_patient", "internet_booking"}
 _IN_ABSENCE = (("calendar_event", _IN_EVENT),)
 _IN_OPENING_HOUR = (("calendar_event", _IN_EVENT), "slots_count", "are_slots_unique",
                     "requires_available_doctor_and_room", "visit_types", "sub_visit_types")
