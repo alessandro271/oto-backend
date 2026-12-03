@@ -7,8 +7,9 @@ Un seul code pour les trois chemins qui exécutent un outil : l'appel MCP direct
 1. `avant` — AVANT l'appel au connecteur, sur le contexte déjà résolu (org de l'appel,
    axes posés). Refus nommé si l'appel n'est pas DIRECT d'une personne
    (`sensitive_read_direct_only` : recette, fonction, agent hébergé, agent intégré,
-   cascade…), si l'appelant n'est pas administrateur MEMBRE de l'org de l'appel
-   (`sensitive_read_admin_only`, `admin_membre` : aucun passe-droit plateforme), ou si l'argument qui désigne le patient manque
+   cascade…), si l'appelant n'est pas MEMBRE de l'org de l'appel
+   (`sensitive_read_member_only`, `membre` : aucun passe-droit plateforme), ou si
+   l'argument qui désigne le patient manque
    (`sensitive_read_patient_required`). Rien n'est écrit pour un refus : on ne trace pas
    les tentatives.
 2. l'appel au connecteur, sous `en_cours(outil)` — ce qui fait taire le contenu chez
@@ -40,7 +41,7 @@ from . import marque as marques
 logger = logging.getLogger(__name__)
 
 DIRECT_SEULEMENT = "sensitive_read_direct_only"
-ADMIN_SEULEMENT = "sensitive_read_admin_only"
+MEMBRE_SEULEMENT = "sensitive_read_member_only"
 PATIENT_REQUIS = "sensitive_read_patient_required"
 PATIENT_INCONNU = "sensitive_read_patient_unknown"
 JOURNAL_EN_ECHEC = "sensitive_read_journal_failed"
@@ -48,7 +49,7 @@ JOURNAL_EN_ECHEC = "sensitive_read_journal_failed"
 NON_CONSERVE = "result_not_kept"
 
 #: Le statut REST de chaque refus.
-_STATUTS = {DIRECT_SEULEMENT: 403, ADMIN_SEULEMENT: 403, PATIENT_REQUIS: 400,
+_STATUTS = {DIRECT_SEULEMENT: 403, MEMBRE_SEULEMENT: 403, PATIENT_REQUIS: 400,
             PATIENT_INCONNU: 502, JOURNAL_EN_ECHEC: 503, NON_CONSERVE: 403}
 
 #: Le `token_kind` d'une session OAuth (aucun jeton nommé) — le journal d'appels écrit
@@ -153,24 +154,31 @@ class Appel:
 
 
 def _indirect() -> Optional[str]:
-    """Ce qui fait d'une requête l'appel d'un AGENT HÉBERGÉ, ou None : un jeton de
-    délégation, ou le travail qu'un jeton porte (`verrou_org.travail_de_la_requete`)."""
-    from .. import verrou_org
+    """Ce qui fait qu'une requête n'est pas l'appel direct de la personne qu'elle nomme,
+    ou None : un jeton de délégation, le travail qu'un jeton porte
+    (`verrou_org.travail_de_la_requete`), ou un opérateur plateforme qui « voit en tant
+    que » cette personne (REST : le sub de l'appel est alors celui de la cible)."""
+    from .. import session_org, verrou_org
     from ..auth import hooks
     if hooks.current_token_axes().get("token_kind") == "delegation":
         return "a hosted agent's delegation token"
     if verrou_org.travail_de_la_requete() is not None:
         return "a hosted agent's job"
+    if session_org.current_view_user() or session_org.current_view_as_operator():
+        return "a platform operator viewing as another user"
     return None
 
 
-def admin_membre(sub: str, org_id: int) -> bool:
-    """Administrateur PAR APPARTENANCE de l'org : la ligne `org_members` dit `org_admin`.
-    Jamais `roles.is_org_admin`, qui élève un admin plateforme en admin de toute org : la
-    lecture d'un dossier sensible ne connaît aucun passe-droit (ni plateforme, ni
-    `super_admin`, ni consultation)."""
+def membre(sub: str, org_id: int) -> bool:
+    """Une PERSONNE membre de l'org, par sa ligne `org_members` (`org_member` ou
+    `org_admin`). Le compte de service de l'org (sa clé d'API) est refusé : `get_org_role`
+    le rend `org_member` sans ligne `org_members`, et il ne nomme personne. Jamais
+    `roles.is_org_admin` ni un rôle plateforme : la lecture d'un dossier sensible ne
+    connaît aucun passe-droit (ni plateforme, ni `super_admin`, ni consultation)."""
     from .. import org_store, roles
-    return org_store.get_org_role(int(org_id), sub) == roles.ORG_ADMIN
+    if org_store.org_du_compte_de_service(sub) is not None:
+        return False
+    return org_store.get_org_role(int(org_id), sub) in roles.ORG_ROLE_ORDER
 
 
 def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
@@ -182,21 +190,20 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
     if not direct:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is served only to a person calling it "
-            f"directly (or through oto_call) — never from a recipe, a function, a hosted "
-            f"or in-app agent, nor to write into a table.")
+            f"`{outil}` is served to a person calling it directly (or through "
+            f"oto_call): not to a recipe, a function, a hosted or in-app agent, nor to "
+            f"write into a table.")
     indirect = _indirect()
     if indirect is not None:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is not served to {indirect}.")
+            f"`{outil}` is served to a person calling it directly: not to {indirect}.")
     sub = hooks.current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or not admin_membre(sub, org):
+    if not sub or org is None or not membre(sub, org):
         raise RefusLectureSensible(
-            ADMIN_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is served only to an administrator "
-            f"of the organization the call runs under"
+            MEMBRE_SEULEMENT,
+            f"`{outil}` is served to the members of the organization the call runs under"
             + (f" (#{org})." if org is not None else "."))
     _exiger_patient(m, args)
     user = db.get_user(sub) or {}

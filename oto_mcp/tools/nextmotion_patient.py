@@ -14,10 +14,10 @@ go in: `doctor_comments` (refused by name, `nextmotion_entrees._IN_PATIENT`).
 
 The medical record around the patient (history, media, prescriptions, treatments,
 consultations, visits) is served by `nextmotion_dossier` alone, read only, to the org's
-admins; deleting a patient stays outside the connector.
+members; deleting a patient stays outside the connector.
 
 **A reserved sensitive read** (`lectures_sensibles`; owner's
-decision, 2026-12-01): served to an admin of the call's org, on a direct call by a
+decision, 2026-12-03): served to a member of the call's org, on a direct call by a
 person only — never a recipe, a function, a hosted or the built-in agent — and nothing
 it returns is kept (a run's thread, a table). The platform writes one log line per
 patient it returns (list, record, the answer of a write, the current record of a write
@@ -144,12 +144,13 @@ def register(mcp: FastMCP) -> None:
         consents, patient number, archived flag. This tool resolves the patient id
         served by appointments, quotes, invoices, payments and journeys.
         Never served, even here: the practitioner's comments, the photograph, GPS
-        coordinates, the medical file (`nextmotion_dossier`, admins only). A patient
+        coordinates, the medical file (`nextmotion_dossier`). A patient
         cannot be deleted.
 
-        Served to the admins of the org only, on a direct call by a person; every
-        patient returned is logged under the org of the call, before the answer is
-        returned. The Nextmotion key must be held in that org: yours in the org, one
+        Served to the members of the org, on a direct call by a person; every
+        patient returned is logged under the org of the call. Show it to the person
+        who asked; never copy it into a shared text (document, table, email, Teams
+        message, run summary). The Nextmotion key must be held in that org: yours in the org, one
         of its teams', or the org's own; any other is refused.
 
         `op`: "list" (default, `clinic_id`; filters `search` — part of the name, birth

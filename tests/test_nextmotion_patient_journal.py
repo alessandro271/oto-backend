@@ -2,16 +2,16 @@
 après la lecture journalisée du 29/11).
 
 Ce que ce fichier verrouille :
-- la déclaration : réservée (un admin de l'org, en appel direct), `nature` par op,
+- la déclaration : réservée (un membre de l'org, en appel direct), `nature` par op,
   filtres de recherche et charge d'une écriture empreintés ;
 - `servis` : une entrée par patient rendu (page, fiche, réponse d'une écriture, fiche
   courante d'un aperçu), aucune pour un aperçu de création ou un 204, une erreur pour
   une autre forme ;
 - la clé détenue dans l'org de l'appel (membre de cette org, équipe de cette org, org),
   toute autre refusée avant de construire le client ;
-- de bout en bout, par le middleware du serveur : un admin est servi, une ligne par
-  patient écrite avant le rendu ; un simple membre et un agent hébergé sont refusés avant
-  tout appel ; journal en échec = rien.
+- de bout en bout, par le middleware du serveur : un membre, admin ou non, est servi,
+  une ligne par patient écrite avant le rendu ; qui n'est pas membre et un agent hébergé
+  sont refusés avant tout appel ; journal en échec = rien.
 
 Toutes les valeurs sont factices.
 """
@@ -37,7 +37,7 @@ def _marque():
     return marque.marque_de("nextmotion_patient")
 
 
-def test_declared_a_reserved_read_for_the_org_admins():
+def test_declared_a_reserved_read_for_the_org_members():
     from oto_mcp.lectures_sensibles import marque
 
     m = _marque()
@@ -162,8 +162,8 @@ def test_no_org_for_the_call_is_refused(cle, monkeypatch):
 
 @pytest.fixture
 def serveur(monkeypatch, cle):
-    """Un ADMIN de l'org 7 (`role` pour en faire un simple membre) ; `axes` = ce que porte
-    son jeton."""
+    """Un ADMIN de l'org 7 (`role` pour en faire un simple membre, ou personne) ; `axes`
+    = ce que porte son jeton."""
     from oto_mcp import access, db, org_store, roles, verrou_org
     from oto_mcp.auth import hooks
     from oto_mcp.db import lectures_sensibles as journal
@@ -175,6 +175,7 @@ def serveur(monkeypatch, cle):
     monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
     monkeypatch.setattr(org_store, "get_org_role",
                         lambda org, sub: etat.role if org == ORG else None)
+    monkeypatch.setattr(org_store, "org_du_compte_de_service", lambda sub: None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: False)
@@ -199,7 +200,9 @@ def _par_le_serveur(**arguments):
     return asyncio.run(appel())
 
 
-def test_end_to_end_an_admin_is_served_one_line_per_patient(serveur, cle, monkeypatch):
+@pytest.mark.parametrize("role", ["org_admin", "org_member"])
+def test_end_to_end_a_member_is_served_one_line_per_patient(serveur, cle, monkeypatch, role):
+    serveur.role = role
     inst = MagicMock(**{"list_patients.return_value": {"count": 2, "next": None, "data": [
         {"id": P, "last_name": "A"}, {"id": Q, "last_name": "B"}]}})
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)
@@ -212,10 +215,10 @@ def test_end_to_end_an_admin_is_served_one_line_per_patient(serveur, cle, monkey
 
 
 @pytest.mark.parametrize("qui,code", [
-    ({"role": "org_member"}, "sensitive_read_admin_only"),
+    ({"role": None}, "sensitive_read_member_only"),
     ({"axes": {"token_kind": "delegation"}}, "sensitive_read_direct_only"),
 ])
-def test_end_to_end_a_member_or_a_hosted_agent_is_refused_before_any_call(
+def test_end_to_end_a_non_member_or_a_hosted_agent_is_refused_before_any_call(
         serveur, cle, monkeypatch, qui, code):
     inst = MagicMock()
     monkeypatch.setattr("oto.tools.nextmotion.NextmotionClient", lambda **kw: inst)

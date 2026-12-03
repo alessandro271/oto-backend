@@ -7,12 +7,12 @@ Wraps `oto.tools.nextmotion.NextmotionClient` (Bearer, "External" API v4). keyed
 `api_key`, BYO (member or org): a key acts on behalf of the user who generated it,
 on the clinics where they are employed — there is no platform key.
 
-## Health data: served by ONE tool, read only, to the org's admins
+## Health data: served by ONE tool, read only, to the org's members
 
 Nextmotion holds patient files. Medical content — visits (clinical notes),
 consultations, treatments, prescriptions, history, consent signatures — is served by
 `nextmotion_dossier` alone (governance decision of the org's DPO, 2026-11-29: GDPR
-art. 9), read only, as a SENSITIVE READ (`lectures_sensibles`): admins of the org
+art. 9), read only, as a SENSITIVE READ (`lectures_sensibles`): members of the org
 only, direct calls only, one log line per patient served, nothing kept. Photos,
 recordings and documents come out as metadata only. Out of scope: any write to the
 file, the chat, quotes and invoices created under a consultation. Not deletable: a
@@ -68,7 +68,7 @@ requests, journeys), `nextmotion_ventes` (quotes, invoices and credit notes, pay
 statistics, a patient's totals), `nextmotion_crm` (leads, calls and messages,
 settings, questionnaire models, webhooks), `nextmotion_patient` (the identity),
 `nextmotion_analyse` (clientele and device occupancy, as aggregates),
-`nextmotion_dossier` (the medical record, read only, admins only).
+`nextmotion_dossier` (the medical record, read only, the org's members).
 
 **No argument is silently dropped** (`is not None`) → `nextmotion_garde`.
 
@@ -203,8 +203,8 @@ def register(mcp: FastMCP) -> None:
         or delete an appointment.
 
         Health data is withheld: schedule, status, visit type, room and practitioners
-        stay. The patient is served by ID ONLY — the identity is served only to the
-        org's admins, on a direct call (`nextmotion_patient`). No title, notes or anything
+        stay. The patient is served by id; `nextmotion_patient(op="get")` shows the
+        identity to a member of the org calling directly. No title, notes or anything
         clinical.
 
         `op`:

@@ -16,7 +16,7 @@ from ._model import _c
 #
 # ⚠️ Vendor of software that HOSTS HEALTH DATA. Medical content (visits,
 # consultations, treatments, prescriptions, history, consent signatures) is served by
-# `nextmotion_dossier` ONLY, read only, to the org's admins on a direct call, each read
+# `nextmotion_dossier` ONLY, read only, to the org's members on a direct call, each read
 # logged per patient (`lectures_sensibles`); photos, recordings and documents as
 # metadata only.
 # Everything that goes out passes through an allowlist, so does everything that comes
@@ -35,7 +35,7 @@ CONNECTOR = _c(
     secret_kind="api_key", label="Nextmotion",
     help="aesthetic clinic: calendar, catalogue, quotes, invoices, payments, leads, "
          "statistics, stock, settings — read and write; patient identity and the "
-         "medical record (read only) for the org's admins",
+         "medical record (read only) for the org's members",
     href="https://www.nextmotion.net",
     modules=("nextmotion", "nextmotion_catalogue", "nextmotion_agenda",
              "nextmotion_ventes", "nextmotion_crm", "nextmotion_patient",
@@ -60,6 +60,6 @@ DESCRIPTION = (
     "and device utilization as aggregates. Every write is a preview first. "
     "Patient identity (record, search, creation, modification) and the medical "
     "record (visits, consultations, treatments, prescriptions, history, consent "
-    "signatures, read only) are served to the org's admins only, on a direct call "
+    "signatures, read only) are served to the org's members, on a direct call "
     "by a person, each patient served logged; photos and recordings as metadata only."
 )

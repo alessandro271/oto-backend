@@ -1,4 +1,4 @@
-"""Nextmotion — the patient's FILE, read only, for the admins of the org.
+"""Nextmotion — the patient's FILE, read only, for the members of the org.
 
 Sibling module of `nextmotion.py` (see `Connector.modules`). One tool,
 `nextmotion_dossier`, the only one of the connector that serves health content:
@@ -14,15 +14,14 @@ its patient by id (`patient`), which the declaration below reads back.
 
 **A sensitive read** (`lectures_sensibles`, `docs/lectures-sensibles.md`): the tool is
 declared at import, and its call is guarded and logged by the platform, on every path —
-direct MCP, `oto_call`, REST: an admin of the call's org only, a direct call by a person
+direct MCP, `oto_call`, REST: a member of the call's org only, a direct call by a person
 only (never a recipe, a function, a hosted or integrated agent), one log line per patient
 served, written BEFORE the answer leaves, nothing of the answer kept. The tool checks the
-admin role again itself (defence in depth): a path the platform guard would miss tomorrow
-still refuses. That check reads the caller's MEMBERSHIP of the org, without the
-platform-admin escalation of `roles.is_org_admin`.
+membership again itself (defence in depth): a path the platform guard would miss tomorrow
+still refuses. That check reads the caller's MEMBERSHIP of the org, never a platform role.
 
 **The org's key only**: the file is read with the Nextmotion key held by the call's
-org, never a personal or team key that the cascade would put first — the admin of an
+org, never a personal or team key that the cascade would put first — a member of an
 org reads that org's clinic, not one a key of their own opens. An upstream rejection
 never quotes Nextmotion's answer.
 
@@ -106,17 +105,18 @@ declarer(LectureSensible(
 ))
 
 
-def _admin_or_refuse() -> int:
-    """Defence in depth: the caller is a REAL admin of the call's org — their membership
-    row, never `roles.is_org_admin`, which also answers yes to a platform admin: the
-    platform's staff is not an admin of a clinic and does not read its patients' files."""
+def _member_or_refuse() -> int:
+    """Defence in depth: the caller is a PERSON member of the call's org (`garde.membre`:
+    their membership row, never the org's API key), never `roles.is_org_admin` nor a
+    platform role: the platform's staff is not a member of a clinic and does not read
+    its patients' files."""
     from ..auth.hooks import current_user_sub_from_token
-    from .. import org_store, roles
+    from ..lectures_sensibles import garde
 
     sub = current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or org_store.get_org_role(org, sub) != roles.ORG_ADMIN:
-        raise _bad("Nextmotion: the patient file is served to the org's admins only.")
+    if not sub or org is None or not garde.membre(sub, org):
+        raise _bad("Nextmotion: the patient file is served to the members of the org.")
     return org
 
 
@@ -146,7 +146,7 @@ def _read(op: str, args: Dict[str, Optional[str]], limit: Optional[int],
     _refuse_ignored(op, **{n: v for n, v in args.items() if n not in used})
     if not spec["paged"]:
         _refuse_ignored(op, limit=limit, offset=offset, fields=fields)
-    org = _admin_or_refuse()
+    org = _member_or_refuse()
     paging = _paging(limit, offset) if spec["paged"] else {}
     call: Callable[..., Any] = spec["call"]
     out = _run(lambda: call(_org_client(org), args, paging))
@@ -175,8 +175,8 @@ def register(mcp: FastMCP) -> None:
         fields: Optional[list] = None,
     ) -> dict:
         """A patient's medical file in a Nextmotion clinic, READ ONLY — health data.
-        Served to the admins of the org only, on a direct call by a person: every read
-        is logged, one line per patient served, before the answer is returned.
+        Served to the members of the org, on a direct call by a person; every read is
+        logged, one line per patient served.
 
         What comes out: visits (clinical notes, BoltNote answers with their questions,
         transcription of the recording), consultations, treatments (notes, zone, free
@@ -185,8 +185,8 @@ def register(mcp: FastMCP) -> None:
         sent and signed dates). Photos, recordings and documents: METADATA only
         (count, type, size, date) — never a link, a preview nor the file. An image
         pasted in a note or an answer is replaced by a marker. Each record names its
-        patient by id; the identity is read with `nextmotion_patient(op="get")`, served
-        under the same rule (the org's admins, on a direct call).
+        patient by id; the identity is read with `nextmotion_patient(op="get")`, under the
+        same rule.
 
         `op`: "visits" (default; `clinic_id` + `patient_id` and/or `visit_date`
         YYYY-MM-DD) | "visit" (`item_id`) | "consultations" (`clinic_id` +
@@ -197,8 +197,8 @@ def register(mcp: FastMCP) -> None:
         `modified_since`, ISO 8601) | "media" (`patient_id`) | "documents"
         (`patient_id`). An argument the op does not use is refused.
 
-        Do not copy what this tool returns into a document, a table, a run summary or a
-        message: answer the person, nothing else keeps it.
+        Show it to the person who asked; never copy it into a shared text (document,
+        table, email, Teams message, run summary).
 
         Args:
             op: what to read (default "visits").
