@@ -248,7 +248,7 @@ def test_refuse_a_un_agent_heberge(marques, identite, axes, travail):
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
-@pytest.mark.parametrize("genre", ["org", "worker", "service", "inconnu"])
+@pytest.mark.parametrize("genre", ["org", "worker", "service", "tiers", "inconnu"])
 def test_refuse_un_jeton_qui_ne_nomme_personne(marques, identite, ecrit, genre):
     """Seul le porteur d'une personne passe (session interactive, jeton `user`) : une clé
     d'org, un worker, un service ou un genre inconnu sont refusés, même porté par le sub
@@ -533,6 +533,34 @@ def test_rest_refuse_un_jeton_qui_ne_nomme_personne(marques, rest, ecrit, genre)
     finally:
         hooks.retirer_porteur_rest(jeton)
     assert rest.appels == [] and ecrit == []
+
+
+@pytest.mark.parametrize("genre,attendu", [("org", 403), ("tiers", 403), ("worker", 403),
+                                           ("user", 200), (None, 200)])
+def test_la_route_lit_le_porteur_publie_par_l_authentification(
+        monkeypatch, marques, identite, ecrit, genre, attendu):
+    """Par la vraie route (`POST /api/me/tools/{name}/call`, adaptateur compris) : le
+    porteur que l'authentification publie dans le scope décide, pas le sub."""
+    from _datastore_rest import call, stub_authz
+
+    from oto_mcp.capabilities import tools_me
+    stub_authz(monkeypatch, org_id=ORG)
+
+    async def fn(**kw):
+        return _liste("p1")
+
+    async def outil(name):
+        return SimpleNamespace(fn=fn)
+    monkeypatch.setattr(tools_me, "is_testable", lambda name: True)
+    monkeypatch.setattr(tools_me, "_tool_by_name", outil)
+    identite.sub = None
+    code, out = call("me.tools.call", path_params={"name": OUTIL}, body={}, sub=MEMBRE,
+                     principal={"sub": MEMBRE, "token_id": 1, "token_kind": genre})
+    assert code == attendu, out
+    if attendu == 403:
+        assert out["error"] == garde.DIRECT_SEULEMENT and ecrit == []
+    else:
+        assert ecrit[0][0]["token_kind"] == (genre or "rest")
 
 
 def test_rest_sert_un_simple_membre(marques, rest, ecrit):
