@@ -15,11 +15,16 @@ Deliberately removed, although the spec accepts them:
   package (`treatment_id`, `treatment_package_id`, `treatment_package_extract_id`);
 - **on the patient**: the practitioner's comments (`doctor_comments`) — only the
   identity can be written;
+- **what Nextmotion sends to patients on its own** (no sending to patients from oto,
+  owner's decision of 2026-12-03): the communication templates and a treatment type's
+  follow-up and reminder emails are read, never written; only the post-treatment delay
+  (`deal_lost_after_seconds`) is;
 - **any free text about a patient** (the patient's file stays read only, owner's
   decision of 2026-12-03): an appointment's title and notes, a quote's or an
   invoice's title, free text, rebate details and template text, the details of a
   credit-note line, a lead's notes, a call's notes, summary, transcript and
-  recording, an appointment's `subject` (free text; its visit type is set by id). A
+  recording, a document's questionnaire answers (`autocomplete`, free text on a
+  quote, an invoice, a payment or a credit note), an appointment's `subject` (free text; its visit type is set by id). A
   staff event (absence, opening hour) keeps its title and notes;
 - **files**: they only go out as multipart (a call recording, an attachment
   of a follow-up email), which this connector does not send.
@@ -33,12 +38,17 @@ default goes out as `false` unless explicitly requested (`_NO_NOTIFY_APPOINTMENT
 from __future__ import annotations
 
 _SECRETS = ("headers",)
-#: The fields written WHOLE, as a free object the spec does not describe: the clinic's
-#: configuration (a template's body, a questionnaire model's fields, a webhook's headers
-#: and input), never a patient's. Every other field without a sub-list takes a value or
-#: a list of values, never an object (`nextmotion_garde._check_fields`).
-OBJETS_ENTIERS = frozenset({"template", "fields_tmpl", "autocomplete_template", "headers",
-                            "input"})
+#: The fields written WHOLE, as a free object the spec does not describe, by kind: the
+#: clinic's configuration (a questionnaire model's fields, a document template's
+#: questionnaire, a webhook's headers and input), never a patient's. Every other field
+#: without a sub-list takes a value or a list of values, never an object
+#: (`nextmotion_garde._check_fields`).
+OBJETS_ENTIERS = {"survey_form": frozenset({"fields_tmpl"}),
+                  "document_template": frozenset({"autocomplete_template"}),
+                  "webhook": frozenset({"headers", "input"})}
+#: The longest `name` a write accepts (a credit-note line's label, a room's, a
+#: product's…): a label, not a text.
+LIBELLE_MAX = 200
 
 # --- calendar -------------------------------------------------------------------------
 
@@ -104,10 +114,7 @@ _IN_TREATMENT_TYPE_UPDATE = ("name", ("pricings", _IN_PRICING), "visit_type",
                              "sub_visit_type", "display_in_dashboard", "create_visit")
 _IN_TREATMENT_TYPE_CREATE = ("id",) + _IN_TREATMENT_TYPE_UPDATE
 _IN_TEMPLATE = ("template", ("html", "subject"))
-_IN_FOLLOW_UP_EMAIL = (("survey_form", ("name", "fields_tmpl", ("note_tmpl", (_IN_TEMPLATE,)))),
-                       "delay_seconds", "is_enabled")
-_IN_POST_TREATMENT = (("post_follow_up_email", _IN_FOLLOW_UP_EMAIL),
-                      ("reminder_email", _IN_FOLLOW_UP_EMAIL), "deal_lost_after_seconds")
+_IN_POST_TREATMENT = ("deal_lost_after_seconds",)
 _IN_PACKAGE = ("name", "price", "vat_rate", "accounting_distribution", "distributed_to")
 _IN_PACKAGE_ITEM = ("pricing", "sessions")
 _IN_PACKAGE_ITEMS = ("id",) + _IN_PACKAGE_ITEM
@@ -116,9 +123,8 @@ _IN_USER_DISTRIBUTION = ("user", "accounting_distribution")
 
 # --- sales ----------------------------------------------------------------------------
 
-_AUTOCOMPLETE = ("autocomplete", (("a", ("q_id", "val")),))
 _CUSTOM_MEDIUMS = ("custom_medium_list", ("id", "amount"))
-_BILLING = (_AUTOCOMPLETE, "document_template", "issued_time", "rebate", "rebate_percent")
+_BILLING = ("document_template", "issued_time", "rebate", "rebate_percent")
 _IN_QUOTE = _BILLING + ("tag", "next_step_date", "send_time",
                         "last_contact_time", "last_channel_used", "follow_up_count",
                         "last_follow_up_time", "next_follow_up_time", "response_received",
@@ -129,11 +135,11 @@ _IN_INVOICE_VALIDATE = ("issued_time", "invoiced_time")
 _SUBPAYMENT = ("subpayment", ("check", "cash", "card", "transfer", "voucher_code",
                               "voucher_amount", "other", _CUSTOM_MEDIUMS))
 _IN_PAY = ("check", "cash", "card", "transfer", "other", _CUSTOM_MEDIUMS, "deferred",
-           _AUTOCOMPLETE, "voucher_code", "voucher_amount", _SUBPAYMENT, "do_validate")
+           "voucher_code", "voucher_amount", _SUBPAYMENT, "do_validate")
 _IN_PAYMENT = ("check", "cash", "card", "transfer", "other", "voucher_code",
-               _CUSTOM_MEDIUMS, _SUBPAYMENT, "payment_time", "deferred", _AUTOCOMPLETE)
+               _CUSTOM_MEDIUMS, _SUBPAYMENT, "payment_time", "deferred")
 _IN_CREDIT_NOTE = (
-    _AUTOCOMPLETE, "document_template", "patient", "invoice",
+    "document_template", "patient", "invoice",
     ("items", ("name", "amount",
                ("subamount", ("price", "reimbursment", "subreimbursment")),
                "subpayment_amounts", "vat_rate", "reimbursment", "subreimbursment")),
@@ -154,8 +160,6 @@ _IN_LEAD = ("first_name", "last_name", "email", "phone_number", "source",
             "scheduled_appointment_time", "assigned_doctor", "follow_up_count",
             "messages_sent_count", "nurturing_time", "external_reference")
 _IN_CALL = ("patient", "phone_number", "time", "status", "direction", "duration")
-_IN_COMMUNICATION_TEMPLATE = ("sendgrid_template_id", "brevo_template_id", "template",
-                              "is_enabled")
 _DOCUMENT_TEMPLATE = ("master", "doctor", "name", "intro_text", _IN_TEMPLATE,
                       "autocomplete_template", ("template_texts", ("name", "content")),
                       "display_in_consultations", "autoshow")

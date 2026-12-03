@@ -32,7 +32,7 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 
-from .nextmotion_entrees import (_IN_CALL, _IN_COMMUNICATION_TEMPLATE, _IN_DOCUMENT_TEMPLATE_CREATE,
+from .nextmotion_entrees import (_IN_CALL, _IN_DOCUMENT_TEMPLATE_CREATE,
                                  _IN_DOCUMENT_TEMPLATE_UPDATE, _IN_LEAD,
                                  _IN_PAYMENT_MEDIUM, _IN_SURVEY_FORM_CREATE,
                                  _IN_SURVEY_FORM_UPDATE, _IN_WEBHOOK_CREATE,
@@ -72,10 +72,7 @@ _SETTINGS = {
         "communication_templates", _shape(_COMMUNICATION_TEMPLATE),
         lambda c, cid, template_kind, **p: c.list_communication_templates(
             cid, kind=template_kind, **p),
-        lambda c, i: c.get_communication_template(i), ("template_kind",),
-        writes={"update": Write(
-            lambda c, i, b: c.update_communication_template(i, body=b), "item",
-            _IN_COMMUNICATION_TEMPLATE, ("template",))}),
+        lambda c, i: c.get_communication_template(i), ("template_kind",)),
     "document_template": Kind(
         "document_templates", _shape(_DOCUMENT_TEMPLATE),
         lambda c, cid, document_type, master_template_id, **p: c.list_document_templates(
@@ -203,7 +200,8 @@ def register(mcp: FastMCP) -> None:
         - "object_label" — lead, quote, call and patient labels; filter `label_types`;
           list only.
         - "communication_template" — email / SMS / WhatsApp templates (metadata);
-          filter `template_kind`; update only (`template` required).
+          filter `template_kind`; read only (no sending to patients from oto, nor
+          rewriting what Nextmotion sends them).
         - "document_template" — document templates (metadata); filters `document_type`
           (0 PRESCRIPTION, 1 QUOTE, 2 INVOICE, 3 DEPOSIT_INVOICE, 4 CREDIT_NOTE,
           6 IMAGE_RIGHTS_CONSENT, 7 ADMINISTRATIVE, 8 VISIT), `master_template_id`;

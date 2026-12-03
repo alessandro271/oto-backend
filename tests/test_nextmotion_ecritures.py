@@ -169,10 +169,6 @@ _ECRITURES = [
     ("nextmotion_setting", {"kind": "payment_medium", "op": "create", "clinic_id": C,
                             "data": {"name": "Bon"}},
      "create_payment_medium", (C,), {"body": {"name": "Bon"}}),
-    ("nextmotion_setting", {"kind": "communication_template", "op": "update", "item_id": X,
-                            "data": {"template": {"html": "<p/>"}, "is_enabled": True}},
-     "update_communication_template", (X,),
-     {"body": {"template": {"html": "<p/>"}, "is_enabled": True}}),
     ("nextmotion_setting", {"kind": "document_template", "op": "create", "clinic_id": C,
                             "data": {"name": "D", "type": 1,
                                      "template": {"html": "<p/>", "subject": "s"}}},
@@ -627,3 +623,35 @@ def test_aucun_outil_n_envoie_de_message_a_un_patient():
     for module in (nextmotion, nextmotion_agenda, nextmotion_analyse, nextmotion_catalogue,
                    nextmotion_crm, nextmotion_dossier, nextmotion_patient, nextmotion_ventes):
         assert "create_communication_record" not in inspect.getsource(module), module
+
+
+@pytest.mark.parametrize("outil, args, motif", [
+    ("nextmotion_setting", {"kind": "communication_template", "op": "update", "item_id": X,
+                            "data": {"template": {"html": S}, "is_enabled": True}}, None),
+    ("nextmotion_catalog", {"kind": "treatment_type", "op": "update_post_treatment",
+                            "item_id": X, "data": {"reminder_email": {"is_enabled": True}}},
+     "not accepted"),
+    ("nextmotion_catalog", {"kind": "treatment_type", "op": "update_post_treatment",
+                            "item_id": X, "data": {"post_follow_up_email": {
+                                "survey_form": {"note_tmpl": {"template": {"html": S}}}}}},
+     "not accepted"),
+    ("nextmotion_quote", {"op": "update", "quote_id": X,
+                          "data": {"autocomplete": {"a": [{"q_id": "q", "val": S}]}}},
+     "not accepted"),
+    ("nextmotion_invoice", {"op": "credit_note", "clinic_id": C, "data": {
+        "patient": X, "items": [{"name": "x" * 201, "amount": "-1.00"}]}}, "at most"),
+])
+def test_rien_de_ce_que_nextmotion_envoie_aux_patients_ne_s_ecrit(client, outil, args, motif):
+    """Pas d'envoi aux patients depuis oto (décision du 03/12), ni par un modèle que
+    Nextmotion envoie lui-même ; aucun texte libre dans un document, un libellé borné."""
+    with pytest.raises(McpError, match=motif):
+        _tool(outil)(**args, dry_run=False)
+    for m in client.method_calls:
+        assert not m[0].startswith(("update_", "create_")), m
+
+
+def test_un_objet_entier_n_est_admis_que_pour_son_type(client):
+    """`headers` s'écrit entier sur un webhook, pas ailleurs."""
+    with pytest.raises(McpError, match="not an object|not accepted"):
+        _tool("nextmotion_setting")(kind="payment_medium", op="create", clinic_id=C,
+                                    dry_run=False, data={"name": {"headers": S}})
