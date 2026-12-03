@@ -84,7 +84,7 @@ from typing import Literal, Optional
 from fastmcp import FastMCP
 
 from ..connectors import verify as connector_verify
-from .nextmotion_entrees import (_IN_APPOINTMENT, _IN_DOCTOR_CREATE, _IN_DOCTOR_UPDATE,
+from .nextmotion_entrees import (STATUTS_REFUSES, _IN_APPOINTMENT, _IN_DOCTOR_CREATE, _IN_DOCTOR_UPDATE,
                                  _IN_PRODUCT_CREATE, _IN_PRODUCT_UPDATE,
                                  _NO_NOTIFY_APPOINTMENT)
 from .nextmotion_garde import (_NAME, Kind, Write, _bad, _client, _crud, _need, _paging,
@@ -114,6 +114,22 @@ _APPOINTMENTS = {"appointment": Kind(
 _SANS_DEPLACEMENT = ("op must be 'list', 'get' or 'update'. Moving (reschedule) or deleting "
                      "an appointment is done in Nextmotion: whether Nextmotion notifies the "
                      "patient is not documented.")
+
+
+
+def _refuse_annulation(data) -> None:
+    """Refuse a status that cancels an appointment or marks it absent, by name."""
+    if not isinstance(data, dict):
+        return
+    demandes = {data["status"]} if isinstance(data.get("status"), str) else set()
+    if isinstance(data.get("statuses"), list):
+        demandes |= {s for s in data["statuses"] if isinstance(s, str)}
+    refuses = sorted(demandes & STATUTS_REFUSES)
+    if refuses:
+        raise _bad(f"status {', '.join(refuses)} is refused: cancelling an appointment or "
+                   "marking it absent is done in Nextmotion (whether Nextmotion notifies "
+                   "the patient is not documented).")
+
 
 _PRODUCTS = {"product": Kind(
     "products", _product, lire=lambda c, i: c.get_product(i),
@@ -219,8 +235,11 @@ def register(mcp: FastMCP) -> None:
           `end_time` required; its title and notes, and the link to a clinical visit,
           are refused). The patient is never notified from oto:
           `send_appointment_modified_email` / `_sms` always go out as false and are
-          refused if passed; the clinic tells the patient itself. `data` takes the fields
-          the Nextmotion spec accepts for the op; any other field is refused.
+          refused if passed; the clinic tells the patient itself. A status that cancels
+          the appointment or marks it absent (`canceled_last_minute`, `absent`,
+          `suspended`, `deleted`) is refused, and so is a clinic's `custom_status`.
+          `data` takes the fields the Nextmotion spec accepts for the op; any other field
+          is refused.
         Moving (reschedule) or deleting an appointment is not offered: whether
         Nextmotion then notifies the patient is not documented, so this is done in
         Nextmotion.
@@ -239,6 +258,7 @@ def register(mcp: FastMCP) -> None:
             limit / offset: op="list" — pagination (limit 1..100, default 50).
             fields: op="list" — keep only these keys per row (`id` kept)."""
         if op == "update":
+            _refuse_annulation(data)
             return _serve_write(
                 _APPOINTMENTS, "appointment", op, client=_client, clinic_id=clinic_id,
                 item_id=appointment_id, data=data, dry_run=dry_run,

@@ -93,7 +93,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - a `null` value is not sent: a field cannot be emptied through this tool
 - **no message is sent to a patient from oto**: Nextmotion's send (email, SMS, WhatsApp from a template) has no tool, and what Nextmotion sends on its own is never rewritten from oto (communication templates, a treatment type's follow-up and reminder emails: read only); the clinic manages them in Nextmotion
 - **never a notification to the patient from oto**: editing an appointment would notify the patient by default (`send_appointment_modified_email|sms` are `true` in the spec); the tool always sends them as `false` and refuses them if passed — the clinic tells the patient itself
-- **moving or deleting an appointment, and creating an online appointment request, are done in Nextmotion**: whether Nextmotion notifies the patient then is not documented, so oto does not do them
+- **moving, cancelling (a cancelled or absent status) or deleting an appointment, and creating an online appointment request, are done in Nextmotion**: whether Nextmotion notifies the patient then is not documented, so oto does not do them
 - the lines of a quote or invoice are not edited here: each requires the id of a clinical treatment; a credit-note line references neither a treatment nor an extracted package
 - `pay` and `credit_note` validate the document by default on the Nextmotion side (`do_validate: true`); pass `do_validate: false` to keep a draft
 - derived from the public OpenAPI spec, never exercised with a real key

@@ -68,7 +68,12 @@ _IN_EVENT = _EVENT_BASE + ("recurrence", "custom_recurrence_step",
 _NO_NOTIFY_APPOINTMENT = {"send_appointment_modified_email": False,
                           "send_appointment_modified_sms": False}
 _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_visit_type",
-                   "room", "device", "status", "statuses", "custom_status")
+                   "room", "device", "status", "statuses")
+#: Cancelling an appointment or marking it absent is done in Nextmotion (decision of
+#: 2026-12-04): whether Nextmotion then notifies the patient is not documented. These
+#: values of `status` / `statuses` are refused by name; a clinic's own status
+#: (`custom_status`, a free label) is not accepted, its meaning being unknown.
+STATUTS_REFUSES = frozenset({"canceled_last_minute", "absent", "suspended", "deleted"})
 _IN_ABSENCE = (("calendar_event", _IN_EVENT),)
 _IN_OPENING_HOUR = (("calendar_event", _IN_EVENT), "slots_count", "are_slots_unique",
                     "requires_available_doctor_and_room", "visit_types", "sub_visit_types")
