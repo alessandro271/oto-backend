@@ -340,8 +340,10 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > le même lien reprend. L'abandon (`DELETE`) libère la place, abandonne les parties et
 > retire un objet déjà clos. Un dépôt jamais rangé est abandonné par la boucle
 > `fichiers_echus` dès que plus aucun lien ne peut le clore (vie du jeton + une heure
-> d'URL de partie + une heure) : sa place, ses parties, et l'objet clos qu'aucun
-> fichier de projet ne référence.
+> d'URL de partie + une heure) : ses parties, l'objet clos qu'aucun fichier de projet ne
+> référence, puis sa place (le stockage refuse : la place reste pour la passe suivante).
+> À la clôture, seule la ligne refusée retire l'objet ; une erreur de la base avant elle
+> ou à la validation ne retire rien.
 > L'extraction de texte saute un fichier au-delà de `max_bytes()` (`unsupported`, sans le
 > télécharger).
 >
