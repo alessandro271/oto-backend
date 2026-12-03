@@ -166,6 +166,27 @@ def test_get_rend_le_corps_et_les_pieces(client):
                                    "isInline": None}]
 
 
+def test_get_garde_les_seuls_fields_demandes(client):
+    """`fields` sur op="get" : le message ouvert réduit à ces clés (vue resserrée ou brut)."""
+    client.get_message.return_value = {**MSG, "body": {"content": "Bonjour Jane"}}
+    client.list_attachments.return_value = [{"id": "a1", "name": "f.pdf"}]
+    out = _tool("outlook")(op="get", message_id="m1", fields=["subject", "from", "body"])
+    assert out == {"subject": "Facture", "from": "Jane <jane@contoso.example>",
+                   "body": "Bonjour Jane"}
+    brut = _tool("outlook")(op="get", message_id="m1", full=True,
+                            fields=["subject", "internetMessageHeaders"])
+    assert brut == {"subject": "Facture", "internetMessageHeaders": ["lourd"]}
+
+
+@pytest.mark.parametrize("op, extra", [("attachment", {"message_id": "m1",
+                                                        "attachment_id": "a1"}),
+                                        ("folders", {})])
+def test_fields_refuse_hors_des_listes_et_de_get(client, op, extra):
+    with pytest.raises(McpError, match="only applies to op='search'/'drafts'/'get'"):
+        _tool("outlook")(op=op, fields=["id"], **extra)
+    assert client.jetons == []
+
+
 @pytest.fixture
 def depots(monkeypatch):
     """Le dépôt privé du fichier original (`media_store.upload_private`) : chaque dépôt
@@ -274,6 +295,36 @@ def test_piece_jointe_ambigue_ou_non_fichier_refusee(client):
     with pytest.raises(McpError, match="« a1 » is not a file attachment "
                                        r"\(#microsoft.graph.itemAttachment\)"):
         _tool("outlook")(op="attachment", message_id="m1", attachment_id="a1")
+
+
+def test_piece_jointe_par_nom_insensible_a_la_forme_unicode(client, depots):
+    """Le nom donné en NFC (« é » composé) désigne la pièce que Graph nomme en NFD
+    (« e » + accent combinant) — les deux s'affichent pareil dans le refus."""
+    import unicodedata
+
+    nom = "Devis signé été .pdf"
+    client.list_attachments.return_value = [
+        {"id": "a1", "name": unicodedata.normalize("NFD", nom)}]
+    client.get_attachment_content.return_value = _contenu(nom, "text/plain", b"x")
+    out = _tool("outlook")(op="attachment", message_id="m1",
+                           filename=unicodedata.normalize("NFC", nom))
+    client.get_attachment_content.assert_called_once_with(
+        "m1", "a1", max_bytes=EXCHANGE_ATTACHMENT_MAX)
+    assert out["source"]["attachment_id"] == "a1"
+
+
+def test_piece_jointe_par_nom_casse_et_espaces_si_une_seule():
+    """Casse et espaces autour ne comptent que faute de nom exact, et pour UNE pièce :
+    deux pièces qui ne diffèrent que par la casse restent distinguées par le nom exact,
+    et ambiguës (donc refusées, liste à l'appui) quand aucune n'est donnée exactement."""
+    from oto_mcp.tools._microsoft_graph import named_attachments
+
+    pieces = [{"id": "a1", "name": "Devis.pdf"}, {"id": "a2", "name": "devis.PDF"},
+              {"id": "a3", "name": "Note.txt"}]
+    assert [a["id"] for a in named_attachments(pieces, "devis.PDF")] == ["a2"]
+    assert [a["id"] for a in named_attachments(pieces, " note.TXT ")] == ["a3"]
+    assert [a["id"] for a in named_attachments(pieces, "DEVIS.pdf")] == ["a1", "a2"]
+    assert named_attachments(pieces, "autre.pdf") == []
 
 
 def test_argument_d_une_autre_op_refuse(client):

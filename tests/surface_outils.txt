@@ -674,7 +674,7 @@ oto_use_org	-	5c64f85f3092fc23
 oto_use_project	-	e0eac4aa79eaf494
 oto_webhook_app	-	02cdc6938d4bf44a
 oto_whoami	-	99334726611ccf58
-outlook	attachment draft drafts folders get search	f18da0ff5679b930
+outlook	attachment draft drafts folders get search	e716673ed1f6049b
 outlook_act	archive move send trash	e0f842df4621b772
 outlook_calendar_calendars	-	02a94a00eac0b9a0
 outlook_calendar_event	create get list rm update	8c63b7e5a765b80d
