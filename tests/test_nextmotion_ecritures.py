@@ -84,9 +84,9 @@ _ECRITURES = [
      "create_calendar_absence", (C,),
      {"body": {"calendar_event": dict(EVENT, doctors=[X])}}),
     ("nextmotion_appointment", {"op": "update", "appointment_id": X,
-                                "data": {"calendar_event": EVENT, "status": "confirmed"}},
+                                "data": {"calendar_event": EVENT, "status": "waiting_room"}},
      "update_appointment", (X,),
-     {"body": {"calendar_event": EVENT, "status": "confirmed",
+     {"body": {"calendar_event": EVENT, "status": "waiting_room",
                "send_appointment_modified_email": False,
                "send_appointment_modified_sms": False}}),
     ("nextmotion_practitioner", {"op": "create", "clinic_id": C,
@@ -737,13 +737,13 @@ def test_aucun_consentement_de_contact_n_entre(client, consentement, op, args):
 
 
 @pytest.mark.parametrize("statut", ["canceled_last_minute", "absent", "suspended",
-                                    "deleted"])
+                                    "deleted", "confirmed"])
 @pytest.mark.parametrize("champ", ["status", "statuses"])
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_un_rendez_vous_ne_s_annule_pas_par_son_statut(client, statut, champ, dry_run):
-    """Décision du 04/12 : annuler ou marquer absent se fait dans Nextmotion ; refus
-    nommé, rien n'est écrit."""
-    valeur = statut if champ == "status" else ["confirmed", statut]
+    """Décision du 04/12 : annuler, marquer absent ou confirmer se fait dans Nextmotion ;
+    refus nommé, rien n'est écrit."""
+    valeur = statut if champ == "status" else ["late", statut]
     with pytest.raises(McpError, match=f"{statut}.*done in Nextmotion"):
         _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=dry_run,
                                         data={"calendar_event": EVENT, champ: valeur})
@@ -762,7 +762,7 @@ def test_un_statut_propre_a_la_clinique_n_entre_pas(client):
 def test_les_autres_statuts_restent_modifiables(client, statut):
     _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
                                     data={"calendar_event": EVENT, "status": statut,
-                                          "statuses": ["confirmed"]})
+                                          "statuses": ["late", "paid"]})
     assert client.update_appointment.call_args.kwargs["body"]["status"] == statut
 
 

@@ -118,7 +118,7 @@ _SANS_DEPLACEMENT = ("op must be 'list', 'get' or 'update'. Moving (reschedule) 
 
 
 def _refuse_annulation(data) -> None:
-    """Refuse a status that cancels an appointment or marks it absent, by name."""
+    """Refuse, by name, a status that cancels, marks absent or confirms an appointment."""
     if not isinstance(data, dict):
         return
     demandes = {data["status"]} if isinstance(data.get("status"), str) else set()
@@ -126,9 +126,9 @@ def _refuse_annulation(data) -> None:
         demandes |= {s for s in data["statuses"] if isinstance(s, str)}
     refuses = sorted(demandes & STATUTS_REFUSES)
     if refuses:
-        raise _bad(f"status {', '.join(refuses)} is refused: cancelling an appointment or "
-                   "marking it absent is done in Nextmotion (whether Nextmotion notifies "
-                   "the patient is not documented).")
+        raise _bad(f"status {', '.join(refuses)} is refused: cancelling, marking absent or "
+                   "confirming an appointment is done in Nextmotion (whether Nextmotion "
+                   "notifies the patient is not documented).")
 
 
 _PRODUCTS = {"product": Kind(
@@ -235,9 +235,10 @@ def register(mcp: FastMCP) -> None:
           `end_time` required; its title and notes, and the link to a clinical visit,
           are refused). The patient is never notified from oto:
           `send_appointment_modified_email` / `_sms` always go out as false and are
-          refused if passed; the clinic tells the patient itself. A status that cancels
-          the appointment or marks it absent (`canceled_last_minute`, `absent`,
-          `suspended`, `deleted`) is refused, and so is a clinic's `custom_status`.
+          refused if passed; the clinic tells the patient itself. A status that cancels,
+          marks absent or confirms the appointment (`canceled_last_minute`, `absent`,
+          `suspended`, `deleted`, `confirmed`) is refused, and so is a clinic's
+          `custom_status`.
           `data` takes the fields the Nextmotion spec accepts for the op; any other field
           is refused.
         Moving (reschedule) or deleting an appointment is not offered: whether
