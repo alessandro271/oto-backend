@@ -43,6 +43,8 @@ HORS = "u-hors"
 PLAT_HORS = "u-plateforme-hors"
 PLAT_MEMBRE = "u-plateforme-membre"
 _PLATEFORME = {PLAT_HORS, PLAT_MEMBRE}
+#: Le compte de service de l'org (sa clé d'API) : `get_org_role` le rend `org_member`.
+CLE = f"org-{ORG}"
 
 
 def _servis_liste(args, charge):
@@ -87,7 +89,8 @@ def identite(monkeypatch):
     admins : l'escalade de `roles` les ferait admins de toute org — la garde ne la suit
     pas."""
     etat = SimpleNamespace(sub=ADMIN, axes={}, travail=None)
-    membres = {ADMIN: roles.ORG_ADMIN, MEMBRE: roles.ORG_MEMBER, PLAT_MEMBRE: roles.ORG_MEMBER}
+    membres = {ADMIN: roles.ORG_ADMIN, MEMBRE: roles.ORG_MEMBER, PLAT_MEMBRE: roles.ORG_MEMBER,
+               CLE: roles.ORG_MEMBER}
     monkeypatch.setattr(hooks, "current_user_sub_from_token",
                         lambda: hooks._sub_override.get() or etat.sub)
     monkeypatch.setattr(hooks, "current_token_axes", lambda: dict(etat.axes))
@@ -96,6 +99,8 @@ def identite(monkeypatch):
     monkeypatch.setattr(access, "current_org", lambda sub: ORG)
     monkeypatch.setattr(org_store, "get_org_role",
                         lambda org, sub: membres.get(sub) if org == ORG else None)
+    monkeypatch.setattr(org_store, "org_du_compte_de_service",
+                        lambda sub: ORG if sub == CLE else None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: sub in _PLATEFORME)
@@ -189,6 +194,31 @@ def test_aucun_passe_droit_plateforme(marques, identite):
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
     assert r.value.code == garde.MEMBRE_SEULEMENT
+
+
+def test_refuse_le_compte_de_service_de_l_org(marques, identite):
+    """La clé d'API de l'org : `get_org_role` la dit `org_member`, mais elle n'a pas de
+    ligne `org_members` et ne nomme personne — refusée."""
+    assert org_store.get_org_role(ORG, CLE) == roles.ORG_MEMBER   # ce que l'union dirait
+    identite.sub = CLE
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.MEMBRE_SEULEMENT
+
+
+@pytest.mark.parametrize("poser", ["set_view_user", "set_view_as_operator"])
+def test_refuse_en_voir_en_tant_que(marques, identite, poser):
+    """Un opérateur plateforme qui « voit en tant que » un membre : le sub de l'appel est
+    celui du membre, l'appel n'est pas le sien — refusé."""
+    from oto_mcp import session_org
+    identite.sub = MEMBRE
+    jeton = getattr(session_org, poser)(PLAT_HORS if poser.endswith("operator") else MEMBRE)
+    try:
+        with pytest.raises(garde.RefusLectureSensible) as r:
+            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    finally:
+        getattr(session_org, poser.replace("set_", "reset_"))(jeton)
+    assert r.value.code == garde.DIRECT_SEULEMENT
 
 
 def test_refuse_hors_appel_direct(marques, identite):

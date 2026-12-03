@@ -32,6 +32,7 @@ def admin(monkeypatch):
         "oto_mcp.org_store.get_org_role",
         lambda org, sub: "org_admin" if state["admin"] and (org, sub) == (7, "sub-1")
         else ("org_member" if state.get("member") else None))
+    monkeypatch.setattr("oto_mcp.org_store.org_du_compte_de_service", lambda sub: None)
     # Un admin PLATEFORME passe `roles.is_org_admin` sur toute org : l'outil ne doit
     # jamais s'y fier.
     monkeypatch.setattr("oto_mcp.roles.is_org_admin", lambda sub, org: True)

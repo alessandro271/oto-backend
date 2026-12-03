@@ -260,7 +260,7 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # guard, same place, as the context middleware (`access_level_denied`).
         await access_level_gate.require_covered(
             name, args, lambda: _parameters_of(tool))
-        # A SENSITIVE READ (#2029) is admitted only for a person's direct call, an admin
+        # A SENSITIVE READ (#2029) is admitted only for a person's direct call, a member
         # of the org the axes just set — judged here, before the connector is reached.
         try:
             sensible = await lectures_garde.avant(name, args, direct=direct)

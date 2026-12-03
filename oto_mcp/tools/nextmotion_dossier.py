@@ -106,15 +106,16 @@ declarer(LectureSensible(
 
 
 def _member_or_refuse() -> int:
-    """Defence in depth: the caller is a MEMBER of the call's org — their membership row,
-    never `roles.is_org_admin` nor a platform role: the platform's staff is not a member
-    of a clinic and does not read its patients' files."""
+    """Defence in depth: the caller is a PERSON member of the call's org (`garde.membre`:
+    their membership row, never the org's API key), never `roles.is_org_admin` nor a
+    platform role: the platform's staff is not a member of a clinic and does not read
+    its patients' files."""
     from ..auth.hooks import current_user_sub_from_token
-    from .. import org_store, roles
+    from ..lectures_sensibles import garde
 
     sub = current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or org_store.get_org_role(org, sub) not in roles.ORG_ROLE_ORDER:
+    if not sub or org is None or not garde.membre(sub, org):
         raise _bad("Nextmotion: the patient file is served to the members of the org.")
     return org
 

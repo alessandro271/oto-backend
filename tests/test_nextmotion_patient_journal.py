@@ -175,6 +175,7 @@ def serveur(monkeypatch, cle):
     monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
     monkeypatch.setattr(org_store, "get_org_role",
                         lambda org, sub: etat.role if org == ORG else None)
+    monkeypatch.setattr(org_store, "org_du_compte_de_service", lambda sub: None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: False)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: False)

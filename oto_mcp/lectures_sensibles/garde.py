@@ -154,22 +154,30 @@ class Appel:
 
 
 def _indirect() -> Optional[str]:
-    """Ce qui fait d'une requête l'appel d'un AGENT HÉBERGÉ, ou None : un jeton de
-    délégation, ou le travail qu'un jeton porte (`verrou_org.travail_de_la_requete`)."""
-    from .. import verrou_org
+    """Ce qui fait qu'une requête n'est pas l'appel direct de la personne qu'elle nomme,
+    ou None : un jeton de délégation, le travail qu'un jeton porte
+    (`verrou_org.travail_de_la_requete`), ou un opérateur plateforme qui « voit en tant
+    que » cette personne (REST : le sub de l'appel est alors celui de la cible)."""
+    from .. import session_org, verrou_org
     from ..auth import hooks
     if hooks.current_token_axes().get("token_kind") == "delegation":
         return "a hosted agent's delegation token"
     if verrou_org.travail_de_la_requete() is not None:
         return "a hosted agent's job"
+    if session_org.current_view_user() or session_org.current_view_as_operator():
+        return "a platform operator viewing as another user"
     return None
 
 
 def membre(sub: str, org_id: int) -> bool:
-    """MEMBRE de l'org, par sa ligne `org_members` (`org_member` ou `org_admin`). Jamais
+    """Une PERSONNE membre de l'org, par sa ligne `org_members` (`org_member` ou
+    `org_admin`). Le compte de service de l'org (sa clé d'API) est refusé : `get_org_role`
+    le rend `org_member` sans ligne `org_members`, et il ne nomme personne. Jamais
     `roles.is_org_admin` ni un rôle plateforme : la lecture d'un dossier sensible ne
     connaît aucun passe-droit (ni plateforme, ni `super_admin`, ni consultation)."""
     from .. import org_store, roles
+    if org_store.org_du_compte_de_service(sub) is not None:
+        return False
     return org_store.get_org_role(int(org_id), sub) in roles.ORG_ROLE_ORDER
 
 
