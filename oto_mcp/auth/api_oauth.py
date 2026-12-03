@@ -7,10 +7,14 @@ client-credentials client. An internal API that applies rights per user (a CRM w
 sales only see their accounts) could only be reached as an admin, or not at all. Here:
 
 1. an org admin creates the app in `oauth2_user` mode (`connectors/api_apps.py`): the
-   API's base URL, its sign-in server's authorization and token endpoints, the PUBLIC
-   client registered for oto there (no secret: native / SPA client type, PKCE), the
-   scopes and, when the server issues API tokens per resource, the resource indicator
-   (RFC 8707). Nothing secret lives on the app;
+   API's base URL, its sign-in server's authorization and token endpoints, the client
+   registered for oto there, the scopes and, when the server issues API tokens per
+   resource, the resource indicator (RFC 8707). Nothing secret lives on the app. The
+   client is PUBLIC (native / SPA type: PKCE, no secret) — or CONFIDENTIAL, when the
+   server only accepts that: its secret is then set by an admin and kept in the vault
+   apart from the app, bound to the client and the sign-in server it was set for
+   (`connectors/api_apps.secret_client`), and sent with PKCE, in HTTP Basic, at the
+   exchange and at every renewal — never to another token endpoint;
 2. a member clicks "Connect" on the app's card (`custom_api.apps.connect`): the browser
    goes to the sign-in server with a signed, single-use `state` carrying the person, the
    org, the app and the PKCE verifier — sealed, readable by this server only;
@@ -46,6 +50,7 @@ Every request goes out on a session pinned by the egress guard (`egress_transpor
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -54,7 +59,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 
@@ -288,8 +293,36 @@ def _titulaire_du_jeton(app: Optional[dict], ligne: Optional[tuple]) -> tuple:
     return egress.titulaire_de(*(ligne or (None, None))[:2])
 
 
+def _authentifier(data: dict, client_secret: Optional[str]) -> dict:
+    """The token request's headers — and, for a CONFIDENTIAL client (a secret set on
+    the app), its authentication: HTTP Basic (`client_secret_basic`, RFC 6749 §2.3.1, the
+    method every server must accept), the client then out of the body. A public client
+    (no secret) identifies itself by `client_id` in the body, as before. One method,
+    never a retry with another: a code is single-use."""
+    headers = {"Accept": "application/json"}
+    if client_secret:
+        cid = data.pop("client_id")
+        paire = f"{quote(cid, safe='')}:{quote(client_secret, safe='')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(paire.encode()).decode()
+    return headers
+
+
+def _secret_client(app: Optional[dict], c: dict) -> Optional[str]:
+    """The app's client secret, None for a public client (or a key with no app);
+    `ApiOAuthRefused` when it was set for another client or sign-in server than the
+    ones this request goes to (`c`: the coordinates actually sent)."""
+    from ..connectors import api_apps
+    if not app:
+        return None
+    try:
+        return api_apps.secret_client(app, envoi={"oauth_client_id": c["oauth_client_id"],
+                                                  "token_url": c["token_url"]})
+    except api_apps.AppRefused as e:
+        raise ApiOAuthRefused(e.code, e.message) from None
+
+
 def _token_request(token_url: str, data: dict, *, annoncee: bool,
-                   titulaire: tuple) -> dict:
+                   titulaire: tuple, client_secret: Optional[str] = None) -> dict:
     """POST form to the token endpoint; refusals built by us (never `raise_for_status`,
     whose message carries the URL). The token URL is the final address: a redirect is
     refused, never followed, and the answer read is bounded. `annoncee` = the remote
@@ -303,10 +336,12 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
     except egress.EgressRefused as e:
         raise oauth_flow.OAuthExchangeRefused(str(e)) from None
     host = urlsplit(token_url).hostname or "?"
+    data = dict(data)
+    headers = _authentifier(data, client_secret)
     try:
         r = _session(titulaire).post(token_url, data=data, timeout=_TIMEOUT,
                                     allow_redirects=False, stream=True,
-                                    headers={"Accept": "application/json"})
+                                    headers=headers)
     except egress.EgressRefused as e:
         raise oauth_flow.OAuthExchangeRefused(str(e)) from None
     except requests.RequestException as e:
@@ -393,6 +428,7 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
             "you were signing in. Start the connection again from its card.")
     c = _coordonnees(app.get("connection") or {})
     verifier_iss(app.get("connection") or {}, iss)
+    secret = _secret_client(app, c)
     data = {"grant_type": "authorization_code", "code": code,
             "redirect_uri": redirect(), "client_id": c["oauth_client_id"],
             "code_verifier": d["v"]}
@@ -401,7 +437,7 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
     # The token URL is the APP's, set by an admin of its org: the named exceptions
     # that name that org apply (`_titulaire_du_jeton`).
     tokens = _token_request(c["token_url"], data, annoncee=_annoncee(app, c["token_url"]),
-                            titulaire=_titulaire_du_jeton(app, None))
+                            titulaire=_titulaire_du_jeton(app, None), client_secret=secret)
     rt = tokens.get("refresh_token")
     if not rt:
         raise oauth_flow.CompletionRefused(
@@ -457,6 +493,7 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
         return deja   # renewed by the call we waited for
     app = _app_de_la_ligne(row)
     c = _coordonnees(fields, (app or {}).get("connection"))
+    secret = _secret_client(app, c)
     data = {"grant_type": "refresh_token", "refresh_token": rt,
             "client_id": c["oauth_client_id"]}
     if c["resource"]:
@@ -466,7 +503,8 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
     try:
         tokens = _token_request(c["token_url"], data,
                                 annoncee=_annoncee(app, c["token_url"]),
-                                titulaire=_titulaire_du_jeton(app, ligne))
+                                titulaire=_titulaire_du_jeton(app, ligne),
+                                client_secret=secret)
     except oauth_flow.OAuthExchangeRefused as e:
         if not oauth_flow.grant_is_dead(getattr(e, "status_code", 0),
                                         getattr(e, "body_text", "")):

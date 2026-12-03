@@ -144,6 +144,10 @@ def coffre(monkeypatch):
     # Renewal reads the key's app (its `token_url` origin) by the row's `meta.api_app`.
     c.apps = {7: APP}
     monkeypatch.setattr("oto_mcp.db.api_apps.get", lambda i: c.apps.get(int(i)))
+    # The app's client secret (vault, apart from the app): none = a public client.
+    c.clients = {}
+    monkeypatch.setattr(api_oauth.credentials_store, "get_api_app_client",
+                        lambda org, app_id: c.clients.get((int(org), int(app_id))))
 
     @contextmanager
     def _verrou(ligne):
@@ -692,3 +696,142 @@ def test_en_http_une_ressource_d_une_autre_api_est_refusee_aux_trois_demandes(
     with pytest.raises(api_oauth.ApiOAuthRefused):
         api_oauth.access_token_for(LIGNE, {**_pose(coffre), **autre["connection"]})
     assert not envois
+
+
+# --- a CONFIDENTIAL client: its secret, set by an admin, kept apart from the app -------
+
+def _poste_avec_entetes(monkeypatch, *reponses):
+    envois = []
+    file = list(reponses)
+
+    def post(url, data=None, timeout=None, headers=None, **kw):
+        assert kw.get("allow_redirects") is False
+        envois.append((url, dict(data), dict(headers or {})))
+        return file.pop(0)
+    _brancher(monkeypatch, post)
+    return envois
+
+
+def _lien(**k):
+    return {"client_secret": "s3cr:et", "client_id": "public-client",
+            "base_origin": "https://api.example.test:443",
+            "token_endpoint": "https://auth.example.test:443/oidc/token", **k}
+
+
+def _basic(entetes):
+    import base64
+    from urllib.parse import unquote
+    schema, valeur = entetes["Authorization"].split(" ", 1)
+    assert schema == "Basic"
+    cid, sec = base64.b64decode(valeur).decode().split(":", 1)
+    return unquote(cid), unquote(sec)
+
+
+def test_un_client_confidentiel_s_authentifie_en_basic_a_l_echange(monkeypatch, coffre):
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien()
+    envois = _poste_avec_entetes(monkeypatch, _Rep(200, {
+        "access_token": "at1", "refresh_token": "rt1", "expires_in": 3600}))
+    api_oauth.exchange_and_persist(_etat(), "the-code")
+    url, data, entetes = envois[0]
+    assert _basic(entetes) == ("public-client", "s3cr:et")
+    # Client authenticated in the header: neither its ID nor its secret in the body,
+    # and PKCE still sent.
+    assert "client_id" not in data and "client_secret" not in data
+    assert data["code_verifier"] == "verif"
+    # The secret is never stored with the member's key.
+    (cle, row), = coffre.rows.items()
+    assert "s3cr" not in row["secret"]
+
+
+def test_un_client_confidentiel_s_authentifie_au_renouvellement(monkeypatch, coffre):
+    champs = _pose(coffre)
+    coffre.clients[(42, 7)] = _lien()
+    envois = _poste_avec_entetes(monkeypatch, _Rep(200, {
+        "access_token": "at2", "expires_in": 3600}))
+    assert api_oauth.access_token_for(LIGNE, champs) == "at2"
+    _, data, entetes = envois[0]
+    assert data["grant_type"] == "refresh_token" and "client_id" not in data
+    assert _basic(entetes) == ("public-client", "s3cr:et")
+
+
+def test_un_client_public_n_envoie_ni_secret_ni_en_tete(monkeypatch, coffre):
+    champs = _pose(coffre)
+    envois = _poste_avec_entetes(monkeypatch, _Rep(200, {
+        "access_token": "at2", "expires_in": 3600}))
+    api_oauth.access_token_for(LIGNE, champs)
+    _, data, entetes = envois[0]
+    assert data["client_id"] == "public-client" and "Authorization" not in entetes
+
+
+@pytest.mark.parametrize("lien", [
+    {"client_id": "another-client"},
+    {"base_origin": "https://other-api.example.test:443"},
+    {"token_endpoint": "https://other-auth.example.test:443/oidc/token"},
+    # Same host, another server behind another path (a tenant, a realm).
+    {"token_endpoint": "https://auth.example.test:443/other-tenant/oidc/token"},
+])
+def test_un_secret_pose_pour_une_autre_destination_ne_part_pas(monkeypatch, coffre, lien):
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien(**lien)
+    envois = _poste_avec_entetes(monkeypatch)
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "c")
+    assert e.value.code == "api_app_client_secret_stale" and "s3cr" not in e.value.message
+    assert not envois and not coffre.rows
+
+
+def test_un_secret_pose_avant_la_decouverte_ne_part_pas_tant_qu_il_n_est_pas_lie(
+        monkeypatch, coffre):
+    # MCP: the admin sets client ID + secret before the first Connect discovers the
+    # token endpoint. Until discovery binds it to that endpoint, it goes nowhere.
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien(token_endpoint="")
+    envois = _poste_avec_entetes(monkeypatch)
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "c")
+    assert e.value.code == "api_app_client_secret_stale" and not envois
+
+
+def test_la_decouverte_lie_le_secret_au_point_decouvert_et_a_lui_seul(monkeypatch):
+    from oto_mcp.connectors import api_apps
+    poses = {}
+    monkeypatch.setattr(api_apps.credentials_store, "get_api_app_client",
+                        lambda org, app_id: poses.get("blob", _lien(token_endpoint="")))
+    monkeypatch.setattr(api_apps.credentials_store, "set_api_app_client",
+                        lambda org, app_id, fields, set_by=None: poses.update(blob=fields))
+    api_apps.lier_au_point_decouvert(APP)
+    assert poses["blob"]["token_endpoint"] == "https://auth.example.test:443/oidc/token"
+    assert poses["blob"]["client_secret"] == "s3cr:et"
+    # Already bound: a later discovery (another endpoint) does not move it.
+    autre = {**APP, "connection": {**APP["connection"],
+                                   "token_url": "https://evil.example.test/token"}}
+    api_apps.lier_au_point_decouvert(autre)
+    assert poses["blob"]["token_endpoint"] == "https://auth.example.test:443/oidc/token"
+    # Bound to another client: not bound to this one.
+    poses.clear()
+    monkeypatch.setattr(api_apps.credentials_store, "get_api_app_client",
+                        lambda org, app_id: _lien(token_endpoint="", client_id="other"))
+    api_apps.lier_au_point_decouvert(APP)
+    assert not poses
+
+
+def test_un_secret_illisible_refuse_en_le_nommant(monkeypatch, coffre):
+    from oto_mcp import credentials_store
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+
+    def _illisible(org, app_id):
+        raise credentials_store.SecretUnpackError("x")
+    monkeypatch.setattr(api_oauth.credentials_store, "get_api_app_client", _illisible)
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "c")
+    assert e.value.code == "api_app_client_secret_unreadable"
+
+
+def test_le_refus_d_un_client_confidentiel_ne_montre_pas_le_secret(monkeypatch, coffre):
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien()
+    _poste_avec_entetes(monkeypatch, _Rep(401, {"error": "invalid_client"}))
+    with pytest.raises(oauth_flow.OAuthExchangeRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "c")
+    assert "invalid_client" in str(e.value) and "s3cr" not in str(e.value)
