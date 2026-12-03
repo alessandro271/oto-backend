@@ -25,7 +25,7 @@ Sous le code d'avant, les blocages restent posés et leur refus redevient celui 
 limite du jour.
 
 Révision : 20261202_1148_cause_blocages
-Précédente : 20261201_1720_agents_sans_office
+Précédente : 20261202_1132_file_expiry
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from alembic import op
 from oto_mcp.db.schema.credits import CAUSE_DES_BLOCAGES
 
 revision = "20261202_1148_cause_blocages"
-down_revision = "20261201_1720_agents_sans_office"
+down_revision = "20261202_1132_file_expiry"
 branch_labels = None
 depends_on = None
 

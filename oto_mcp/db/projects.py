@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Optional
 
@@ -17,7 +18,7 @@ import psycopg
 
 logger = logging.getLogger(__name__)
 
-from ._conn import _connect
+from ._conn import _connect, transaction_d_ecriture
 from . import jetons_de_lien as _jetons
 from ._partage_vivant import PARTAGE_VIVANT, PARTAGE_VIVANT_G
 from . import backlinks as _backlinks
@@ -1805,21 +1806,35 @@ def list_project_activity(project_id: int, limit: int = 50) -> list[dict]:
 
 # --- Fichiers bruts d'un projet (carte « Autre document », ADR 0032 §3) -------
 _PFILE_COLS = ("id, project_id, s3_key, filename, mime, size_bytes, title, "
-               "description, summary, public, public_url, created_by, created_at")
+               "description, summary, public, public_url, created_by, created_at, "
+               "expires_at")
+
+# L'échéance d'un fichier GARDÉ pour un temps (un gros fichier déposé par parties,
+# `large_uploads.keep_days`) : passée, la boucle `fichiers_echus` le retire, objet et
+# ligne. NULL = gardé tant qu'on ne le supprime pas — tout fichier d'avant, et tout
+# fichier déposé autrement. Posée par la révision `20261202_1132_file_expiry` ET par le
+# démarrage (`_init`, sous garde de catalogue), même DDL.
+COLONNE_EXPIRES_AT = "expires_at"
+DDL_COLONNE_EXPIRES_AT = (f"ALTER TABLE project_files ADD COLUMN IF NOT EXISTS "
+                          f"{COLONNE_EXPIRES_AT} TIMESTAMPTZ")
+DDL_INDEX_EXPIRES_AT = ("CREATE INDEX IF NOT EXISTS idx_project_files_expires "
+                        "ON project_files(expires_at) WHERE expires_at IS NOT NULL")
 
 
 def add_project_file(project_id: int, s3_key: str, filename: str, *,
                      mime: Optional[str] = None, size_bytes: Optional[int] = None,
                      title: Optional[str] = None, description: Optional[str] = None,
-                     created_by: Optional[str] = None) -> dict:
+                     created_by: Optional[str] = None, expires_at=None) -> dict:
     """Enregistre un fichier brut (déjà uploadé en S3) attaché au projet. Le blob
-    durable vit dans Object Storage (`s3_key`) ; cette ligne porte sa métadonnée."""
+    durable vit dans Object Storage (`s3_key`) ; cette ligne porte sa métadonnée.
+    `expires_at` (datetime) : la date où `fichiers_echus` le retire ; None = gardé."""
     with _connect() as conn:
         row = conn.execute(
             "INSERT INTO project_files (project_id, s3_key, filename, mime, "
-            "size_bytes, title, description, created_by) "
-            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {_PFILE_COLS}",
-            (project_id, s3_key, filename, mime, size_bytes, title, description, created_by),
+            "size_bytes, title, description, created_by, expires_at) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {_PFILE_COLS}",
+            (project_id, s3_key, filename, mime, size_bytes, title, description, created_by,
+             expires_at),
         ).fetchone()
         conn.execute("UPDATE projects SET updated_at = NOW() WHERE id = %s", (project_id,))
         return dict(row)
@@ -1833,6 +1848,115 @@ def list_project_files(project_id: int) -> list[dict]:
             (project_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def project_files_expired(limit: int = 50) -> list[dict]:
+    """Les fichiers dont l'échéance est passée, les plus anciens d'abord."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, project_id, s3_key, filename, title, expires_at, "
+            "expires_at < NOW() - INTERVAL '24 hours' AS en_retard FROM project_files "
+            "WHERE expires_at IS NOT NULL AND expires_at <= NOW() "
+            "ORDER BY expires_at LIMIT %s", (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def project_files_large_active(org_id: int) -> list[dict]:
+    """Les gros fichiers non échus (`expires_at` à venir) des projets qui PEUVENT vivre
+    dans l'org `org_id` : possédés par l'org, par une de ses équipes, ou par un compte
+    (l'org d'un projet perso se résout ensuite, `large_uploads._org_du_projet`). Rend
+    `project_id` et `size_bytes` — de quoi tenir le plafond de l'org."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT f.project_id, f.size_bytes FROM project_files f "
+            "JOIN projects p ON p.id = f.project_id "
+            "WHERE f.expires_at IS NOT NULL AND f.expires_at > NOW() AND ("
+            "  p.owner_type = 'user'"
+            "  OR (p.owner_type = 'org' AND p.owner_id = %(org)s::text)"
+            "  OR (p.owner_type = 'group' AND p.owner_id IN ("
+            "      SELECT id::text FROM org_groups WHERE org_id = %(org)s)))",
+            {"org": int(org_id)}).fetchall()
+        return [dict(r) for r in rows]
+
+
+def cles_de_fichiers_projet(cles: list[str]) -> set[str]:
+    """Parmi `cles`, celles qu'une ligne de `project_files` référence."""
+    if not cles:
+        return set()
+    with _connect() as conn:
+        rows = conn.execute("SELECT s3_key FROM project_files WHERE s3_key = ANY(%s)",
+                            (list(cles),)).fetchall()
+        return {r["s3_key"] for r in rows}
+
+
+class VerrouOccupe(Exception):
+    """Le verrou d'un périmètre de gros fichiers n'a pas été obtenu dans le délai."""
+
+
+#: Le délai d'attente du verrou (ms) : la section qu'il protège ne fait que des
+#: lectures et une écriture en base, jamais d'appel au stockage.
+VERROU_GROS_FICHIERS_MS = 2000
+#: L'attente d'un autre verrou (ms) pour les requêtes faites SOUS ce verrou.
+ATTENTE_SOUS_VERROU_MS = 5000
+
+
+@contextmanager
+def verrou_gros_fichiers(perimetre: str) -> Iterator[None]:
+    """Le verrou consultatif d'un PÉRIMÈTRE de gros fichiers (une org), pris DANS la
+    transaction d'écriture du bloc (`transaction_d_ecriture`) : chaque `_connect()`
+    imbriqué — le droit, les octets actifs, le jeton, la ligne — réutilise la même
+    connexion, et l'écriture est validée avec le verrou, à la sortie du bloc. Une
+    seule connexion du pool par appel. Attente bornée (`VERROU_GROS_FICHIERS_MS`) :
+    au-delà, `VerrouOccupe`. Le bloc ne fait AUCUN appel au stockage."""
+    with transaction_d_ecriture():
+        with _connect() as conn:
+            conn.execute(f"SET LOCAL lock_timeout = {int(VERROU_GROS_FICHIERS_MS)}")
+            try:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                             ("large_project_files:" + perimetre,))
+            except psycopg.errors.LockNotAvailable:
+                raise VerrouOccupe(perimetre) from None
+            # Le verrou tenu, les requêtes de la section gardent une attente bornée.
+            conn.execute(f"SET LOCAL lock_timeout = {int(ATTENTE_SOUS_VERROU_MS)}")
+        yield
+
+
+def gros_depots_ouverts(perimetre: str, vie_s: int) -> int:
+    """Combien de dépôts de gros fichiers ce périmètre a d'ouverts (moins de `vie_s`
+    secondes). À lire SOUS `verrou_gros_fichiers`, avec la réservation qu'il autorise."""
+    with _connect() as conn:
+        return int(conn.execute(
+            "SELECT count(*) AS n FROM large_upload_slots WHERE perimetre = %s "
+            "AND opened_at > clock_timestamp() - make_interval(secs => %s)",
+            (perimetre, int(vie_s))).fetchone()["n"])
+
+
+def reserver_gros_depot(project_id: int, perimetre: str, s3_key: str) -> int:
+    """Pose la ligne d'un dépôt ouvert ; rend son numéro (séquence du serveur)."""
+    with _connect() as conn:
+        return int(conn.execute(
+            "INSERT INTO large_upload_slots (project_id, perimetre, s3_key) "
+            "VALUES (%s, %s, %s) RETURNING id",
+            (int(project_id), perimetre, s3_key)).fetchone()["id"])
+
+
+def liberer_gros_depot(s3_key: str) -> None:
+    """Retire la ligne du dépôt ouvert sous `s3_key` (clos, abandonné ou refusé)."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM large_upload_slots WHERE s3_key = %s", (s3_key,))
+
+
+def gros_depots_echus(vie_s: int) -> list[str]:
+    """Les clés de stockage des dépôts que plus aucun lien ne peut clore (ouverts depuis
+    `vie_s` secondes ou plus). Leur ligne reste : on la retire une fois l'objet traité
+    (`liberer_gros_depot`)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT s3_key FROM large_upload_slots "
+            "WHERE opened_at <= clock_timestamp() - make_interval(secs => %s) "
+            "ORDER BY opened_at", (int(vie_s),)).fetchall()
+        return [r["s3_key"] for r in rows]
 
 
 def get_project_file(file_id: int) -> Optional[dict]:
@@ -1981,7 +2105,8 @@ def duplicate_project(src_id: int, new_name: str, owner_type: str, owner_id: str
                       lisible: Callable[[str, str], bool]) -> int:
     """Copie un projet en un NOUVEAU projet possédé par `(owner_type, owner_id)` :
     brief + arbre des docs (hiérarchie préservée) + liens (label/role/config) +
-    fichiers bruts (copie S3, repartis PRIVÉS). Un lien `procedure` vers une procédure
+    fichiers bruts (copie S3, repartis PRIVÉS ; un gros fichier temporaire n'est pas
+    copié, un avertissement le dit). Un lien `procedure` vers une procédure
     d'une AUTRE org est COPIÉ dans l'org cible (non destructif, slug suffixé) et le lien
     repointé dessus (sinon le lien pendrait sur l'org source, illisible / fuite) ; une
     procédure déjà dans l'org cible garde son pointeur (savoir partagé). Un lien `tableau` est par défaut un
@@ -2134,6 +2259,13 @@ def duplicate_project(src_id: int, new_name: str, owner_type: str, owner_id: str
 
     # Fichiers bruts : copie S3 server-side, la copie repart privée (public=false).
     for f in list_project_files(src_id):
+        if f.get("expires_at") is not None:
+            # Un gros fichier (`large_uploads`) n'est jamais recopié : il ne vit que par
+            # le droit et sous le plafond de son org, jugés au dépôt — une copie les
+            # contournerait (et `copy_object` s'arrête à 5 Go).
+            warnings.append(f"fichier « {f.get('title') or f['filename']} » : gros "
+                            "fichier temporaire, non copié (le redéposer dans la copie).")
+            continue
         try:
             new_key = media_store.copy_object(f["s3_key"], "project-files", str(new_id))
         except Exception:

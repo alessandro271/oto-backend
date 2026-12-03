@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261201_1720_agents_sans_office"
+_PRECEDENTE = "20261202_1132_file_expiry"
 _REVISION = "20261202_1148_cause_blocages"
 
 
