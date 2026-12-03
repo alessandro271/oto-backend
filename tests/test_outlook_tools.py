@@ -680,3 +680,172 @@ def test_un_deplacement_refuse_la_redaction_et_le_draft_id(client, op):
     with pytest.raises(McpError, match="does not use `draft_id`"):
         _tool("outlook_act")(op=op, message_ids=["m1"], draft_id="d1")
     client.move.assert_not_called()
+
+
+# --- boîte partagée ou déléguée (`mailbox`) ---------------------------------------
+#
+# Lire une autre boîte que celle de la personne exige le palier À LA DEMANDE d'Outlook
+# (`Mail.Read.Shared`, `auth/microsoft.SERVICE_ON_DEMAND_TIER`) : vérifié sur le compte
+# désigné, jeton renouvelé UNE fois s'il manque, puis refus avec le lien d'approbation
+# de la carte Outlook. Le `mailbox` va à la lib seulement quand il est donné.
+
+COURRIER = "Mail.ReadWrite Mail.Send User.Read offline_access"
+PARTAGE = COURRIER + " Mail.Read.Shared"
+BOITE = "contact@contoso.example"
+
+
+@pytest.fixture
+def boite(client, monkeypatch):
+    """Le compte désigné (`resolve_account`) et son `meta`, que le renouvellement peut
+    faire évoluer comme `access_token_for` relit `grant.scope` ; les jetons demandés
+    (`renew` compris) et les liens d'approbation construits."""
+    import types
+
+    etat = types.SimpleNamespace(meta={"scopes": COURRIER}, apres_renouvellement=None,
+                                 liens=[])
+
+    def jeton(sub, service, renew=False):
+        assert service == "outlook"
+        if renew and etat.apres_renouvellement is not None:
+            etat.meta = {**etat.meta, "scopes": etat.apres_renouvellement}
+        return "AT-neuf" if renew else "AT-cache"
+
+    def compte(sub, service, account=None):
+        assert service == "outlook"
+        return object(), dict(etat.meta)
+
+    def lien(sub, services, tenant=None, return_app="", connector=None):
+        etat.liens.append((services, tenant, connector))
+        return "https://login.example/adminconsent?x=1"
+
+    monkeypatch.setattr("oto_mcp.auth.microsoft.access_token_for", jeton)
+    monkeypatch.setattr("oto_mcp.auth.microsoft.resolve_account", compte)
+    monkeypatch.setattr("oto_mcp.auth.microsoft.admin_consent_url", lien)
+    etat.client = client
+    return etat
+
+
+def test_lire_une_boite_partagee_passe_la_boite_au_client(boite):
+    boite.meta = {"scopes": PARTAGE}
+    c = boite.client
+    c.search_messages.return_value = [MSG]
+    out = _tool("outlook")(query="facture", mailbox=f" {BOITE} ", limit=5)
+    c.search_messages.assert_called_once_with("facture", folder=None, top=5, unread=None,
+                                              mailbox=BOITE)
+    assert out["count"] == 1 and c.jetons == ["AT-cache"] and boite.liens == []
+    c.list_folders.return_value = []
+    _tool("outlook")(op="folders", mailbox=BOITE)
+    c.list_folders.assert_called_once_with(limit=25, mailbox=BOITE)
+    c.get_message.return_value = {**MSG, "body": {"content": "x"}}
+    c.list_attachments.return_value = [{"id": "a1", "name": "f.pdf"}]
+    out = _tool("outlook")(op="get", message_id="m1", mailbox=BOITE)
+    c.get_message.assert_called_once_with("m1", mailbox=BOITE)
+    c.list_attachments.assert_called_once_with("m1", mailbox=BOITE)
+    assert out["attachments"][0]["id"] == "a1"
+
+
+def test_piece_jointe_d_une_boite_partagee_et_sa_source(boite, depots):
+    boite.meta = {"scopes": PARTAGE}
+    c = boite.client
+    c.list_attachments.return_value = [{"id": "a1", "name": "notes.txt"}]
+    c.get_attachment_content.return_value = _contenu("notes.txt", "text/plain", b"bonjour")
+    out = _tool("outlook")(op="attachment", message_id="m1", filename="notes.txt",
+                           mailbox=BOITE)
+    c.list_attachments.assert_called_once_with("m1", mailbox=BOITE)
+    c.get_attachment_content.assert_called_once_with(
+        "m1", "a1", max_bytes=EXCHANGE_ATTACHMENT_MAX, mailbox=BOITE)
+    # La source redésigne la pièce DANS cette boîte : sans elle, le dépôt relirait la
+    # boîte de la personne.
+    assert out["source"] == {"kind": "outlook", "message_id": "m1",
+                             "attachment_id": "a1", "mailbox": BOITE}
+
+
+def test_sans_palier_un_renouvellement_puis_refus_avec_le_lien(boite):
+    boite.meta = {"scopes": COURRIER, "tenant": "contoso.onmicrosoft.com"}
+    with pytest.raises(McpError) as e:
+        _tool("outlook")(mailbox=BOITE)
+    assert "Reading a shared or delegated mailbox requires your Microsoft admin's " \
+           "approval" in str(e.value)
+    assert "Mail.Read.Shared" in str(e.value)
+    assert "https://login.example/adminconsent?x=1" in str(e.value)
+    assert boite.liens == [(("outlook",), "contoso.onmicrosoft.com", "outlook")]
+    assert boite.client.jetons == ["AT-neuf"], "UN renouvellement forcé avant de refuser"
+    boite.client.search_messages.assert_not_called()
+
+
+def test_une_approbation_donnee_depuis_est_vue_au_renouvellement(boite):
+    boite.apres_renouvellement = PARTAGE
+    boite.client.list_folders.return_value = []
+    _tool("outlook")(op="folders", mailbox=BOITE)
+    boite.client.list_folders.assert_called_once_with(limit=25, mailbox=BOITE)
+    assert boite.client.jetons == ["AT-neuf"] and boite.liens == []
+
+
+def _refus_de_boite(status, code):
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto.tools.microsoft import MailboxAccessError
+
+    return MailboxAccessError(BOITE, UpstreamHTTPError(
+        status, {"error": {"code": code, "message": "nope"}}, service="microsoft"))
+
+
+def test_une_boite_refusee_est_nommee_jamais_la_sienne_a_la_place(boite):
+    boite.meta = {"scopes": PARTAGE}
+    c = boite.client
+    c.get_message.side_effect = _refus_de_boite(404, "ErrorItemNotFound")
+    with pytest.raises(McpError, match=f"No access to mailbox {BOITE}"):
+        _tool("outlook")(op="get", message_id="m1", mailbox=BOITE)
+    assert c.jetons == ["AT-cache"], "un 404 ne renouvelle pas"
+    # Un 403 alors que le coffre connaît le palier : jeton d'avant l'approbation,
+    # renouvelé UNE fois, puis refus nommé.
+    c.get_message.reset_mock()
+    c.jetons[:] = []
+    c.get_message.side_effect = _refus_de_boite(403, "ErrorAccessDenied")
+    with pytest.raises(McpError, match=f"No access to mailbox {BOITE}.*HTTP 403"):
+        _tool("outlook")(op="get", message_id="m1", mailbox=BOITE)
+    assert c.jetons == ["AT-cache", "AT-neuf"] and c.get_message.call_count == 2
+    assert all(call.kwargs == {"mailbox": BOITE} for call in c.get_message.call_args_list)
+
+
+def test_piece_jointe_403_renouvele_une_fois_puis_lue(boite, depots):
+    boite.meta = {"scopes": PARTAGE}
+    c = boite.client
+    c.get_attachment_content.side_effect = [
+        _refus_de_boite(403, "ErrorAccessDenied"),
+        _contenu("notes.txt", "text/plain", b"bonjour")]
+    out = _tool("outlook")(op="attachment", message_id="m1", attachment_id="a1",
+                           mailbox=BOITE)
+    assert out["content"] == "bonjour" and c.jetons == ["AT-cache", "AT-neuf"]
+
+
+@pytest.mark.parametrize("op, extra", [("drafts", {}),
+                                       ("draft", {"body": "x", "to": ["m@f.example"]})])
+def test_les_brouillons_refusent_une_autre_boite(boite, op, extra):
+    with pytest.raises(McpError, match="person's own mailbox only"):
+        _tool("outlook")(op=op, mailbox=BOITE, **extra)
+    assert boite.client.jetons == []
+    boite.client.create_draft.assert_not_called()
+
+
+def test_une_boite_vide_est_refusee(boite):
+    with pytest.raises(McpError, match="`mailbox` is empty"):
+        _tool("outlook")(mailbox="  ")
+    assert boite.client.jetons == []
+
+
+def test_sans_boite_rien_ne_change(boite):
+    """La boîte de la personne : ni palier lu, ni `mailbox` passé à la lib."""
+    boite.client.search_messages.return_value = []
+    _tool("outlook")()
+    boite.client.search_messages.assert_called_once_with(None, folder=None, top=25,
+                                                         unread=None)
+    assert boite.client.jetons == ["AT-cache"] and boite.liens == []
+
+
+def test_la_description_dit_la_boite_partagee():
+    outil = asyncio.run(_mcp().get_tool("outlook"))
+    assert "shared or delegated mailbox" in outil.description
+    assert "shared or delegated mailbox" in \
+        outil.parameters["properties"]["mailbox"]["description"]
+    act = asyncio.run(_mcp().get_tool("outlook_act"))
+    assert "mailbox" not in act.parameters["properties"], "écrire reste sur sa boîte"

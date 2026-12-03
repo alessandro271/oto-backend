@@ -70,6 +70,7 @@ def _faux_scopes():
     s.IDENTITY = ("offline_access", "User.Read")
     s.FILES = (G + "Files.ReadWrite.All", G + "Sites.ReadWrite.All")
     s.MAIL = (G + "Mail.ReadWrite", G + "Mail.Send")
+    s.MAIL_SHARED = (G + "Mail.Read.Shared",)
     s.CALENDAR = (G + "Calendars.ReadWrite",)
     s.TEAMS = (G + "Team.ReadBasic.All", G + "Chat.ReadWrite")
     s.NOTES = (G + "Notes.ReadWrite.All",)
@@ -82,8 +83,8 @@ def _faux_scopes():
     s.POWERBI = (PBI + "Workspace.Read.All", PBI + "Report.Read.All", PBI + "Dataset.Read.All")
     s.POWERBI_REFRESH = (PBI + ".default", "offline_access")
     canon = {n.removeprefix(G).lower(): n.removeprefix(G)
-             for t in (s.IDENTITY, s.FILES, s.MAIL, s.CALENDAR, s.TEAMS, s.NOTES, s.DIRECTORY,
-                       s.TEAMS_ADMIN, s.POWERBI)
+             for t in (s.IDENTITY, s.FILES, s.MAIL, s.MAIL_SHARED, s.CALENDAR, s.TEAMS, s.NOTES,
+                       s.DIRECTORY, s.TEAMS_ADMIN, s.POWERBI)
              for n in t}
 
     def _court(n):
@@ -845,7 +846,37 @@ def test_la_fiche_teams_dit_le_palier_admin_qui_manque(env):
     env.coffre.meta("jane@contoso.example")["scopes"] += " ChannelMessage.Read.All"
     assert hint(SUB, None, None, {}) is None
     # Un service sans palier admin n'en dit rien.
-    assert env.auth.admin_scopes("outlook") == ()
+    assert env.auth.admin_scopes("onenote") == ()
+
+
+def test_le_palier_outlook_se_demande_a_l_usage_jamais_a_la_connexion(env):
+    """Lire une boîte partagée ou déléguée (`Mail.Read.Shared`) : un palier À LA
+    DEMANDE. Ni dans le consentement de la carte (un annuaire qui a approuvé Outlook
+    renverrait sinon chacun vers son administrateur, et les comptes déjà connectés ne
+    seraient plus reconnus), ni dans l'indice de la fiche (du bruit pour tous) ; mais
+    dans le lien d'approbation de la carte Outlook, et vu au renouvellement."""
+    s = env.coeur.scopes
+    assert env.auth.scopes_for("outlook") == s.IDENTITY + s.MAIL
+    assert env.auth.admin_scopes("outlook") == s.MAIL_SHARED
+    assert env.auth.services_granted(SCOPE_COURRIER) == ["outlook"], \
+        "un compte sans le palier reste un compte Outlook"
+    # La fiche Outlook ne dit rien du palier qui manque.
+    env.coffre.poser("jane@contoso.example", "RT1", {"scopes": SCOPE_COURRIER})
+    assert env.auth._etape_manquante_for("outlook")(SUB, None, None, {}) is None
+    # Le lien demandé depuis la carte Outlook l'approuve ; celui de SharePoint, non.
+    out = env.auth.admin_approval(SUB, connector="outlook")
+    assert out["services"] == ["outlook"]
+    demandes = set(env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    assert demandes == set(s.IDENTITY + s.MAIL + s.MAIL_SHARED)
+    env.auth.admin_approval(SUB, connector="sharepoint")
+    assert not set(s.MAIL_SHARED) & set(
+        env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    # Une fois approuvé, le renouvellement (`.default`) le fait entrer dans `meta.scopes`.
+    env.coeur.auth.refresh.return_value = _grant(
+        "AT2", "RT1", scope=SCOPE_COURRIER + " Mail.Read.Shared")
+    env.auth.access_token_for(SUB, "outlook")
+    assert env.auth.has_scopes(env.coffre.meta("jane@contoso.example"), s.MAIL_SHARED)
+    assert env.auth._etape_manquante_for("outlook")(SUB, None, None, {}) is None
 
 
 # ── Approbation d'un administrateur ─────────────────────────────────────────

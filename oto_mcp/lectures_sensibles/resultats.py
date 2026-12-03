@@ -154,10 +154,15 @@ def retirer_de(segment: Any, appels_connus: Iterable[Any],
     def _a_retirer_nom(outil: str) -> bool:
         return not outil or sans_conservation(outil)
 
+    def _reponse_a_retirer(nom: str) -> bool:
+        # Une `functionResponse` ne porte que le nom de l'outil appelé : celui d'`oto_call`
+        # ne dit pas sa cible, son résultat se juge comme celui d'un appel inconnu.
+        return inconnus if nom == _OTO_CALL else _a_retirer_nom(nom)
+
     def a_retirer(i: Any) -> bool:
         cibles = vises.get(str(i) if i is not None else "")
         if not cibles:
             return inconnus
         return any(_a_retirer_nom(o) for o in cibles)
 
-    return retirer(segment, a_retirer, nom_a_retirer=_a_retirer_nom)
+    return retirer(segment, a_retirer, nom_a_retirer=_reponse_a_retirer)

@@ -28,6 +28,16 @@ id given in Outlook's older format; an attachment
 travels inline up to 3 MB, and one with a `content_id` is an inline image (`cid:`);
 Graph does not expose the Outlook signature, so nothing is appended to a body.
 
+**Shared and delegated mailboxes** (`mailbox`, `oto.tools.microsoft.mail`): the reads
+(search/get/attachment/folders) may name another mailbox the person was given access to
+in Exchange — a departed colleague's mailbox turned shared, a delegated one. Such a
+read needs Outlook's ON-DEMAND tier (`Mail.Read.Shared`,
+`auth/microsoft.SERVICE_ON_DEMAND_TIER`), granted by the administrator's approval link
+of the Outlook card, never asked at connection: without it the read is refused with that
+link (`_microsoft_graph.read_mailbox`, one token renewal at most). A mailbox Graph
+refuses is named (`MailboxAccessError`) — never a fallback on the person's own. Drafts,
+sending and moves stay on the person's own mailbox.
+
 ⚠️ `outlook_act` WRITES to the person's mailbox: send, archive, trash, move. `outlook`
 writes only drafts; its default is `op="search"` — a READ.
 """
@@ -43,7 +53,7 @@ from fastmcp.tools.tool import ToolResult
 
 from .. import access, file_content, file_source, output_projection
 from ._microsoft_graph import (EXCHANGE_ATTACHMENT_MAX, attachment, bad, client_for,
-                               markdown_html, need, raw, refuse_ignored, run)
+                               markdown_html, need, raw, read_mailbox, refuse_ignored, run)
 from .lecture import ACTE, SIMULATION, documente
 
 logger = logging.getLogger(__name__)
@@ -53,6 +63,8 @@ _SERVICE = "outlook"
 _LABEL = "Outlook"
 
 _OPS = ("search", "get", "attachment", "drafts", "folders", "draft")
+#: The ops that read the person's OWN mailbox only: drafts are written and listed there.
+_OPS_SANS_BOITE = ("drafts", "draft")
 _ACT_OPS = ("send", "archive", "trash", "move")
 
 
@@ -100,13 +112,16 @@ def _piece(a: dict) -> dict:
 
 
 def _avec_source(out: Union[dict, ToolResult], message_id: str,
-                 attachment_id: str) -> Union[dict, ToolResult]:
+                 attachment_id: str, mailbox: Optional[str] = None) -> Union[dict, ToolResult]:
     """The attachment's `source` (`file_source`, kind `outlook`) added to what
     op="attachment" serves: the reference another tool takes to file it elsewhere
     (`sharepoint_file`, `drive_file`, … `op="upload"`) without its bytes going through the
     agent. In the dict as `source`; on an image answer, in its free-text line (a JSON
-    there would have the response re-emitted without its image blocks)."""
-    source = {"kind": "outlook", "message_id": message_id, "attachment_id": attachment_id}
+    there would have the response re-emitted without its image blocks). Read in a shared
+    or delegated mailbox, the source names it (`mailbox`): without it, the drop would
+    read the person's own mailbox, where the message is not."""
+    source = {"kind": "outlook", "message_id": message_id, "attachment_id": attachment_id,
+              **({} if mailbox is None else {"mailbox": mailbox})}
     if isinstance(out, dict):
         return {**out, "source": source}
     ligne = out.content[0]
@@ -228,6 +243,14 @@ _OUTLOOK_DOC = f"""The person's Outlook mailbox — READ it, or prepare a DRAFT.
 sends, archives, trashes or moves: that is `outlook_act`, the tool your client asks you to
 confirm.
 
+**Another mailbox** (`mailbox`, an address): op="search", "get", "attachment" and
+"folders" can READ a shared or delegated mailbox the person was given access to in
+Exchange (e.g. a departed colleague's mailbox turned shared). Read only: drafts and
+`outlook_act` stay on the person's own mailbox. It needs a Microsoft 365 administrator's
+approval once for the organization: without it the call is refused and returns the
+approval link to send. A mailbox the person cannot open is refused, naming it — never
+read in her own mailbox instead.
+
 `op`:
 - **"search"** (default): messages, most recent first, without their body (`preview`
   only). `query` is an Outlook (KQL) search — `from:jane subject:invoice`, plain words;
@@ -245,7 +268,8 @@ confirm.
   (`image_unavailable` says why an image or scan was not served as image). EVERY answer
   also carries a short-lived signed link to the original file (`url`, `raw_url`, or in
   the text line of an image answer) and its `source` — `{{"kind": "outlook",
-  "message_id": …, "attachment_id": …}}` — that `sharepoint_file`, `drive_file` and the
+  "message_id": …, "attachment_id": …}}` (plus `mailbox` when read in another mailbox)
+  — that `sharepoint_file`, `drive_file` and the
   other tools with a `source` take to file it elsewhere: the server fetches it, its
   bytes never go through you.
 - **"drafts"**: the drafts, most recent first — a draft `id` is what
@@ -271,6 +295,8 @@ Args:
     limit: op="search"/"drafts"/"folders" — max items (default 25).
     sheet: op="attachment" of an .xlsx — sheet name or 0-based index.
     max_rows: op="attachment" of an .xlsx — rows per sheet (default 200).
+    mailbox: op="search"/"get"/"attachment"/"folders" — a shared or delegated mailbox
+        to read (its address), instead of the person's own; ids come from reading it.
     full: return Graph's raw objects instead of the trimmed view.
     fields: op="search"/"drafts" — keep only these keys of each message.
     For op="draft":
@@ -433,6 +459,7 @@ def register(mcp: FastMCP) -> None:
         max_rows: Optional[int] = None,
         full: bool = False,
         fields: Optional[list[str]] = None,
+        mailbox: Optional[str] = None,
         body: Optional[str] = None,
         html: Optional[str] = None,
         html_source: Optional[dict] = None,
@@ -451,6 +478,16 @@ def register(mcp: FastMCP) -> None:
             raise bad(f"`sheet`/`max_rows` only apply to op='attachment' (got op='{op}').")
         if fields is not None and op not in ("search", "drafts"):
             raise bad(f"`fields` only applies to op='search'/'drafts' (got op='{op}').")
+        if mailbox is not None:
+            if op in _OPS_SANS_BOITE:
+                raise bad(f"`mailbox` reads a shared or delegated mailbox (op='search', "
+                          f"'get', 'attachment', 'folders'); drafts are written and listed "
+                          f"in the person's own mailbox only — not op='{op}'. Nothing "
+                          "was done.")
+            if not mailbox.strip():
+                raise bad("`mailbox` is empty — omit it to read the person's own mailbox.")
+            mailbox = mailbox.strip()
+        boite = {} if mailbox is None else {"mailbox": mailbox}
         if op == "draft":
             refuse_ignored(op, query=query, folder=folder, unread=unread,
                            message_id=message_id, attachment_id=attachment_id,
@@ -462,7 +499,10 @@ def register(mcp: FastMCP) -> None:
                             cc=cc, bcc=bcc, subject=subject, reply_to=reply_to,
                             reply_all=reply_all, attachments=attachments)
         vue = raw if full else _message
-        c = _client()
+
+        def _lire(fn):
+            """`fn(c)` on the person's own mailbox, or on `mailbox` under its tier."""
+            return read_mailbox(fn, mailbox)
 
         def _liste(messages: list) -> dict:
             out = {"messages": [vue(m) for m in messages], "count": len(messages)}
@@ -473,20 +513,20 @@ def register(mcp: FastMCP) -> None:
                            filename=filename)
             if query is not None and not query.strip():
                 raise bad("`query` is empty — omit it to list the most recent messages.")
-            return _liste(_run(lambda: c.search_messages(query, folder=folder, top=limit,
-                                                         unread=unread)))
+            return _liste(_lire(lambda c: c.search_messages(
+                query, folder=folder, top=limit, unread=unread, **boite)))
 
         if op == "drafts":
             refuse_ignored(op, query=query, folder=folder, unread=unread,
                            message_id=message_id, attachment_id=attachment_id,
                            filename=filename)
-            return _liste(_run(lambda: c.search_messages(folder="drafts", top=limit)))
+            return _liste(_lire(lambda c: c.search_messages(folder="drafts", top=limit)))
 
         if op == "folders":
             refuse_ignored(op, query=query, folder=folder, unread=unread,
                            message_id=message_id, attachment_id=attachment_id,
                            filename=filename)
-            dossiers = _run(lambda: c.list_folders(limit=limit))
+            dossiers = _lire(lambda c: c.list_folders(limit=limit, **boite))
             return {"folders": [raw(f) if full else _dossier(f) for f in dossiers],
                     "count": len(dossiers)}
 
@@ -494,8 +534,13 @@ def register(mcp: FastMCP) -> None:
             refuse_ignored(op, query=query, folder=folder, unread=unread,
                            attachment_id=attachment_id, filename=filename)
             mid = need(message_id, "message_id", op)
-            m = _run(lambda: c.get_message(mid))
-            pieces = _run(lambda: c.list_attachments(mid)) if m.get("hasAttachments") else []
+
+            def _message_et_pieces(c: MailClient) -> tuple[dict, list]:
+                m = c.get_message(mid, **boite)
+                return m, (c.list_attachments(mid, **boite) if m.get("hasAttachments")
+                           else [])
+
+            m, pieces = _lire(_message_et_pieces)
             if full:
                 return {**m, "attachments": pieces}
             return {**_message(m), "body": (m.get("body") or {}).get("content"),
@@ -508,9 +553,9 @@ def register(mcp: FastMCP) -> None:
             if (attachment_id is None) == (filename is None):
                 raise bad("op='attachment' requires `attachment_id` OR `filename` "
                           "(only one) — both come from op='get'.")
-            piece, data = attachment(c, mid, attachment_id=attachment_id,
-                                     filename=filename, max_bytes=EXCHANGE_ATTACHMENT_MAX,
-                                     label=_LABEL)
+            piece, data = _lire(lambda c: attachment(
+                c, mid, attachment_id=attachment_id, filename=filename,
+                max_bytes=EXCHANGE_ATTACHMENT_MAX, label=_LABEL, mailbox=mailbox))
             aid = piece["id"]
             sub = access.current_user_sub_or_raise()
             try:
@@ -521,7 +566,7 @@ def register(mcp: FastMCP) -> None:
                     lien=True)
             except (file_content.MediaUnavailable, file_content.SpreadsheetError) as e:
                 raise bad(str(e)) from None
-            return _avec_source(out, mid, aid)
+            return _avec_source(out, mid, aid, mailbox)
 
         # Structurally unreachable (input guard above).
         raise bad(_ops_error(_OPS))
