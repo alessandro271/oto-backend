@@ -386,6 +386,115 @@ def servie(rc) -> CleServie:
     return CleServie(et, eid, account, merged, app)
 
 
+# ── Le secret CLIENT d'une application `oauth2_user` ───────────────────────────────
+#
+# Un serveur de connexion qui n'accepte qu'un client CONFIDENTIEL refuse l'échange d'un
+# client public (`invalid_client`). L'admin pose alors, avec `oauth_client_id`, le secret
+# de ce client : rangé au coffre hors cascade (`credentials_store.set_api_app_client`),
+# avec ce pour quoi il a été posé — le client, l'origine de l'API, celle du point de
+# jeton quand elle était connue. Il ne part QUE vers ce point de jeton-là : une
+# application dont le client ou une origine a changé depuis le refuse en le nommant
+# (`api_app_client_secret_stale`), et un admin qui change l'un d'eux sans reposer le
+# secret le retire (`secret_client_perime`).
+
+def _point_de_jeton(url: str) -> str:
+    """Le point de jeton tel qu'il est lié au secret : l'URL ENTIÈRE (origine + chemin,
+    sans `/` final ni requête) — un même hôte sert plusieurs serveurs (un tenant, un
+    realm par chemin), et le secret de l'un ne part pas vers l'autre."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    return _origine(url) + urlsplit(url).path.rstrip("/")
+
+
+def _lien_du_secret(conn: dict) -> dict:
+    return {"client_id": (conn.get("oauth_client_id") or "").strip(),
+            "base_origin": _origine(conn.get("base_url", "")),
+            "token_endpoint": _point_de_jeton(conn.get("token_url") or "")}
+
+
+def exiger_secret_client_admissible(conn: dict) -> None:
+    """`AppRefused` quand cette connexion ne peut pas recevoir de secret client."""
+    if (conn.get("auth_mode") or "") != OAUTH_USER:
+        raise AppRefused(400, "invalid_app_connection", (
+            "`oauth_client_secret` serves only an app in `oauth2_user` mode (its "
+            "members' sign-in): other modes hold their secrets in their keys."))
+    if not (conn.get("oauth_client_id") or "").strip():
+        raise AppRefused(400, "invalid_app_connection", (
+            "`oauth_client_secret` goes with the client it belongs to: set "
+            "`oauth_client_id` too."))
+
+
+def poser_secret_client(app: dict, secret: str, by: Optional[str]) -> None:
+    """Pose le secret client de l'application, lié à sa connexion ACTUELLE."""
+    conn = app.get("connection") or {}
+    exiger_secret_client_admissible(conn)
+    lien = _lien_du_secret(conn)
+    credentials_store.set_api_app_client(int(app["org_id"]), int(app["id"]),
+                                         {"client_secret": secret.strip(), **lien},
+                                         set_by=by)
+
+
+def retirer_secret_client(app: dict) -> bool:
+    return credentials_store.clear_api_app_client(int(app["org_id"]), int(app["id"]))
+
+
+def secret_client_pose(app: dict) -> bool:
+    return credentials_store.api_app_client_set(int(app["org_id"]), int(app["id"]))
+
+
+def secret_client_perime(avant: dict, apres: dict) -> bool:
+    """Après un changement de la connexion par un ADMIN : le secret posé pour `avant`
+    n'appartient plus à `apres` (autre mode, autre client, autre API, autre point de
+    jeton — y compris un point de jeton SAISI là où il n'y en avait pas : seule la
+    découverte peut remplir un point vide sans retirer le secret, `lier_au_point_decouvert`)."""
+    if (apres.get("auth_mode") or "") != OAUTH_USER:
+        return True
+    return _lien_du_secret(avant) != _lien_du_secret(apres)
+
+
+def lier_au_point_decouvert(app: dict) -> None:
+    """Après la découverte MCP (`auth/mcp_discovery.complete_app`) : un secret posé
+    quand le point de jeton n'était pas encore connu est lié au point découvert — tenu à
+    l'origine de l'émetteur que le serveur annonce — et à lui seul désormais."""
+    blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    if not blob or blob.get("token_endpoint"):
+        return
+    lien = _lien_du_secret(app.get("connection") or {})
+    if not lien["token_endpoint"] or blob.get("client_id") != lien["client_id"] or \
+            blob.get("base_origin") != lien["base_origin"]:
+        return
+    credentials_store.set_api_app_client(int(app["org_id"]), int(app["id"]),
+                                         {**blob, **lien}, set_by=None)
+
+
+def secret_client(app: dict, *, envoi: Optional[dict] = None) -> Optional[str]:
+    """Le secret client à envoyer au point de jeton de l'application, None quand aucun
+    n'est posé (client public). `AppRefused` (`api_app_client_secret_stale`) quand il a
+    été posé pour un autre client ou une autre destination : il ne part pas. `envoi` =
+    ce qui part RÉELLEMENT (`oauth_client_id`, `token_url`), jugé à la place de la
+    connexion de l'application pour ces champs."""
+    try:
+        blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    except credentials_store.SecretUnpackError:
+        raise AppRefused(409, "api_app_client_secret_unreadable", (
+            f"The client secret of the Custom API app `{app.get('account')}` cannot be "
+            "read: an org admin sets it again on the app."))
+    if not blob or not (blob.get("client_secret") or "").strip():
+        return None
+    courant = _lien_du_secret({**(app.get("connection") or {}), **(envoi or {})})
+    # A secret set before an MCP server's discovery has no endpoint yet: it is bound at
+    # discovery (`lier_au_point_decouvert`); until then it is NOT sent.
+    if (blob.get("client_id") != courant["client_id"]
+            or blob.get("base_origin") != courant["base_origin"]
+            or (blob.get("token_endpoint") or "") != courant["token_endpoint"]):
+        raise AppRefused(409, "api_app_client_secret_stale", (
+            f"The client secret of the Custom API app `{app.get('account')}` was set "
+            "for another client or sign-in server: it is not sent. An org admin sets it "
+            "again on the app."))
+    return blob["client_secret"]
+
+
 def definition(app: dict) -> dict:
     """La définition d'une application, chaque clé présente (même forme que celle d'une
     instance, `api_operations.definition_of`)."""

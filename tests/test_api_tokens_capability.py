@@ -98,17 +98,24 @@ def _jouer_et_capturer_auth(cle: str) -> dict:
 
 # --- Socle ------------------------------------------------------------------
 
+#: Le type et l'émetteur de chaque jeton créé par le socle, dans l'ordre.
+_NATURES: list = []
+
+
 @pytest.fixture()
 def socle(monkeypatch):
     vus: list = []
+    _NATURES.clear()
     monkeypatch.setattr(at.db, "get_user", lambda sub: {"sub": sub})
     monkeypatch.setattr(at.db, "list_api_tokens",
-                        lambda sub, include_revoked=False, parent_id=None:
+                        lambda sub, include_revoked=False, parent_id=None, kinds=("user",):
                         vus.append(("list", sub, include_revoked)) or list(_JETONS))
     monkeypatch.setattr(at.db, "create_api_token",
-                        lambda sub, label=None, ttl_days=None, scopes=None,
-                        parent_id=None, verrou_org=False, verrou_org_id=None:
-                        vus.append(("create", sub, label, ttl_days, scopes)) or "oto_SECRET")
+                        lambda sub, label=None, ttl_days=None, scopes=None, kind="user",
+                        parent_id=None, verrou_org=False, verrou_org_id=None,
+                        created_by=None:
+                        vus.append(("create", sub, label, ttl_days, scopes))
+                        or _NATURES.append((kind, created_by)) or "oto_SECRET")
     monkeypatch.setattr(at.db, "revoke_api_token",
                         lambda sub, tid, revoked_by, reason, parent_id=None:
                         vus.append(("revoke", sub, tid, revoked_by, reason)) or True)
@@ -301,6 +308,19 @@ def test_un_jeton_inconnu_est_un_404(monkeypatch, socle):
     monkeypatch.setattr(at.db, "revoke_api_token", lambda sub, tid, **kw: False)
     code, out = call("me.token.delete", path_params={"token_id": "7"})
     assert code == 404 and out["error"] == "unknown_token"
+
+
+def test_un_jeton_emis_pour_un_tiers_a_son_type_et_son_emetteur(monkeypatch, socle,
+                                                               super_admin):
+    """Émis par un opérateur POUR un autre compte, le jeton n'est pas celui de la
+    personne : type `tiers`, émetteur nommé. Le sien reste `user`, sans émetteur."""
+    from oto_mcp.lectures_sensibles import garde
+    call("platform.token.create", path_params={"sub": "u-9"}, body={})
+    call("me.token.create", body={})
+    assert _NATURES[0][0] == at.db.KIND_TIERS and _NATURES[0][1]
+    assert _NATURES[1] == ("user", None)
+    assert at.db.KIND_TIERS not in garde.JETONS_D_UNE_PERSONNE
+    assert at.db.KIND_TIERS in at.db.KINDS_DU_COMPTE
 
 
 def test_emettre_pour_un_compte_inexistant_est_refuse(monkeypatch, socle, super_admin):

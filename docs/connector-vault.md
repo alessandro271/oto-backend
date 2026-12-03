@@ -879,7 +879,8 @@ client `client_credentials`. Le mode `oauth2_user` donne à chaque membre la sie
 
 - **l'application** porte où se connecter, jamais un secret : `authorize_url`,
   `token_url`, `oauth_client_id` (un client PUBLIC, PKCE S256, sans secret — type
-  natif / SPA chez le serveur d'autorisation), `scope`, `resource` (RFC 8707, envoyé à
+  natif / SPA chez le serveur d'autorisation ; ou CONFIDENTIEL, son secret rangé à part,
+  § Un client CONFIDENTIEL), `scope`, `resource` (RFC 8707, envoyé à
   l'autorisation, à l'échange et au renouvellement : sans lui, un serveur OpenID qui émet
   ses jetons par ressource rend un jeton opaque que l'API refuse). `offline_access` dans
   les scopes fait envoyer `prompt=consent` (sans lui, pas de refresh token) ;
@@ -900,6 +901,43 @@ client `client_credentials`. Le mode `oauth2_user` donne à chaque membre la sie
 
 Pas de clé d'équipe ni d'org dans ce mode côté produit : l'intérêt est l'identité de la
 personne. Un agent hébergé appelle sous l'identité de son propriétaire, donc avec SA clé.
+
+### Un client CONFIDENTIEL : le secret client hors de l'application (03/12/2026)
+
+Un serveur d'autorisation peut n'accepter, pour l'échange du code, qu'un client
+CONFIDENTIEL (type « application web » ou M2M) : un client public y est refusé
+(`invalid_client : client authentication failed`) alors que la connexion du membre a
+réussi. Claude le joint parce que son connecteur accepte, avec l'ID du client, son
+secret ; l'application de Custom API aussi :
+
+- `oauth_client_secret` sur `POST`/`PATCH /api/orgs/{id}/connectors/api/apps…` (admin
+  d'org, face REST seule — un secret brut n'est jamais un argument MCP), mode
+  `oauth2_user` et `oauth_client_id` exigés ; **écriture seule** : les vues ne disent que
+  `client_secret_set` ; chaîne vide = retiré ;
+- rangé au coffre **hors de l'application** (sa connexion est en clair) et **hors de ses
+  clés** (`client_secret` est un champ de clé : la cascade le servirait) — palier
+  plateforme, `app:org:<id>`, compte `api_app:<id de l'app>`, comme l'app dédiée d'une
+  org (`credentials_store.set_api_app_client`), donc jamais proposé par `walk_cascade`
+  au connecteur `api`. ⚠️ Comme l'app dédiée, il n'est pas rattaché à l'org par le
+  classement (`export_perimetre/classement.py`, palier plateforme) : il ne part pas avec
+  un export de périmètre (l'admin le repose) et l'**effacement d'org ne le purge pas** —
+  il reste chiffré, sans application vivante pour l'envoyer ; retirer l'application
+  avant l'effacement le retire. Même trou que l'app dédiée, à combler ensemble ;
+- **lié à ce pour quoi il a été posé** : le client, l'origine de l'API, le point de
+  jeton ENTIER (origine + chemin : un hôte sert plusieurs serveurs par chemin). Posé avant
+  qu'un serveur MCP ait annoncé son point de jeton, il n'est lié à aucun et ne part pas :
+  la découverte (`mcp_discovery.complete_app`) le lie au point qu'elle écrit — tenu à
+  l'origine de l'émetteur annoncé — une fois, jamais ensuite. Un admin qui change le
+  client, l'origine de l'API ou le point de jeton (le saisir là où il était vide compris)
+  sans le renvoyer le RETIRE, et la réponse le dit (`client_secret_removed`) ; à
+  l'envoi, un secret lié à une autre destination refuse (`api_app_client_secret_stale`),
+  illisible refuse (`api_app_client_secret_unreadable`), sans rien envoyer. Retirer
+  l'application le retire ;
+- **envoyé** à l'échange du code ET à chaque renouvellement, en HTTP Basic
+  (`client_secret_basic`, RFC 6749 §2.3.1 — la méthode que tout serveur doit accepter),
+  le client sorti du corps ; PKCE reste envoyé. Une seule méthode, jamais de second
+  essai avec une autre : un code ne sert qu'une fois. Sans secret posé, la requête est
+  celle d'un client public, inchangée.
 
 ### Un serveur MCP comme Custom API : `protocol: mcp` (23/11/2026)
 
@@ -937,8 +975,8 @@ spec d'autorisation MCP) et l'ÉCRIT sur l'application (seuls les champs vides) 
 3. l'identité du client : notre **Client ID Metadata Document**
    (`GET /api/custom-api/oauth/client.json`, servi sans authentification, client
    public, notre callback) si le serveur l'accepte ; sinon une inscription dynamique
-   (RFC 7591, client public) ; sinon refus nommé `mcp_discovery_failed` — l'admin crée
-   un client public et pose son ID.
+   (RFC 7591, client public) ; sinon refus nommé `mcp_client_required` — l'admin crée
+   un client chez le serveur et pose son ID (et son secret, s'il est confidentiel).
 
 Les champs remplis par la découverte sont marqués dans la connexion (`discovered`,
 écrit par la découverte seule ; un champ que l'admin change ou vide en sort). Un

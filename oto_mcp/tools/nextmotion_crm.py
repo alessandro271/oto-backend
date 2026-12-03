@@ -16,8 +16,9 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
   models (`survey_form`: BoltNote notes and treatment consents — the MODEL, never
   a patient's answer), webhooks. Templates and models come out as METADATA (their
   body is a free object not described by the spec) and are read only (decision of
-  2026-12-03): no template nor questionnaire model is written from oto; a webhook's `headers` can be written and never come out
-  (recipient's secret).
+  2026-12-03): no template nor questionnaire model is written from oto; webhooks
+  are read and deleted only, never created nor changed from oto, and their
+  `headers` never come out (recipient's secret).
 - `nextmotion_communication` — create only: log a call, without free text (no notes,
   summary, transcript nor recording); its number does not come back out. No message
   (email, SMS, WhatsApp) is ever sent to a patient from oto (owner's decision of
@@ -32,8 +33,7 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 
-from .nextmotion_entrees import (_IN_CALL, _IN_LEAD, _IN_PAYMENT_MEDIUM, _IN_WEBHOOK_CREATE,
-                                 _IN_WEBHOOK_UPDATE)
+from .nextmotion_entrees import _IN_CALL, _IN_LEAD, _IN_PAYMENT_MEDIUM
 from .nextmotion_garde import (Kind, Write, _bad, _client, _crud, _need, _refuse_ignored,
                                _run, _serve, _serve_write)
 from .nextmotion_socle import (_CALL, _COMMUNICATION_TEMPLATE,
@@ -83,11 +83,9 @@ _SETTINGS = {
     "webhook": Kind(
         "webhooks", _shape(_WEBHOOK), lambda c, cid, **p: c.list_webhooks(cid, **p),
         lambda c, i: c.get_webhook(i),
-        writes=_crud(lambda c, cid, b: c.create_webhook(cid, body=b),
-                     lambda c, i, b: c.update_webhook(i, body=b),
-                     lambda c, i, b: c.delete_webhook(i), _IN_WEBHOOK_CREATE,
-                     ("action_type", "url"), accepted_update=_IN_WEBHOOK_UPDATE,
-                     required_update=("url",))),
+        # Lecture et suppression seulement : un webhook créé ou modifié depuis oto
+        # enverrait les événements de la clinique vers une adresse libre.
+        writes=_crud(None, None, lambda c, i, b: c.delete_webhook(i), ())),
 }
 
 #: `op="placeholders"`: each kind's type parameter, and its read.
@@ -193,7 +191,8 @@ def register(mcp: FastMCP) -> None:
           duplicated or deleted from oto.
         - "survey_form" — survey-form TEMPLATES (BoltNote notes, treatment consents),
           never a patient's answers; filters `search`, `survey_type`; read only.
-        - "webhook" — action type and URL; `headers` are accepted, NEVER returned.
+        - "webhook" — action type and URL; list, get and delete only (never created
+          nor changed from oto); `headers` are NEVER returned.
         Bodies of templates and forms are read as metadata; templates and forms are
         read only.
 

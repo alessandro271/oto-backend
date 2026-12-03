@@ -75,6 +75,14 @@ def purger_delegations_expirees(sub: str) -> int:
         return cur.rowcount or 0
 
 
+#: Le type d'un jeton qu'un opérateur de la plateforme émet POUR un autre compte
+#: (`platform.token.create`) : il n'est pas le jeton de la personne, `created_by` nomme
+#: l'émetteur. Listé et révoqué avec les jetons de la personne (`KINDS_DU_COMPTE`).
+KIND_TIERS = "tiers"
+#: Les jetons qu'un compte voit et révoque comme les siens.
+KINDS_DU_COMPTE = ("user", KIND_TIERS)
+
+
 def create_api_token(sub: str, label: str = "cli", ttl_days: Optional[int] = None,
                      scopes: Optional[dict] = None,
                      ttl_seconds: Optional[int] = None,
@@ -104,7 +112,8 @@ def create_api_token(sub: str, label: str = "cli", ttl_days: Optional[int] = Non
     la révocation du parent le révoque (`revoke_api_token`).
 
     `created_by` : qui a émis le jeton quand ce n'est pas son porteur — l'admin d'une
-    clé d'org (`kind='org'`, porteur = le compte de service de l'org).
+    clé d'org (`kind='org'`, porteur = le compte de service de l'org), l'opérateur
+    qui émet pour un tiers (`kind=KIND_TIERS`).
     """
     # ⚠️ `ttl_seconds` gagne sur `ttl_days` : un jeton de délégation vit le temps
     # d'un bail (quelques minutes), pas d'une journée. Sans lui, le plus court
