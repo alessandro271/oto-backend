@@ -270,6 +270,8 @@ _LECTURES_VUE_BORNEE: dict[tuple[str, str], frozenset | None] = {
         "handoff"}),
     ("GET", "/api/me/projects/{project_id}"): None,
     ("GET", "/api/me/projects/{project_id}/files"): None,
+    # Un fichier de la même liste, par son id : même garde de lecture bornée à O.
+    ("GET", "/api/me/projects/{project_id}/files/{file_id}"): None,
     ("GET", "/api/me/projects/{id}/export"): None,
     ("POST", "/api/me/docs"): frozenset({
         "get", "list", "revisions", "backlinks", "search", "shared_with_me"}),

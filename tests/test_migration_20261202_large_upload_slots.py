@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261202_1132_file_expiry"
+_PRECEDENTE = "20261202_1148_cause_blocages"
 _REVISION = "20261202_1800_large_upload_slots"
 
 

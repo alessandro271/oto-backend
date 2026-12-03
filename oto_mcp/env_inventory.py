@@ -175,7 +175,10 @@ _REQUISES: tuple[Variable, ...] = (
              '"platform_key:<c>": n}` '
              "(oui/non = 1/0, nombre >= 0 ou `unlimited`, joker `platform_key:*` et "
              "surcharges par connecteur). Une clé du catalogue ni déclarée ni couverte "
-             "refuse le démarrage. `scripts/defauts_des_droits.py` imprime ceux de "
+             "refuse le démarrage — sauf un droit « fermé si non déclaré » "
+             "(`large_project_files`) : absent, il vaut 0 et le démarrage le dit au "
+             "journal ; une valeur invalide refuse toujours le démarrage. "
+             "`scripts/defauts_des_droits.py` imprime ceux de "
              "l'instance historique, dérivés du registre.",
              ("oto_mcp/access/entitlements.py:42", "oto_mcp/server.py:997")),
 )

@@ -107,7 +107,8 @@ def reserver(cle: Cle, uid: str, sub: str, org_id: Optional[int], modele: str,
     if cle.payeur is None:
         return
     if (bloc := limite_du_jour.refus(sub, org_id)) is not None:
-        raise SansCle(limite_du_jour.CODE, limite_du_jour.message(bloc), 429)
+        raise SansCle(limite_du_jour.code(bloc), limite_du_jour.message(bloc),
+                      limite_du_jour.statut(bloc))
     try:
         r = tours.reserver_tour(uid, sub, org_id, max_tokens, modele,
                                 tour=tours.contexte_du_tour(

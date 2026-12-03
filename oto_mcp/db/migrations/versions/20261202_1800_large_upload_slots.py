@@ -15,7 +15,7 @@ Retour arrière : retire la table. Les dépôts en cours ne sont plus comptés :
 reste clôturable par son lien, et la boucle abandonne ceux que plus aucun lien ne clôt.
 
 Révision : 20261202_1800_large_upload_slots
-Précédente : 20261202_1132_file_expiry
+Précédente : 20261202_1148_cause_blocages
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from alembic import op
 from oto_mcp.db.schema.projects import GROS_DEPOTS_OUVERTS
 
 revision = "20261202_1800_large_upload_slots"
-down_revision = "20261202_1132_file_expiry"
+down_revision = "20261202_1148_cause_blocages"
 branch_labels = None
 depends_on = None
 

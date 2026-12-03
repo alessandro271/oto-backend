@@ -622,6 +622,8 @@ DELETE /api/me/projects/{project_id:int}/files/{file_id:int} -> _handler
 OPTIONS /api/me/projects/{project_id:int}/files/{file_id:int} -> options_handler
 POST /api/me/projects/{project_id:int}/files/{file_id:int}/public -> _handler
 OPTIONS /api/me/projects/{project_id:int}/files/{file_id:int}/public -> options_handler
+GET,HEAD /api/me/projects/{project_id:int}/files/{file_id:int} -> _handler
+OPTIONS /api/me/projects/{project_id:int}/files/{file_id:int} -> options_handler
 GET,HEAD /api/me/tools -> _handler
 OPTIONS /api/me/tools -> options_handler
 GET,HEAD /api/me/tools/registry -> _handler
