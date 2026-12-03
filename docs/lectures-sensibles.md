@@ -3,7 +3,7 @@ title: Lectures sensibles d'un connecteur
 type: reference
 description: >-
   Un outil qui rend le contenu d'un dossier sensible (un dossier patient) est MARQUÉ :
-  réservé à un administrateur MEMBRE de l'org de l'appel (aucun passe-droit plateforme),
+  réservé à un MEMBRE de l'org de l'appel (aucun passe-droit plateforme),
   appelé directement par une personne, et journalisé une ligne par patient servi, écrite
   et validée AVANT de rendre. Le journal, en ajout seul tenu par la base, se lit par une
   route de service (`read_audit`) au curseur sans perte, et se purge à la durée posée par
@@ -55,15 +55,16 @@ declarer(LectureSensible(
 - `args_empreintes` : ces arguments partent en empreinte dans le journal d'appels
   (`journal_secrets.secret_arg_names`), sur l'appel direct comme sous `oto_call`.
 
-### Qui lit : un administrateur de l'org, en appel direct
+### Qui lit : un membre de l'org, en appel direct
 
-Toute lecture marquée est RÉSERVÉE : servie à un administrateur MEMBRE de l'org de
+Toute lecture marquée est RÉSERVÉE : servie à un MEMBRE de l'org de
 l'appel, appelant directement (MCP direct, `oto_call`, REST), et rien de ce qu'elle sert
 n'est gardé (voir « Ce qui n'est jamais conservé »). Une recette, une fonction, un agent
 hébergé ou l'agent intégré sont refusés avant le connecteur. Les deux outils marqués de
 l'instance, `nextmotion_dossier` (le contenu d'un dossier) et `nextmotion_patient`
 (l'identité d'un patient, ses écritures comprises ; décision du 01/12/2026), suivent
-cette règle. Un mode « journalisé », ouvert à tout appelant, a existé du 29/11 au
+cette règle. Réservée aux administrateurs de l'org du 01/12 au 03/12/2026, elle est
+ouverte depuis à tout membre. Un mode « journalisé », ouvert à tout appelant, a existé du 29/11 au
 01/12/2026 pour `nextmotion_patient` ; il est retiré.
 
 Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : la personne qui a
@@ -87,11 +88,11 @@ Un seul code pour les trois chemins qui exécutent un outil :
      `sensitive_read_direct_only`. `data_write(via=<outil marqué>)` refuse aussi
      l'écriture entière : ce qu'une lecture sensible a servi ne s'écrit pas dans un
      tableau ;
-   - l'appelant doit être administrateur de l'org de l'appel PAR APPARTENANCE : sa
-     ligne `org_members` dit `org_admin` (`garde.admin_membre`). Jamais
-     `roles.is_org_admin`, qui élève un admin plateforme ou un super admin en admin de
-     toute org : un admin plateforme hors de l'org, ou simple membre, est refusé.
-     Refus `sensitive_read_admin_only`. C'est une garde à l'APPEL : la visibilité n'est
+      - l'appelant doit être MEMBRE de l'org de l'appel PAR APPARTENANCE : sa ligne
+     `org_members` dit `org_member` ou `org_admin` (`garde.membre`). Jamais
+     `roles.is_org_admin` ni un rôle plateforme, qui élève un admin plateforme ou un
+     super admin en admin de toute org : un admin plateforme hors de l'org est refusé.
+     Refus `sensitive_read_member_only`. C'est une garde à l'APPEL : la visibilité n'est
      pas une barrière (ADR 0031) ;
    - l'argument `patient_exige`, s'il est déclaré, doit être présent :
      `sensitive_read_patient_required`.
@@ -281,7 +282,7 @@ sautée. Et une transaction longue étrangère au journal ne retient rien.
 | code | où | quand |
 | --- | --- | --- |
 | `sensitive_read_direct_only` | trois chemins, `data_write(via=…)` | recette, fonction, agent hébergé ou intégré, cascade, écriture dans un tableau |
-| `sensitive_read_admin_only` | trois chemins | l'appelant n'est pas `org_admin` membre de l'org de l'appel (admin plateforme compris) |
+| `sensitive_read_member_only` | trois chemins | l'appelant n'est pas membre de l'org de l'appel (admin plateforme compris) |
 | `sensitive_read_patient_required` | trois chemins | l'argument qui désigne le patient manque |
 | `sensitive_read_patient_unknown` | trois chemins | la réponse sert un dossier sans patient nommable |
 | `sensitive_read_journal_failed` | trois chemins | le journal n'a pas pu être écrit : rien n'est rendu |

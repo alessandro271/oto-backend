@@ -7,8 +7,9 @@ Un seul code pour les trois chemins qui exécutent un outil : l'appel MCP direct
 1. `avant` — AVANT l'appel au connecteur, sur le contexte déjà résolu (org de l'appel,
    axes posés). Refus nommé si l'appel n'est pas DIRECT d'une personne
    (`sensitive_read_direct_only` : recette, fonction, agent hébergé, agent intégré,
-   cascade…), si l'appelant n'est pas administrateur MEMBRE de l'org de l'appel
-   (`sensitive_read_admin_only`, `admin_membre` : aucun passe-droit plateforme), ou si l'argument qui désigne le patient manque
+   cascade…), si l'appelant n'est pas MEMBRE de l'org de l'appel
+   (`sensitive_read_member_only`, `membre` : aucun passe-droit plateforme), ou si
+   l'argument qui désigne le patient manque
    (`sensitive_read_patient_required`). Rien n'est écrit pour un refus : on ne trace pas
    les tentatives.
 2. l'appel au connecteur, sous `en_cours(outil)` — ce qui fait taire le contenu chez
@@ -40,7 +41,7 @@ from . import marque as marques
 logger = logging.getLogger(__name__)
 
 DIRECT_SEULEMENT = "sensitive_read_direct_only"
-ADMIN_SEULEMENT = "sensitive_read_admin_only"
+MEMBRE_SEULEMENT = "sensitive_read_member_only"
 PATIENT_REQUIS = "sensitive_read_patient_required"
 PATIENT_INCONNU = "sensitive_read_patient_unknown"
 JOURNAL_EN_ECHEC = "sensitive_read_journal_failed"
@@ -48,7 +49,7 @@ JOURNAL_EN_ECHEC = "sensitive_read_journal_failed"
 NON_CONSERVE = "result_not_kept"
 
 #: Le statut REST de chaque refus.
-_STATUTS = {DIRECT_SEULEMENT: 403, ADMIN_SEULEMENT: 403, PATIENT_REQUIS: 400,
+_STATUTS = {DIRECT_SEULEMENT: 403, MEMBRE_SEULEMENT: 403, PATIENT_REQUIS: 400,
             PATIENT_INCONNU: 502, JOURNAL_EN_ECHEC: 503, NON_CONSERVE: 403}
 
 #: Le `token_kind` d'une session OAuth (aucun jeton nommé) — le journal d'appels écrit
@@ -164,13 +165,12 @@ def _indirect() -> Optional[str]:
     return None
 
 
-def admin_membre(sub: str, org_id: int) -> bool:
-    """Administrateur PAR APPARTENANCE de l'org : la ligne `org_members` dit `org_admin`.
-    Jamais `roles.is_org_admin`, qui élève un admin plateforme en admin de toute org : la
-    lecture d'un dossier sensible ne connaît aucun passe-droit (ni plateforme, ni
-    `super_admin`, ni consultation)."""
+def membre(sub: str, org_id: int) -> bool:
+    """MEMBRE de l'org, par sa ligne `org_members` (`org_member` ou `org_admin`). Jamais
+    `roles.is_org_admin` ni un rôle plateforme : la lecture d'un dossier sensible ne
+    connaît aucun passe-droit (ni plateforme, ni `super_admin`, ni consultation)."""
     from .. import org_store, roles
-    return org_store.get_org_role(int(org_id), sub) == roles.ORG_ADMIN
+    return org_store.get_org_role(int(org_id), sub) in roles.ORG_ROLE_ORDER
 
 
 def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
@@ -182,21 +182,20 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
     if not direct:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is served only to a person calling it "
-            f"directly (or through oto_call) — never from a recipe, a function, a hosted "
-            f"or in-app agent, nor to write into a table.")
+            f"`{outil}` is served to a person calling it directly (or through "
+            f"oto_call): not to a recipe, a function, a hosted or in-app agent, nor to "
+            f"write into a table.")
     indirect = _indirect()
     if indirect is not None:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is not served to {indirect}.")
+            f"`{outil}` is served to a person calling it directly: not to {indirect}.")
     sub = hooks.current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
-    if not sub or org is None or not admin_membre(sub, org):
+    if not sub or org is None or not membre(sub, org):
         raise RefusLectureSensible(
-            ADMIN_SEULEMENT,
-            f"`{outil}` reads a sensitive record: it is served only to an administrator "
-            f"of the organization the call runs under"
+            MEMBRE_SEULEMENT,
+            f"`{outil}` is served to the members of the organization the call runs under"
             + (f" (#{org})." if org is not None else "."))
     _exiger_patient(m, args)
     user = db.get_user(sub) or {}

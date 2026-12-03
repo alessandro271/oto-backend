@@ -15,7 +15,7 @@ dit, sans rien exécuter, comment journaliser un appel :
   (`tool_calls`) — une recherche par nom (`search`), par exemple. Ils y partent en
   empreinte (`journal_secrets.secret_arg_names`).
 
-Toute lecture marquée est RÉSERVÉE : servie à un administrateur MEMBRE de l'org de
+Toute lecture marquée est RÉSERVÉE : servie à un MEMBRE de l'org de
 l'appel, appelant directement, et rien de ce qu'elle sert n'est gardé (agent intégré,
 fil des runs, écriture dans un tableau).
 
