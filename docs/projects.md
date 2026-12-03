@@ -289,6 +289,83 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > (`functions._ranger_les_fichiers`) passent par la même table, tous jugés avant d'en
 > ranger un seul : un fichier refusé rend 415 `file_type` et rien n'est rangé. Une URL
 > sans extension importée par `oto_import` : le 415 dit de passer `filename`.
+>
+> **Un GROS fichier de projet (une vidéo de plusieurs Go) ne passe pas par ce plafond :
+> il ne passe pas par le backend du tout** (`large_uploads.py`). **Réservé aux orgs
+> autorisées** (décision du 02/12/2026) : le droit déclaré `large_project_files`
+> (`docs/droits-declares.md`), FERMÉ par défaut et ouvert org par org, se juge sur l'org
+> où vit le projet, à l'ouverture et à la clôture — sans lui, 403 `large_files_not_enabled`
+> (un projet sans org ne l'a jamais ; retiré pendant un dépôt, la clôture l'abandonne).
+> `oto_upload_url target=project_file large=true` ouvre un dépôt multipart S3 et scelle la clé et
+> l'`UploadId` dans un jeton `typ=upload_large` (24 h). L'EXTENSION du nom rangé
+> (`extension_finale`) se juge à l'ouverture, avant rien d'ouvrir au stockage :
+> `media_store.GROS_FICHIER_EXTENSIONS`, les MÉDIAS de `PROJECT_FILE_EXTENSIONS` (image,
+> audio, vidéo, PDF), dont le contrôle d'octets est une signature en tête du fichier —
+> tout autre fichier (texte, conteneur, message, archive, code) passe par le dépôt
+> ordinaire, qui lit tout. Hors liste ou refusée par principe : 415 `file_type`, le type
+> déclaré n'y entre pas. L'objet est ouvert avec les en-têtes de service de la table
+> (`servi_fichier_projet`). **Plafond d'une org** (l'org où vit le projet), jugé à
+> l'ouverture et à la clôture : `OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN` dépôts ouverts (3 ;
+> 429 `too_many_large_uploads`) et `OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES` octets de gros
+> fichiers non échus (20 Gio ; 413 `large_files_quota_exceeded`, qui ne dit que le
+> plafond — à la clôture, jugé avant de clore : rien n'est clos ni consommé, le même lien
+> reprend). Un dépôt compte tant qu'un lien peut le clore (vie du jeton + une heure d'URL
+> de partie + une heure de marge, 26 h), la même borne que leur abandon. Les dépôts
+> ouverts se comptent EN BASE, une ligne par dépôt (`large_upload_slots`, révision
+> `20261202_1800_large_upload_slots`), jamais sur la liste du stockage. **Un verrou
+> consultatif par org, pris DANS la transaction d'écriture** (`db.verrou_gros_fichiers`,
+> `transaction_d_ecriture` : une seule connexion du pool, les lectures imbriquées la
+> réutilisent), et **aucun appel au stockage dessous** : à l'ouverture, le droit, les
+> octets, le compte des dépôts ouverts et la ligne du nouveau dépôt se décident ensemble,
+> puis le dépôt s'ouvre au stockage (en échec, sa ligne est retirée) ; à la clôture, le
+> dépôt est clos et son début contrôlé hors verrou, puis le droit et le plafond se
+> rejugent, le jeton est consommé, la ligne du fichier écrite et celle du dépôt retirée,
+> ensemble. Attente du verrou bornée à 2 s : au-delà, 429 `large_upload_busy`, et le même
+> lien reprend. Le client demande l'URL présignée de chaque partie (`GET
+> /api/upload/large/<token>/part/<n>?size=<octets>`, en texte) et y `PUT` les octets
+> bruts : l'URL vit une heure et sa LONGUEUR est signée (`Content-Length`, de 1 à
+> `part_size`, la partie finissant sous le plafond) — un jeton ne peut donc rien déposer
+> au-delà de `max_bytes`. `OTO_MCP_LARGE_UPLOAD_PART_BYTES` (100 Mio), 1 000 parties au
+> plus (limite Scaleway), `OTO_MCP_LARGE_UPLOAD_MAX_BYTES` (10 Gio : une heure de vidéo 4K). La clôture (`POST
+> …/complete`) liste les parties CÔTÉ SERVEUR (aucun ETag à renvoyer), refuse un trou ou
+> une partie de mauvaise taille sans consommer le jeton (le même lien reprend), clôt,
+> consomme, relit les 64 premiers Kio : le contrôle d'octets que la table lie à
+> l'extension (CASA 5.2.1) — sinon l'objet est RETIRÉ, toutes versions comprises
+> (`media_store.supprimer_toutes_versions`), 415 `file_type` — et range
+> la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
+> la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
+> navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis
+> l'origine du backend). Le début du fichier refusé (415 `file_type`), la clôture qui
+> consomme le jeton retire l'objet ; une lecture du stockage en échec ne touche à rien,
+> le même lien reprend. L'abandon (`DELETE`) libère la place, abandonne les parties et
+> retire un objet déjà clos. Un dépôt jamais rangé est abandonné par la boucle
+> `fichiers_echus` dès que plus aucun lien ne peut le clore (vie du jeton + une heure
+> d'URL de partie + une heure) : ses parties, l'objet clos qu'aucun fichier de projet ne
+> référence, puis sa place (le stockage refuse : la place reste pour la passe suivante).
+> À la clôture, seule la ligne refusée retire l'objet ; une erreur de la base avant elle
+> ou à la validation ne retire rien.
+> L'extraction de texte saute un fichier au-delà de `max_bytes()` (`unsupported`, sans le
+> télécharger).
+>
+> **Un gros fichier est un TRANSIT, pas une archive : il est gardé 14 jours après son
+> dépôt, puis supprimé automatiquement** (`OTO_MCP_LARGE_UPLOAD_KEEP_DAYS`, 1 à 365).
+> La clôture pose `project_files.expires_at` (révision `20261202_1132_file_expiry`, NULL =
+> gardé sans limite, tout autre fichier) ; la boucle `fichiers_echus` (horaire,
+> `OTO_FILES_EXPIRY_ENABLED`) retire l'objet — TOUTES ses versions, sinon le seau
+> versionné garderait le contenu — PUIS la ligne et l'écrit au journal du projet
+> (`project.file_expired`). La durée est DITE partout où le fichier se dépose : la réponse
+> d'`oto_upload_url` (`kept_days`, `notice`, et la consigne de le dire à l'utilisateur), la
+> page d'upload (avant et après le dépôt), l'accusé de clôture (`expires_at`, `notice`), et
+> `expires_at` dans les listes de fichiers (`oto_project_files`, REST). La copie d'un projet
+> ne recopie PAS un gros fichier (le droit et le plafond de l'org ne se jugent qu'au
+> dépôt) : un avertissement de la réponse le dit. Supprimé à la main (`oto_project_files
+> op=delete` ou `me.project_file.delete`), un gros fichier part aussi avec toutes ses
+> versions, l'objet D'ABORD puis la ligne (un refus du stockage garde la ligne : 500
+> `delete_failed`) — toutes les voies passent par `large_uploads.supprimer_fichier_projet`.
+> Un fichier échu que le stockage refuse de retirer plus d'un jour lève une alerte
+> (`fichiers_echus`). Il ne s'ouvre jamais au web
+> (`me.project_file.set_public` : 409 `large_file_not_public`) : il se partage par son URL
+> signée.
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une

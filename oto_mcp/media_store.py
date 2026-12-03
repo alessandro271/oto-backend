@@ -21,6 +21,7 @@ qu'à l'upload, jamais au boot ni sur `/api/me`).
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -600,10 +601,18 @@ def upload_fichier_projet(project_id: int | str, data: bytes, ctype: str,
                           filename: str, *, max_bytes: int) -> str:
     """Range un fichier de projet déjà jugé (`type_de_fichier_projet`) et rend sa clé :
     écrit sous son type s'il est servi en ligne, sinon neutre et en téléchargement."""
-    servi = (TypeServi(ctype, attachment=False) if servi_en_ligne(ctype)
-             else TypeServi(_NEUTRE_EN_TELECHARGEMENT, attachment=True))
     return upload_object("project-files", str(project_id), data, ctype, filename,
-                         max_bytes=max_bytes, servi=servi)
+                         max_bytes=max_bytes, servi=servi_fichier_projet(ctype))
+
+
+def servi_fichier_projet(ctype: str) -> TypeServi:
+    """Les en-têtes qu'un objet de fichier de projet reçoit à son écriture : son type
+    s'il est servi en ligne, sinon neutre et en téléchargement — la même règle que
+    `presign_fichier_projet`, pour l'objet lui-même (un fichier rendu public est servi
+    sur ses propres en-têtes)."""
+    if servi_en_ligne(ctype):
+        return TypeServi(ctype, attachment=False)
+    return TypeServi(_NEUTRE_EN_TELECHARGEMENT, attachment=True)
 
 
 def presign_fichier_projet(key: str, ctype: str | None, filename: str | None, *,
@@ -1012,6 +1021,52 @@ def delete_by_key(key: str) -> None:
         pass
 
 
+def supprimer_toutes_versions(key: str) -> int:
+    """Supprime DÉFINITIVEMENT `key` : chacune de ses versions et chacun de ses marqueurs
+    de suppression (seau versionné), ou l'objet lui-même (seau non versionné, version
+    `null`). Un `delete_object` sans version ne fait que poser un marqueur dans un seau
+    versionné : le contenu y resterait. Rend le nombre de versions retirées ; lève
+    `MediaError` si le stockage refuse (l'appelant retente, rien n'est perdu de vue)."""
+    if not key:
+        return 0
+    client, retirees = _get_client(), 0
+    params = {"Bucket": _bucket(), "Prefix": key}
+    try:
+        while True:
+            page = client.list_object_versions(**params)
+            for v in (page.get("Versions") or []) + (page.get("DeleteMarkers") or []):
+                if v["Key"] != key:  # même préfixe, autre clé : pas la nôtre
+                    continue
+                client.delete_object(Bucket=_bucket(), Key=key, VersionId=v["VersionId"])
+                retirees += 1
+            if not page.get("IsTruncated"):
+                return retirees
+            params["KeyMarker"] = page.get("NextKeyMarker") or ""
+            params["VersionIdMarker"] = page.get("NextVersionIdMarker") or ""
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "delete_failed", str(e)) from None
+
+
+def retirer_fichier_projet(fichier: dict) -> bool:
+    """Retire du stockage l'objet d'un fichier de projet — LA voie de toutes les
+    suppressions (à la main, par l'outil ou la route, et à échéance). Un gros fichier
+    (`expires_at` renseigné, `large_uploads`) part avec TOUTES ses versions, sinon le
+    seau versionné garderait ses Go ; un fichier ordinaire, par sa clé (best-effort).
+    Rend False si le stockage a refusé, journalisé — jamais levé."""
+    key = fichier.get("s3_key")
+    if fichier.get("expires_at") is None:
+        delete_by_key(key)
+        return True
+    try:
+        supprimer_toutes_versions(key)
+        return True
+    except MediaError as e:
+        logging.getLogger(__name__).warning(
+            "fichier de projet %s : versions du gros fichier non retirées : %s",
+            fichier.get("id"), e)
+        return False
+
+
 def client_et_seau():
     """(client S3, seau) de l'instance — pour un travail de fond qui lit et réécrit des
     objets privés hors des gestes ci-dessus (la réécriture des archives du journal par
@@ -1059,3 +1114,182 @@ def make_private(key: str) -> None:
         _get_client().put_object_acl(Bucket=_bucket(), Key=key, ACL="private")
     except Exception as e:
         raise MediaError(500, "acl_failed", str(e))
+
+
+# --- Gros fichiers : dépôt multipart DIRECT vers le stockage -------------------------
+# Un fichier de projet de plusieurs Go (une vidéo) ne passe jamais par le backend : le
+# client envoie chaque partie au stockage sur une URL présignée (`presign_partie`), le
+# backend ne fait qu'ouvrir, lister et clore (`large_uploads.py`). Limites Scaleway :
+# 1 000 parties, 5 Mo à 5 Go chacune (la dernière exceptée), 5 To par objet.
+
+def ouvrir_multipart(key: str, servi: TypeServi, filename: str) -> str:
+    """Ouvre un dépôt multipart sur `key` (privé, durable) → son `UploadId`. Le type
+    servi et le téléchargement forcé sont posés ICI : un objet multipart les reçoit à
+    l'ouverture (`servi_fichier_projet`)."""
+    if key.split("/", 1)[0] not in PREFIXES_DURABLES:
+        raise MediaError(500, "unknown_prefix", f"Préfixe durable inconnu : {key!r}.")
+    entetes = {"ContentType": servi.content_type}
+    if servi.attachment:
+        entetes["ContentDisposition"] = (
+            f"attachment; filename*=UTF-8''{quote(filename or 'file', safe='')}")
+    try:
+        out = _get_client().create_multipart_upload(Bucket=_bucket(), Key=key, **entetes)
+        return out["UploadId"]
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "upload_failed", str(e))
+
+
+def presign_partie(key: str, upload_id: str, numero: int, taille: int, *,
+                   expiry: int) -> str:
+    """URL PUT présignée d'UNE partie (1-based), bornée en durée (`expiry`) et en TAILLE :
+    `Content-Length` est dans la signature (`X-Amz-SignedHeaders=content-length;host`),
+    le stockage refuse tout corps d'une autre longueur. Le corps y va brut."""
+    try:
+        return _get_client().generate_presigned_url(
+            "upload_part", Params={"Bucket": _bucket(), "Key": key, "UploadId": upload_id,
+                                   "PartNumber": int(numero),
+                                   "ContentLength": int(taille)}, ExpiresIn=expiry)
+    except Exception as e:
+        raise MediaError(500, "presign_failed", str(e))
+
+
+def parties_recues(key: str, upload_id: str) -> list[dict]:
+    """Les parties que le stockage a reçues, toutes pages lues : `[{n, etag, size}]`,
+    par numéro croissant. Le client n'a donc jamais à renvoyer les ETag."""
+    client, parties, marqueur = _get_client(), [], 0
+    try:
+        while True:
+            page = client.list_parts(Bucket=_bucket(), Key=key, UploadId=upload_id,
+                                     PartNumberMarker=marqueur, MaxParts=1000)
+            parties += [{"n": int(p["PartNumber"]), "etag": p["ETag"],
+                         "size": int(p["Size"])} for p in page.get("Parts") or []]
+            if not page.get("IsTruncated"):
+                break
+            marqueur = int(page.get("NextPartNumberMarker") or 0)
+    except Exception as e:  # boto / réseau / upload inconnu
+        code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code")
+        if code == "NoSuchUpload":
+            raise MediaError(404, "upload_not_found", "dépôt inconnu ou déjà clos") from None
+        raise MediaError(500, "list_failed", str(e))
+    return sorted(parties, key=lambda p: p["n"])
+
+
+def clore_multipart(key: str, upload_id: str, parties: list[dict]) -> None:
+    try:
+        _get_client().complete_multipart_upload(
+            Bucket=_bucket(), Key=key, UploadId=upload_id,
+            MultipartUpload={"Parts": [{"PartNumber": p["n"], "ETag": p["etag"]}
+                                       for p in parties]})
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "complete_failed", str(e))
+
+
+def abandonner_multipart(key: str, upload_id: str) -> None:
+    """Abandonne un dépôt multipart (best-effort : un dépôt déjà clos ou purgé n'est pas
+    un refus). Ce qui échoue ici est repris par la boucle `fichiers_echus`
+    (`abandonner_depots_anciens`) ; la règle de cycle de vie du seau (7 jours) reste un
+    dernier filet."""
+    try:
+        _get_client().abort_multipart_upload(Bucket=_bucket(), Key=key, UploadId=upload_id)
+    # noqa: SILENT — best-effort : le cycle de vie du seau purge ce qui resterait
+    except Exception:
+        pass
+
+
+def depots_multipart(prefix: str) -> list[dict]:
+    """Les dépôts multipart ouverts sous `prefix`, toutes pages lues :
+    `[{"key", "upload_id", "initiated"}]`."""
+    client, depots = _get_client(), []
+    params = {"Bucket": _bucket(), "Prefix": prefix}
+    try:
+        while True:
+            page = client.list_multipart_uploads(**params)
+            depots += [{"key": d["Key"], "upload_id": d["UploadId"],
+                        "initiated": d["Initiated"]} for d in page.get("Uploads") or []]
+            if not page.get("IsTruncated"):
+                return depots
+            params["KeyMarker"] = page.get("NextKeyMarker") or ""
+            params["UploadIdMarker"] = page.get("NextUploadIdMarker") or ""
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "list_failed", str(e)) from None
+
+
+def abandonner_depots_anciens(prefix: str, age_s: int) -> int:
+    """Abandonne les dépôts multipart ouverts sous `prefix` depuis plus de `age_s`
+    secondes (leurs parties sont libérées) ; rend combien. Le nettoyage ne dépend pas
+    d'une règle de cycle de vie posée à la main sur le seau."""
+    from datetime import datetime, timedelta, timezone
+    limite = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+    vieux = [d for d in depots_multipart(prefix) if d["initiated"] < limite]
+    for d in vieux:
+        abandonner_multipart(d["key"], d["upload_id"])
+    return len(vieux)
+
+
+def lire_debut(key: str, n: int = 65536) -> bytes:
+    """Les `n` premiers octets d'un objet (lecture par plage) : de quoi juger le type
+    d'un fichier qu'on ne charge jamais en entier."""
+    try:
+        body = _get_client().get_object(Bucket=_bucket(), Key=key,
+                                        Range=f"bytes=0-{n - 1}")["Body"]
+        return body.read(n)
+    except Exception as e:  # boto / réseau / clé absente
+        if _absent(e):
+            raise MediaError(404, "not_found", "objet absent") from None
+        raise MediaError(500, "fetch_failed", str(e))
+
+
+def taille_objet(key: str) -> int:
+    try:
+        return int(_get_client().head_object(Bucket=_bucket(), Key=key)
+                   .get("ContentLength") or 0)
+    except Exception as e:  # boto / réseau / clé absente
+        if _absent(e):
+            raise MediaError(404, "not_found", "objet absent") from None
+        raise MediaError(500, "fetch_failed", str(e))
+
+
+# Un GROS fichier de projet (dépôt par parties, `large_uploads`) n'est jamais relu en
+# entier : n'y entrent que les MÉDIAS de `PROJECT_FILE_EXTENSIONS` — image, audio, vidéo,
+# PDF —, dont le contrôle d'octets est une signature de format en tête du fichier. Le
+# reste (texte, conteneurs, messages, archives, code) passe par le dépôt ordinaire, qui
+# lit tout. Même table, même contrôle, même service : seule la liste des extensions est
+# plus courte (garde de test : chacune est dans la table, servie en ligne, et aucune
+# n'est refusée).
+GROS_FICHIER_EXTENSIONS = frozenset({
+    ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif",
+    ".mp3", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".weba",
+    ".mp4", ".m4v", ".mov", ".webm",
+})
+
+
+def extension_de_gros_fichier(filename: str | None) -> str:
+    """L'extension du nom RANGÉ (`extension_finale`) d'un gros fichier de projet, jugée
+    à l'OUVERTURE du dépôt, avant le moindre octet : hors de `GROS_FICHIER_EXTENSIONS`
+    (ou refusée par principe), `MediaError(415, "file_type")`. Le type déclaré n'entre
+    pas dans la décision ; les octets la confirment à la clôture (`debut_atteste`)."""
+    ext = extension_finale(filename)
+    if ext in EXTENSIONS_REFUSEES or ext not in GROS_FICHIER_EXTENSIONS:
+        raise MediaError(415, "file_type", (
+            f"A large upload doesn't accept this file name's extension ({ext or 'none'}). "
+            f"Accepted: {' '.join(sorted(GROS_FICHIER_EXTENSIONS))} (video, audio, images, "
+            "PDF). Any other file goes through the regular upload. Nothing was opened."))
+    return ext
+
+
+def debut_atteste(ext: str, data: bytes) -> bool:
+    """Le DÉBUT d'un gros fichier (`lire_debut`) passe-t-il le contrôle d'octets que la
+    table lie à son extension ? (Une signature de format, lue en tête.)"""
+    if ext not in GROS_FICHIER_EXTENSIONS:
+        return False
+    return PROJECT_FILE_EXTENSIONS[ext].octets(data)
+
+
+def origines_de_depot() -> list[str]:
+    """Les origines où un navigateur PUT les parties d'un gros fichier : celle du
+    point d'accès S3 (adresse par chemin) et celle du seau (adresse par hôte virtuel)."""
+    from .config import require_env
+    point = urlsplit(require_env("OTO_MCP_S3_ENDPOINT"))
+    seau = urlsplit(public_base())
+    return sorted({f"{point.scheme}://{point.netloc}", f"{seau.scheme}://{seau.netloc}"})

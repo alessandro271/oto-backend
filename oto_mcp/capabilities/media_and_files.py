@@ -36,7 +36,7 @@ from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel
 
-from .. import access, db, org_store
+from .. import access, db, large_uploads, org_store
 from . import _publication
 from ._authz import SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -302,10 +302,10 @@ def _files_list(ctx: ResolvedCtx, inp: ProjectFilesListInput) -> dict:
 
 
 def _file_delete(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
-    from .. import media_store
     existing = _fichier(ctx, inp.project_id, inp.file_id)
-    db.delete_project_file(inp.file_id)
-    media_store.delete_by_key(existing["s3_key"])
+    if not large_uploads.supprimer_fichier_projet(existing):
+        raise AuthzDenied(500, "delete_failed",
+                          "The stored file could not be removed: it is kept, try again later.")
     db.log_project_activity(inp.project_id, ctx.sub, "project.file_delete",
                             existing.get("title") or existing.get("filename"))
     return {"ok": True}
@@ -317,6 +317,15 @@ def _file_public(ctx: ResolvedCtx, inp: ProjectFilePublicInput) -> dict:
     from .. import media_store
     existing = _fichier(ctx, inp.project_id, inp.file_id)
     make_public = bool(inp.public)
+    if make_public and existing.get("expires_at") is not None:
+        # Un gros fichier (`large_uploads`, plusieurs Go, gardé pour un temps) ne
+        # s'ouvre jamais au web : une URL publique permanente servirait ses Go à
+        # quiconque la tient, aux frais de l'instance. Il se partage par l'URL signée
+        # de `op=list` (`download_url`).
+        raise AuthzDenied(
+            409, "large_file_not_public",
+            "A large file (uploaded in parts, kept for a limited time) can't be made "
+            "public: share its signed `download_url` instead.")
     if make_public:
         # Ouvrir au web exige d'appartenir au propriétaire du projet (#1176) ; refermer
         # réduit la portée et reste ouvert à qui écrit.
@@ -368,7 +377,9 @@ _D_PUBLIC = ("Ouvre ou ferme le partage public d'un fichier. `public` est REQUIS
              "qu'un corps mal formé ne doit pas départager un fichier en silence. Ouvrir "
              "exige d'être membre de l'org propriétaire du projet (de l'org parente pour "
              "un projet d'équipe, d'en être le propriétaire pour un projet personnel), "
-             "sinon 403 `publish_requires_membership` ; fermer reste ouvert à qui écrit.")
+             "sinon 403 `publish_requires_membership` ; fermer reste ouvert à qui écrit. "
+             "Un gros fichier (déposé par parties, `expires_at` posé) ne s'ouvre jamais : "
+             "409 `large_file_not_public`.")
 
 CAPABILITIES += [
     Capability(
@@ -403,12 +414,21 @@ CAPABILITIES += [
     Capability(
         key="me.project_file.delete", handler=_file_delete, Input=ProjectFileInput,
         authz=SUB_ONLY, Output=Cleared, description=_D_DELETE, mcp=None,
-        rest=RestBinding("DELETE", _FILE),
+        rest=RestBinding("DELETE", _FILE), errors=(
+            DeclaredError(500, "delete_failed",
+                          "le stockage a refusé de retirer un gros fichier (toutes ses "
+                          "versions) : le fichier est gardé, réessayer plus tard"),
+        ),
     ),
     Capability(
         key="me.project_file.set_public", handler=_file_public,
         Input=ProjectFilePublicInput, authz=SUB_ONLY, Output=ProjectFileSaved,
-        description=_D_PUBLIC, errors=(_publication.REFUS_HORS_ORG,), mcp=None,
+        description=_D_PUBLIC, errors=(
+            _publication.REFUS_HORS_ORG,
+            DeclaredError(409, "large_file_not_public",
+                          "un gros fichier (déposé par parties, `expires_at` posé) ne "
+                          "s'ouvre pas au web : son URL signée se partage")),
+        mcp=None,
         rest=RestBinding("POST", _FILE + "/public"),
     ),
 ]

@@ -144,6 +144,9 @@ CLASSEMENT: dict[str, Table] = {
     "project_activity": indirecte(_PROJETS),
     "project_links": indirecte(_PROJETS),
     "project_files": indirecte(_PROJETS, hors_base=("s3_key", "public_url")),
+    "large_upload_slots": exclue(_PROJETS, "dépôt de gros fichier en cours : un état "
+                                 "éphémère, compté pour le plafond de l'org, qui ne "
+                                 "survit pas à une bascule (son lien signé non plus)"),
     "project_file_texts": indirecte(Via("project_files", ("file_id",))),
     "docs": indirecte(_PROJETS, secrets=("public_token_enc",)),
     "doc_revisions": indirecte(_DOCS),

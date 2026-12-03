@@ -72,6 +72,7 @@ cœur ne sait pas appliquer.
 | `platform_unmetered` | oui/non | quotas levés sur les clés de plateforme — lue pour la personne par `access.quotas.plafond_du_jour` (refus, sonde, mode affiché, `/api/me`) |
 | `unipile_seats` | nombre | nombre de comptes de messagerie — **pas encore lue** : le plafond vient toujours de `orgs.unipile_account_limit` et `OTO_MCP_UNIPILE_DEFAULT_LIMIT` |
 | `platform_key:<connecteur>` | nombre (quota par jour, `0` = pas d'accès) | l'accès à notre clé de plateforme d'un connecteur du registre `providers` (suffixe vérifié) — **pas encore lue** : le registre (`platform_key_open`, `default_quota`) reste la règle appliquée |
+| `large_project_files` | oui/non | les gros fichiers de projet déposés par parties (`large_uploads`, vidéos de plusieurs Go) — FERMÉ par défaut, ouvert org par org (décision du 02/12/2026) ; lu pour l'ORG où vit le projet (`org_has`) à l'ouverture du dépôt et à sa clôture, refus 403 `large_files_not_enabled` |
 | `members_max` | nombre | ⚠️ **hérité, sans lecteur** : le nombre de licences d'un abonnement réglé hors plateforme. Le cœur ne connaît aucun plafond de membres ; la clé sort du catalogue quand le commerce posera les droits payants par personne |
 
 Hors catalogue, délibérément : `beta`, `claude_subscription` (des drapeaux de population
@@ -156,6 +157,8 @@ avant.
   `option_comps`, pas un droit déclaré ; la lecture directe (`has_option_comp`,
   `user_has_option`) reste, et la marque de compte n'ouvre toujours aucune option
   payante ;
+- `large_project_files` : une question sur l'org où vit le projet, quel que soit le
+  déposant (`large_uploads._juger_droit`) ;
 - `unipile_seats` et `platform_key:<connecteur>` : **pas encore lues** (ci-dessus) ;
 - une lecture directe de la table, qui n'applique rien : le témoin « la table
   est-elle remplie ? » de la fin de droit (`db/unipile_fin_de_droit.py`, toutes
@@ -288,7 +291,7 @@ appartenance n'est exigée (comme `value_for`, limite (e)). Rend :
 | `unipile`, `platform_unmetered` | `option_comps: {personne, org}` | `db.has_option_comp` sur le compte et sur l'org (`org` null hors org) — des dons qui n'ouvrent plus rien : la réconciliation qui traduisait ceux de l'org est retirée (#1097) |
 | `unipile_seats` | `plafond_messagerie: {plafond}` | `unipile_connect.plafond_de_comptes`, le plafond que le branchement applique (`0` = sans plafond) ; `lecture_directe` null hors org |
 | `platform_key:<connecteur>` | `registre: {cle_ouverte, quota_du_jour}` | `platform_key_open` du registre et `quotas.quota_for` (`0` = illimité) — sans l'arête de grant |
-| `members_max` | — | aucune lecture héritée : `null` |
+| `members_max`, `large_project_files` | — | aucune lecture héritée : `null` |
 
 ⚠️ **`lecture_directe` part avec la lecture héritée** : quand plus aucun point d'usage
 ne lit `option_comps`, le plafond de messagerie de l'org ni le registre pour ces clés,
@@ -308,7 +311,8 @@ par l'instance, clé par clé. Une variable d'environnement **requise**, en JSON
 
 ```json
 {"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5,
- "members_max": "unlimited", "platform_key:*": 0, "platform_key:<connecteur>": 100}
+ "members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0,
+ "platform_key:<connecteur>": 100}
 ```
 
 - `platform_key:*` est un **joker** : il couvre tout connecteur sans surcharge ;

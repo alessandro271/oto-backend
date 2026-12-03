@@ -28,7 +28,7 @@ from oto_mcp.access import entitlements as A
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 COMPLETE = {"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5,
-            "members_max": "unlimited", "platform_key:*": 0}
+            "members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0}
 
 
 def _declarer(monkeypatch, valeur) -> None:

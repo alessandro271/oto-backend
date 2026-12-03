@@ -116,6 +116,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.users.REVOCATIONS_COMPTES,  # instant avant lequel les jetons d'un compte sont refusés
     schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
     schema.grants.PARTAGES_D_AGENTS_RABATTUS,  # partages d'agents rabattus en lecture le 01/12/2026
+    schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)

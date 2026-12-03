@@ -440,6 +440,8 @@ def _lecture_directe(sub: str, org_id: Optional[int], cle: str) -> Optional[dict
     de messagerie de l'org, registre des clés de plateforme), valeurs dans LEUR sens
     (`0` « illimité » compris, limite (b))."""
     from .. import access, providers, unipile_connect
+    if cle == catalogue.LARGE_PROJECT_FILES:
+        return None  # né droit déclaré : aucune lecture héritée
     if catalogue.droit(cle).genre is catalogue.Genre.OUI_NON:
         return {"option_comps": {
             "personne": db.has_option_comp("user", sub, cle),
