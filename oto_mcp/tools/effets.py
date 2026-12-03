@@ -520,7 +520,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "infosec_domain": {"lire": "whois dns email_security subdomains tls headers blocklist deliverability"},
     "inqom_balance": "lire",
     "inqom_company": "lire",
-    "inqom_document": "lire",
+    "inqom_document": {"lire": "get export"},
     "inqom_dossier": {"lire": "list get"},
     # not wired upstream yet: declared as the write it stands for
     "inqom_entry_create": "ecrire",

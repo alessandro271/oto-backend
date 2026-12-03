@@ -365,7 +365,7 @@ hunter_email_verify	-	e554a85546f6e8cd
 infosec_domain	blocklist deliverability dns email_security headers subdomains tls whois	36085ac0b4c17f92
 inqom_balance	-	8262c4c09af80989
 inqom_company	-	99334726611ccf58
-inqom_document	-	73e3410c52839ba7
+inqom_document	export get	af6c4100bdc74d8f
 inqom_dossier	get list	54f224bc1ebda75f
 inqom_entry_create	-	104674f7517c854a
 inqom_entry_line	count list	fc28183369750f9c
