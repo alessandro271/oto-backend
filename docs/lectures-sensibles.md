@@ -83,13 +83,18 @@ Un seul code pour les trois chemins qui exécutent un outil :
 1. **Garde, avant le connecteur**, sur le contexte résolu (org de l'appel, axes posés) :
    - l'appel doit être DIRECT d'une personne : `executer_cible` ne l'admet que sous
      `direct=True`, que seul `oto_call` passe — recettes, fonctions, cascades, agent
-     intégré le laissent à `False` (et tout appelant ajouté demain aussi). Un jeton de
-     délégation ou le travail d'un agent hébergé est refusé sur tous les chemins. Refus
+     intégré le laissent à `False` (et tout appelant ajouté demain aussi). Sur tous les
+     chemins (`garde.appel_indirect`), seul le porteur d'une personne passe — une session
+     interactive ou son jeton nommé : un jeton de délégation, le travail d'un agent
+     hébergé, une clé d'org, un worker ou un service de la plateforme, un opérateur qui
+     « voit en tant que » sont refusés ; l'outil du dossier le rejuge lui-même. Refus
      `sensitive_read_direct_only`. `data_write(via=<outil marqué>)` refuse aussi
      l'écriture entière : ce qu'une lecture sensible a servi ne s'écrit pas dans un
      tableau ;
       - l'appelant doit être MEMBRE de l'org de l'appel PAR APPARTENANCE : sa ligne
-     `org_members` dit `org_member` ou `org_admin` (`garde.membre`). Jamais
+     `org_members` dit `org_member` ou `org_admin` (`garde.membre`, par sa propre lecture
+     `db.lectures_sensibles.role_de_membre`, jamais `get_org_role` qui y joint le compte
+     de service de l'org). Jamais
      `roles.is_org_admin` ni un rôle plateforme, qui élève un admin plateforme ou un
      super admin en admin de toute org : un admin plateforme hors de l'org est refusé.
      Refus `sensitive_read_member_only`. C'est une garde à l'APPEL : la visibilité n'est
@@ -97,9 +102,9 @@ Un seul code pour les trois chemins qui exécutent un outil :
    - l'argument `patient_exige`, s'il est déclaré, doit être présent :
      `sensitive_read_patient_required`.
    **Choix assumé en V1** : un jeton d'API NOMMÉ de la personne (`token_kind` `user`)
-   compte comme un appel direct, au même titre qu'une session interactive ; seul le
-   jeton de délégation d'un agent hébergé est refusé. Le journal nomme le genre du
-   jeton de chaque lecture.
+   compte comme un appel direct, au même titre qu'une session interactive ; tout autre
+   type de jeton est refusé. Le journal nomme le genre du jeton de chaque lecture, sur
+   la face REST comme en MCP.
    Un refus n'écrit rien au journal des lectures (on ne trace pas les tentatives) ; le
    journal d'appels garde sa ligne de refus, avec son code.
 2. **L'appel au connecteur**, sous `garde.en_cours(outil)`. En échec : rien n'est écrit.
@@ -173,7 +178,7 @@ l'outil se rattache à son connecteur par son espace de noms
 | `lu_le` | horodatage de l'écriture (UTC) |
 | `org_id` | l'org de l'appel |
 | `utilisateur_id`, `courriel` | le sub CANONIQUE et l'adresse du compte, figés à la lecture |
-| `token_kind` | `oauth` (session interactive), `user` (jeton nommé), `rest` (face REST), `delegation` (inutilisé : un agent hébergé est refusé) |
+| `token_kind` | `oauth` (session interactive MCP), `rest` (session interactive sur la face REST), `user` (jeton nommé d'une personne, MCP ou REST) ; tout autre type de jeton (délégation, clé d'org, worker, service) est refusé avant la lecture |
 | `outil`, `connecteur`, `nature` | l'outil, son connecteur, ce qui est lu |
 | `dossier`, `patient` | les références opaques |
 | `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |

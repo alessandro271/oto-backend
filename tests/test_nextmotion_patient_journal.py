@@ -173,7 +173,7 @@ def serveur(monkeypatch, cle):
     monkeypatch.setattr(hooks, "current_token_axes", lambda: dict(etat.axes))
     monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: etat.travail)
     monkeypatch.setattr(verrou_org, "hors", lambda *a, **k: False)
-    monkeypatch.setattr(org_store, "get_org_role",
+    monkeypatch.setattr("oto_mcp.db.lectures_sensibles.role_de_membre",
                         lambda org, sub: etat.role if org == ORG else None)
     monkeypatch.setattr(org_store, "org_du_compte_de_service", lambda sub: None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: False)
