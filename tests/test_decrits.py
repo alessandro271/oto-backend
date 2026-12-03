@@ -6,7 +6,7 @@ mounted on an adapter, no network): the pair and its schemas, the call with the 
 `strip` and `projection`, the pages, the probe, the effects and batches derived (`effect: send` and `destroy`
 included), recipes and the call log, the inscription that changes nothing else; then the real Search Console
 description, its service account key and its probe; then the real SE Ranking description, a key and its act side;
-then the real Demodesk description, read only.
+then the real Demodesk description, read only; then the real Metricool description, a token and its act side.
 """
 from __future__ import annotations
 
@@ -752,6 +752,56 @@ def test_instantly_move_leads_answers_its_job_projected(prospection, vendeur):
     assert (envoi["method"], envoi["url"]) == ("POST", "https://api.instantly.ai/api/v2/leads/move")
     assert envoi["headers"]["authorization"] == "Bearer key-of-instantly"
     assert envoi["body"]["limit"] == 25 and len(vendeur.requests) == 1
+
+
+# --- Metricool: one user token, the planner on the act side, closed until opened ------------------------------------
+
+_METRICOOL_LIT = ["get_account", "list_brands", "list_scheduled_posts", "get_scheduled_post", "prepare_media",
+                  "get_best_times", "get_metric_timeline", "get_metric_total", "list_instagram_posts",
+                  "list_linkedin_posts"]
+_METRICOOL_AGIT = ["create_scheduled_post", "reschedule_post", "delete_scheduled_post"]
+
+
+@pytest.fixture
+def metricool(vendeur, monkeypatch):
+    """The real description mounted as the registry inscribes it, the caller's token by `resolve_api_key`."""
+    monkeypatch.setattr(decrits.access, "resolve_api_key", lambda nom, *a, **k: (f"key-of-{nom}", False))
+    yield {t.name: t for t in decrits.monter(FastMCP("metricool"), "metricool", descriptions.charger("metricool"))}
+    connector_verify._REGISTRY.pop("metricool", None)
+    connector_verify._COUVERTURE.pop("metricool", None)
+
+
+def test_metricool_is_inscribed_with_the_customers_token():
+    c = providers.REGISTRY["metricool"]
+    assert (c.namespaces, c.auth_modes, c.secret_kind, c.keyed, c.decrit) == (
+        ("metricool",), frozenset({"byo_user", "byo_org"}), "api_key", True, True)
+    assert [f.name for f in c.credential_fields] == ["key"]
+    assert descriptions.refus_de_montage(descriptions.charger("metricool")) == []
+    assert "metricool" not in providers.DEFAULT_ACTIVE_CONNECTORS
+
+
+def test_metricool_what_goes_out_to_the_public_is_on_the_act_side(metricool):
+    """Scheduling or rescheduling a post publishes it at its date (`send`); deleting one is `destroy`. Copying a media
+    into Metricool's storage stays on the read side (`act: false`)."""
+    assert set(metricool) == {"metricool", "metricool_act"}
+    assert metricool["metricool"].parameters["properties"]["op"]["enum"] == _METRICOOL_LIT
+    assert metricool["metricool_act"].parameters["properties"]["op"]["enum"] == _METRICOOL_AGIT
+    assert (metricool["metricool"].annotations, metricool["metricool_act"].annotations) == (SIMULATION, ACTE)
+    assert effets.EFFETS["metricool_act"] == {"envoyer": "create_scheduled_post reschedule_post",
+                                              "detruire": "delete_scheduled_post"}
+
+
+def test_metricool_calls_with_the_token_header_and_strips_the_creator(metricool, vendeur):
+    vendeur.answers.append((200, {"data": [{"id": 98765, "text": "Our guide", "creatorUserMail": "someone@example.com",
+                                            "postApprovalData": {"approvalStatus": "PENDING"}}]}))
+    rendu = _appel(metricool["metricool"], op="list_scheduled_posts", user_id=1234567, blog_id=7654321,
+                   start="2026-12-01T00:00:00", end="2026-12-31T23:59:59", timezone="Europe/Paris")
+    assert rendu == {"data": [{"id": 98765, "text": "Our guide"}]}
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("GET", "https://app.metricool.com/api/v2/scheduler/posts")
+    assert dict(envoi["query"]) == {"userId": "1234567", "blogId": "7654321", "start": "2026-12-01T00:00:00",
+                                    "end": "2026-12-31T23:59:59", "timezone": "Europe/Paris"}
+    assert envoi["headers"]["x-mc-auth"] == "key-of-metricool"
 
 
 # --- a login and a password, and the platform key (11/11/2026) ------------------------------------------------------

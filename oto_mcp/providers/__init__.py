@@ -154,6 +154,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # Neighbour of `meta_ads` by trade (ad accounts, read-only) and situation (the
     # instance's LinkedIn application, consent of the person) — wired 2026-11-17.
     "linkedin_ads",
+    # Neighbour of `instagram_meta` by trade (publishing and statistics on social
+    # networks), but by the customer's own token, served by the generic reader of its
+    # description.
+    "metricool",
     "cognism",
     # B2B prospecting and outbound (search, enrichment, sequences) — wired 2026-10-17.
     # Neighbour of `cognism`/`lusha` by trade; strict BYOK, the customer's own credits.
