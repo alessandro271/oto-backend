@@ -69,6 +69,9 @@ class ApiApp(BaseModel):
     access: Optional[str] = None
     masked_by: Optional[str] = None
     access_team: Optional[int] = None
+    client_secret_set: Optional[bool] = Field(default=None, description=(
+        "`oauth2_user` mode only: a client secret is set for the app's client "
+        "(confidential client). Never the secret itself."))
 
 
 class ApiApps(BaseModel):
@@ -119,6 +122,15 @@ class _DefinitionParts(BaseModel):
         "Protocol `mcp`: the remote tools open to agents (names); [] = all."))
 
 
+_CLIENT_SECRET = (
+    "`oauth2_user` mode: the secret of the app's client (`oauth_client_id`), for a "
+    "sign-in server that only accepts a confidential client. Write-only, kept in the "
+    "vault apart from the app and sent only to the token endpoint it was set for; never "
+    "returned (`client_secret_set` says whether one is set). An empty string removes it. "
+    "Changing the client, the API's origin or the token endpoint's origin without "
+    "sending it again removes it too.")
+
+
 class CreateInput(_DefinitionParts):
     org_id: int
     account: str = Field(description=(
@@ -130,6 +142,7 @@ class CreateInput(_DefinitionParts):
     adopt_org_key: bool = Field(default=False, description=(
         "Turn the org's existing Custom API card of this account into the app: its "
         "connection and definition move to the app, its key becomes the app's org key."))
+    oauth_client_secret: Optional[str] = Field(default=None, description=_CLIENT_SECRET)
 
 
 class PatchInput(_DefinitionParts):
@@ -137,6 +150,7 @@ class PatchInput(_DefinitionParts):
     account: str
     connection: Optional[dict] = Field(default=None, description=(
         "Only the fields given change; an empty value clears an optional one."))
+    oauth_client_secret: Optional[str] = Field(default=None, description=_CLIENT_SECRET)
 
 
 class ConnectInput(BaseModel):
@@ -199,6 +213,7 @@ def _vue(ctx: ResolvedCtx, app: dict) -> dict:
     if (out.get("connection") or {}).get("auth_mode") == "oauth2_user":
         from ...auth import api_oauth
         out["redirect_uri"] = api_oauth.redirect()
+        out["client_secret_set"] = apps.secret_client_pose(app)
     return out
 
 
@@ -256,11 +271,19 @@ def _create(ctx: ResolvedCtx, inp: CreateInput) -> dict:
         definition = apps.valider_definition(given, connection)
     except apps.AppRefused as e:
         raise _refus(e)
+    secret = (inp.oauth_client_secret or "").strip()
+    if secret:
+        try:
+            apps.exiger_secret_client_admissible(connection)
+        except apps.AppRefused as e:
+            raise _refus(e)
     try:
         app = store.creer(inp.org_id, account, connection, definition, ctx.sub)
     except store.NameTaken:
         raise AuthzDenied(409, "api_app_exists",
                           f"A Custom API app `{account}` already exists in this org.")
+    if secret:
+        apps.poser_secret_client(app, secret, ctx.sub)
     if inp.adopt_org_key:
         credentials_store.update_meta(credentials_store.ORG, str(inp.org_id),
                                       store.CONNECTOR, account,
@@ -283,6 +306,9 @@ def _patch(ctx: ResolvedCtx, inp: PatchInput) -> dict:
             given, base=old, titulaire=egress.titulaire_de("org", app["org_id"]))
                       if given is not None else old)
         definition = apps.valider_definition(_definition_given(inp), connection)
+        secret = inp.oauth_client_secret
+        if (secret or "").strip():
+            apps.exiger_secret_client_admissible(connection)
     except apps.AppRefused as e:
         raise _refus(e)
     saved = store.modifier(int(app["id"]), definition=definition, by=ctx.sub,
@@ -294,6 +320,14 @@ def _patch(ctx: ResolvedCtx, inp: PatchInput) -> dict:
     # exactement ce qui refusera `api_app_key_stale`.
     moved = apps.destination(old) != apps.destination(connection)
     stale = len(store.cles_liees(int(app["id"]))) if moved else 0
+    # The client secret: set (bound to the connection just saved), removed (""), or
+    # removed because the client or a destination changed without it being sent again.
+    if secret is not None and not secret.strip():
+        apps.retirer_secret_client(saved)
+    elif secret is not None:
+        apps.poser_secret_client(saved, secret, ctx.sub)
+    elif apps.secret_client_perime(old, connection) and apps.secret_client_pose(saved):
+        apps.retirer_secret_client(saved)
     return {**_vue(ctx, saved), "stale_keys": stale}
 
 
@@ -346,6 +380,7 @@ def _connect(ctx: ResolvedCtx, inp: ConnectInput) -> dict:
 def _remove(ctx: ResolvedCtx, inp: OneInput) -> dict:
     app = _app(inp.org_id, inp.account)
     store.archiver(int(app["id"]), ctx.sub)
+    apps.retirer_secret_client(app)
     return {"ok": True, "keys_left": len(store.cles_liees(int(app["id"])))}
 
 

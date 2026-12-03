@@ -601,3 +601,104 @@ def test_connecter_un_serveur_mcp_injoignable_le_dit(rest, monde, etat_secret,
     _sessions(monkeypatch, post=post)
     r = _connecter(rest, monde, "mcp_muet")
     assert (r.status_code, r.json()["error"]) == (409, "mcp_unreachable"), r.text
+
+
+# --- the client secret of a CONFIDENTIAL client ----------------------------------------
+
+def _app_vue(rest, monde, account: str, sub: str = ADMIN):
+    r = rest.get(f"{_apps(monde)}/{account}", headers=_h(sub, monde["org"]))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _patch(rest, monde, account: str, body: dict):
+    return rest.patch(f"{_apps(monde)}/{account}", json=body,
+                      headers=_h(ADMIN, monde["org"]))
+
+
+def test_le_secret_client_se_pose_sans_jamais_ressortir(rest, monde):
+    from oto_mcp.connectors import api_apps
+    from oto_mcp.db import api_apps as store
+    app = _creer_sso(rest, monde, "crm_conf")
+    assert app["client_secret_set"] is False
+    r = _patch(rest, monde, "crm_conf", {"oauth_client_secret": "s3cret-conf"})
+    assert r.status_code == 200, r.text
+    assert r.json()["client_secret_set"] is True and "s3cret-conf" not in r.text
+    for sub in (ADMIN, VENTE):
+        vue = rest.get(f"{_apps(monde)}/crm_conf", headers=_h(sub, monde["org"]))
+        assert "s3cret-conf" not in vue.text
+    assert "s3cret-conf" not in rest.get(_apps(monde), headers=_h(VENTE, monde["org"])).text
+    # Read back for the token endpoint it was set for — never served by the cascade.
+    vivante = store.vivante(monde["org"], "crm_conf")
+    assert api_apps.secret_client(vivante) == "s3cret-conf"
+    # An empty string removes it.
+    r = _patch(rest, monde, "crm_conf", {"oauth_client_secret": ""})
+    assert r.json()["client_secret_set"] is False
+    assert api_apps.secret_client(vivante) is None
+
+
+def test_le_secret_client_se_pose_a_la_creation(rest, monde):
+    app = rest.post(_apps(monde), json={"account": "crm_conf_crea", "connection": SSO,
+                                        "oauth_client_secret": "s3cret-crea"},
+                    headers=_h(ADMIN, monde["org"]))
+    assert app.status_code == 200, app.text
+    assert app.json()["client_secret_set"] is True and "s3cret-crea" not in app.text
+
+
+def test_un_membre_ne_pose_pas_le_secret_client(rest, monde):
+    _creer_sso(rest, monde, "crm_conf_membre")
+    r = rest.patch(f"{_apps(monde)}/crm_conf_membre",
+                   json={"oauth_client_secret": "x"}, headers=_h(VENTE, monde["org"]))
+    assert r.status_code == 403
+    assert _app_vue(rest, monde, "crm_conf_membre")["client_secret_set"] is False
+
+
+def test_le_secret_client_est_refuse_hors_du_mode_oauth2_user(rest, monde):
+    r = _creer(rest, monde, "crm_conf_bearer", oauth_client_secret="x")
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_app_connection")
+
+
+@pytest.mark.parametrize("change", [
+    {"oauth_client_id": "another-client"},
+    {"token_url": "https://crm2.example.test/oauth/token",
+     "authorize_url": "https://crm2.example.test/oauth/authorize"},
+])
+def test_changer_le_client_ou_le_serveur_retire_le_secret(rest, monde, change):
+    account = "crm_conf_" + next(iter(change))
+    _creer_sso(rest, monde, account)
+    assert _patch(rest, monde, account, {"oauth_client_secret": "s"}).status_code == 200
+    r = _patch(rest, monde, account, {"connection": change})
+    assert r.status_code == 200, r.text
+    assert r.json()["client_secret_set"] is False
+
+
+def test_changer_le_client_avec_son_secret_le_garde(rest, monde):
+    from oto_mcp.connectors import api_apps
+    from oto_mcp.db import api_apps as store
+    _creer_sso(rest, monde, "crm_conf_rote")
+    _patch(rest, monde, "crm_conf_rote", {"oauth_client_secret": "old"})
+    r = _patch(rest, monde, "crm_conf_rote", {"connection": {"oauth_client_id": "c2"},
+                                              "oauth_client_secret": "new"})
+    assert r.json()["client_secret_set"] is True
+    assert api_apps.secret_client(store.vivante(monde["org"], "crm_conf_rote")) == "new"
+
+
+def test_retirer_l_application_retire_son_secret(rest, monde):
+    from oto_mcp import credentials_store
+    from oto_mcp.db import api_apps as store
+    _creer_sso(rest, monde, "crm_conf_retrait")
+    _patch(rest, monde, "crm_conf_retrait", {"oauth_client_secret": "s"})
+    app_id = store.vivante(monde["org"], "crm_conf_retrait")["id"]
+    r = rest.delete(f"{_apps(monde)}/crm_conf_retrait", headers=_h(ADMIN, monde["org"]))
+    assert r.status_code == 200
+    assert not credentials_store.api_app_client_set(monde["org"], app_id)
+
+
+def test_le_secret_client_n_est_pas_une_cle_de_la_cascade(rest, monde):
+    from oto_mcp import credentials_store
+    _creer_sso(rest, monde, "crm_conf_cascade")
+    _patch(rest, monde, "crm_conf_cascade", {"oauth_client_secret": "s"})
+    # No org, team or member key appears: the secret is not a call credential.
+    assert not credentials_store.get_credential_with_meta(
+        credentials_store.ORG, str(monde["org"]), "api", "crm_conf_cascade")
+    assert _app_vue(rest, monde, "crm_conf_cascade", sub=VENTE)["access"] is None

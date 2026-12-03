@@ -309,8 +309,9 @@ def client_id_for(meta: dict) -> str:
         return _register(meta["registration_endpoint"])
     raise DiscoveryRefused("mcp_client_required",
                            "The sign-in server accepts neither a client metadata document "
-                           "nor a registration: an org admin creates a public client there "
-                           "(PKCE, no secret) and sets its ID on the app.")
+                           "nor a registration: an org admin creates a client there (public "
+                           "with PKCE, or confidential with its secret) and sets its ID "
+                           "on the app, with its secret when it has one.")
 
 
 #: What discovery fills on an app, when the admin left it empty.
