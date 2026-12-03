@@ -307,14 +307,16 @@ def _authentifier(data: dict, client_secret: Optional[str]) -> dict:
     return headers
 
 
-def _secret_client(app: Optional[dict]) -> Optional[str]:
+def _secret_client(app: Optional[dict], c: dict) -> Optional[str]:
     """The app's client secret, None for a public client (or a key with no app);
-    `ApiOAuthRefused` when it was set for another client or sign-in server."""
+    `ApiOAuthRefused` when it was set for another client or sign-in server than the
+    ones this request goes to (`c`: the coordinates actually sent)."""
     from ..connectors import api_apps
     if not app:
         return None
     try:
-        return api_apps.secret_client(app)
+        return api_apps.secret_client(app, envoi={"oauth_client_id": c["oauth_client_id"],
+                                                  "token_url": c["token_url"]})
     except api_apps.AppRefused as e:
         raise ApiOAuthRefused(e.code, e.message) from None
 
@@ -426,7 +428,7 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
             "you were signing in. Start the connection again from its card.")
     c = _coordonnees(app.get("connection") or {})
     verifier_iss(app.get("connection") or {}, iss)
-    secret = _secret_client(app)
+    secret = _secret_client(app, c)
     data = {"grant_type": "authorization_code", "code": code,
             "redirect_uri": redirect(), "client_id": c["oauth_client_id"],
             "code_verifier": d["v"]}
@@ -491,7 +493,7 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
         return deja   # renewed by the call we waited for
     app = _app_de_la_ligne(row)
     c = _coordonnees(fields, (app or {}).get("connection"))
-    secret = _secret_client(app)
+    secret = _secret_client(app, c)
     data = {"grant_type": "refresh_token", "refresh_token": rt,
             "client_id": c["oauth_client_id"]}
     if c["resource"]:

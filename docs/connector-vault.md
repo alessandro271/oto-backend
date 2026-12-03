@@ -918,8 +918,11 @@ secret ; l'application de Custom API aussi :
   clés** (`client_secret` est un champ de clé : la cascade le servirait) — palier
   plateforme, `app:org:<id>`, compte `api_app:<id de l'app>`, comme l'app dédiée d'une
   org (`credentials_store.set_api_app_client`), donc jamais proposé par `walk_cascade`
-  au connecteur `api`. ⚠️ Comme l'app dédiée, il ne part pas avec un export de périmètre :
-  l'admin le repose ;
+  au connecteur `api`. ⚠️ Comme l'app dédiée, il n'est pas rattaché à l'org par le
+  classement (`export_perimetre/classement.py`, palier plateforme) : il ne part pas avec
+  un export de périmètre (l'admin le repose) et l'**effacement d'org ne le purge pas** —
+  il reste chiffré, sans application vivante pour l'envoyer ; retirer l'application
+  avant l'effacement le retire. Même trou que l'app dédiée, à combler ensemble ;
 - **lié à ce pour quoi il a été posé** : le client, l'origine de l'API, celle du point de
   jeton quand elle était connue (vide quand un serveur MCP ne l'a pas encore annoncé : le
   point découvert, tenu à l'origine de l'émetteur, le reçoit). Un admin qui change le

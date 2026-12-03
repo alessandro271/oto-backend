@@ -445,14 +445,16 @@ def secret_client_perime(avant: dict, apres: dict) -> bool:
             or (bool(a["token_origin"]) and a["token_origin"] != b["token_origin"]))
 
 
-def secret_client(app: dict) -> Optional[str]:
+def secret_client(app: dict, *, envoi: Optional[dict] = None) -> Optional[str]:
     """Le secret client à envoyer au point de jeton de l'application, None quand aucun
     n'est posé (client public). `AppRefused` (`api_app_client_secret_stale`) quand il a
-    été posé pour un autre client ou une autre destination : il ne part pas."""
+    été posé pour un autre client ou une autre destination : il ne part pas. `envoi` =
+    ce qui part RÉELLEMENT (`oauth_client_id`, `token_url`), jugé à la place de la
+    connexion de l'application pour ces champs."""
     blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
     if not blob or not (blob.get("client_secret") or "").strip():
         return None
-    courant = _lien_du_secret(app.get("connection") or {})
+    courant = _lien_du_secret({**(app.get("connection") or {}), **(envoi or {})})
     if (blob.get("client_id") != courant["client_id"]
             or blob.get("base_origin") != courant["base_origin"]
             or (blob.get("token_origin") or "") not in ("", courant["token_origin"])):

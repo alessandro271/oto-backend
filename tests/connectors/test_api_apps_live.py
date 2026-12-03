@@ -694,11 +694,18 @@ def test_retirer_l_application_retire_son_secret(rest, monde):
     assert not credentials_store.api_app_client_set(monde["org"], app_id)
 
 
-def test_le_secret_client_n_est_pas_une_cle_de_la_cascade(rest, monde):
-    from oto_mcp import credentials_store
+def test_le_secret_client_n_est_pas_une_cle_de_la_cascade(rest, monde, outils):
+    """Set, the secret serves no one as a call credential: no key resolves for a
+    member, and no listing names its vault row."""
     _creer_sso(rest, monde, "crm_conf_cascade")
-    _patch(rest, monde, "crm_conf_cascade", {"oauth_client_secret": "s"})
-    # No org, team or member key appears: the secret is not a call credential.
-    assert not credentials_store.get_credential_with_meta(
-        credentials_store.ORG, str(monde["org"]), "api", "crm_conf_cascade")
-    assert _app_vue(rest, monde, "crm_conf_cascade", sub=VENTE)["access"] is None
+    assert _patch(rest, monde, "crm_conf_cascade",
+                  {"oauth_client_secret": "s3cret-cascade"}).status_code == 200
+    vue = {c["account"]: c for c in outils(VENTE)("api")(op="list")["connectors"]}
+    assert vue["crm_conf_cascade"]["access"] is None
+    for sub in (ADMIN, VENTE):
+        h = _h(sub, monde["org"])
+        for path in ("/api/me/connector-instances?connector=api",
+                     "/api/me/connectors?verbose=true&name=api",
+                     f"/api/orgs/{monde['org']}/secrets"):
+            r = rest.get(path, headers=h)
+            assert "api_app:" not in r.text and "s3cret-cascade" not in r.text, path
