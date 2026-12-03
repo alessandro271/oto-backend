@@ -12,8 +12,9 @@ Ce que ce fichier verrouille :
   du praticien, la photo ni les coordonnées GPS ; `doctor_comments` n'entre pas ;
 - les `headers` d'un webhook entrent mais ne sortent jamais, aperçu compris ;
 - un message ne s'envoie que pour une pièce commerciale ou administrative ;
-- **jamais de notification implicite** : la modification d'un rendez-vous part avec
-  `send_appointment_modified_email|sms = false` sauf demande explicite ;
+- **jamais de notification au patient depuis oto** (décision du 03/12) : la
+  modification d'un rendez-vous part toujours avec
+  `send_appointment_modified_email|sms = false`, et `true` est refusé par son nom ;
 - **aucun id de soin clinique n'entre** par une écriture de vente (lignes de devis ou
   de facture, références d'une ligne d'avoir) ;
 - l'aperçu valide les ids de chemin (UUID) comme l'écriture le ferait ;
@@ -483,15 +484,18 @@ def test_une_modification_de_rendez_vous_ne_previent_personne_par_defaut(client)
         "send_appointment_modified_sms": False}
 
 
-def test_une_notification_demandee_explicitement_part_et_l_apercu_le_dit(client):
-    data = {"calendar_event": EVENT, "send_appointment_modified_sms": True}
-    out = _tool("nextmotion_appointment")(op="update", appointment_id=X, data=data)
-    assert out["notifie_le_patient"] == ["send_appointment_modified_sms"]
-    _tool("nextmotion_appointment")(op="update", appointment_id=X, data=data,
-                                    dry_run=False)
-    body = client.update_appointment.call_args.kwargs["body"]
-    assert body["send_appointment_modified_sms"] is True
-    assert body["send_appointment_modified_email"] is False
+@pytest.mark.parametrize("drapeau", ["send_appointment_modified_sms",
+                                     "send_appointment_modified_email"])
+@pytest.mark.parametrize("valeur", [True, False])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_aucune_notification_ne_peut_etre_demandee(client, drapeau, valeur, dry_run):
+    """Décision du 03/12 : jamais de notification au patient depuis oto. Le drapeau est
+    refusé par son nom, quelle que soit sa valeur, aperçu compris, et rien n'est écrit."""
+    with pytest.raises(McpError, match=f"not accepted.*{drapeau}|{drapeau}.*not accepted"
+                       f"|`{drapeau}`"):
+        _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=dry_run,
+                                        data={"calendar_event": EVENT, drapeau: valeur})
+    client.update_appointment.assert_not_called()
 
 
 @pytest.mark.parametrize("tool,kwargs,match", [

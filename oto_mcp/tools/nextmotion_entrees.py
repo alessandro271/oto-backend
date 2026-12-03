@@ -32,8 +32,10 @@ Deliberately removed, although the spec accepts them:
 A webhook's `headers` usually carry the recipient's secret: accepted on
 input, never returned (`_SECRETS`, masked even in the `dry_run` preview).
 
-**Never an implicit notification**: a send flag that the spec sets to `true` by
-default goes out as `false` unless explicitly requested (`_NO_NOTIFY_APPOINTMENT`).
+**Never a notification to the patient from oto** (owner's decision of 2026-12-03): an
+appointment's notification flags, `true` by default in the spec, always go out as
+`false` and are refused by name if a caller sends them (`_NO_NOTIFY_APPOINTMENT`); the
+clinic tells the patient itself.
 """
 from __future__ import annotations
 
@@ -61,13 +63,12 @@ _IN_EVENT = _EVENT_BASE + ("recurrence", "custom_recurrence_step",
                            "custom_recurrence_interval", "custom_recurrence_week_days",
                            "custom_recurrence_month_by_day_number",
                            "custom_recurrence_end_date")
-#: `default: true` in the spec: an edit would notify the patient silently.
+#: `default: true` in the spec: an edit would notify the patient silently. Always sent
+#: as `false`, and absent from `_IN_APPOINTMENT`: no caller can ask for `true`.
 _NO_NOTIFY_APPOINTMENT = {"send_appointment_modified_email": False,
                           "send_appointment_modified_sms": False}
 _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_visit_type",
-                   "room", "device", "status", "statuses",
-                   "send_appointment_modified_email", "send_appointment_modified_sms",
-                   "custom_status")
+                   "room", "device", "status", "statuses", "custom_status")
 _IN_APPOINTMENT_REQUEST = ("doctor", "visit_type_opening_hour", "time_slot", "email",
                            "first_name", "last_name", "birth_date", "phone_number",
                            "gender")

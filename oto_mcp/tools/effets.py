@@ -707,8 +707,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "n8n_list_executions": "lire",
     "n8n_list_tags": "lire",
     "n8n_list_workflows": "lire",
-    # update may email/SMS the patient (send_appointment_modified_*); reschedule has no such flag.
-    "nextmotion_appointment": {"lire": "list get", "envoyer": "update reschedule", "detruire": "delete"},
+    # update never notifies the patient (send_appointment_modified_* forced to false);
+    # reschedule has no such flag and whether Nextmotion notifies on it is not documented.
+    "nextmotion_appointment": {"lire": "list get", "ecrire": "update", "envoyer": "reschedule", "detruire": "delete"},
     "nextmotion_availability": "lire",
     # create of an appointment_request may notify the requesting person.
     "nextmotion_calendar": {"lire": "list get", "ecrire": "update", "envoyer": "create", "detruire": "delete"},
