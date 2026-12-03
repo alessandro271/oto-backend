@@ -662,6 +662,26 @@ def test_compte_inconnu_refuse_jamais_un_autre(env):
     env.coeur.auth.refresh.assert_not_called()
 
 
+def test_compte_inconnu_sur_outlook_suggere_la_boite_partagee(env):
+    """Une adresse passée en `_account` qui n'est pas un compte connecté est souvent une
+    boîte partagée : le refus d'Outlook dit de la lire par `mailbox`. Même classe, même
+    compte nommé ; les autres services gardent le refus commun, sans cette phrase."""
+    from oto_mcp import access
+
+    _deux_comptes(env)
+    with pytest.raises(access.CompteIntrouvable) as e:
+        env.sous_compte("equipe@contoso.example")(env.auth.access_token_for, SUB,
+                                                  "outlook")
+    message = str(e.value)
+    assert "not found for `outlook`" in message
+    assert 'mailbox="equipe@contoso.example"' in message and "read only" in message
+    assert e.value.account == "equipe@contoso.example"
+    with pytest.raises(access.CompteIntrouvable) as e:
+        env.sous_compte("equipe@contoso.example")(env.auth.access_token_for, SUB, SERVICE)
+    assert "not found" in str(e.value) and "mailbox" not in str(e.value)
+    env.coeur.auth.refresh.assert_not_called()
+
+
 def test_sans_compte_le_refus_dit_le_geste(env, monkeypatch):
     from oto_mcp import access
 

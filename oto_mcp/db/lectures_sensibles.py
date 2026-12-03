@@ -116,6 +116,16 @@ def annoncer_ecriture(conn) -> None:
     conn.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", VERROU_ECRITURE)
 
 
+def role_de_membre(org_id: int, sub: str) -> Optional[str]:
+    """Le rôle de `sub` dans l'org par sa SEULE ligne `org_members`, ou None : la garde
+    d'une lecture sensible n'admet qu'une personne membre, quoi qu'on ajoute un jour à
+    `org_store.get_org_role` (qui y joint déjà le compte de service de l'org)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT org_role FROM org_members WHERE org_id = %s AND sub = %s",
+                           (org_id, sub)).fetchone()
+        return row["org_role"] if row else None
+
+
 def ecrire(lignes: list[dict]) -> int:
     """Écrit les lignes d'UN appel dans une seule transaction, VALIDÉE au retour. Lève
     sur tout échec (rien n'est écrit) : c'est à l'appelant de refuser la lecture."""

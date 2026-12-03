@@ -106,13 +106,17 @@ declarer(LectureSensible(
 
 
 def _member_or_refuse() -> int:
-    """Defence in depth: the caller is a PERSON member of the call's org (`garde.membre`:
-    their membership row, never the org's API key), never `roles.is_org_admin` nor a
-    platform role: the platform's staff is not a member of a clinic and does not read
-    its patients' files."""
+    """Defence in depth: the call is a person's direct call (`garde.appel_indirect`), and
+    that person is a member of the call's org (`garde.membre`: their membership row,
+    never the org's API key), never `roles.is_org_admin` nor a platform role: the
+    platform's staff is not a member of a clinic and does not read its patients' files."""
     from ..auth.hooks import current_user_sub_from_token
     from ..lectures_sensibles import garde
 
+    indirect = garde.appel_indirect()
+    if indirect is not None:
+        raise _bad(f"Nextmotion: the patient file is served to a person calling it "
+                   f"directly, not to {indirect}.")
     sub = current_user_sub_from_token()
     org = access.current_org(sub) if sub else None
     if not sub or org is None or not garde.membre(sub, org):

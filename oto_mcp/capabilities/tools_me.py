@@ -503,7 +503,8 @@ async def _admettre_lecture_sensible(ctx: ResolvedCtx, inp: "ToolCallInput"):
     with auth_hooks.sub_override(ctx.sub):
         try:
             return await lectures_garde.avant(inp.name, _arguments_du_corps(inp),
-                                              direct=True, token_kind="rest")
+                                              direct=True,
+                                              token_kind=lectures_garde.type_rest())
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_rest(e) from None
 

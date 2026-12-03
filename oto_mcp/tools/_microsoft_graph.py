@@ -19,6 +19,7 @@ the token renewed at most ONCE to learn an approval given since.
 """
 from __future__ import annotations
 
+import unicodedata
 from typing import Callable, NoReturn, Optional, TypeVar
 
 from mcp.types import ErrorData, INVALID_PARAMS
@@ -183,6 +184,27 @@ def read_mailbox(read: Callable[[C], T], mailbox: Optional[str], *,
 EXCHANGE_ATTACHMENT_MAX = 150 * 1024 * 1024
 
 
+def _nom_nfc(nom) -> str:
+    return unicodedata.normalize("NFC", str(nom or ""))
+
+
+def named_attachments(pieces: list, filename: str) -> list:
+    """The attachments of `pieces` (Graph's `name`) that `filename` designates.
+
+    Compared in NFC on both sides: the same « é » arrives composed from one side and
+    decomposed from the other (an agent's text vs a name kept by a Mac client), and the
+    two strings look identical in the refusal that lists them. When no name is equal,
+    case and surrounding spaces are ignored — taken only if it designates ONE
+    attachment: two names that differ only by their case stay told apart by their exact
+    spelling, and are an ambiguity (with the list) when neither is given exactly."""
+    voulu = _nom_nfc(filename)
+    memes = [a for a in pieces if _nom_nfc(a.get("name")) == voulu]
+    if memes:
+        return memes
+    souple = voulu.strip().casefold()
+    return [a for a in pieces if _nom_nfc(a.get("name")).strip().casefold() == souple]
+
+
 def attachment(client, message_id: str, *, attachment_id: Optional[str] = None,
                filename: Optional[str] = None, max_bytes: int,
                label: str = "Outlook", mailbox: Optional[str] = None) -> tuple[dict, bytes]:
@@ -193,7 +215,8 @@ def attachment(client, message_id: str, *, attachment_id: Optional[str] = None,
     Read by `MailClient.get_attachment_content` (oto-core v1.255.0): the size Graph
     declares is judged against `max_bytes` BEFORE the content is asked for, then the
     content comes as a stream cut at `max_bytes` — never base64 in a JSON body. A
-    designation by `filename` lists the attachments first, an `attachment_id` does not
+    designation by `filename` lists the attachments first and matches the name as
+    `named_attachments` does (Unicode-normalized), an `attachment_id` does not
     (an unknown one is named, with the list, once Graph says 404).
     Refusals are `McpError`s that name the gesture: ambiguous or unknown name, unknown
     id, an attached email or link (no bytes), a file over the limit.
@@ -224,7 +247,7 @@ def attachment(client, message_id: str, *, attachment_id: Optional[str] = None,
     aid = attachment_id
     if aid is None:
         pieces = _pieces()
-        memes = [a for a in pieces if a.get("name") == filename]
+        memes = named_attachments(pieces, filename)
         if len(memes) != 1:
             noms = [(a.get("name"), a.get("id")) for a in pieces]
             raise bad(f"{len(memes)} attachments are named {filename!r} on this "

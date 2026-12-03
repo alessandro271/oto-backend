@@ -1096,14 +1096,15 @@ def main():
     # (lecture en `data::text`, multi-processus) restent sur l'issue pour plus tard.
     sys.setswitchinterval(0.001)
 
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    # Hors préproduction, pas de niveau sous INFO ; toute trace d'exception sans son
+    # message (#2067). Déjà fait par `cli` avant l'import : rappelé ici, fastmcp importé.
+    from . import journal_erreurs
+    journal_erreurs.configurer()
     # Les clients HTTP écrivent une ligne INFO par requête (« HTTP Request: POST … 200 ») :
     # ~6 300 par heure pour le seul worker d'indexation le 23/11/2026, de quoi faire
-    # tourner le journal système. Leurs avertissements et erreurs restent.
-    for bavard in ("httpx", "httpcore"):
+    # tourner le journal système. Leurs avertissements et erreurs restent. `urllib3`
+    # (sous `requests`) écrit le chemin des requêtes sortantes en DEBUG : plafonné pareil.
+    for bavard in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(bavard).setLevel(logging.WARNING)
 
     # Garde-fou (revue de sécurité 2026-08-29, oto-backend#572) : refuse de démarrer
@@ -1357,6 +1358,8 @@ def main():
             host=host,
             port=port,
             log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+            # Le formateur d'uvicorn, sans message dans les traces (#2067).
+            log_config=journal_erreurs.config_uvicorn(),
             # Revue de sécurité 2026-08-29 (oto-backend#572, point informatif n°9) :
             # ne pas annoncer la pile en clair sur chaque réponse anonyme.
             server_header=False,

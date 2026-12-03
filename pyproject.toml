@@ -59,9 +59,8 @@ dependencies = [
     # branche : on n'écrit pas dans le dépôt d'autrui (l'API Contents rend 404 dessus).
     # Le mainteneur bump ici, puis `update-branch` la PR. L'atomicité du revert cède
     # devant ça. Cf. docs/contributions-forks.md (amendement du 2026-09-01).
-    # v1.261.0 = inqom : `InqomClient.download_document` (connectors #340), le fichier
-    # d'une pièce comptable, pour l'export ZIP d'`inqom_document`. Porte aussi pennylane
-    # 2.4.0 (#341, `get_trial_balance(auxiliary=)`), gmail 2.1.0 (#338). Aucun extra.
+    # v1.261.0 = pennylane 2.4.0 (connectors #341) : `get_trial_balance(auxiliary=)`, la
+    # balance par compte auxiliaire (une ligne par tiers 401…/411…). Aucun extra.
     # v1.260.0 = metricool 1.0.0 (connectors #326) : marques, planning et statistiques des
     # réseaux sociaux, par jeton ; servi par le lecteur générique. Formules françaises dans
     # les descriptions (#302), `logo_domain` (#303). Aucun extra.
