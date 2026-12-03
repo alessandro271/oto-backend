@@ -248,6 +248,23 @@ def _org_active_sans_base(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _aucun_blocage_de_depense_sans_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sans base, aucun blocage de dépense. La liste des blocages
+    (`access/limite_du_jour`) se relit en mémoire ; un processus qui ne l'a JAMAIS lue
+    refuse les appels payants (`spend_blocks_unavailable`). Un banc sans base la lit
+    donc VIDE ; un banc sur base réelle lit la vraie table ; un banc qui teste la porte
+    double lui-même la liste. Elle repart non lue à chaque banc : sans ça, un banc
+    hériterait des blocages lus par le précédent."""
+    from oto_mcp.access import limite_du_jour
+    from oto_mcp.db import spend_blocks
+    monkeypatch.setattr(limite_du_jour, "_cache",
+                        {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
+    if os.environ.get("DATABASE_URL"):
+        return
+    monkeypatch.setattr(spend_blocks, "actifs", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _temps_gagne_sans_cache() -> None:
     """Le temps gagné de la page Agents est mis en cache par PROCESSUS
     (`_temps_gagne_borne`) : chaque banc repart d'un cache vide, sinon il lirait le
@@ -292,6 +309,7 @@ def _palmares_neufs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(top, "PALMARES_BORNES",
                         {lim: top.Palmares(lim) for lim in top.PALMARES_BORNES})
     monkeypatch.setattr(top, "PALMARES_CREDITS", top.Palmares(top.CREDITS))
+    monkeypatch.setattr(top, "PALMARES_BLOCAGES", top.Palmares(top.BLOCAGES))
 
 
 #: La clé maître d'un banc qui scelle des jetons de lien (`db/jetons_de_lien.py`).
