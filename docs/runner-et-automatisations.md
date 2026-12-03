@@ -2434,10 +2434,13 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
     alors modifiable par leurs membres, sans `op=lend`. Ouvre aussi l'écriture, à lui
     seul, le partage que le DON a laissé à celui qui donne (`MARQUE_GARDE_AU_DON`, voir
     `give`) : qui a construit et donné l'agent continue de le maintenir, tant que le
-    nouveau propriétaire ne le retire pas (`_partage_ouvrant_le_pool`). Ne comptent
+    nouveau propriétaire ne le retire pas (`_partage_ouvrant_le_pool`). Compte aussi le
+    partage d'org que la révision 0035 a posé d'office sur les agents d'avant le 02/10
+    (03/11/2026, `MARQUES_D_ORG_EN_POOL`), gardé le 03/12/2026 : l'existant ne bouge pour
+    personne, pool compris. Ne comptent
     jamais : un partage d'ADMIN (la séquence de l'admin qui se partage l'agent d'un
-    membre), un partage d'org posé d'office (marqué ; le partage de la révision 0035
-    comptait en pool du 03/11 au 01/12/2026) et les partages collectifs d'un ancien propriétaire — le
+    membre), le partage de l'ancien réglage d'org (marqué `reglage:partage_par_defaut`) et
+    les partages collectifs d'un ancien propriétaire — le
     pool retire le forfait du jeu, pas l'identité sous laquelle l'agent agit (ses
     connexions personnelles). Hors pool, rien ne change : seul le consentement du
     propriétaire prête son forfait. Sans un tel partage, pause seule. Lié au modèle comme le prêt collectif : qui modifie par le pool
@@ -2514,32 +2517,31 @@ pas (absent de `list`, 404 sur `get`, même 404 qu'un agent inconnu).
   people: n}` sur `list`/`get`/`create` (`db.visibilites_d_agents`, une lecture pour
   toute la liste). `org=null, people=0` = privé (propriétaire et admins seuls) ; le front
   l'affiche sur chaque ligne, comme les tableaux.
-- **Les partages d'agents posés d'office sont en lecture** (révision
-  `20261201_1720_agents_sans_office`, décision du 01/12/2026) : la révision
-  `0035_agents_partages_a_l_org` avait posé un partage `editor` à l'org sur chaque agent
-  existant au 02/10/2026, et le réglage d'org un partage à la naissance, sans geste d'une
-  personne. Tout partage d'org d'agent encore en écriture sous l'une de ces deux marques
-  passe en `viewer`/`read`, marque gardée : les membres gardent la vue (`list`, `get`,
-  livraisons sans leurs corps) et perdent tout geste d'écriture — modifier (`update` :
-  consigne, outils, horaire, modèle), mettre en pause ou rallumer, lancer (`run_now`,
-  `rerun`), vider la file (`clear_queue`), relier (`link`, `unlink`). L'écriture se
-  confie nommément (`op=share`) ; le propriétaire et les admins de l'org n'y perdent rien.
-  Un partage reposé par une personne avait perdu la marque et ne bouge pas. La même
-  révision retire les clés `agent` et `preset_agent` des réglages `orgs.default_sharing`
-  (le code les ignore), et se joue avant le code de ce lot. Chaque partage
-  rabattu est journalisé dans `partages_d_agents_rabattus` (agent, org, rôle et permission
-  d'avant, marque, date) : on redonne l'écriture à qui la réclame, par un partage nommé.
-  Avant le tag, sur chaque instance, `oto-mcp maintenance agents-sans-office` en donne le
-  compte à blanc (lecture seule, même critère, `db/agents_sans_office.py`), des nombres
-  seuls : `agents=` et `orgs=` à rabattre, `pretes=` (ceux dont le forfait est prêté),
-  `reglages=` à nettoyer, et les partages d'agents à l'org qui RESTENT en écriture,
-  `restes_proprietaire=` (préréglage personnel ou partage nommé du propriétaire) et
-  `restes_autres=` (reposés par un admin). Rejoué après la montée, il rend `agents=0` et
-  `reglages=0` ; sinon l'ancien code en a reposé entre-temps, et la révision, idempotente,
-  se rejoue. Elle remplace le geste
-  `oto-mcp maintenance partages-office`, retiré. Les partages que le préréglage
-  personnel a posés à la naissance portent le nom du propriétaire : indiscernables d'un
-  partage nommé, ils restent.
+- **Les partages d'agents posés d'office restent tels quels** (décision du 03/12/2026) :
+  la révision `0035_agents_partages_a_l_org` avait posé un partage `editor` à l'org sur
+  chaque agent existant au 02/10/2026, et le réglage d'org un partage à la naissance, sans
+  geste d'une personne. Ils ne sont PAS rabattus : encore en écriture, ils y restent, et
+  gardent leur marque (`granted_by` = `migration:0035_agents_partages_a_l_org` ou
+  `reglage:partage_par_defaut`), qui les distingue d'un partage voulu ; leur sort se
+  règle plus tard, avec celui du réglage d'org. Un partage reposé par une personne a perdu
+  la marque (l'upsert réécrit `granted_by`) : il est voulu. Rien ne change pour eux, pool
+  compris : en pool exclusif, le partage de la révision 0035 ouvre toujours l'écriture
+  sans `op=lend` (`MARQUES_D_ORG_EN_POOL`, ci-dessus). La révision
+  `20261201_1720_agents_sans_office` ne touche aucun partage : elle retire les clés
+  `agent` et `preset_agent` des réglages `orgs.default_sharing` (le code les ignore), dans
+  un ordre indifférent avec le code de ce lot. `oto-mcp maintenance agents-sans-office`
+  en donne le compte à blanc (lecture seule, `db/agents_sans_office.py`), des nombres
+  seuls, rejouable avant comme après : `office_en_ecriture=` (les partages d'agents posés
+  d'office encore en écriture), leurs `agents=` et `orgs=`, `pretes=` (ceux dont le
+  forfait est prêté), `reglages=` (les réglages d'org qui portent encore une clé d'agent),
+  et les partages d'agents à l'org en écriture sans marque d'office,
+  `sans_marque_proprietaire=` (préréglage personnel ou partage nommé du propriétaire) et
+  `sans_marque_autres=` (reposés par un admin). Rejoué après la révision, il rend
+  `reglages=0` et les autres nombres inchangés ; sinon l'ancien code a reposé une clé
+  entre-temps, et la révision, idempotente, se rejoue. Le geste
+  `oto-mcp maintenance partages-office`, qui les rabattait sur décision, est retiré. Les
+  partages que le préréglage personnel a posés à la naissance portent le nom du
+  propriétaire : indiscernables d'un partage nommé, ils restent aussi.
 - **La file de l'org reste lisible, pas ce qu'un agent exécute** : `runner.jobs`
   (`list`, `get`) sert toujours les travaux de toute l'org, mais la charge d'un travail
   enfilé par un agent que l'appelant ne peut pas MODIFIER est réduite à de quoi le

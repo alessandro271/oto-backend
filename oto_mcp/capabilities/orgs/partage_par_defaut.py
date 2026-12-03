@@ -10,8 +10,10 @@ les connecteurs de quelqu'un, et partager un agent, c'est laisser d'autres agir 
 siens. Aucun réglage, ni d'org ni personnel, ne le partage à sa naissance : il naît
 privé, et son propriétaire le partage nommément (`oto_trigger op=share`). Poser la clé
 `agent` (ou `preset_agent`) est refusé nommément (`agent_default_sharing_removed`) ; une
-telle clé encore stockée est ignorée à la lecture. Les partages qu'un réglage avait posés
-d'office ont été rabattus en lecture par la révision `20261201_1720_agents_sans_office`.
+telle clé encore stockée est ignorée à la lecture, et la révision
+`20261201_1720_agents_sans_office` les retire. Les partages qu'un réglage avait posés
+d'office restent tels quels, en écriture et marqués (décision du 03/12/2026) : leur sort
+se règle avec celui du réglage.
 
 Une app accepte `ecriture` : elle n'a pas d'identité à elle — chaque geste d'une app
 ouverte agit au nom de son LECTEUR, borné par les droits de son AUTEUR (le dernier à

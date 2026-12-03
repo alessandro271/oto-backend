@@ -35,16 +35,18 @@ agent (`forfaits_pretes`) — c'est à lui seul de le prêter, agent par agent. 
   ni ne se retire que par le titulaire (ni admin d'org, ni éditeur, ni admin de
   plateforme), et n'est jamais rétroactif. `op=lend` est le geste.
 Ne prêtent jamais : un partage posé par un admin (`granted_by` ≠ propriétaire), ceux
-qu'un réglage avait posés d'office (marqués, rabattus en lecture le 01/12/2026), ceux
+qu'une révision ou un réglage avait posés d'office (marqués), ceux
 d'un ancien propriétaire.
 ⚠️ **Quand son org le sert par son POOL exclusif** (l'org a réglé `mode = pool` pour la
 famille où l'agent tourne, `org_subscription_pool`), ses travaux ne tournent que sur des
 abonnements PRÊTÉS à l'org, jamais sur celui du propriétaire : un partage en écriture
 que le PROPRIÉTAIRE a posé à une équipe ou à l'org le rend modifiable par leurs membres
-sans `op=lend` (`db._forfait_prete_par_le_pool`), et le partage que le don a laissé à
-celui qui donne (`db.MARQUE_GARDE_AU_DON`) le rend modifiable par lui. Ne comptent
-jamais (admin, partages collectifs d'un ancien propriétaire) : le pool retire le forfait
-du jeu, pas l'identité sous laquelle l'agent agit. Lié au modèle comme le prêt
+sans `op=lend` (`db._forfait_prete_par_le_pool`), comme le partage d'org que la révision
+0035 a posé d'office (`db.MARQUES_D_ORG_EN_POOL`, gardé le 03/12/2026 : l'existant ne
+bouge pour personne), et le partage que le don a laissé à celui qui donne
+(`db.MARQUE_GARDE_AU_DON`) le rend modifiable par lui. Ne comptent jamais (admin,
+ancien réglage `partage_par_defaut`, partages collectifs d'un ancien propriétaire) : le
+pool retire le forfait du jeu, pas l'identité sous laquelle l'agent agit. Lié au modèle comme le prêt
 collectif (`collectif` dans `exiger_le_droit_de_modifier`). Le mode non réglé, où le pool
 ne fait que COMPLÉTER, garde la règle du prêt. Quitter le pool éteint et liste les
 agents qu'un autre que leur propriétaire a changés en dernier
