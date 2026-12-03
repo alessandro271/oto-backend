@@ -662,14 +662,25 @@ def test_le_secret_client_est_refuse_hors_du_mode_oauth2_user(rest, monde):
     {"oauth_client_id": "another-client"},
     {"token_url": "https://crm2.example.test/oauth/token",
      "authorize_url": "https://crm2.example.test/oauth/authorize"},
+    {"token_url": "https://crm.example.test/other/oauth/token"},
 ])
 def test_changer_le_client_ou_le_serveur_retire_le_secret(rest, monde, change):
-    account = "crm_conf_" + next(iter(change))
+    account = "crm_conf_" + str(abs(hash(str(sorted(change.items())))) % 100_000)
     _creer_sso(rest, monde, account)
     assert _patch(rest, monde, account, {"oauth_client_secret": "s"}).status_code == 200
     r = _patch(rest, monde, account, {"connection": change})
     assert r.status_code == 200, r.text
     assert r.json()["client_secret_set"] is False
+    assert r.json()["client_secret_removed"] is True
+
+
+def test_changer_autre_chose_garde_le_secret(rest, monde):
+    _creer_sso(rest, monde, "crm_conf_scope")
+    assert _patch(rest, monde, "crm_conf_scope", {"oauth_client_secret": "s"}).status_code \
+        == 200
+    r = _patch(rest, monde, "crm_conf_scope", {"connection": {"scope": "openid"}})
+    assert (r.json()["client_secret_set"], r.json()["client_secret_removed"]) == \
+        (True, False)
 
 
 def test_changer_le_client_avec_son_secret_le_garde(rest, monde):
@@ -698,8 +709,14 @@ def test_le_secret_client_n_est_pas_une_cle_de_la_cascade(rest, monde, outils):
     """Set, the secret serves no one as a call credential: no key resolves for a
     member, and no listing names its vault row."""
     _creer_sso(rest, monde, "crm_conf_cascade")
+    statut = "/api/me/connectors?verbose=true&name=api"
+    avant = {sub: rest.get(statut, headers=_h(sub, monde["org"])).json()
+             for sub in (ADMIN, VENTE)}
     assert _patch(rest, monde, "crm_conf_cascade",
                   {"oauth_client_secret": "s3cret-cascade"}).status_code == 200
+    # The connector's state seen by anyone is unchanged: no "platform key" appears.
+    for sub in (ADMIN, VENTE):
+        assert rest.get(statut, headers=_h(sub, monde["org"])).json() == avant[sub]
     vue = {c["account"]: c for c in outils(VENTE)("api")(op="list")["connectors"]}
     assert vue["crm_conf_cascade"]["access"] is None
     for sub in (ADMIN, VENTE):

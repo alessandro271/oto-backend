@@ -923,12 +923,16 @@ secret ; l'application de Custom API aussi :
   un export de périmètre (l'admin le repose) et l'**effacement d'org ne le purge pas** —
   il reste chiffré, sans application vivante pour l'envoyer ; retirer l'application
   avant l'effacement le retire. Même trou que l'app dédiée, à combler ensemble ;
-- **lié à ce pour quoi il a été posé** : le client, l'origine de l'API, celle du point de
-  jeton quand elle était connue (vide quand un serveur MCP ne l'a pas encore annoncé : le
-  point découvert, tenu à l'origine de l'émetteur, le reçoit). Un admin qui change le
-  client, l'origine de l'API ou celle du point de jeton sans le renvoyer le RETIRE ; à
-  l'envoi, un secret lié à une autre destination refuse (`api_app_client_secret_stale`)
-  sans rien envoyer. Retirer l'application le retire ;
+- **lié à ce pour quoi il a été posé** : le client, l'origine de l'API, le point de
+  jeton ENTIER (origine + chemin : un hôte sert plusieurs serveurs par chemin). Posé avant
+  qu'un serveur MCP ait annoncé son point de jeton, il n'est lié à aucun et ne part pas :
+  la découverte (`mcp_discovery.complete_app`) le lie au point qu'elle écrit — tenu à
+  l'origine de l'émetteur annoncé — une fois, jamais ensuite. Un admin qui change le
+  client, l'origine de l'API ou le point de jeton (le saisir là où il était vide compris)
+  sans le renvoyer le RETIRE, et la réponse le dit (`client_secret_removed`) ; à
+  l'envoi, un secret lié à une autre destination refuse (`api_app_client_secret_stale`),
+  illisible refuse (`api_app_client_secret_unreadable`), sans rien envoyer. Retirer
+  l'application le retire ;
 - **envoyé** à l'échange du code ET à chaque renouvellement, en HTTP Basic
   (`client_secret_basic`, RFC 6749 §2.3.1 — la méthode que tout serveur doit accepter),
   le client sorti du corps ; PKCE reste envoyé. Une seule méthode, jamais de second

@@ -351,6 +351,9 @@ def complete_app(app: dict, by: Optional[str]) -> dict:
     conn[api_apps.DECOUVERTS] = sorted(set(conn.get(api_apps.DECOUVERTS) or []) |
                                        set(remplis))
     saved = store.modifier(int(app["id"]), connection=conn, by=by)
+    if saved is not None and "token_url" in remplis:
+        # A client secret set before the token endpoint was known is bound to it now.
+        api_apps.lier_au_point_decouvert(saved)
     logger.info("custom api: MCP sign-in discovered for app #%s (%s)", app["id"],
                 urlsplit(meta["issuer"]).hostname)
     return saved or {**app, "connection": conn}

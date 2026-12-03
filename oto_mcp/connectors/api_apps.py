@@ -397,11 +397,20 @@ def servie(rc) -> CleServie:
 # (`api_app_client_secret_stale`), et un admin qui change l'un d'eux sans reposer le
 # secret le retire (`secret_client_perime`).
 
+def _point_de_jeton(url: str) -> str:
+    """Le point de jeton tel qu'il est lié au secret : l'URL ENTIÈRE (origine + chemin,
+    sans `/` final ni requête) — un même hôte sert plusieurs serveurs (un tenant, un
+    realm par chemin), et le secret de l'un ne part pas vers l'autre."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    return _origine(url) + urlsplit(url).path.rstrip("/")
+
+
 def _lien_du_secret(conn: dict) -> dict:
-    token_url = (conn.get("token_url") or "").strip()
     return {"client_id": (conn.get("oauth_client_id") or "").strip(),
             "base_origin": _origine(conn.get("base_url", "")),
-            "token_origin": _origine(token_url) if token_url else ""}
+            "token_endpoint": _point_de_jeton(conn.get("token_url") or "")}
 
 
 def exiger_secret_client_admissible(conn: dict) -> None:
@@ -435,14 +444,28 @@ def secret_client_pose(app: dict) -> bool:
 
 
 def secret_client_perime(avant: dict, apres: dict) -> bool:
-    """Après un changement de la connexion par un admin : le secret posé pour `avant`
+    """Après un changement de la connexion par un ADMIN : le secret posé pour `avant`
     n'appartient plus à `apres` (autre mode, autre client, autre API, autre point de
-    jeton)."""
+    jeton — y compris un point de jeton SAISI là où il n'y en avait pas : seule la
+    découverte peut remplir un point vide sans retirer le secret, `lier_au_point_decouvert`)."""
     if (apres.get("auth_mode") or "") != OAUTH_USER:
         return True
-    a, b = _lien_du_secret(avant), _lien_du_secret(apres)
-    return (a["client_id"] != b["client_id"] or a["base_origin"] != b["base_origin"]
-            or (bool(a["token_origin"]) and a["token_origin"] != b["token_origin"]))
+    return _lien_du_secret(avant) != _lien_du_secret(apres)
+
+
+def lier_au_point_decouvert(app: dict) -> None:
+    """Après la découverte MCP (`auth/mcp_discovery.complete_app`) : un secret posé
+    quand le point de jeton n'était pas encore connu est lié au point découvert — tenu à
+    l'origine de l'émetteur que le serveur annonce — et à lui seul désormais."""
+    blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    if not blob or blob.get("token_endpoint"):
+        return
+    lien = _lien_du_secret(app.get("connection") or {})
+    if not lien["token_endpoint"] or blob.get("client_id") != lien["client_id"] or \
+            blob.get("base_origin") != lien["base_origin"]:
+        return
+    credentials_store.set_api_app_client(int(app["org_id"]), int(app["id"]),
+                                         {**blob, **lien}, set_by=None)
 
 
 def secret_client(app: dict, *, envoi: Optional[dict] = None) -> Optional[str]:
@@ -451,13 +474,20 @@ def secret_client(app: dict, *, envoi: Optional[dict] = None) -> Optional[str]:
     été posé pour un autre client ou une autre destination : il ne part pas. `envoi` =
     ce qui part RÉELLEMENT (`oauth_client_id`, `token_url`), jugé à la place de la
     connexion de l'application pour ces champs."""
-    blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    try:
+        blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    except credentials_store.SecretUnpackError:
+        raise AppRefused(409, "api_app_client_secret_unreadable", (
+            f"The client secret of the Custom API app `{app.get('account')}` cannot be "
+            "read: an org admin sets it again on the app."))
     if not blob or not (blob.get("client_secret") or "").strip():
         return None
     courant = _lien_du_secret({**(app.get("connection") or {}), **(envoi or {})})
+    # A secret set before an MCP server's discovery has no endpoint yet: it is bound at
+    # discovery (`lier_au_point_decouvert`); until then it is NOT sent.
     if (blob.get("client_id") != courant["client_id"]
             or blob.get("base_origin") != courant["base_origin"]
-            or (blob.get("token_origin") or "") not in ("", courant["token_origin"])):
+            or (blob.get("token_endpoint") or "") != courant["token_endpoint"]):
         raise AppRefused(409, "api_app_client_secret_stale", (
             f"The client secret of the Custom API app `{app.get('account')}` was set "
             "for another client or sign-in server: it is not sent. An org admin sets it "

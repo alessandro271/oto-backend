@@ -81,8 +81,10 @@ class ApiApps(BaseModel):
 
 class ApiAppSaved(ApiApp):
     """The app after the change. `stale_keys` = keys set for another host or auth mode,
-    which refuse until set again (`api_app_key_stale`)."""
+    which refuse until set again (`api_app_key_stale`). `client_secret_removed` = the
+    change of client, API or token endpoint removed the client secret: set it again."""
     stale_keys: int = 0
+    client_secret_removed: bool = False
 
 
 class ApiAppImport(BaseModel):
@@ -322,13 +324,14 @@ def _patch(ctx: ResolvedCtx, inp: PatchInput) -> dict:
     stale = len(store.cles_liees(int(app["id"]))) if moved else 0
     # The client secret: set (bound to the connection just saved), removed (""), or
     # removed because the client or a destination changed without it being sent again.
+    retire = False
     if secret is not None and not secret.strip():
         apps.retirer_secret_client(saved)
     elif secret is not None:
         apps.poser_secret_client(saved, secret, ctx.sub)
     elif apps.secret_client_perime(old, connection) and apps.secret_client_pose(saved):
-        apps.retirer_secret_client(saved)
-    return {**_vue(ctx, saved), "stale_keys": stale}
+        retire = apps.retirer_secret_client(saved)
+    return {**_vue(ctx, saved), "stale_keys": stale, "client_secret_removed": retire}
 
 
 def _rediscover(old: dict, given: dict) -> bool:
