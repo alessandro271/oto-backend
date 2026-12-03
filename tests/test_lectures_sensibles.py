@@ -196,14 +196,21 @@ def test_aucun_passe_droit_plateforme(marques, identite):
     assert r.value.code == garde.MEMBRE_SEULEMENT
 
 
-def test_refuse_le_compte_de_service_de_l_org(marques, identite):
+def test_refuse_le_compte_de_service_de_l_org(marques, identite, ecrit):
     """La clé d'API de l'org : `get_org_role` la dit `org_member`, mais elle n'a pas de
-    ligne `org_members` et ne nomme personne — refusée."""
+    ligne `org_members` et ne nomme personne — refusée, rien n'est écrit. Une personne
+    membre lit, et la ligne du journal la nomme."""
     assert org_store.get_org_role(ORG, CLE) == roles.ORG_MEMBER   # ce que l'union dirait
     identite.sub = CLE
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
     assert r.value.code == garde.MEMBRE_SEULEMENT
+    assert "members of the organization" in str(r.value) and CLE not in str(r.value)
+    assert ecrit == []
+    identite.sub = MEMBRE
+    asyncio.run(garde.apres(_admis(OUTIL, {"op": "visits"}), _liste("p1"), "c-1"))
+    ((ligne,),) = ecrit
+    assert (ligne["utilisateur_id"], ligne["courriel"]) == (MEMBRE, f"{MEMBRE}@exemple.test")
 
 
 @pytest.mark.parametrize("poser", ["set_view_user", "set_view_as_operator"])
