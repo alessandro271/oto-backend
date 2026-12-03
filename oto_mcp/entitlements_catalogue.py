@@ -39,6 +39,11 @@ class Droit:
     cle: str
     genre: Genre
     description: str
+    # « Défaut fermé si non déclaré » : la valeur que prend ce droit quand l'instance ne
+    # le déclare PAS dans ses défauts (`OTO_ENTITLEMENT_DEFAULTS`) — toujours une
+    # fermeture, signalée au journal au démarrage. None (la règle) : non déclaré, le
+    # démarrage est refusé. Une valeur déclarée et invalide est refusée dans tous les cas.
+    ferme_si_non_declare: bool = False
 
 
 UNIPILE = "unipile"
@@ -81,8 +86,11 @@ FIXES: dict[str, Droit] = {d.cle: d for d in (
           "quotas levés sur les clés de plateforme"),
     Droit(UNIPILE_SEATS, Genre.NOMBRE, "nombre de comptes de messagerie"),
     Droit(MEMBERS_MAX, Genre.NOMBRE, "hérité, sans lecteur : licences d'un contrat"),
+    # Fermé si non déclaré : une instance qui ne connaît pas encore ce droit démarre,
+    # fonction fermée (décision du 03/12/2026).
     Droit(LARGE_PROJECT_FILES, Genre.OUI_NON,
-          "gros fichiers de projet déposés par parties (vidéos de plusieurs Go)"),
+          "gros fichiers de projet déposés par parties (vidéos de plusieurs Go)",
+          ferme_si_non_declare=True),
 )}
 
 
