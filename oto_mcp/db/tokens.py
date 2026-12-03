@@ -213,6 +213,16 @@ def _as_scopes(raw: object) -> Optional[dict]:
     return {}
 
 
+def nature_api_token(token_id: int) -> Optional[dict]:
+    """`{kind, created_by}` du jeton `token_id`, None s'il n'existe pas. Sert l'émission
+    par un jeton ÉMETTEUR : l'enfant hérite du type et de l'émetteur de son parent, pour
+    qu'un jeton émis pour un tiers ne donne jamais un enfant de la personne."""
+    with _connect() as conn:
+        row = conn.execute("SELECT kind, created_by FROM user_api_tokens WHERE id = %s",
+                           (token_id,)).fetchone()
+        return dict(row) if row else None
+
+
 def list_api_tokens(sub: str, include_revoked: bool = False,
                     parent_id: Optional[int] = None,
                     kinds: tuple[str, ...] = ("user",)) -> list[dict]:
@@ -234,7 +244,7 @@ def list_api_tokens(sub: str, include_revoked: bool = False,
             # ils feraient mentir l'écran, et son bouton « révoquer » porterait
             # sur un accès en cours d'usage.
             "SELECT id, label, created_at, last_used_at, expires_at, scopes, "
-            "revoked_at, revoked_by, revoked_reason, parent_id, created_by "
+            "revoked_at, revoked_by, revoked_reason, parent_id, kind, created_by "
             f"FROM user_api_tokens WHERE sub = %s AND kind = ANY(%s) {revoques}"
             f"{enfants}ORDER BY created_at DESC",
             params,

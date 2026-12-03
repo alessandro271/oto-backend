@@ -202,6 +202,10 @@ class ApiToken(BaseModel):
     revoked_reason: Optional[str] = None
     # Le jeton ÉMETTEUR qui a émis celui-ci ; `null` = émis par une session humaine.
     parent_id: Optional[int] = None
+    # `user` : le jeton de la personne ; `tiers` : émis POUR elle par un opérateur, que
+    # `created_by` nomme — un tel jeton n'ouvre pas les lectures réservées à une personne.
+    kind: Optional[str] = None
+    created_by: Optional[str] = None
 
 
 class ApiTokenList(BaseModel):
@@ -481,11 +485,21 @@ def _my_create(ctx: ResolvedCtx, inp: TokenCreateInput) -> dict:
     ttl_days = _echeance_plafonnee(ttl_days)
     # Ce qu'émet une clé d'org reste enfermé dans son org, comme elle (`org_api_keys`).
     org = org_store.org_du_compte_de_service(ctx.sub) if em else None
-    # Et il est du même type qu'elle : l'enfant d'une clé d'org est une clé d'org.
+    # Et il est du même type qu'elle : l'enfant d'une clé d'org est une clé d'org, celui
+    # d'un jeton émis pour un tiers est un jeton de tiers, au même émetteur.
+    kind, created_by = ("org" if org is not None else "user"), None
+    if em and org is None:
+        parent = db.nature_api_token(em[0])
+        if parent is None:
+            # L'émetteur vient d'un jeton vérifié : introuvable, c'est une incohérence ;
+            # on échoue fermé plutôt que d'émettre un enfant de la personne.
+            raise RuntimeError(f"jeton émetteur {em[0]} introuvable")
+        if parent["kind"] == db.KIND_TIERS:
+            kind, created_by = db.KIND_TIERS, parent["created_by"]
     token = db.create_api_token(ctx.sub, label=label, ttl_days=ttl_days, scopes=scopes,
-                                kind="org" if org is not None else "user",
-                                parent_id=em[0] if em else None,
-                                verrou_org=org is not None, verrou_org_id=org)
+                                kind=kind, parent_id=em[0] if em else None,
+                                verrou_org=org is not None, verrou_org_id=org,
+                                created_by=created_by)
     return {"token": token, "label": label, "scopes": scopes, "ttl_days": ttl_days}
 
 
