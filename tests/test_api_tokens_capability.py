@@ -32,7 +32,8 @@ from oto_mcp.capabilities import _rest_adapter, api_tokens as at
 
 _JETONS = [{"id": 7, "label": "cli", "created_at": "2026-08-01", "last_used_at": None,
             "expires_at": None, "scopes": None, "revoked_at": None,
-            "revoked_by": None, "revoked_reason": None, "parent_id": None}]
+            "revoked_by": None, "revoked_reason": None, "parent_id": None,
+            "kind": "user", "created_by": None}]
 _PORTEE = {"namespaces": {"12": "read"}}
 
 
