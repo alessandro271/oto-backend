@@ -424,3 +424,14 @@ def test_l_enfant_d_un_jeton_de_la_personne_reste_le_sien(socle, emetteur):
                      body={"scopes": {"namespaces": {"12": "write"}}, "ttl_days": 30})
     assert code == 201, out
     assert (socle[-1][2]["kind"], socle[-1][2]["created_by"]) == ("user", None)
+
+
+def test_un_emetteur_introuvable_echoue_ferme(socle, emetteur, monkeypatch):
+    """Le parent d'un jeton émis par un émetteur est lu en base : introuvable, rien n'est
+    émis (jamais un enfant « user » par défaut)."""
+    monkeypatch.setattr(at.db, "nature_api_token", lambda tid: None)
+    n = len(socle)
+    with pytest.raises(RuntimeError, match="introuvable"):
+        call("me.token.create", body={"scopes": {"namespaces": {"12": "write"}},
+                                      "ttl_days": 30})
+    assert len(socle) == n

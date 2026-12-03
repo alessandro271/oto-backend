@@ -489,9 +489,13 @@ def _my_create(ctx: ResolvedCtx, inp: TokenCreateInput) -> dict:
     # d'un jeton émis pour un tiers est un jeton de tiers, au même émetteur.
     kind, created_by = ("org" if org is not None else "user"), None
     if em and org is None:
-        parent = db.nature_api_token(em[0]) or {}
-        if parent.get("kind") == db.KIND_TIERS:
-            kind, created_by = db.KIND_TIERS, parent.get("created_by")
+        parent = db.nature_api_token(em[0])
+        if parent is None:
+            # L'émetteur vient d'un jeton vérifié : introuvable, c'est une incohérence ;
+            # on échoue fermé plutôt que d'émettre un enfant de la personne.
+            raise RuntimeError(f"jeton émetteur {em[0]} introuvable")
+        if parent["kind"] == db.KIND_TIERS:
+            kind, created_by = db.KIND_TIERS, parent["created_by"]
     token = db.create_api_token(ctx.sub, label=label, ttl_days=ttl_days, scopes=scopes,
                                 kind=kind, parent_id=em[0] if em else None,
                                 verrou_org=org is not None, verrou_org_id=org,
