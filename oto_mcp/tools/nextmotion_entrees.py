@@ -69,9 +69,6 @@ _NO_NOTIFY_APPOINTMENT = {"send_appointment_modified_email": False,
                           "send_appointment_modified_sms": False}
 _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_visit_type",
                    "room", "device", "status", "statuses", "custom_status")
-_IN_APPOINTMENT_REQUEST = ("doctor", "visit_type_opening_hour", "time_slot", "email",
-                           "first_name", "last_name", "birth_date", "phone_number",
-                           "gender")
 _IN_ABSENCE = (("calendar_event", _IN_EVENT),)
 _IN_OPENING_HOUR = (("calendar_event", _IN_EVENT), "slots_count", "are_slots_unique",
                     "requires_available_doctor_and_room", "visit_types", "sub_visit_types")

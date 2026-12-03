@@ -11,7 +11,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - "who works at the clinic?" → `nextmotion_practitioner(op="list", clinic_id=…)`
 - "today's calendar" → `nextmotion_appointment(op="list", clinic_id=…, date="YYYY-MM-DD")`
 - "which slots are free?" → `nextmotion_availability(clinic_id=…, start_date=…, end_date=…)`
-- "move this appointment" → pick ONE slot from `nextmotion_availability`, then `nextmotion_appointment(op="reschedule", appointment_id=…, visit_type_opening_hour_id=<slot id>, time_slot=<slot time_slot>)`
+- "move / cancel / delete this appointment", "handle an online request" → this is done in Nextmotion: oto does not move, delete nor create an appointment or a request (whether Nextmotion notifies the patient is not documented)
 - "what do we offer, at what price?" → `nextmotion_catalog(kind="visit_type"|"treatment_type"|"treatment_pricing"|…, clinic_id=…)`
 - "the quotes / invoices" → `nextmotion_quote(op="list", clinic_id=…)`, `nextmotion_invoice(op="list", clinic_id=…)`
 - "January's invoices" → `nextmotion_invoice(op="list", clinic_id=…, invoiced_from="2026-01-01", invoiced_to="2026-01-31")`
@@ -93,7 +93,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - a `null` value is not sent: a field cannot be emptied through this tool
 - **no message is sent to a patient from oto**: Nextmotion's send (email, SMS, WhatsApp from a template) has no tool, and what Nextmotion sends on its own is never rewritten from oto (communication templates, a treatment type's follow-up and reminder emails: read only); the clinic manages them in Nextmotion
 - **never a notification to the patient from oto**: editing an appointment would notify the patient by default (`send_appointment_modified_email|sms` are `true` in the spec); the tool always sends them as `false` and refuses them if passed — the clinic tells the patient itself
-- whether Nextmotion notifies the patient on a reschedule or a deletion is not documented
+- **moving or deleting an appointment, and creating an online appointment request, are done in Nextmotion**: whether Nextmotion notifies the patient then is not documented, so oto does not do them
 - the lines of a quote or invoice are not edited here: each requires the id of a clinical treatment; a credit-note line references neither a treatment nor an extracted package
 - `pay` and `credit_note` validate the document by default on the Nextmotion side (`do_validate: true`); pass `do_validate: false` to keep a draft
 - derived from the public OpenAPI spec, never exercised with a real key

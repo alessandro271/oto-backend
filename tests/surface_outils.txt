@@ -542,7 +542,7 @@ n8n_get_workflow	-	2c96c61c3d39a413
 n8n_list_executions	-	5c6f5b903f6e6541
 n8n_list_tags	-	d9e6d2a700a9c66b
 n8n_list_workflows	-	75cbc0433d1e4c68
-nextmotion_appointment	delete get list reschedule update	23a7e95e08e0cc7e
+nextmotion_appointment	get list update	d52d2430b6fcaa36
 nextmotion_availability	-	8550a8232c193c81
 nextmotion_calendar	create delete get list update	c78b4b78c25be8dd
 nextmotion_catalog	add_item assign_distribution create delete distributions get items list post_treatment reorder set_distributions set_items unassign_distribution update update_post_treatment	75b9466188b1b757

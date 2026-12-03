@@ -83,14 +83,6 @@ _ECRITURES = [
                              "data": {"calendar_event": dict(EVENT, doctors=[X])}},
      "create_calendar_absence", (C,),
      {"body": {"calendar_event": dict(EVENT, doctors=[X])}}),
-    ("nextmotion_calendar", {"kind": "appointment_request", "op": "create",
-                             "data": {"visit_type_opening_hour": X, "time_slot": "t",
-                                      "email": "e", "first_name": "f", "last_name": "l",
-                                      "birth_date": "2000-01-01", "phone_number": "p"}},
-     "create_appointment_request", (),
-     {"body": {"visit_type_opening_hour": X, "time_slot": "t", "email": "e",
-               "first_name": "f", "last_name": "l", "birth_date": "2000-01-01",
-               "phone_number": "p"}}),
     ("nextmotion_appointment", {"op": "update", "appointment_id": X,
                                 "data": {"calendar_event": EVENT, "status": "confirmed"}},
      "update_appointment", (X,),
@@ -742,6 +734,22 @@ def test_aucun_consentement_de_contact_n_entre(client, consentement, op, args):
                 consentement: valeur})
     for m in client.method_calls:
         assert not m[0].startswith(("create_", "update_")), m
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_une_demande_de_rendez_vous_ne_se_cree_pas(client, dry_run):
+    """Décision du 04/12 : une demande créée depuis oto pourrait prévenir la personne ;
+    elle se traite dans Nextmotion. Refus nommé, rien n'est écrit."""
+    with pytest.raises(McpError, match="appointment_request"):
+        _tool("nextmotion_calendar")(kind="appointment_request", op="create",
+                                     dry_run=dry_run, data={
+                                         "visit_type_opening_hour": X, "time_slot": "t",
+                                         "email": "e", "first_name": "f",
+                                         "last_name": "l"})
+    assert not [m for m in client.method_calls if m[0].startswith("create_")]
+    import inspect
+    from oto_mcp.tools import nextmotion_agenda
+    assert "create_appointment_request" not in inspect.getsource(nextmotion_agenda)
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):
