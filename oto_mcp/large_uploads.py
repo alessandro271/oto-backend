@@ -188,7 +188,7 @@ def _refuser_trop_de_depots() -> None:
 
 def _octets_actifs(org: int, connus: dict) -> int:
     from . import db
-    return sum(int(f["size_bytes"] or 0) for f in db.project_files_large_active()
+    return sum(int(f["size_bytes"] or 0) for f in db.project_files_large_active(org)
                if _org_du_projet(int(f["project_id"]), connus) == org)
 
 
@@ -360,10 +360,14 @@ def terminer(payload: dict) -> dict:
             raise upload_tokens.UploadError(e.status, e.code, str(e))
     try:
         servi = _juger_le_debut(target)
-    except upload_tokens.UploadError:
-        db.consume_upload_token(payload["jti"])
-        db.liberer_gros_depot(key)
-        _retirer(key)
+    except upload_tokens.UploadError as e:
+        # Seul un refus de TYPE arrête le dépôt, et seulement par la clôture qui
+        # consomme le jeton. Une lecture du stockage en échec ne touche à rien : le
+        # même lien reprend.
+        if (e.status, e.code) == (415, "file_type") and db.consume_upload_token(
+                payload["jti"]):
+            db.liberer_gros_depot(key)
+            _retirer(key)
         raise
     filename = target.get("filename") or "file"
     echeance = datetime.now(timezone.utc) + timedelta(days=keep_days())
@@ -428,15 +432,18 @@ def supprimer_fichier_projet(fichier: dict) -> bool:
     return True
 
 
-def _abandonner_le_depot(payload: dict) -> None:
-    """Arrête un dépôt pour de bon : jeton consommé, parties libérées, objet déjà clos
-    retiré (une reprise)."""
+def _abandonner_le_depot(payload: dict) -> bool:
+    """Arrête un dépôt pour de bon, par celui qui consomme le jeton : sa place libérée,
+    ses parties abandonnées, son objet déjà clos (une reprise) retiré. Rend False si le
+    jeton était déjà consommé (rien n'est touché)."""
     from . import db
     target = payload["target"]
-    if db.consume_upload_token(payload["jti"]):
-        db.liberer_gros_depot(target["key"])
-        media_store.abandonner_multipart(target["key"], target["upload_id"])
-        _retirer(target["key"])
+    if not db.consume_upload_token(payload["jti"]):
+        return False
+    db.liberer_gros_depot(target["key"])
+    media_store.abandonner_multipart(target["key"], target["upload_id"])
+    _retirer(target["key"])
+    return True
 
 
 def _retirer(key: str) -> None:
@@ -470,21 +477,23 @@ def _juger_le_debut(target: dict) -> str:
 def abandonner(payload: dict) -> dict:
     target = payload["target"]
     juger(payload)
-    from . import db
-    if not db.consume_upload_token(payload["jti"]):
+    if not _abandonner_le_depot(payload):
         raise upload_tokens.UploadError(409, "token_already_used")
-    db.liberer_gros_depot(target["key"])
-    media_store.abandonner_multipart(target["key"], target["upload_id"])
     return {"ok": True, "kind": "project_file", "aborted": True}
 
 
 def abandonner_depots_echus() -> int:
     """Abandonne les dépôts par parties que plus aucun lien ne peut clore : ouverts
     depuis plus que la vie d'un jeton, plus celle d'une URL de partie, plus une heure de
-    marge — et retire leurs lignes de dépôts ouverts. Joué par la boucle
-    `fichiers_echus` ; rend combien de dépôts du stockage."""
+    marge — retire leurs lignes de dépôts ouverts, et l'objet déjà clos qu'aucun fichier
+    de projet ne référence (une clôture arrêtée entre la fermeture et la ligne). Joué par
+    la boucle `fichiers_echus` ; rend combien de dépôts du stockage."""
     from . import db
-    db.purger_gros_depots(_vie_d_un_depot())
+    echues = db.purger_gros_depots(_vie_d_un_depot())
+    ranges = db.cles_de_fichiers_projet(echues)
+    for key in echues:
+        if key not in ranges:
+            _retirer(key)
     return media_store.abandonner_depots_anciens("project-files/", _vie_d_un_depot())
 
 

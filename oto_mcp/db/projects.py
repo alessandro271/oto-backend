@@ -1862,15 +1862,32 @@ def project_files_expired(limit: int = 50) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def project_files_large_active() -> list[dict]:
-    """Les fichiers gardés pour un temps et pas encore échus (les gros fichiers déposés
-    par parties) : `project_id` et `size_bytes` — de quoi tenir le plafond d'une org
-    (`large_uploads`). Peu de lignes : un gros fichier est un transit de quelques jours."""
+def project_files_large_active(org_id: int) -> list[dict]:
+    """Les gros fichiers non échus (`expires_at` à venir) des projets qui PEUVENT vivre
+    dans l'org `org_id` : possédés par l'org, par une de ses équipes, ou par un compte
+    (l'org d'un projet perso se résout ensuite, `large_uploads._org_du_projet`). Rend
+    `project_id` et `size_bytes` — de quoi tenir le plafond de l'org."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT project_id, size_bytes FROM project_files "
-            "WHERE expires_at IS NOT NULL AND expires_at > NOW()").fetchall()
+            "SELECT f.project_id, f.size_bytes FROM project_files f "
+            "JOIN projects p ON p.id = f.project_id "
+            "WHERE f.expires_at IS NOT NULL AND f.expires_at > NOW() AND ("
+            "  p.owner_type = 'user'"
+            "  OR (p.owner_type = 'org' AND p.owner_id = %(org)s::text)"
+            "  OR (p.owner_type = 'group' AND p.owner_id IN ("
+            "      SELECT id::text FROM org_groups WHERE org_id = %(org)s)))",
+            {"org": int(org_id)}).fetchall()
         return [dict(r) for r in rows]
+
+
+def cles_de_fichiers_projet(cles: list[str]) -> set[str]:
+    """Parmi `cles`, celles qu'une ligne de `project_files` référence."""
+    if not cles:
+        return set()
+    with _connect() as conn:
+        rows = conn.execute("SELECT s3_key FROM project_files WHERE s3_key = ANY(%s)",
+                            (list(cles),)).fetchall()
+        return {r["s3_key"] for r in rows}
 
 
 class VerrouOccupe(Exception):
@@ -1880,6 +1897,8 @@ class VerrouOccupe(Exception):
 #: Le délai d'attente du verrou (ms) : la section qu'il protège ne fait que des
 #: lectures et une écriture en base, jamais d'appel au stockage.
 VERROU_GROS_FICHIERS_MS = 2000
+#: L'attente d'un autre verrou (ms) pour les requêtes faites SOUS ce verrou.
+ATTENTE_SOUS_VERROU_MS = 5000
 
 
 @contextmanager
@@ -1898,7 +1917,8 @@ def verrou_gros_fichiers(perimetre: str) -> Iterator[None]:
                              ("large_project_files:" + perimetre,))
             except psycopg.errors.LockNotAvailable:
                 raise VerrouOccupe(perimetre) from None
-            conn.execute("SET LOCAL lock_timeout = 0")
+            # Le verrou tenu, les requêtes de la section gardent une attente bornée.
+            conn.execute(f"SET LOCAL lock_timeout = {int(ATTENTE_SOUS_VERROU_MS)}")
         yield
 
 
@@ -1927,13 +1947,15 @@ def liberer_gros_depot(s3_key: str) -> None:
         conn.execute("DELETE FROM large_upload_slots WHERE s3_key = %s", (s3_key,))
 
 
-def purger_gros_depots(vie_s: int) -> int:
-    """Retire les lignes des dépôts que plus aucun lien ne peut clore ; rend combien."""
+def purger_gros_depots(vie_s: int) -> list[str]:
+    """Retire les lignes des dépôts que plus aucun lien ne peut clore ; rend leurs clés
+    de stockage."""
     with _connect() as conn:
-        return conn.execute(
+        rows = conn.execute(
             "DELETE FROM large_upload_slots "
-            "WHERE opened_at <= clock_timestamp() - make_interval(secs => %s)",
-            (int(vie_s),)).rowcount
+            "WHERE opened_at <= clock_timestamp() - make_interval(secs => %s) "
+            "RETURNING s3_key", (int(vie_s),)).fetchall()
+        return [r["s3_key"] for r in rows]
 
 
 def get_project_file(file_id: int) -> Optional[dict]:

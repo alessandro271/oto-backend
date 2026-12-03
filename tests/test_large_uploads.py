@@ -157,7 +157,10 @@ def monde(monkeypatch, s3):
     monkeypatch.setattr(upload_tokens, "check_target_access", acces)
     monkeypatch.setattr("oto_mcp.capabilities.apps_manifeste.org_du_projet",
                         lambda pid: etat["orgs"].get(pid, 1))
-    monkeypatch.setattr("oto_mcp.db.project_files_large_active", lambda: etat["actifs"])
+    monkeypatch.setattr("oto_mcp.db.project_files_large_active",
+                        lambda org: etat["actifs"])
+    monkeypatch.setattr("oto_mcp.db.cles_de_fichiers_projet",
+                        lambda cles: {f["s3_key"] for f in etat["fichiers"]} & set(cles))
 
     def droit(org, cle):
         assert cle == "large_project_files"
@@ -182,7 +185,7 @@ def monde(monkeypatch, s3):
         vieux = [k for k, (_p, at) in etat["places"].items() if at <= limite]
         for k in vieux:
             del etat["places"][k]
-        return len(vieux)
+        return vieux
 
     monkeypatch.setattr("oto_mcp.db.gros_depots_ouverts", ouverts)
     monkeypatch.setattr("oto_mcp.db.reserver_gros_depot", reserver)
@@ -589,6 +592,83 @@ def test_un_depot_que_plus_aucun_lien_ne_clot_est_abandonne(s3, monde):
     s3.depots[autre["UploadId"]]["initie"] -= timedelta(days=30)
     assert large_uploads.abandonner_depots_echus() == 3
     assert set(s3.depots) == {frais["target"]["upload_id"], autre["UploadId"]}
+
+
+def test_un_objet_clos_jamais_range_part_avec_sa_place_echue(s3, monde):
+    """Une clôture arrêtée entre la fermeture et la ligne laisse un objet clos : passée
+    la vie du dépôt, la boucle le retire avec sa place — sauf si un fichier de projet le
+    référence."""
+    orphelin, _ = _ouvrir()
+    range_, _ = _ouvrir()
+    for p in (orphelin, range_):
+        t = p["target"]
+        s3.poser_partie(t["upload_id"], 1, MP4)
+        media_store.clore_multipart(t["key"], t["upload_id"],
+                                    media_store.parties_recues(t["key"], t["upload_id"]))
+    monde["fichiers"].append({"s3_key": range_["target"]["key"]})
+    for key in list(monde["places"]):
+        per, at = monde["places"][key]
+        monde["places"][key] = (per, at - timedelta(seconds=large_uploads._vie_d_un_depot() + 1))
+    large_uploads.abandonner_depots_echus()
+    assert monde["places"] == {}
+    assert orphelin["target"]["key"] not in s3.objets
+    assert range_["target"]["key"] in s3.objets
+
+
+def test_abandonner_retire_l_objet_deja_clos(s3, monde):
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    media_store.clore_multipart(t["key"], t["upload_id"],
+                                media_store.parties_recues(t["key"], t["upload_id"]))
+    assert large_uploads.abandonner(payload)["aborted"] is True
+    assert t["key"] not in s3.objets and monde["places"] == {}
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.abandonner(payload)
+    assert e.value.code == "token_already_used"
+
+
+def _lecture_en_panne(s3, monkeypatch):
+    lire = s3.get_object
+
+    def panne(*, Bucket, Key, Range=None):
+        if Range:
+            raise RuntimeError("stockage injoignable")
+        return lire(Bucket=Bucket, Key=Key, Range=Range)
+
+    monkeypatch.setattr(s3, "get_object", panne, raising=False)
+    return lambda: monkeypatch.setattr(s3, "get_object", lire, raising=False)
+
+
+def test_lecture_du_debut_en_panne_ne_supprime_rien(s3, monde, monkeypatch):
+    """Une panne passagère du stockage pendant la lecture du début : rien n'est
+    consommé ni retiré, le même lien reprend et range le fichier."""
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    retablir = _lecture_en_panne(s3, monkeypatch)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert (e.value.status, e.value.code) == (500, "fetch_failed")
+    assert not monde["consommes"] and t["key"] in s3.objets and monde["places"]
+    retablir()
+    assert large_uploads.terminer(payload)["bytes"] == len(MP4)
+    assert len(monde["fichiers"]) == 1
+
+
+def test_lecture_en_panne_sur_une_cloture_rejouee_ne_supprime_rien(s3, monde, monkeypatch):
+    """Une clôture REJOUÉE après succès, pendant une panne de lecture : le fichier rangé
+    et son objet restent."""
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    large_uploads.terminer(payload)
+    s3.head_object = lambda *, Bucket, Key: {"ContentLength": len(s3.objets[Key]["Body"])}
+    _lecture_en_panne(s3, monkeypatch)
+    with pytest.raises(upload_tokens.UploadError) as e:
+        large_uploads.terminer(payload)
+    assert e.value.code == "fetch_failed"
+    assert t["key"] in s3.objets and len(monde["fichiers"]) == 1
 
 
 def test_la_boucle_abandonne_les_depots_echus(monkeypatch):
@@ -1135,3 +1215,25 @@ def test_clotures_concurrentes_avec_un_pool_reduit(s3, base_reelle, monkeypatch)
     assert len(db.list_project_files(pid)) == issues.count("ok")
     # Chaque dépôt rangé ne compte plus parmi les ouverts.
     assert db.gros_depots_ouverts(f"org:{org}", 3600) == 6 - issues.count("ok")
+
+
+def test_octets_actifs_lus_pour_l_org_seule(s3, base_reelle):
+    """Les octets actifs d'une org se lisent en base pour ses projets (org, équipe,
+    compte), pas pour tous les gros fichiers de la plateforme."""
+    import uuid
+    from datetime import datetime as dt, timedelta as td, timezone as tz
+    from oto_mcp import db
+    from oto_mcp.db import _connect
+    org, pid = base_reelle
+    with _connect() as conn:
+        autre = conn.execute("INSERT INTO orgs (name) VALUES (%s) RETURNING id",
+                             ("org " + uuid.uuid4().hex[:6],)).fetchone()["id"]
+    pid_autre = db.create_project("org", str(autre), "Projet " + uuid.uuid4().hex[:6])
+    demain = dt.now(tz.utc) + td(days=1)
+    db.add_project_file(pid, f"project-files/{pid}/a/f.mp4", "f.mp4", size_bytes=10,
+                        expires_at=demain)
+    db.add_project_file(pid_autre, f"project-files/{pid_autre}/b/g.mp4", "g.mp4",
+                        size_bytes=99, expires_at=demain)
+    lus = {(int(f["project_id"]), int(f["size_bytes"]))
+           for f in db.project_files_large_active(org)}
+    assert (pid, 10) in lus and (pid_autre, 99) not in lus

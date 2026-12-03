@@ -335,9 +335,13 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
 > la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
 > navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis
-> l'origine du backend). Une fois le jeton consommé, tout échec avant la ligne retire
-> l'objet. Un dépôt jamais clos est abandonné par la boucle `fichiers_echus` dès que plus
-> aucun lien ne peut le clore (vie du jeton + une heure d'URL de partie + une heure).
+> l'origine du backend). Le début du fichier refusé (415 `file_type`), la clôture qui
+> consomme le jeton retire l'objet ; une lecture du stockage en échec ne touche à rien,
+> le même lien reprend. L'abandon (`DELETE`) libère la place, abandonne les parties et
+> retire un objet déjà clos. Un dépôt jamais rangé est abandonné par la boucle
+> `fichiers_echus` dès que plus aucun lien ne peut le clore (vie du jeton + une heure
+> d'URL de partie + une heure) : sa place, ses parties, et l'objet clos qu'aucun
+> fichier de projet ne référence.
 > L'extraction de texte saute un fichier au-delà de `max_bytes()` (`unsupported`, sans le
 > télécharger).
 >
