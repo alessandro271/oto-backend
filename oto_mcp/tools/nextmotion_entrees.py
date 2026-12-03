@@ -29,8 +29,9 @@ Deliberately removed, although the spec accepts them:
 - **files**: they only go out as multipart (a call recording, an attachment
   of a follow-up email), which this connector does not send.
 
-A webhook's `headers` usually carry the recipient's secret: accepted on
-input, never returned (`_SECRETS`, masked even in the `dry_run` preview).
+A webhook is never created nor changed from oto (decision of 2026-12-03): it would
+send the clinic's events to a free address. `_SECRETS` masks a secret-bearing field
+in any `dry_run` preview.
 
 **Never a notification to the patient from oto** (owner's decision of 2026-12-03): an
 appointment's notification flags, `true` by default in the spec, always go out as
@@ -42,12 +43,11 @@ from __future__ import annotations
 _SECRETS = ("headers",)
 #: The fields written WHOLE, as a free object the spec does not describe, by kind: the
 #: clinic's configuration (a questionnaire model's fields, a document template's
-#: questionnaire, a webhook's headers and input), never a patient's. Every other field
+#: questionnaire), never a patient's. Every other field
 #: without a sub-list takes a value or a list of values, never an object
 #: (`nextmotion_garde._check_fields`).
 OBJETS_ENTIERS = {"survey_form": frozenset({"fields_tmpl"}),
-                  "document_template": frozenset({"autocomplete_template"}),
-                  "webhook": frozenset({"headers", "input"})}
+                  "document_template": frozenset({"autocomplete_template"})}
 #: The longest `name` a write accepts (a credit-note line's label, a room's, a
 #: product's…): a label, not a text.
 LIBELLE_MAX = 200
@@ -168,8 +168,6 @@ _IN_DOCUMENT_TEMPLATE_CREATE = _DOCUMENT_TEMPLATE + ("type",)
 _IN_DOCUMENT_TEMPLATE_UPDATE = _DOCUMENT_TEMPLATE
 _IN_SURVEY_FORM_UPDATE = ("name", "fields_tmpl", ("note_tmpl", (_IN_TEMPLATE,)))
 _IN_SURVEY_FORM_CREATE = ("type",) + _IN_SURVEY_FORM_UPDATE
-_IN_WEBHOOK_UPDATE = ("url", "target", "headers", "input")
-_IN_WEBHOOK_CREATE = ("action_type",) + _IN_WEBHOOK_UPDATE
 
 # --- patient: the identity, without the practitioner's comments -----------------------
 

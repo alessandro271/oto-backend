@@ -10,7 +10,7 @@ Ce que ce fichier verrouille :
   et `data` / `dry_run` sur une lecture sont refusés (`is not None`) ;
 - **l'identité du patient** sort par `nextmotion_patient` seul, sans les commentaires
   du praticien, la photo ni les coordonnées GPS ; `doctor_comments` n'entre pas ;
-- les `headers` d'un webhook entrent mais ne sortent jamais, aperçu compris ;
+- un webhook ne se crée ni ne se modifie : lecture et suppression seulement ;
 - un message ne s'envoie que pour une pièce commerciale ou administrative ;
 - **jamais de notification au patient depuis oto** (décision du 03/12) : la
   modification d'un rendez-vous part toujours avec
@@ -183,9 +183,6 @@ _ECRITURES = [
      {"body": {"type": "bolt_note", "name": "N", "fields_tmpl": {}}}),
     ("nextmotion_setting", {"kind": "survey_form", "op": "delete", "item_id": X},
      "delete_survey_form", (X,), {}),
-    ("nextmotion_setting", {"kind": "webhook", "op": "update", "item_id": X,
-                            "data": {"url": "https://example.invalid/h"}},
-     "update_webhook", (X,), {"body": {"url": "https://example.invalid/h"}}),
     ("nextmotion_setting", {"kind": "webhook", "op": "delete", "item_id": X},
      "delete_webhook", (X,), {}),
     ("nextmotion_communication", {"kind": "call", "clinic_id": C,
@@ -414,17 +411,33 @@ def test_la_conversion_d_un_lead_rend_le_patient_par_son_id(client):
 
 # --- secrets, envois, configuration ------------------------------------------------------
 
-def test_les_en_tetes_d_un_webhook_entrent_mais_ne_sortent_jamais(client):
+@pytest.mark.parametrize("op, args", [("create", {"clinic_id": C}),
+                                      ("update", {"item_id": X})])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_un_webhook_ne_se_cree_ni_ne_se_modifie(client, op, args, dry_run):
+    """Décision du 03/12 : un webhook ne se crée ni ne se modifie depuis oto ; refus
+    nommé, rien n'est écrit, aperçu compris."""
     data = {"action_type": "invoice_created", "url": "https://example.invalid/h",
             "headers": {"Authorization": S}}
-    apercu = _tool("nextmotion_setting")(kind="webhook", op="create", clinic_id=C, data=data)
-    assert S not in json.dumps(apercu) and apercu["data"]["headers"] == "<masked>"
-    client.create_webhook.return_value = {"data": {"id": X, "url": data["url"],
-                                                   "headers": {"Authorization": S}}}
-    out = _tool("nextmotion_setting")(kind="webhook", op="create", clinic_id=C, data=data,
-                                      dry_run=False)
-    client.create_webhook.assert_called_once_with(C, body=data)
-    assert S not in json.dumps(out) and out["webhook"]["url"] == data["url"]
+    with pytest.raises(McpError, match="webhook"):
+        _tool("nextmotion_setting")(kind="webhook", op=op, data=data, dry_run=dry_run,
+                                    **args)
+    for m in client.method_calls:
+        assert not m[0].startswith(("create_", "update_")), m
+
+
+def test_aucun_webhook_n_est_ecrit_par_le_module():
+    import inspect
+    from oto_mcp.tools import nextmotion_crm
+    src = inspect.getsource(nextmotion_crm)
+    assert "create_webhook" not in src and "update_webhook" not in src
+
+
+def test_les_en_tetes_d_un_webhook_lu_ne_sortent_jamais(client):
+    client.get_webhook.return_value = {"data": {"id": X, "url": "https://example.invalid/h",
+                                                "headers": {"Authorization": S}}}
+    out = _tool("nextmotion_setting")(kind="webhook", op="get", item_id=X)
+    assert S not in json.dumps(out)
 
 
 def test_la_configuration_post_soin_se_lit_sans_piece_jointe(client):
@@ -655,7 +668,7 @@ def test_rien_de_ce_que_nextmotion_envoie_aux_patients_ne_s_ecrit(client, outil,
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):
-    """`headers` s'écrit entier sur un webhook, pas ailleurs."""
+    """Un objet n'entre entier que pour son type (questionnaire, modèle de document)."""
     with pytest.raises(McpError, match="not an object|not accepted"):
         _tool("nextmotion_setting")(kind="payment_medium", op="create", clinic_id=C,
                                     dry_run=False, data={"name": {"headers": S}})
