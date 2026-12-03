@@ -279,7 +279,7 @@ _APPELS = [
     ("nextmotion_calendar", {"kind": "absence", "op": "update", "item_id": X,
                              "dry_run": False, "data": {"calendar_event": _EVENT}}, ()),
     ("nextmotion_communication", {"kind": "call", "clinic_id": C, "dry_run": False,
-                                  "data": {"patient": X, "notes": "n"}}, ()),
+                                  "data": {"patient": X, "duration": 60}}, ()),
     ("nextmotion_communication", {"kind": "message", "clinic_id": C, "dry_run": False,
                                   "data": {"communication_template_kind": "sms",
                                            "communication_template_type": "quote",

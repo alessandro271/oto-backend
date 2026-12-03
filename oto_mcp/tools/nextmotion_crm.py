@@ -5,8 +5,8 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
 
 - `nextmotion_lead` — list | get | create | update | delete | convert. A lead IS a
   person: their contact identity (last name, first name, email, phone) is served
-  (decision of 2026-10-01), their notes and external reference (an identifier at a
-  third party) can be written but are never read back. The pipeline: source, status, channel,
+  (decision of 2026-10-01); their notes are neither written nor read, their external
+  reference (an identifier at a third party) can be written but is never read back. The pipeline: source, status, channel,
   desired treatment and zone (clinic labels), follow-ups, scheduled appointment,
   assigned practitioner. The API's `search` filter (name, email, phone) is not
   exposed. `convert` returns the created patient by id alone.
@@ -20,8 +20,8 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
   can be written and never come out (recipient's secret).
 - `nextmotion_communication` — create only: log a call, SEND a message
   (email, SMS, WhatsApp) drawn from a template, on a quote, an invoice or an
-  administrative document. Neither the number, nor the notes, nor the transcript of a call, nor the
-  recipient of a message come back out.
+  administrative document. A call is logged without free text (no notes, summary,
+  transcript nor recording); neither its number nor the recipient of a message come back out.
 
 Every write has `dry_run=True` by default and its `data` passes the input allowlist
 (`nextmotion_entrees`).
@@ -279,8 +279,8 @@ def register(mcp: FastMCP) -> None:
 
         `kind`:
         - "call" — logs a call (`patient` id, `phone_number`, `time`, `direction`,
-          `duration`, `status` label, `notes`, `summary`, `transcript`…). Served back
-          without the number, notes, transcript, summary or recording.
+          `duration`, `status` label) — no free text: notes, summary, transcript and
+          recording are refused. Served back without the number.
         - "message" — ⚠️ SENDS an email, SMS or WhatsApp to the patient from a clinic
           template: `communication_template_kind` (email | sms | whatsapp),
           `communication_template_type` (quote | quote_checkout | quote_info_documents |

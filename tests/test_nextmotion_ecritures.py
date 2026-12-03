@@ -561,3 +561,28 @@ def test_un_lead_sert_son_identite_de_contact_sans_ses_notes(client):
     assert out["lead"] == {"id": X, "first_name": "Prénom-Test", "last_name": "Nom-Test",
                            "email": "lead@example.invalid", "phone_number": "+00000"}
     assert "external reference" in out["withheld"]
+
+
+@pytest.mark.parametrize("outil, args", [
+    ("nextmotion_appointment", {"op": "update", "appointment_id": X,
+                                "data": {"calendar_event": {**EVENT, "notes": S}}}),
+    ("nextmotion_appointment", {"op": "update", "appointment_id": X,
+                                "data": {"calendar_event": {**EVENT, "title": S}}}),
+    ("nextmotion_quote", {"op": "update", "quote_id": X, "data": {"free_text": S}}),
+    ("nextmotion_quote", {"op": "update", "quote_id": X, "data": {"template_text": S}}),
+    ("nextmotion_quote", {"op": "update", "quote_id": X, "data": {"title": S}}),
+    ("nextmotion_invoice", {"op": "update", "invoice_id": X, "data": {"rebate_details": S}}),
+    ("nextmotion_lead", {"op": "update", "lead_id": X, "data": {"notes": S}}),
+    ("nextmotion_communication", {"kind": "call", "clinic_id": C,
+                                  "data": {"patient": X, "summary": S}}),
+    ("nextmotion_communication", {"kind": "call", "clinic_id": C,
+                                  "data": {"patient": X, "transcript": [
+                                      {"role": "patient", "second": 0, "text": S}]}}),
+])
+def test_aucun_texte_libre_sur_un_patient_n_entre(client, outil, args):
+    """Le dossier reste en lecture seule (décision du 03/12) : un texte libre est refusé
+    par son nom, même en aperçu, et rien n'est écrit."""
+    with pytest.raises(McpError, match="not accepted"):
+        _tool(outil)(**args, dry_run=False)
+    for m in client.method_calls:
+        assert not m[0].startswith(("update_", "create_")), m
