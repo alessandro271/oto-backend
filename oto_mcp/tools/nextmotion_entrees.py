@@ -19,7 +19,8 @@ Deliberately removed, although the spec accepts them:
   decision of 2026-12-03): an appointment's title and notes, a quote's or an
   invoice's title, free text, rebate details and template text, the details of a
   credit-note line, a lead's notes, a call's notes, summary, transcript and
-  recording. A staff event (absence, opening hour) keeps its title and notes;
+  recording, an appointment's `subject` (free text; its visit type is set by id). A
+  staff event (absence, opening hour) keeps its title and notes;
 - **files**: they only go out as multipart (a call recording, an attachment
   of a follow-up email), which this connector does not send.
 
@@ -32,6 +33,12 @@ default goes out as `false` unless explicitly requested (`_NO_NOTIFY_APPOINTMENT
 from __future__ import annotations
 
 _SECRETS = ("headers",)
+#: The fields written WHOLE, as a free object the spec does not describe: the clinic's
+#: configuration (a template's body, a questionnaire model's fields, a webhook's headers
+#: and input), never a patient's. Every other field without a sub-list takes a value or
+#: a list of values, never an object (`nextmotion_garde._check_fields`).
+OBJETS_ENTIERS = frozenset({"template", "fields_tmpl", "autocomplete_template", "headers",
+                            "input"})
 
 # --- calendar -------------------------------------------------------------------------
 
@@ -48,7 +55,7 @@ _IN_EVENT = _EVENT_BASE + ("recurrence", "custom_recurrence_step",
 _NO_NOTIFY_APPOINTMENT = {"send_appointment_modified_email": False,
                           "send_appointment_modified_sms": False}
 _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_visit_type",
-                   "subject", "room", "device", "status", "statuses",
+                   "room", "device", "status", "statuses",
                    "send_appointment_modified_email", "send_appointment_modified_sms",
                    "custom_status")
 _IN_APPOINTMENT_REQUEST = ("doctor", "visit_type_opening_hour", "time_slot", "email",

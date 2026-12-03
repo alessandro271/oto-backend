@@ -123,8 +123,8 @@ _placeholders = _shape(_PLACEHOLDERS)
 _COMMUNICATIONS = {
     "call": Kind(
         "calls", _shape(_CALL),
-        withheld=("call served without the number, notes, transcript, summary or "
-                  "recording; patient served by id alone."),
+        withheld=("call served without the number, and logged without free text (notes, "
+                  "summary, transcript, recording); patient served by id alone."),
         writes={"create": Write(lambda c, cid, b: c.create_call(cid, body=b), "clinic",
                                 _IN_CALL)}),
     "message": Kind(
