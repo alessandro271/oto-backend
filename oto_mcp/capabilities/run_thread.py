@@ -101,8 +101,7 @@ def _refuser_lecture_sensible(role: Optional[str], content: Optional[dict]) -> N
 _TOURS_RELUS = 20
 
 
-def _sans_conservation(run_id: str, sub: str,
-                       provider_raw: Optional[dict]) -> Optional[dict]:
+def _sans_conservation(run_id: str, provider_raw: Optional[dict]) -> Optional[dict]:
     """Le segment provider d'un tour, sans le résultat d'un outil SERVI SANS CONSERVATION
     (`lectures_sensibles.garde.sans_conservation`) : l'appel reste au fil (nom, succès),
     son résultat devient un marqueur, échec compris. Jugé sur le segment lui-même, quel
@@ -114,7 +113,7 @@ def _sans_conservation(run_id: str, sub: str,
         return provider_raw
     appels = [provider_raw, *db.derniers_bruts(run_id, "assistant", _TOURS_RELUS)]
     return resultats.retirer_de(provider_raw, appels, garde.sans_conservation,
-                                inconnus=True, prefixe=garde.prefixe_d_outils(sub))
+                                inconnus=True, prefixes=garde.prefixes_d_outils())
 
 
 def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
@@ -142,7 +141,7 @@ def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:
                 f"tour de {taille} caractères pour un plafond de {_MAX_MESSAGE_CHARS} — "
                 "tronque le résultat d'outil À LA SOURCE, le fil n'est pas un déversoir")
         _refuser_lecture_sensible(inp.role, inp.content)
-        brut = _sans_conservation(inp.run_id, ctx.sub, inp.provider_raw)
+        brut = _sans_conservation(inp.run_id, inp.provider_raw)
         res = db.append_run_message(inp.run_id, inp.role, inp.content, brut)
         return {"run_id": inp.run_id, "seq": res["seq"]}
 

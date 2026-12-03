@@ -139,7 +139,7 @@ def test_run_thread_reads_the_target_of_an_aliased_oto_call(fil, monkeypatch):
     """Le compte écrit sous le préfixe d'outils de son tenant : `acme_call` est `oto_call`."""
     from oto_mcp.lectures_sensibles import garde as G
 
-    monkeypatch.setattr(G, "prefixe_d_outils", lambda sub: "acme")
+    monkeypatch.setattr(G, "prefixes_d_outils", lambda: frozenset({"acme"}))
     fil["assistant"].append({"role": "assistant", "content": [
         _tool_use("t1", "mcp__acme__acme_call", name="nextmotion_dossier", arguments={})]})
     brut = {"role": "user", "content": [_tool_result("t1", NOM)]}
@@ -222,17 +222,17 @@ def test_a_function_response_named_oto_call_is_judged_as_unknown(inconnus):
         {"functionResponse": {"name": "mcp__oto__oto_call", "response": {"x": NOM}}},
         {"functionResponse": {"name": "serper_search", "response": {"n": "libre"}}}]}
     garde = resultats.retirer_de(segment, [], lambda o: o.startswith("nextmotion_"),
-                                 inconnus=inconnus, prefixe="")
+                                 inconnus=inconnus, prefixes=())
     assert "libre" in repr(garde)
     assert (NOM not in repr(garde)) is inconnus
 
 
 @pytest.mark.parametrize("appel", ["acme_call", "mcp__acme__acme_call", "acme__acme_call",
-                                   "oto_call", "srv.x__oto_call"])
+                                   "beta_call", "oto_call", "srv.x__oto_call"])
 def test_an_aliased_or_prefixed_oto_call_is_judged_on_its_target(appel):
-    """Sous le préfixe d'outils d'un tenant (`acme_call` = `oto_call`), et derrière tout
-    préfixe de client (`<x>__`), la cible d'un `oto_call` est lue et jugée ; une
-    `functionResponse` d'un tel nom se juge comme un appel inconnu."""
+    """Sous le préfixe d'outils de N'IMPORTE quel tenant déclaré, et derrière tout préfixe
+    de client (`<x>__`), la cible d'un `oto_call` est jugée ; une `functionResponse` d'un
+    tel nom se juge comme un appel inconnu."""
     from oto_mcp.lectures_sensibles import resultats
 
     appels = [{"role": "assistant", "content": [
@@ -242,31 +242,67 @@ def test_an_aliased_or_prefixed_oto_call_is_judged_on_its_target(appel):
         {"type": "tool_result", "tool_use_id": "t1", "content": NOM},
         {"functionResponse": {"name": appel, "response": {"x": NOM}}}]}
     garde = resultats.retirer_de(segment, appels, lambda o: o.startswith("nextmotion_"),
-                                 inconnus=True, prefixe="acme")
+                                 inconnus=True, prefixes={"acme", "beta"})
     assert NOM not in repr(garde)
-    assert resultats.appels(appels, "acme") == [("t1", "nextmotion_dossier")]
+    assert ("t1", "nextmotion_dossier") in resultats.appels(appels, {"acme", "beta"})
+
+
+@pytest.mark.parametrize("appel", ["mcp_srv_tool", "srv.tool", "x_call"])
+def test_the_target_named_by_any_call_is_judged(appel):
+    """La cible nommée par un appel (`arguments.name`) est jugée, quel que soit le nom de
+    l'appel et la façon dont un client le préfixe."""
+    from oto_mcp.lectures_sensibles import resultats
+
+    appels = [{"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": appel,
+         "input": {"name": "nextmotion_dossier"}}]}]
+    segment = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": NOM}]}
+    garde = resultats.retirer_de(segment, appels, lambda o: o.startswith("nextmotion_"),
+                                 inconnus=False, prefixes=())
+    assert NOM not in repr(garde)
 
 
 def test_a_prefixed_free_tool_stays_free():
     from oto_mcp.lectures_sensibles import resultats
 
-    assert resultats.nom_canonique("mcp__acme__acme_doc", "acme") == "oto_doc"
-    assert resultats.nom_canonique("serper_search", "acme") == "serper_search"
-    assert resultats.nom_canonique("acme_doc", "") == "acme_doc"
+    assert resultats.formes("mcp__acme__acme_doc", {"acme"}) == {"acme_doc", "oto_doc"}
+    assert resultats.formes("serper_search", {"acme"}) == {"serper_search"}
+    appels = [{"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "mcp__acme__serper_search", "input": {}}]}]
+    segment = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "libre"}]}
+    garde = resultats.retirer_de(segment, appels, lambda o: o.startswith("nextmotion_"),
+                                 inconnus=True, prefixes={"acme"})
+    assert "libre" in repr(garde)
 
 
-def test_the_tenant_prefix_is_read_from_the_registry_and_never_guessed(monkeypatch):
-    """`prefixe_d_outils` lit le préfixe déclaré du tenant du compte ; un registre illisible
-    lève au lieu de rendre `""` (un `acme_call` passerait alors pour un outil libre)."""
+def test_the_tenant_prefixes_are_read_from_the_registry(monkeypatch):
+    """Tous les préfixes déclarés, tels que déclarés ; un registre illisible lève au lieu
+    de rendre un ensemble vide (un `acme_call` passerait alors pour un outil libre)."""
+    from types import SimpleNamespace
+
     from oto_mcp import tenancy
     from oto_mcp.lectures_sensibles import garde
+
+    entrees = [SimpleNamespace(tool_prefix="acme"), SimpleNamespace(tool_prefix=""),
+               SimpleNamespace(tool_prefix="beta")]
+    monkeypatch.setattr(tenancy, "current", lambda: SimpleNamespace(entries=lambda: entrees))
+    assert garde.prefixes_d_outils() == {"acme", "beta"}
 
     def illisible():
         raise RuntimeError("registre illisible")
 
     monkeypatch.setattr(tenancy, "current", illisible)
     with pytest.raises(RuntimeError):
-        garde.prefixe_d_outils("u-1")
+        garde.prefixes_d_outils()
+
+
+def test_no_served_tool_name_contains_a_double_underscore():
+    """Un nom se lit sans le préfixe d'un client en coupant au dernier `__` : aucun outil
+    servi n'en porte un."""
+    assert not [l.split("\t")[0] for l in RELEVE.read_text(encoding="utf-8").splitlines()
+                if "__" in l.split("\t")[0]]
 
 
 def test_what_lies_deeper_than_the_walk_is_never_kept():
@@ -276,7 +312,7 @@ def test_what_lies_deeper_than_the_walk_is_never_kept():
     for _ in range(resultats._PROFONDEUR + 2):
         profond = {"x": profond}
     assert resultats.a_des_resultats(profond)
-    garde = resultats.retirer_de(profond, [], lambda _o: False, inconnus=False, prefixe="")
+    garde = resultats.retirer_de(profond, [], lambda _o: False, inconnus=False, prefixes=())
     assert NOM not in repr(garde)
 
 

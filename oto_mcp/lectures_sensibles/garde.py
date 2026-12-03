@@ -122,12 +122,14 @@ def sans_conservation(outil: Optional[str]) -> bool:
     return marques.est_marque(outil) or _connecteur_sans_conservation(outil) is not None
 
 
-def prefixe_d_outils(sub: Optional[str]) -> str:
-    """Le préfixe d'outils DÉCLARÉ par le tenant de `sub` (`acme` pour `acme_call`), ou
-    `""` : celui sous lequel un échange enregistré nomme ses outils. Un registre des
-    tenants illisible LÈVE — un nom qu'on ne sait pas ramener ne se juge pas."""
-    from .. import tenancy, tool_alias
-    return tool_alias.declared_prefix_of_tenant(tenancy.current().tenant_of(sub))
+def prefixes_d_outils() -> frozenset:
+    """Les préfixes d'outils déclarés par les tenants (`acme` pour `acme_call`), tels que
+    déclarés : un échange enregistré peut en porter plusieurs, quel que soit le tenant de
+    qui l'écrit. Non filtrés — un nom se juge sous TOUTES ses formes, une forme de plus ne
+    fait que retirer davantage. Un registre des tenants illisible LÈVE."""
+    from .. import tenancy
+    return frozenset(p for p in (str(getattr(e, "tool_prefix", "") or "")
+                                 for e in tenancy.current().entries()) if p)
 
 
 def refus_recette(outil: Optional[str]) -> Optional[str]:

@@ -77,10 +77,10 @@ def sans_resultats_non_conserves(fil: dict) -> dict:
     cannot be found is not kept either."""
     from ...lectures_sensibles import garde, resultats
     appels = fil.get("messages") or []
-    prefixe = garde.prefixe_d_outils(fil.get("sub"))
+    prefixes = garde.prefixes_d_outils()
     return {champ: resultats.retirer_de(fil.get(champ) or [], appels,
                                         garde.sans_conservation, inconnus=True,
-                                        prefixe=prefixe)
+                                        prefixes=prefixes)
             for champ in ("messages", "results")}
 
 
