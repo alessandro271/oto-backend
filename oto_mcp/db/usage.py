@@ -161,19 +161,22 @@ def inserer_tour_au_cout(row: dict) -> bool:
     return ecrit is not None
 
 
-#: Jusqu'où remonte la recherche d'un tour déjà journalisé en jetons
+#: Jusqu'où remonte AU MOINS la recherche d'un tour déjà journalisé en jetons
 #: (`inserer_tour_en_jetons`). Un rapport rejoué l'est pendant sa tentative, dans les
-#: minutes qui suivent ; un jour borne la lecture aux tours récents de l'org.
+#: minutes qui suivent ; le tour non rapporté se clôt au plus tard à l'échéance de sa
+#: réservation, que l'appelant ajoute (`tours_en_jetons.fenetre_de_rejeu`).
 FENETRE_DE_REJEU_JOURS = 1
 
 
-def inserer_tour_en_jetons(row: dict) -> bool:
+def inserer_tour_en_jetons(row: dict, fenetre_jours: int) -> bool:
     """Écrit la ligne de relevé d'UN tour de modèle compté en jetons (`tours_en_jetons`),
     une seule fois par `(org_id, tool, call_uid)` : `True` si elle est écrite, `False` si
     ce tour l'était déjà. ATOMIQUE sans clé unique : un verrou consultatif par tour,
     tenu jusqu'à la fin de la transaction, puis la recherche du tour parmi les relevés
-    récents de l'org (`FENETRE_DE_REJEU_JOURS`), que sert `idx_tool_calls_org_tool_ok`
-    — deux rapports simultanés du même tour n'en écrivent qu'un.
+    des `fenetre_jours` derniers jours de l'org (au moins `FENETRE_DE_REJEU_JOURS` ;
+    `tours_en_jetons.fenetre_de_rejeu`), que sert `idx_tool_calls_org_tool_ok` — deux
+    rapports simultanés du même tour, ou un rapport et la clôture du tour non rapporté,
+    n'en écrivent qu'un.
 
     Lève `ValueError` sur une ligne qui ne se dédoublonne pas ainsi (autre nature, sans
     `call_uid`, sans org, en échec)."""
@@ -189,7 +192,7 @@ def inserer_tour_en_jetons(row: dict) -> bool:
             "SELECT 1 FROM tool_calls WHERE org_id = %s AND tool = %s AND ok "
             "AND created_at >= now() - make_interval(days => %s) "
             "AND kind = %s AND call_uid = %s LIMIT 1",
-            (int(row["org_id"]), row["tool"], FENETRE_DE_REJEU_JOURS,
+            (int(row["org_id"]), row["tool"], max(FENETRE_DE_REJEU_JOURS, fenetre_jours),
              journal_jour.KIND_RELEVE, row["call_uid"])).fetchone()
         if deja is not None:
             return False

@@ -718,10 +718,13 @@ argument s'appelle `model` n'en sert rien. `null` sur toute autre ligne, et pour
 que le tour n'a pas déclaré (jamais 0 à la place). C'est ce qui permet à l'exploitant de
 tarifer un tour sans lire `args`. **Un tour se reconnaît à son `call_uid`**, déterministe
 (`runner:<travail>:<tentative>:<tour>`, `copilot:<conversation>:<rang>`) : deux lignes à la
-même clé sont UN tour — une page relue deux fois, ou une ligne réécrite plus d'un jour
-après la première (le dédoublonnage à l'écriture ne regarde qu'un jour en arrière, faute
-de clé unique en base pour l'instant). Le consommateur qui tarifie compte chaque clé une
-fois.
+même clé sont UN tour — une page relue deux fois, ou une ligne réécrite au-delà de la
+fenêtre du dédoublonnage à l'écriture (deux jours par défaut, plus que l'échéance d'une
+réservation : `tours_en_jetons.fenetre_de_rejeu`, faute de clé unique en base pour
+l'instant). Le consommateur qui tarifie compte chaque clé une fois. Un tour que personne
+n'a rapporté porte le `max_tokens` réservé en `output_tokens` et 0 ailleurs : ce que le
+budget d'unités en facture, pas ce que le fournisseur a compté (au journal,
+`args.unreported: true` ; la lentille ne sert pas ce drapeau).
 
 **Bornes, servies et nommées** : une fenêtre d'au plus `RELEVE_FENETRE_MAX_JOURS`
 (92 j, posée quand le journal gardait 90 j en ligne ; depuis le 22/10/2026 il en garde
