@@ -99,16 +99,22 @@ def uid_du_tour(thread_id: str, rang: int) -> str:
 
 
 def reserver(cle: Cle, uid: str, sub: str, org_id: Optional[int], modele: str,
-             max_tokens: int) -> None:
+             max_tokens: int, *, thread_id: str, run_id: Optional[str]) -> None:
     """Reserves one call BEFORE it is sent, on a re-billed key. Raises `SansCle` when the
-    ledger refuses or cannot hold it (see the module's rule)."""
+    ledger refuses or cannot hold it (see the module's rule). The hold keeps what the
+    call's journal line needs if it is never settled (`credits_tours.contexte_du_tour`:
+    `clore`, or the hold's deadline)."""
     if cle.payeur is None:
         return
     if (bloc := limite_du_jour.refus(sub, org_id)) is not None:
         raise SansCle(limite_du_jour.code(bloc), limite_du_jour.message(bloc),
                       limite_du_jour.statut(bloc))
     try:
-        r = tours.reserver_tour(uid, sub, org_id, max_tokens, modele)
+        r = tours.reserver_tour(uid, sub, org_id, max_tokens, modele,
+                                tour=tours.contexte_du_tour(
+                                    org=org_id, run_id=run_id,
+                                    key_mode=cle.payeur,
+                                    meta={"copilot_thread": thread_id}))
     except tours.TourRefuse as e:
         raise SansCle(e.code, str(e), {budget.INSUFFISANT: 402,
                                        budget.SANS_BAREME: 422}.get(e.code, 503)) from None
@@ -150,7 +156,9 @@ def journaliser(cle: Cle, uid: str, sub: str, org_id: int, modele: str, usage: d
 
 def clore(cle: Optional[Cle], uid: str) -> None:
     """A call reserved and never settled (stopped mid-stream): settled at the amount
-    reserved — it has consumed. Never raises (`clore_les_tours`)."""
+    reserved — it has consumed — and, when `journaliser` had no usage to write, written
+    to the call journal at that amount (`clore_les_tours`; same key: never twice).
+    Never raises."""
     if cle is None or cle.payeur is None:
         return
     tours.clore_les_tours(uid, cle.payeur)

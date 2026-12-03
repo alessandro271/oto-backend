@@ -25,10 +25,10 @@ def test_reservation_non_tenue(monkeypatch, mode, refuse):
     monkeypatch.setattr(budget, "mode", lambda: mode)
     if refuse:
         with pytest.raises(cle.SansCle) as e:
-            cle.reserver(REFACTUREE, "u", "s", 1, "m", 10)
+            cle.reserver(REFACTUREE, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
         assert e.value.statut == 422 and e.value.code == budget.SANS_BAREME
     else:
-        cle.reserver(REFACTUREE, "u", "s", 1, "m", 10)
+        cle.reserver(REFACTUREE, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
 
 
 @pytest.mark.parametrize("code,statut", [(budget.INSUFFISANT, 402),
@@ -39,13 +39,13 @@ def test_refus_du_registre(monkeypatch, code, statut):
         raise tours.TourRefuse(code, "no", False)
     monkeypatch.setattr(tours, "reserver_tour", refuse)
     with pytest.raises(cle.SansCle) as e:
-        cle.reserver(REFACTUREE, "u", "s", 1, "m", 10)
+        cle.reserver(REFACTUREE, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
     assert (e.value.code, e.value.statut) == (code, statut)
 
 
 def test_reservation_tenue_passe(monkeypatch):
     monkeypatch.setattr(tours, "reserver_tour", lambda *a, **k: {"held": True, "reserved": 3})
-    cle.reserver(REFACTUREE, "u", "s", 1, "m", 10)
+    cle.reserver(REFACTUREE, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
 
 
 def test_cle_de_l_org_jamais_mesuree(monkeypatch):
@@ -54,7 +54,7 @@ def test_cle_de_l_org_jamais_mesuree(monkeypatch):
     monkeypatch.setattr(tours, "reserver_tour", jamais)
     monkeypatch.setattr(tours, "regler_tour", jamais)
     monkeypatch.setattr(tours, "clore_les_tours", jamais)
-    cle.reserver(DE_L_ORG, "u", "s", 1, "m", 10)
+    cle.reserver(DE_L_ORG, "u", "s", 1, "m", 10, thread_id="thr", run_id=None)
     monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons", jamais)
     cle.regler(DE_L_ORG, "u", "s", 1, "m", {"input_tokens": 1}, "thr")
     cle.journaliser(DE_L_ORG, "u", "s", 1, "m", {"input_tokens": 1}, "thr", None)
@@ -77,7 +77,7 @@ def test_reglement_aux_quatre_comptes(monkeypatch):
 def test_journal_aux_quatre_comptes(monkeypatch):
     vu = []
     monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons",
-                        lambda row: vu.append(row) or True)
+                        lambda row, _fenetre: vu.append(row) or True)
     cle.journaliser(REFACTUREE, "copilot:thr:000001", "s", 1, "claude-opus-5-5",
                     {"input_tokens": 5, "output_tokens": 7, "cache_creation": {"x": 1}},
                     "thr", "run-1")
@@ -93,7 +93,7 @@ def test_journal_aux_quatre_comptes(monkeypatch):
 
 
 def test_un_appel_sans_jetons_ne_s_ecrit_pas_et_un_echec_se_signale_sans_lever(monkeypatch):
-    def panne(row):
+    def panne(row, _fenetre):
         raise RuntimeError("base")
     signales = []
     monkeypatch.setattr(tours_en_jetons.usage, "inserer_tour_en_jetons", panne)
@@ -119,7 +119,7 @@ def test_la_cle_d_un_appel_est_deterministe_et_chaque_appel_a_la_sienne(monkeypa
     vus, sauves = [], []
     monkeypatch.setattr(depense, "atteint", lambda sub: False)
     monkeypatch.setattr(depense, "noter", lambda *a: 0)
-    monkeypatch.setattr(cle, "reserver", lambda c, uid, *a: vus.append(uid))
+    monkeypatch.setattr(cle, "reserver", lambda c, uid, *a, **k: vus.append(uid))
     monkeypatch.setattr(cle, "regler", lambda *a: None)
     monkeypatch.setattr(cle, "journaliser", lambda *a: None)
 
@@ -155,7 +155,7 @@ def test_echec_http_libere_flux_coupe_regle(monkeypatch):
     appels = []
     monkeypatch.setattr(depense, "atteint", lambda sub: False)
     monkeypatch.setattr(depense, "noter", lambda *a: 0)
-    monkeypatch.setattr(cle, "reserver", lambda *a: None)
+    monkeypatch.setattr(cle, "reserver", lambda *a, **k: None)
     monkeypatch.setattr(cle, "liberer", lambda c, uid: appels.append(("liberer", uid)))
     monkeypatch.setattr(cle, "clore", lambda c, uid: appels.append(("clore", uid)))
 
@@ -217,7 +217,7 @@ def test_un_flux_coupe_se_journalise_a_ce_qu_il_a_consomme(monkeypatch):
     vu = []
     monkeypatch.setattr(depense, "atteint", lambda sub: False)
     monkeypatch.setattr(depense, "noter", lambda *a: 0)
-    monkeypatch.setattr(cle, "reserver", lambda *a: None)
+    monkeypatch.setattr(cle, "reserver", lambda *a, **k: None)
     monkeypatch.setattr(cle, "clore", lambda c, uid: None)
     monkeypatch.setattr(cle, "journaliser", lambda *a: vu.append(a))
 
@@ -243,3 +243,16 @@ def test_un_flux_coupe_se_journalise_a_ce_qu_il_a_consomme(monkeypatch):
     assert (c, uid, sub, org, thread, run_id) == (
         REFACTUREE, "copilot:thr:000001", "s", 1, "thr", "run-1")
     assert usage == {"input_tokens": 9, "output_tokens": 2}
+
+
+def test_la_reservation_garde_de_quoi_journaliser_l_appel_jamais_regle(monkeypatch):
+    """Un appel coupé avant que le fournisseur dise son usage : la réservation porte la
+    conversation, le run et le rang de la clé, pour que sa clôture l'écrive au journal."""
+    vu = {}
+    monkeypatch.setattr(tours, "reserver_tour",
+                        lambda uid, sub, org, n, model, *, tour: vu.update(tour)
+                        or {"held": True, "reserved": 3})
+    cle.reserver(REFACTUREE, "copilot:thr:000004", "s", 1, "m", 10, thread_id="thr",
+                 run_id="run-1")
+    assert vu == {"org_id": 1, "run_id": "run-1", "key_mode": "platform",
+                  "meta": {"copilot_thread": "thr"}}

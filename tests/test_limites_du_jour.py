@@ -537,7 +537,7 @@ def test_l_agent_integre_dit_les_credits_epuises(liste, monkeypatch):
     assert (e.value.status, e.value.code) == (402, "spend_credits_exhausted")
     with pytest.raises(copilot_cle.SansCle) as e:
         copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
-                             "claude-sonnet-5", 1000)
+                             "claude-sonnet-5", 1000, thread_id="t", run_id=None)
     assert (e.value.code, e.value.statut) == ("spend_credits_exhausted", 402)
 
 
@@ -547,11 +547,11 @@ def test_l_agent_integre_est_refuse_sur_la_cle_refacturee_seulement(liste):
     liste["blocs"] = [_bloc(7, "u-1", "member")]
     with pytest.raises(copilot_cle.SansCle) as e:
         copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
-                             "claude-sonnet-5", 1000)
+                             "claude-sonnet-5", 1000, thread_id="t", run_id=None)
     assert e.value.code == "daily_spend_limit" and e.value.statut == 429
     # La clé de l'org (aucun payeur refacturé) n'est jamais refusée.
     copilot_cle.reserver(Cle("sk", None, None), "copilot:t:000002", "u-1", 7,
-                         "claude-sonnet-5", 1000)
+                         "claude-sonnet-5", 1000, thread_id="t", run_id=None)
 
 
 def _ctx_copilot():
@@ -705,14 +705,14 @@ def test_chaque_porte_refuse_tant_que_la_liste_n_a_jamais_ete_lue(tour, liste,
     assert (e.value.status, e.value.code) == (503, "spend_blocks_unavailable")
     with pytest.raises(copilot_cle.SansCle) as e:
         copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
-                             "claude-sonnet-5", 1000)
+                             "claude-sonnet-5", 1000, thread_id="t", run_id=None)
     assert (e.value.code, e.value.statut) == ("spend_blocks_unavailable", 503)
     assert vu == [], "un refus ne réserve rien"
     # La messagerie hébergée (facturée au siège) et la clé de l'org restent servies.
     monkeypatch.setattr(limite_du_jour, "facture_a_l_appel", lambda c: c != "unipile")
     limite_du_jour.reserver("u-1", 7, "platform", "unipile")
     copilot_cle.reserver(Cle("sk", None, None), "copilot:t:000002", "u-1", 7,
-                         "claude-sonnet-5", 1000)
+                         "claude-sonnet-5", 1000, thread_id="t", run_id=None)
 
     liste["panne"] = None
     limite_du_jour.invalider()
@@ -766,7 +766,7 @@ def test_sans_aucune_limite_aucune_porte_ne_change_rien(tour, liste, monkeypatch
     monkeypatch.setattr(copilot_cle.tours, "reserver_tour",
                         lambda *a, **k: vu.append(("copilot", *a)) or {"held": True})
     copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1", 7,
-                         "claude-sonnet-5", 1000)
+                         "claude-sonnet-5", 1000, thread_id="t", run_id=None)
     assert routes._limite_du_jour(_ctx_copilot()) is None
     assert vu == [("outil", "u-1", 7, "platform")] * 3 + [
                   ("copilot", "copilot:t:000001", "u-1", 7, 1000, "claude-sonnet-5")]

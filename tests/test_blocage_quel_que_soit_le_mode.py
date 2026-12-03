@@ -248,14 +248,16 @@ def test_l_agent_integre_est_refuse(banc, monkeypatch):
     assert (e.value.status, e.value.code) == (429, "daily_spend_limit")
     with pytest.raises(copilot_cle.SansCle) as e:
         copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000001", "u-1",
-                             banc["org"], "claude-sonnet-5", 1000)
+                             banc["org"], "claude-sonnet-5", 1000,
+                             thread_id="t", run_id=None)
     assert (e.value.code, e.value.statut) == ("daily_spend_limit", 429)
     assert banc["budget"] == []
 
     _poser(banc["org"], [])
     assert routes._limite_du_jour(ctx) is None
     copilot_cle.reserver(Cle("sk", None, "platform"), "copilot:t:000002", "u-1",
-                         banc["org"], "claude-sonnet-5", 1000)
+                         banc["org"], "claude-sonnet-5", 1000,
+                         thread_id="t", run_id=None)
     assert [x[0] for x in banc["budget"]] == ["copilot"]
 
 

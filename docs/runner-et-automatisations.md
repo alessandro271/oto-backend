@@ -1264,6 +1264,11 @@ l'org à la réservation suivante, ses agents compris.
   travail lui revient avec `meter_usage: true`. Chaque appel est un TOUR, identifié au
   budget d'unités par `runner:<travail>:<tentative>:<tour>` (`access/credits_tours.py`),
   au prix du MODÈLE que nomme la charge du travail (`payload.model`, lu par le cœur) :
+  - **la tentative** : `op=reserve` et `op=meter` acceptent `attempt`, la tentative que
+    le claim a servie (`attempts`). Dite et différente de la tentative en cours (le tour
+    d'une tentative passée, arrivé après une nouvelle prise du travail par le même
+    worker) : 409 `attempt_mismatch`, rien n'est réservé, réglé ni journalisé, le worker
+    s'arrête. Absente : la tentative en cours, comme avant ;
   - **avant l'appel**, `op=reserve` (`turn`, `max_tokens`) réserve son `max_tokens` de
     SORTIE sous la ligne `anthropic` / `messages:<modèle>` / `output_tokens` du barème
     (le modèle sans sa date de version) — la seule borne connue avant l'appel ; l'entrée
@@ -1285,7 +1290,9 @@ l'org à la réservation suivante, ses agents compris.
     montant réservé (`from: unreported`), avec `runner_job_id`, `attempt`, `turn` et le
     `key_mode` de l'estampille. L'échéance (`OTO_CREDITS_HOLD_MAX_S`) règle ce qu'un
     worker mort a laissé ouvert : son mouvement dit le travail, la tentative et le tour
-    (lus dans la clé), pas le `key_mode`.
+    (lus dans la clé), pas le `key_mode`. Dans les deux cas, le tour s'écrit au journal
+    d'appels sous sa clé, au `max_tokens` réservé (`args.unreported: true`), une seule
+    fois même si son rapport arrive ensuite (`docs/credits-au-moment-de-l-appel.md`).
   **Le prix n'est pas ici** : le barème est en unités, le commerce le pose et facture.
 - **Ce qui ne reçoit JAMAIS une clé refacturée** : un worker qui ne promet pas la mesure
   (le travail retourne à la file sans compter la tentative, `rendre_a_la_file`) ; la

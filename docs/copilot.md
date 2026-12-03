@@ -299,7 +299,9 @@ montant réservé. La config de la clé partagée illisible (son workspace) REFU
 Chaque appel sur une clé refacturée s'écrit aussi au journal d'appels, EN JETONS, à ce que
 le fournisseur a rendu, appel fini ou coupé, quel que soit le mode du budget
 (`cle.journaliser`, `tours_en_jetons` ; `docs/credits-au-moment-de-l-appel.md`), sous la clé
-`copilot:<conversation>:<rang>` ; une ligne perdue se signale et ne lève jamais.
+`copilot:<conversation>:<rang>` ; une ligne perdue se signale et ne lève jamais. Un appel
+coupé avant que le fournisseur dise son usage s'écrit à la clôture de sa réservation, au
+`max_tokens` réservé (`args.unreported: true`), sous la même clé : jamais deux lignes.
 
 ## Le plafond de dépense (`depense.py`)
 
