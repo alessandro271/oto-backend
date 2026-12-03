@@ -113,7 +113,7 @@ def _sans_conservation(run_id: str, provider_raw: Optional[dict]) -> Optional[di
         return provider_raw
     appels = [provider_raw, *db.derniers_bruts(run_id, "assistant", _TOURS_RELUS)]
     return resultats.retirer_de(provider_raw, appels, garde.sans_conservation,
-                                inconnus=True)
+                                inconnus=True, prefixes=garde.prefixes_d_outils())
 
 
 def _thread(ctx: ResolvedCtx, inp: ThreadInput) -> dict:

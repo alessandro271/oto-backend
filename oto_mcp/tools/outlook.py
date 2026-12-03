@@ -298,7 +298,8 @@ Args:
     mailbox: op="search"/"get"/"attachment"/"folders" — a shared or delegated mailbox
         to read (its address), instead of the person's own; ids come from reading it.
     full: return Graph's raw objects instead of the trimmed view.
-    fields: op="search"/"drafts" — keep only these keys of each message.
+    fields: op="search"/"drafts" — keep only these keys of each message; op="get" —
+        of the message opened (e.g. ["subject", "from", "body"]).
     For op="draft":
 {_COMPOSITION_ARGS}
 """
@@ -476,8 +477,9 @@ def register(mcp: FastMCP) -> None:
             raise bad(_ops_error(_OPS))
         if (sheet is not None or max_rows is not None) and op != "attachment":
             raise bad(f"`sheet`/`max_rows` only apply to op='attachment' (got op='{op}').")
-        if fields is not None and op not in ("search", "drafts"):
-            raise bad(f"`fields` only applies to op='search'/'drafts' (got op='{op}').")
+        if fields is not None and op not in ("search", "drafts", "get"):
+            raise bad("`fields` only applies to op='search'/'drafts'/'get' "
+                      f"(got op='{op}').")
         if mailbox is not None:
             if op in _OPS_SANS_BOITE:
                 raise bad(f"`mailbox` reads a shared or delegated mailbox (op='search', "
@@ -542,10 +544,12 @@ def register(mcp: FastMCP) -> None:
 
             m, pieces = _lire(_message_et_pieces)
             if full:
-                return {**m, "attachments": pieces}
-            return {**_message(m), "body": (m.get("body") or {}).get("content"),
-                    "bcc": [_adresse(r) for r in m.get("bccRecipients") or []],
-                    "attachments": [_piece(a) for a in pieces]}
+                ouvert = {**m, "attachments": pieces}
+            else:
+                ouvert = {**_message(m), "body": (m.get("body") or {}).get("content"),
+                          "bcc": [_adresse(r) for r in m.get("bccRecipients") or []],
+                          "attachments": [_piece(a) for a in pieces]}
+            return output_projection.project_object(ouvert, fields=fields)
 
         if op == "attachment":
             refuse_ignored(op, query=query, folder=folder, unread=unread)
