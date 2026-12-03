@@ -72,7 +72,7 @@ cœur ne sait pas appliquer.
 | `platform_unmetered` | oui/non | quotas levés sur les clés de plateforme — lue pour la personne par `access.quotas.plafond_du_jour` (refus, sonde, mode affiché, `/api/me`) |
 | `unipile_seats` | nombre | nombre de comptes de messagerie — **pas encore lue** : le plafond vient toujours de `orgs.unipile_account_limit` et `OTO_MCP_UNIPILE_DEFAULT_LIMIT` |
 | `platform_key:<connecteur>` | nombre (quota par jour, `0` = pas d'accès) | l'accès à notre clé de plateforme d'un connecteur du registre `providers` (suffixe vérifié) — **pas encore lue** : le registre (`platform_key_open`, `default_quota`) reste la règle appliquée |
-| `large_project_files` | oui/non | les gros fichiers de projet déposés par parties (`large_uploads`, vidéos de plusieurs Go) — FERMÉ par défaut, ouvert org par org (décision du 02/12/2026) ; lu pour l'ORG où vit le projet (`org_has`) à l'ouverture du dépôt et à sa clôture, refus 403 `large_files_not_enabled` |
+| `large_project_files` | oui/non | les gros fichiers de projet déposés par parties (`large_uploads`, vidéos de plusieurs Go) — FERMÉ par défaut, ouvert org par org (décision du 02/12/2026), et fermé s'il n'est pas déclaré dans les défauts de l'instance (03/12/2026) ; lu pour l'ORG où vit le projet (`org_has`) à l'ouverture du dépôt et à sa clôture, refus 403 `large_files_not_enabled` |
 | `members_max` | nombre | ⚠️ **hérité, sans lecteur** : le nombre de licences d'un abonnement réglé hors plateforme. Le cœur ne connaît aucun plafond de membres ; la clé sort du catalogue quand le commerce posera les droits payants par personne |
 
 Hors catalogue, délibérément : `beta`, `claude_subscription` (des drapeaux de population
@@ -319,7 +319,13 @@ par l'instance, clé par clé. Une variable d'environnement **requise**, en JSON
 - `unlimited` s'écrit en toutes lettres ;
 - **une clé du catalogue ni déclarée ni couverte refuse le démarrage** (`server.main` →
   `verifier_defauts`, avant de préparer la base), de même qu'une clé inconnue ou une
-  valeur hors genre. Jamais un `0` silencieux au premier usage.
+  valeur hors genre. Jamais un `0` silencieux au premier usage ;
+- **sauf un droit « fermé si non déclaré »** (attribut `Droit.ferme_si_non_declare` du
+  catalogue) : absent de la déclaration, il vaut `0`, et le démarrage le dit une fois au
+  journal (`<clé> not declared in OTO_ENTITLEMENT_DEFAULTS: closed by default`). Déclaré
+  avec une valeur invalide, il refuse le démarrage comme les autres. Seul
+  `large_project_files` le porte (décision du 03/12/2026) : une même déclaration sert
+  ainsi une version qui ne connaît pas encore ce droit et une version qui le connaît.
 
 `python -m scripts.defauts_des_droits` imprime les défauts que le code applique
 aujourd'hui, dérivés du registre (`platform_key_open`, `default_quota` et sa surcharge
