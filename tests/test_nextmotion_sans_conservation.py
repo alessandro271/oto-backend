@@ -135,6 +135,18 @@ def test_run_thread_reads_the_target_of_oto_call(fil):
     assert NOM not in repr(garde) and "agrégat" in repr(garde)
 
 
+def test_run_thread_reads_the_target_of_an_aliased_oto_call(fil, monkeypatch):
+    """Le compte écrit sous le préfixe d'outils de son tenant : `acme_call` est `oto_call`."""
+    from oto_mcp.lectures_sensibles import garde as G
+
+    monkeypatch.setattr(G, "prefixe_d_outils", lambda sub: "acme")
+    fil["assistant"].append({"role": "assistant", "content": [
+        _tool_use("t1", "mcp__acme__acme_call", name="nextmotion_dossier", arguments={})]})
+    brut = {"role": "user", "content": [_tool_result("t1", NOM)]}
+    garde = fil["apposer"]([{"name": "acme_call", "ok": True}], brut)
+    assert NOM not in repr(garde)
+
+
 def test_run_thread_strips_an_oto_call_whose_call_is_not_found(fil):
     garde = fil["apposer"]([{"name": "oto_call", "ok": True}],
                            {"role": "user", "content": [_tool_result("t9", NOM)]})
@@ -210,9 +222,51 @@ def test_a_function_response_named_oto_call_is_judged_as_unknown(inconnus):
         {"functionResponse": {"name": "mcp__oto__oto_call", "response": {"x": NOM}}},
         {"functionResponse": {"name": "serper_search", "response": {"n": "libre"}}}]}
     garde = resultats.retirer_de(segment, [], lambda o: o.startswith("nextmotion_"),
-                                 inconnus=inconnus)
+                                 inconnus=inconnus, prefixe="")
     assert "libre" in repr(garde)
     assert (NOM not in repr(garde)) is inconnus
+
+
+@pytest.mark.parametrize("appel", ["acme_call", "mcp__acme__acme_call", "acme__acme_call",
+                                   "oto_call", "srv.x__oto_call"])
+def test_an_aliased_or_prefixed_oto_call_is_judged_on_its_target(appel):
+    """Sous le préfixe d'outils d'un tenant (`acme_call` = `oto_call`), et derrière tout
+    préfixe de client (`<x>__`), la cible d'un `oto_call` est lue et jugée ; une
+    `functionResponse` d'un tel nom se juge comme un appel inconnu."""
+    from oto_mcp.lectures_sensibles import resultats
+
+    appels = [{"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": appel,
+         "input": {"name": "mcp__oto__nextmotion_dossier", "arguments": {}}}]}]
+    segment = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": NOM},
+        {"functionResponse": {"name": appel, "response": {"x": NOM}}}]}
+    garde = resultats.retirer_de(segment, appels, lambda o: o.startswith("nextmotion_"),
+                                 inconnus=True, prefixe="acme")
+    assert NOM not in repr(garde)
+    assert resultats.appels(appels, "acme") == [("t1", "nextmotion_dossier")]
+
+
+def test_a_prefixed_free_tool_stays_free():
+    from oto_mcp.lectures_sensibles import resultats
+
+    assert resultats.nom_canonique("mcp__acme__acme_doc", "acme") == "oto_doc"
+    assert resultats.nom_canonique("serper_search", "acme") == "serper_search"
+    assert resultats.nom_canonique("acme_doc", "") == "acme_doc"
+
+
+def test_the_tenant_prefix_is_read_from_the_registry_and_never_guessed(monkeypatch):
+    """`prefixe_d_outils` lit le préfixe déclaré du tenant du compte ; un registre illisible
+    lève au lieu de rendre `""` (un `acme_call` passerait alors pour un outil libre)."""
+    from oto_mcp import tenancy
+    from oto_mcp.lectures_sensibles import garde
+
+    def illisible():
+        raise RuntimeError("registre illisible")
+
+    monkeypatch.setattr(tenancy, "current", illisible)
+    with pytest.raises(RuntimeError):
+        garde.prefixe_d_outils("u-1")
 
 
 def test_what_lies_deeper_than_the_walk_is_never_kept():
@@ -222,7 +276,7 @@ def test_what_lies_deeper_than_the_walk_is_never_kept():
     for _ in range(resultats._PROFONDEUR + 2):
         profond = {"x": profond}
     assert resultats.a_des_resultats(profond)
-    garde = resultats.retirer_de(profond, [], lambda _o: False, inconnus=False)
+    garde = resultats.retirer_de(profond, [], lambda _o: False, inconnus=False, prefixe="")
     assert NOM not in repr(garde)
 
 

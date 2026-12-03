@@ -5,11 +5,17 @@ de modèle, `run_messages.provider_raw`) et la conversation de l'agent intégré
 (`copilot_threads`). Le résultat y est remplacé par `MARQUEUR` ; l'appel lui-même (nom,
 succès) reste lisible. Ce module est PUR : il ne lit que ce qu'on lui passe, et dit d'un
 outil s'il est servi sans conservation par la fonction qu'on lui donne.
+
+Un outil est jugé sur son nom CANONIQUE (`nom_canonique`) : sans le préfixe d'un client
+(`<serveur>__<outil>`) et, sous le préfixe d'outils d'un tenant, ramené au nom que le
+serveur connaît (`acme_call` → `oto_call`, `tool_alias.canonical`).
 """
 from __future__ import annotations
 
 import json
 from typing import Any, Callable, Iterable, Optional
+
+from ..tool_alias import canonical
 
 #: Ce qui reste à la place d'un résultat retiré.
 MARQUEUR = "[result not kept: this tool's results are not stored]"
@@ -20,10 +26,10 @@ _OTO_CALL = "oto_call"
 _PROFONDEUR = 64
 
 
-def nom_nu(nom: Any) -> str:
-    """Le nom d'un outil sans le préfixe d'un client MCP (`mcp__<serveur>__<outil>`)."""
-    nom = str(nom or "")
-    return nom.rsplit("__", 1)[-1] if nom.startswith("mcp__") else nom
+def nom_canonique(nom: Any, prefixe: str) -> str:
+    """Le nom d'un outil tel que le serveur le connaît : sans aucun préfixe de client
+    (`<x>__`), puis ramené au canonique sous le préfixe d'outils `prefixe` du tenant."""
+    return canonical(str(nom or "").rsplit("__", 1)[-1], prefixe)
 
 
 def _arguments(brut: Any) -> dict:
@@ -38,37 +44,40 @@ def _arguments(brut: Any) -> dict:
     return {}
 
 
-def _vise(nom: Any, args: Any) -> str:
-    nom = nom_nu(nom)
-    return nom_nu(_arguments(args).get("name")) if nom == _OTO_CALL else nom
+def _vise(nom: Any, args: Any, prefixe: str) -> str:
+    nom = nom_canonique(nom, prefixe)
+    return nom_canonique(_arguments(args).get("name"), prefixe) if nom == _OTO_CALL else nom
 
 
-def appels(segment: Any, profondeur: int = _PROFONDEUR) -> list[tuple[str, str]]:
+def appels(segment: Any, prefixe: str,
+           profondeur: int = _PROFONDEUR) -> list[tuple[str, str]]:
     """Les appels d'outil d'un segment : `(id, outil visé)`, la cible d'un `oto_call`
-    dépliée. Trois formes : un bloc `tool_use` (`id`, `name`, `input`), un appel de
-    fonction (`id`, `function: {name, arguments}`) et un item `function_call`
-    (`call_id`, `name`, `arguments`)."""
+    dépliée, les noms canoniques sous le préfixe d'outils `prefixe`. Trois formes : un
+    bloc `tool_use` (`id`, `name`, `input`), un appel de fonction (`id`,
+    `function: {name, arguments}`) et un item `function_call` (`call_id`, `name`,
+    `arguments`)."""
     out: list[tuple[str, str]] = []
     if profondeur <= 0:
         return out
     if isinstance(segment, list):
         for v in segment:
-            out.extend(appels(v, profondeur - 1))
+            out.extend(appels(v, prefixe, profondeur - 1))
         return out
     if not isinstance(segment, dict):
         return out
     if segment.get("type") == "tool_use":
         out.append((str(segment.get("id") or ""),
-                    _vise(segment.get("name"), segment.get("input"))))
+                    _vise(segment.get("name"), segment.get("input"), prefixe)))
     elif segment.get("type") == "function_call":
         out.append((str(segment.get("call_id") or ""),
-                    _vise(segment.get("name"), segment.get("arguments"))))
+                    _vise(segment.get("name"), segment.get("arguments"), prefixe)))
     elif isinstance(segment.get("function"), dict):
         f = segment["function"]
-        out.append((str(segment.get("id") or ""), _vise(f.get("name"), f.get("arguments"))))
+        out.append((str(segment.get("id") or ""),
+                    _vise(f.get("name"), f.get("arguments"), prefixe)))
     for k, v in segment.items():
         if k not in ("input", "function") and isinstance(v, (dict, list)):
-            out.extend(appels(v, profondeur - 1))
+            out.extend(appels(v, prefixe, profondeur - 1))
     return out
 
 
@@ -115,8 +124,9 @@ def retirer(segment: Any, a_retirer: Callable[[Any], bool],
             nom_a_retirer: Callable[[str], bool] = lambda _nom: True) -> Any:
     """Une copie de `segment` où le contenu de chaque résultat d'outil (`_forme_resultat`)
     dont l'identifiant satisfait `a_retirer` est le marqueur (`marqueur`). Une
-    `functionResponse` se juge sur son nom (`nom_a_retirer`). Ce qui dépasse la profondeur
-    parcourue est remplacé par le marqueur : on ne garde pas ce qu'on n'a pas vu."""
+    `functionResponse` se juge sur son nom tel qu'écrit (`nom_a_retirer`). Ce qui dépasse
+    la profondeur parcourue est remplacé par le marqueur : on ne garde pas ce qu'on n'a
+    pas vu."""
     if profondeur <= 0:
         return marqueur(segment) if isinstance(segment, (dict, list)) else segment
     if isinstance(segment, list):
@@ -130,7 +140,7 @@ def retirer(segment: Any, a_retirer: Callable[[Any], bool],
         return {**segment, cle: marqueur(segment.get(cle))} if a_retirer(ident) else segment
     reponse = segment.get("functionResponse")
     if isinstance(reponse, dict):
-        if nom_a_retirer(nom_nu(reponse.get("name"))):
+        if nom_a_retirer(str(reponse.get("name") or "")):
             return {**segment, "functionResponse": {
                 **reponse, "response": marqueur(reponse.get("response"))}}
         return segment
@@ -139,16 +149,19 @@ def retirer(segment: Any, a_retirer: Callable[[Any], bool],
 
 
 def retirer_de(segment: Any, appels_connus: Iterable[Any],
-               sans_conservation: Callable[[str], bool], *, inconnus: bool) -> Any:
+               sans_conservation: Callable[[str], bool], *, inconnus: bool,
+               prefixe: str) -> Any:
     """`segment` sans les résultats des appels, lus dans `appels_connus`, dont l'outil visé
     est servi sans conservation. `inconnus` : retirer aussi le résultat d'un appel qu'on ne
-    retrouve pas (on ne garde pas ce qu'on ne sait pas nommer)."""
+    retrouve pas (on ne garde pas ce qu'on ne sait pas nommer). `prefixe` : le préfixe
+    d'outils du tenant de l'échange (`garde.prefixe_d_outils`), sous lequel les noms se
+    ramènent au canonique."""
     # Un même identifiant peut revenir d'un appel à l'autre (« 0 », « call_0 » selon le
     # fournisseur) : on garde TOUTES ses cibles, et une seule servie sans conservation
     # (ou innommée) suffit à retirer le résultat. Jamais l'inverse.
     vises: dict[str, list[str]] = {}
     for seg in appels_connus:
-        for i, outil in appels(seg):
+        for i, outil in appels(seg, prefixe):
             vises.setdefault(i, []).append(outil)
 
     def _a_retirer_nom(outil: str) -> bool:
@@ -157,6 +170,7 @@ def retirer_de(segment: Any, appels_connus: Iterable[Any],
     def _reponse_a_retirer(nom: str) -> bool:
         # Une `functionResponse` ne porte que le nom de l'outil appelé : celui d'`oto_call`
         # ne dit pas sa cible, son résultat se juge comme celui d'un appel inconnu.
+        nom = nom_canonique(nom, prefixe)
         return inconnus if nom == _OTO_CALL else _a_retirer_nom(nom)
 
     def a_retirer(i: Any) -> bool:

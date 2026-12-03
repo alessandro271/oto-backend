@@ -122,6 +122,14 @@ def sans_conservation(outil: Optional[str]) -> bool:
     return marques.est_marque(outil) or _connecteur_sans_conservation(outil) is not None
 
 
+def prefixe_d_outils(sub: Optional[str]) -> str:
+    """Le préfixe d'outils DÉCLARÉ par le tenant de `sub` (`acme` pour `acme_call`), ou
+    `""` : celui sous lequel un échange enregistré nomme ses outils. Un registre des
+    tenants illisible LÈVE — un nom qu'on ne sait pas ramener ne se juge pas."""
+    from .. import tenancy, tool_alias
+    return tool_alias.declared_prefix_of_tenant(tenancy.current().tenant_of(sub))
+
+
 def refus_recette(outil: Optional[str]) -> Optional[str]:
     """Le refus d'une recette qui appellerait un outil servi sans conservation (elle en
     écrirait le résultat dans un tableau), sinon `None`."""
