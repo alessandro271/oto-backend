@@ -516,7 +516,7 @@ def editor_label(data_center: str) -> str:
 
 
 def tenant_app_key(slug: str) -> str:
-    """Clé d'app d'éditeur d'un TENANT (`tenant:tulina`) — jamais confondable avec une
+    """Clé d'app d'éditeur d'un TENANT (`tenant:<slug>`) — jamais confondable avec une
     région, aucune région ne portant ce préfixe."""
     return f"{TENANT_APP_PREFIX}{(slug or '').strip().lower()}"
 
