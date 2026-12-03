@@ -7,6 +7,9 @@ mêmes chemins, mêmes codes, même corps sur le fil :
 - `POST   /api/me/avatar/import`  (ajoutée le 20/11/2026)  → ma photo de profil Google
 - `DELETE /api/orgs/{id}/logo`                             → efface le logo UPLOADÉ de l'org
 - `GET    /api/me/projects/{project_id}/files`             → liste les fichiers bruts
+  (filtre `name_contains`, page `limit`/`offset` opt-in, `total`/`next_offset`)
+- `GET    /api/me/projects/{project_id}/files/{file_id}`   → un fichier par son id
+  (ajoutée le 03/12/2026, miroir de `oto_project_files op=get`)
 - `DELETE /api/me/projects/{project_id}/files/{file_id}`   → en supprime un
 - `POST   /api/me/projects/{project_id}/files/{file_id}/public` → bascule son partage
 
@@ -18,7 +21,8 @@ moule par CONSTRUCTION, exactement comme `/api/upload/{token}`. On ne déforme p
 l'adaptateur pour quatre routes — on dit pourquoi elles restent dehors.
 
 ⚠️ **Duplication assumée avec `me.project_files`** (MCP `oto_project_files`), qui fait
-déjà `list` et `delete` pour l'agent. Les RÉPONSES sont les mêmes ; ce qui diffère, ce
+déjà `list`, `get` et `delete` pour l'agent (signature et page partagées :
+`_fichiers_projet.fichier_signe` / `page_signee`). Les RÉPONSES sont les mêmes ; ce qui diffère, ce
 sont les REFUS (la face MCP joint un message à ses 404, la face REST rend le code nu) et
 la forme d'entrée (`op` + `project_id` contre des paramètres de chemin). Fusionner les
 deux changerait donc les corps servis au dashboard — hors du « mêmes réponses au
@@ -34,10 +38,11 @@ from __future__ import annotations
 from typing import Any, Optional
 from urllib.parse import urljoin, urlsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import access, db, large_uploads, org_store
 from . import _publication
+from ._fichiers_projet import LIMITE_MAX, fichier_signe, page_signee
 from ._authz import SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
@@ -67,6 +72,16 @@ class OrgLogoClearInput(BaseModel):
 
 class ProjectFilesListInput(BaseModel):
     project_id: int
+    # Filtre et page OPT-IN sur cette face : sans `limit`, la liste reste ENTIÈRE, comme
+    # le tableau de bord la lit depuis toujours (un contrat servi ne se durcit pas en
+    # place). La face agent, elle, pagine par défaut (`oto_project_files`).
+    name_contains: Optional[str] = Field(None, description=(
+        "Seulement les fichiers dont le nom ou le titre contient ce texte (casse et "
+        "accents ignorés)."))
+    limit: Optional[int] = Field(None, ge=1, le=LIMITE_MAX, description=(
+        f"Taille de la page (au plus {LIMITE_MAX}). Absent : tout le jeu filtré."))
+    offset: int = Field(0, ge=0, description=(
+        "Début de la page ; reprendre au `next_offset` de la précédente."))
 
 
 class ProjectFileInput(BaseModel):
@@ -125,7 +140,16 @@ class ProjectFile(BaseModel):
 
 
 class ProjectFileList(BaseModel):
+    """Une page des fichiers d'un projet, du plus récent au plus ancien. `total` compte
+    le jeu FILTRÉ ; `next_offset` est l'`offset` de la page suivante, `null` quand il
+    n'y en a plus."""
     files: list[ProjectFile]
+    total: int
+    next_offset: Optional[int] = None
+
+
+class ProjectFileOne(BaseModel):
+    file: ProjectFile
 
 
 class ProjectFileSaved(BaseModel):
@@ -142,17 +166,6 @@ def _org_context(ctx: ResolvedCtx, pid: int) -> None:
     from .. import ownership
     if not ownership.visible_in_org(ctx.sub, access.current_org(ctx.sub), "project", str(pid)):
         raise AuthzDenied(404, "unknown_project")
-
-
-def _signed(row: dict) -> dict:
-    from .. import media_store
-    key = row.pop("s3_key", None)
-    try:
-        row["download_url"] = (media_store.presign_fichier_projet(
-            key, row.get("mime"), row.get("filename")) if key else None)
-    except media_store.MediaError:
-        row["download_url"] = None
-    return row
 
 
 def _fichier(ctx: ResolvedCtx, pid: int, file_id: int) -> dict:
@@ -298,7 +311,21 @@ def _files_list(ctx: ResolvedCtx, inp: ProjectFilesListInput) -> dict:
     if not db.get_project_by_id(inp.project_id):
         raise AuthzDenied(404, "unknown_project")
     _org_context(ctx, inp.project_id)
-    return {"files": [_signed(r) for r in db.list_project_files(inp.project_id)]}
+    return page_signee(inp.project_id, name_contains=inp.name_contains,
+                       limit=inp.limit, offset=inp.offset)
+
+
+def _file_get(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
+    """Un fichier par son id, sous le droit de LECTURE de la liste : projet inconnu ou
+    hors de l'org de consultation (404 `unknown_project`), puis fichier inconnu ou d'un
+    AUTRE projet (404 `unknown_file`)."""
+    if not db.get_project_by_id(inp.project_id):
+        raise AuthzDenied(404, "unknown_project")
+    _org_context(ctx, inp.project_id)
+    existing = db.get_project_file(inp.file_id)
+    if not existing or existing["project_id"] != inp.project_id:
+        raise AuthzDenied(404, "unknown_file")
+    return {"file": fichier_signe(existing)}
 
 
 def _file_delete(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
@@ -351,7 +378,7 @@ def _file_public(ctx: ResolvedCtx, inp: ProjectFilePublicInput) -> dict:
     row = db.set_project_file_public(inp.file_id, make_public, public_url)
     db.log_project_activity(inp.project_id, ctx.sub, "project.file_public",
                             f"{existing.get('title') or existing.get('filename')}:{make_public}")
-    return {"ok": True, "file": _signed(row)}
+    return {"ok": True, "file": fichier_signe(row)}
 
 
 _D_AVATAR = ("Efface mon avatar. L'objet stocké est supprimé avec la référence — pas "
@@ -365,11 +392,17 @@ _D_AVATAR_IMPORT = (
 _D_LOGO = ("Efface le logo UPLOADÉ de l'org (org_admin). ⚠️ Le logo AFFICHÉ ne disparaît "
            "pas forcément : il retombe sur celui dérivé du domaine de marque déclaré. "
            "C'est l'upload qu'on retire, pas l'affichage.")
-_D_LIST = ("Les fichiers bruts attachés à un projet (« Autre document »). Chaque ligne "
-           "porte une `download_url` **signée et temporaire** — elle expire, on ne la "
-           "met pas en cache. `public_url`, elle, est permanente tant que le partage est "
-           "ouvert. Lecture bornée à l'org de consultation : un projet visible via une "
-           "AUTRE de mes orgs rend 404.")
+_D_LIST = ("Les fichiers bruts attachés à un projet (« Autre document »), du plus récent "
+           "au plus ancien. Chaque ligne porte une `download_url` **signée et "
+           "temporaire** — elle expire, on ne la met pas en cache. `public_url`, elle, "
+           "est permanente tant que le partage est ouvert. `name_contains` filtre sur le "
+           "nom et le titre ; `limit`/`offset` découpent une page (sans `limit`, tout le "
+           "jeu filtré) ; `total` compte le jeu filtré, `next_offset` dit où reprendre "
+           "(`null` à la fin). Lecture bornée à l'org de consultation : un projet visible "
+           "via une AUTRE de mes orgs rend 404.")
+_D_GET = ("Un fichier d'un projet par son id, avec sa `download_url` signée et "
+          "temporaire. Même droit que la liste ; un fichier inconnu ou rattaché à un AUTRE "
+          "projet rend 404 `unknown_file`.")
 _D_DELETE = ("Supprime un fichier d'un projet (accès écriture). L'objet stocké part avec "
              "la ligne.")
 _D_PUBLIC = ("Ouvre ou ferme le partage public d'un fichier. `public` est REQUIS : un "
@@ -430,5 +463,11 @@ CAPABILITIES += [
                           "s'ouvre pas au web : son URL signée se partage")),
         mcp=None,
         rest=RestBinding("POST", _FILE + "/public"),
+    ),
+    # En queue (03/12/2026) : l'ordre de la table de routes ne bouge pas.
+    Capability(
+        key="me.project_file.get", handler=_file_get, Input=ProjectFileInput,
+        authz=SUB_ONLY, Output=ProjectFileOne, description=_D_GET, mcp=None,
+        rest=RestBinding("GET", _FILE),
     ),
 ]

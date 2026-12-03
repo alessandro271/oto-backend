@@ -1959,6 +1959,45 @@ def gros_depots_echus(vie_s: int) -> list[str]:
         return [r["s3_key"] for r in rows]
 
 
+def _like_litteral(texte: str) -> str:
+    """Le texte cherché, ses jokers LIKE neutralisés : `rapport_2026` ne doit pas
+    trouver `rapport-2026`, ni `100%` tout le projet."""
+    return texte.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def page_project_files(project_id: int, *, name_contains: Optional[str] = None,
+                       limit: Optional[int] = None, offset: int = 0) -> tuple[list[dict], int]:
+    """Une PAGE des fichiers d'un projet, du plus récent au plus ancien, et le `total`
+    du jeu filtré. Filtre et page se font EN BASE : un projet de mille fichiers ne
+    se charge pas pour en rendre cinquante.
+
+    `name_contains` : sous-chaîne cherchée dans `filename` et `title`, insensible à la
+    casse et aux accents (même repli que la recherche). `limit=None` = tout le jeu
+    filtré (la liste du tableau de bord) ; l'appelant borne. Tri stable
+    (`created_at DESC, id DESC`) : deux fichiers du même instant ne changent pas de
+    page d'un appel à l'autre."""
+    where, params = "project_id = %s", [project_id]
+    if name_contains:
+        texte = _fold("coalesce(filename,'') || ' ' || coalesce(title,'')")
+        where += f" AND {texte} ILIKE '%%' || {_fold('%s')} || '%%'"
+        params.append(_like_litteral(name_contains))
+    with _connect() as conn:
+        total = conn.execute(
+            f"SELECT count(*) AS n FROM project_files WHERE {where}", params,
+        ).fetchone()["n"]
+        sql = (f"SELECT {_PFILE_COLS} FROM project_files WHERE {where} "
+               "ORDER BY created_at DESC, id DESC")
+        page_params = list(params)
+        if limit is not None:
+            sql += " LIMIT %s"
+            page_params.append(limit)
+        if offset:
+            sql += " OFFSET %s"
+            page_params.append(offset)
+        rows = conn.execute(sql, page_params).fetchall()
+        return [dict(r) for r in rows], int(total)
+
+
 def get_project_file(file_id: int) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(
