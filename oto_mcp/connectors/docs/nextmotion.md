@@ -82,7 +82,7 @@ start with `nextmotion_clinic()`: every other tool asks for a `clinic_id`.
 - a quote or invoice line carries its price, quantity, discount, margin (`markup`), VAT and its sub-pricings (`subpricing`: nature, price, VAT, accounting code, clinic or practitioner share)
 - a payment carries the amount per means (card, cash, cheque, transfer, Stripe, credit note, custom means) and its invoice, projected as in `nextmotion_invoice`
 - statistics return charts (`title`, `labels`, `datasets`); the API's `meta` block, undescribed, is not served
-- communication and document templates, questionnaire models: metadata and merge fields on read (type, name, enabled); document templates and questionnaire models are written whole, communication templates are never written; webhooks: their headers, which usually carry a secret, can be written but are never returned, preview included
+- communication and document templates, questionnaire models: metadata and merge fields on read (type, name, enabled); questionnaire models are written whole; communication and document templates are never written (no create, update, duplicate nor delete, whatever the document type); webhooks: their headers, which usually carry a secret, can be written but are never returned, preview included
 
 ## note — writes: a preview first
 

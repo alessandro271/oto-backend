@@ -170,13 +170,6 @@ _ECRITURES = [
     ("nextmotion_setting", {"kind": "payment_medium", "op": "create", "clinic_id": C,
                             "data": {"name": "Bon"}},
      "create_payment_medium", (C,), {"body": {"name": "Bon"}}),
-    ("nextmotion_setting", {"kind": "document_template", "op": "create", "clinic_id": C,
-                            "data": {"name": "D", "type": 1,
-                                     "template": {"html": "<p/>", "subject": "s"}}},
-     "create_document_template", (C,),
-     {"body": {"name": "D", "type": 1, "template": {"html": "<p/>", "subject": "s"}}}),
-    ("nextmotion_setting", {"kind": "document_template", "op": "duplicate", "item_id": X},
-     "duplicate_document_template", (X,), {}),
     ("nextmotion_setting", {"kind": "survey_form", "op": "create", "clinic_id": C,
                             "data": {"type": "bolt_note", "name": "N", "fields_tmpl": {}}},
      "create_survey_form", (C,),
@@ -652,6 +645,48 @@ def test_rien_de_ce_que_nextmotion_envoie_aux_patients_ne_s_ecrit(client, outil,
         _tool(outil)(**args, dry_run=False)
     for m in client.method_calls:
         assert not m[0].startswith(("update_", "create_")), m
+
+
+_TYPES_DE_DOCUMENT = (0, 1, 2, 3, 4, 6, 7, 8)
+
+
+@pytest.mark.parametrize("document_type", _TYPES_DE_DOCUMENT)
+@pytest.mark.parametrize("op, args", [
+    ("create", {"clinic_id": C}), ("update", {"item_id": X}), ("delete", {"item_id": X})])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_aucun_modele_de_document_ne_s_ecrit(client, document_type, op, args, dry_run):
+    """Décision du 03/12 : aucun modèle de document n'est modifiable depuis oto, quel que
+    soit son type (ordonnance, devis, facture, acompte, avoir, consentement, document
+    administratif, visite) ; la lecture reste. Refus nommé, rien n'est écrit, aperçu
+    compris."""
+    with pytest.raises(McpError, match="document_template"):
+        _tool("nextmotion_setting")(kind="document_template", op=op, dry_run=dry_run,
+                                    data={"name": "D", "type": document_type,
+                                          "template": {"html": "<p/>", "subject": "s"}},
+                                    **args)
+    for m in client.method_calls:
+        assert not m[0].startswith(("create_", "update_", "delete_", "duplicate_")), m
+
+
+def test_un_modele_de_document_ne_se_duplique_pas():
+    """`duplicate` n'existait que pour les modèles de documents : l'op disparaît."""
+    import typing
+    fn = _tool("nextmotion_setting")
+    assert "duplicate" not in typing.get_args(typing.get_type_hints(fn)["op"])
+    from oto_mcp.tools import nextmotion_crm
+    import inspect
+    src = inspect.getsource(nextmotion_crm)
+    for appel in ("create_document_template", "update_document_template",
+                  "delete_document_template", "duplicate_document_template"):
+        assert appel not in src, appel
+
+
+@pytest.mark.parametrize("document_type", _TYPES_DE_DOCUMENT)
+def test_un_modele_de_document_se_lit_toujours(client, document_type):
+    client.list_document_templates.return_value = {"count": 0, "data": []}
+    _tool("nextmotion_setting")(kind="document_template", clinic_id=C,
+                                document_type=document_type)
+    assert client.list_document_templates.call_args.kwargs["type"] == document_type
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):

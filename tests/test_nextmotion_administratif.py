@@ -286,8 +286,6 @@ _APPELS = [
                                      "headers": {"Authorization": S}}}, ()),
     ("nextmotion_setting", {"kind": "survey_form", "op": "placeholders",
                             "survey_type": "bolt_note"}, ()),
-    ("nextmotion_setting", {"kind": "document_template", "op": "duplicate", "item_id": X,
-                            "dry_run": False}, ()),
     ("nextmotion_catalog", {"kind": "treatment_type", "op": "post_treatment",
                             "item_id": X}, ()),
     ("nextmotion_catalog", {"kind": "treatment_package", "op": "set_distributions",

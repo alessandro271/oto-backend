@@ -561,7 +561,7 @@ nextmotion_payment	get list update	9cb9853e9783a06d
 nextmotion_practitioner	create delete get list update	5c39e290322191c2
 nextmotion_product	create delete get list update	ebca249f83ccdf82
 nextmotion_quote	delete get list update validate	d4471730f4610fb1
-nextmotion_setting	create delete duplicate get list placeholders update	664d86d99d0bd002
+nextmotion_setting	create delete get list placeholders update	cddd2a8e2d684045
 nextmotion_statistics	-	cfedc6a1898af177
 notion_add_comment	-	c02d25160469b950
 notion_append_blocks	-	988e849cbb53dc67
