@@ -15,9 +15,8 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
   payment means, labels, communication and document templates, questionnaire
   models (`survey_form`: BoltNote notes and treatment consents — the MODEL, never
   a patient's answer), webhooks. Templates and models come out as METADATA (their
-  body is a free object not described by the spec); communication and document
-  templates are read only (decision of 2026-12-03), questionnaire models are
-  written whole; a webhook's `headers` can be written and never come out
+  body is a free object not described by the spec) and are read only (decision of
+  2026-12-03): no template nor questionnaire model is written from oto; a webhook's `headers` can be written and never come out
   (recipient's secret).
 - `nextmotion_communication` — create only: log a call, without free text (no notes,
   summary, transcript nor recording); its number does not come back out. No message
@@ -33,8 +32,7 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 
-from .nextmotion_entrees import (_IN_CALL, _IN_LEAD, _IN_PAYMENT_MEDIUM, _IN_SURVEY_FORM_CREATE,
-                                 _IN_SURVEY_FORM_UPDATE, _IN_WEBHOOK_CREATE,
+from .nextmotion_entrees import (_IN_CALL, _IN_LEAD, _IN_PAYMENT_MEDIUM, _IN_WEBHOOK_CREATE,
                                  _IN_WEBHOOK_UPDATE)
 from .nextmotion_garde import (Kind, Write, _bad, _client, _crud, _need, _refuse_ignored,
                                _run, _serve, _serve_write)
@@ -81,12 +79,7 @@ _SETTINGS = {
         "survey_forms", _shape(_SURVEY_FORM),
         lambda c, cid, search, survey_type, **p: c.list_survey_forms(
             cid, search=search, type=survey_type, **p),
-        lambda c, i: c.get_survey_form(i), ("search", "survey_type"),
-        writes=_crud(lambda c, cid, b: c.create_survey_form(cid, body=b),
-                     lambda c, i, b: c.update_survey_form(i, body=b),
-                     lambda c, i, b: c.delete_survey_form(i), _IN_SURVEY_FORM_CREATE,
-                     ("type", "name", "fields_tmpl"),
-                     accepted_update=_IN_SURVEY_FORM_UPDATE, required_update=())),
+        lambda c, i: c.get_survey_form(i), ("search", "survey_type")),
     "webhook": Kind(
         "webhooks", _shape(_WEBHOOK), lambda c, cid, **p: c.list_webhooks(cid, **p),
         lambda c, i: c.get_webhook(i),
@@ -199,10 +192,10 @@ def register(mcp: FastMCP) -> None:
           read only, whatever the type: no document template is created, changed,
           duplicated or deleted from oto.
         - "survey_form" — survey-form TEMPLATES (BoltNote notes, treatment consents),
-          never a patient's answers; filters `search`, `survey_type`.
+          never a patient's answers; filters `search`, `survey_type`; read only.
         - "webhook" — action type and URL; `headers` are accepted, NEVER returned.
-        Bodies of templates and forms are read as metadata; a questionnaire model is
-        written whole.
+        Bodies of templates and forms are read as metadata; templates and forms are
+        read only.
 
         `op`: "list" (default, `clinic_id`) | "get" (`item_id`) | "create" (`clinic_id` +
         `data`) | "update" (`item_id` + `data`) | "delete" (`item_id`) |

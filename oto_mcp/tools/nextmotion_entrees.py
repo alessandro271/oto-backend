@@ -41,12 +41,10 @@ from __future__ import annotations
 
 _SECRETS = ("headers",)
 #: The fields written WHOLE, as a free object the spec does not describe, by kind: the
-#: clinic's configuration (a questionnaire model's fields, a webhook's headers and
-#: input), never a patient's. Every other field
+#: clinic's configuration (a webhook's headers and input), never a patient's. Every other field
 #: without a sub-list takes a value or a list of values, never an object
 #: (`nextmotion_garde._check_fields`).
-OBJETS_ENTIERS = {"survey_form": frozenset({"fields_tmpl"}),
-                  "webhook": frozenset({"headers", "input"})}
+OBJETS_ENTIERS = {"webhook": frozenset({"headers", "input"})}
 #: The longest `name` a write accepts (a credit-note line's label, a room's, a
 #: product's…): a label, not a text.
 LIBELLE_MAX = 200
@@ -113,7 +111,6 @@ _IN_PRICING = ("id", "price", "rebate", "details", "vat_rate",
 _IN_TREATMENT_TYPE_UPDATE = ("name", ("pricings", _IN_PRICING), "visit_type",
                              "sub_visit_type", "display_in_dashboard", "create_visit")
 _IN_TREATMENT_TYPE_CREATE = ("id",) + _IN_TREATMENT_TYPE_UPDATE
-_IN_TEMPLATE = ("template", ("html", "subject"))
 _IN_POST_TREATMENT = ("deal_lost_after_seconds",)
 _IN_PACKAGE = ("name", "price", "vat_rate", "accounting_distribution", "distributed_to")
 _IN_PACKAGE_ITEM = ("pricing", "sessions")
@@ -160,8 +157,6 @@ _IN_LEAD = ("first_name", "last_name", "email", "phone_number", "source",
             "scheduled_appointment_time", "assigned_doctor", "follow_up_count",
             "messages_sent_count", "nurturing_time", "external_reference")
 _IN_CALL = ("patient", "phone_number", "time", "status", "direction", "duration")
-_IN_SURVEY_FORM_UPDATE = ("name", "fields_tmpl", ("note_tmpl", (_IN_TEMPLATE,)))
-_IN_SURVEY_FORM_CREATE = ("type",) + _IN_SURVEY_FORM_UPDATE
 _IN_WEBHOOK_UPDATE = ("url", "target", "headers", "input")
 _IN_WEBHOOK_CREATE = ("action_type",) + _IN_WEBHOOK_UPDATE
 

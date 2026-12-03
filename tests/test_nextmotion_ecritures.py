@@ -170,12 +170,6 @@ _ECRITURES = [
     ("nextmotion_setting", {"kind": "payment_medium", "op": "create", "clinic_id": C,
                             "data": {"name": "Bon"}},
      "create_payment_medium", (C,), {"body": {"name": "Bon"}}),
-    ("nextmotion_setting", {"kind": "survey_form", "op": "create", "clinic_id": C,
-                            "data": {"type": "bolt_note", "name": "N", "fields_tmpl": {}}},
-     "create_survey_form", (C,),
-     {"body": {"type": "bolt_note", "name": "N", "fields_tmpl": {}}}),
-    ("nextmotion_setting", {"kind": "survey_form", "op": "delete", "item_id": X},
-     "delete_survey_form", (X,), {}),
     ("nextmotion_setting", {"kind": "webhook", "op": "update", "item_id": X,
                             "data": {"url": "https://example.invalid/h"}},
      "update_webhook", (X,), {"body": {"url": "https://example.invalid/h"}}),
@@ -687,6 +681,36 @@ def test_un_modele_de_document_se_lit_toujours(client, document_type):
     _tool("nextmotion_setting")(kind="document_template", clinic_id=C,
                                 document_type=document_type)
     assert client.list_document_templates.call_args.kwargs["type"] == document_type
+
+
+@pytest.mark.parametrize("survey_type", ["bolt_note", "treatment_consent"])
+@pytest.mark.parametrize("op, args", [
+    ("create", {"clinic_id": C}), ("update", {"item_id": X}), ("delete", {"item_id": X})])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_aucun_questionnaire_ne_s_ecrit(client, survey_type, op, args, dry_run):
+    """Décision du 03/12 : les modèles de questionnaires (notes et consentements) sont en
+    lecture seule, comme les modèles de documents. Refus nommé, rien n'est écrit."""
+    with pytest.raises(McpError, match="survey_form"):
+        _tool("nextmotion_setting")(kind="survey_form", op=op, dry_run=dry_run,
+                                    data={"type": survey_type, "name": "N",
+                                          "fields_tmpl": {}}, **args)
+    for m in client.method_calls:
+        assert not m[0].startswith(("create_", "update_", "delete_")), m
+
+
+def test_aucun_modele_ni_questionnaire_n_est_ecrit_par_le_module():
+    import inspect
+    from oto_mcp.tools import nextmotion_crm
+    src = inspect.getsource(nextmotion_crm)
+    for appel in ("create_survey_form", "update_survey_form", "delete_survey_form"):
+        assert appel not in src, appel
+
+
+@pytest.mark.parametrize("survey_type", ["bolt_note", "treatment_consent"])
+def test_un_questionnaire_se_lit_toujours(client, survey_type):
+    client.list_survey_forms.return_value = {"count": 0, "data": []}
+    _tool("nextmotion_setting")(kind="survey_form", clinic_id=C, survey_type=survey_type)
+    assert client.list_survey_forms.call_args.kwargs["type"] == survey_type
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):
