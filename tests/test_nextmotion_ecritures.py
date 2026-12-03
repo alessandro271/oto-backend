@@ -194,13 +194,6 @@ _ECRITURES = [
     ("nextmotion_communication", {"kind": "call", "clinic_id": C,
                                   "data": {"patient": X, "direction": "incoming"}},
      "create_call", (C,), {"body": {"patient": X, "direction": "incoming"}}),
-    ("nextmotion_communication", {"kind": "message", "clinic_id": C,
-                                  "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "invoice",
-                                           "object": X}},
-     "create_communication_record", (C,),
-     {"body": {"communication_template_kind": "email",
-               "communication_template_type": "invoice", "object": X}}),
     ("nextmotion_patient", {"op": "create", "clinic_id": C,
                             "data": {"email": "e", "first_name": "f", "last_name": "l",
                                      "gender": "0", "zip_code": "00000"}},
@@ -355,10 +348,12 @@ def test_un_champ_inconnu_est_refuse_nommement(client, tool, kwargs, match):
      "requires `survey_type`"),
     ("nextmotion_setting", {"kind": "document_template", "op": "placeholders",
                             "survey_type": "bolt_note"}, "does not use `survey_type`"),
+    # No message is sent to a patient from oto (owner's decision of 2026-12-03).
     ("nextmotion_communication", {"kind": "message", "clinic_id": C,
                                   "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "prescription",
-                                           "object": X}}, "is not served"),
+                                           "communication_template_type": "quote",
+                                           "object": X}, "dry_run": False},
+     "unknown kind"),
 ])
 def test_refus_avant_tout_appel(client, tool, kwargs, match):
     with pytest.raises(McpError, match=match):
@@ -510,10 +505,8 @@ def test_une_notification_demandee_explicitement_part_et_l_apercu_le_dit(client)
     ("nextmotion_catalog", {"kind": "treatment_package_item", "op": "update",
                             "item_id": "../../x", "data": {"pricing": X}},
      "`item_id` must be a UUID"),
-    ("nextmotion_communication", {"kind": "message", "clinic_id": "zzz",
-                                  "data": {"communication_template_kind": "email",
-                                           "communication_template_type": "quote",
-                                           "object": X}}, "`clinic_id` must be a UUID"),
+    ("nextmotion_communication", {"kind": "call", "clinic_id": "zzz",
+                                  "data": {"patient": X}}, "`clinic_id` must be a UUID"),
     ("nextmotion_quote", {"op": "delete", "quote_id": f"{X}/../x"},
      "`quote_id` must be a UUID"),
     ("nextmotion_invoice", {"op": "credit_note", "clinic_id": C,
@@ -618,3 +611,19 @@ def test_un_champ_simple_refuse_un_objet(client, valeur):
         _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
                                         data={"calendar_event": EVENT, "status": valeur})
     client.update_appointment.assert_not_called()
+
+
+def test_aucun_outil_n_envoie_de_message_a_un_patient():
+    """Pas d'envoi depuis oto (décision du 03/12) : l'outil n'a que le genre `call`, et
+    aucun module Nextmotion n'appelle l'envoi de l'API."""
+    import inspect
+    import typing
+
+    from oto_mcp.tools import (nextmotion, nextmotion_agenda, nextmotion_analyse,
+                               nextmotion_catalogue, nextmotion_crm, nextmotion_dossier,
+                               nextmotion_patient, nextmotion_ventes)
+    fn = _tool("nextmotion_communication")
+    assert typing.get_args(typing.get_type_hints(fn)["kind"]) == ("call",)
+    for module in (nextmotion, nextmotion_agenda, nextmotion_analyse, nextmotion_catalogue,
+                   nextmotion_crm, nextmotion_dossier, nextmotion_patient, nextmotion_ventes):
+        assert "create_communication_record" not in inspect.getsource(module), module

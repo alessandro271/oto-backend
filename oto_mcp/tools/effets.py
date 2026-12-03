@@ -715,8 +715,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # items/distributions/post_treatment read; update replaces sub_visit_types/pricings; update_post_treatment configures patient emails.
     "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution", "envoyer": "update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
     "nextmotion_clinic": "lire",
-    # kind="message" sends an email/SMS/WhatsApp to the patient.
-    "nextmotion_communication": {"envoyer": "create"},
+    # logs a call at the clinic; no message is sent to a patient from oto.
+    "nextmotion_communication": {"ecrire": "create"},
     "nextmotion_device_usage": "lire",
     # the patient's file, read only — a sensitive read (lectures_sensibles), the org's members.
     "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},

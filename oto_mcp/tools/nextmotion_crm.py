@@ -18,10 +18,10 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
   webhooks. Templates and models come out as METADATA (their body is a free
   object not described by the spec) but are written whole; a webhook's `headers`
   can be written and never come out (recipient's secret).
-- `nextmotion_communication` — create only: log a call, SEND a message
-  (email, SMS, WhatsApp) drawn from a template, on a quote, an invoice or an
-  administrative document. A call is logged without free text (no notes, summary,
-  transcript nor recording); neither its number nor the recipient of a message come back out.
+- `nextmotion_communication` — create only: log a call, without free text (no notes,
+  summary, transcript nor recording); its number does not come back out. No message
+  (email, SMS, WhatsApp) is ever sent to a patient from oto (owner's decision of
+  2026-12-03): the API's send has no tool.
 
 Every write has `dry_run=True` by default and its `data` passes the input allowlist
 (`nextmotion_entrees`).
@@ -32,15 +32,14 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 
-from .nextmotion_entrees import (_COMMUNICATION_TYPES, _IN_CALL, _IN_COMMUNICATION_RECORD,
-                                 _IN_COMMUNICATION_TEMPLATE, _IN_DOCUMENT_TEMPLATE_CREATE,
+from .nextmotion_entrees import (_IN_CALL, _IN_COMMUNICATION_TEMPLATE, _IN_DOCUMENT_TEMPLATE_CREATE,
                                  _IN_DOCUMENT_TEMPLATE_UPDATE, _IN_LEAD,
                                  _IN_PAYMENT_MEDIUM, _IN_SURVEY_FORM_CREATE,
                                  _IN_SURVEY_FORM_UPDATE, _IN_WEBHOOK_CREATE,
                                  _IN_WEBHOOK_UPDATE)
 from .nextmotion_garde import (Kind, Write, _bad, _client, _crud, _need, _refuse_ignored,
                                _run, _serve, _serve_write)
-from .nextmotion_socle import (_CALL, _COMMUNICATION_RECORD, _COMMUNICATION_TEMPLATE,
+from .nextmotion_socle import (_CALL, _COMMUNICATION_TEMPLATE,
                                _DOCUMENT_TEMPLATE, _FEATURE, _LABEL, _LEAD, _LEAD_RETIRE,
                                _NAMED, _PATIENT, _PLACEHOLDERS, _SURVEY_FORM, _WEBHOOK,
                                _WITHHELD, _shape)
@@ -127,13 +126,6 @@ _COMMUNICATIONS = {
                   "summary, transcript, recording); patient served by id alone."),
         writes={"create": Write(lambda c, cid, b: c.create_call(cid, body=b), "clinic",
                                 _IN_CALL)}),
-    "message": Kind(
-        "messages", _shape(_COMMUNICATION_RECORD),
-        withheld="message served without its recipient or its object.",
-        writes={"create": Write(
-            lambda c, cid, b: c.create_communication_record(cid, body=b), "clinic",
-            _IN_COMMUNICATION_RECORD,
-            ("communication_template_kind", "communication_template_type", "object"))}),
 }
 
 _LABEL_TYPES = Literal["patient", "call", "quote_tag", "quote_channel", "lead_status",
@@ -269,41 +261,31 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def nextmotion_communication(
-        kind: Literal["call", "message"],
+        kind: Literal["call"],
         clinic_id: str,
         data: dict,
         op: Literal["create"] = "create",
         dry_run: Optional[bool] = None,
     ) -> dict:
-        """Log a call or SEND a message from a Nextmotion clinic — write only.
+        """Log a call of a Nextmotion clinic — write only. No message (email, SMS,
+        WhatsApp) is sent to a patient from oto.
 
         `kind`:
         - "call" — logs a call (`patient` id, `phone_number`, `time`, `direction`,
           `duration`, `status` label) — no free text: notes, summary, transcript and
           recording are refused. Served back without the number.
-        - "message" — ⚠️ SENDS an email, SMS or WhatsApp to the patient from a clinic
-          template: `communication_template_kind` (email | sms | whatsapp),
-          `communication_template_type` (quote | quote_checkout | quote_info_documents |
-          invoice | administrative_document — never a medical document), `object` (that
-          document's id) required.
         `data` takes the fields the Nextmotion spec accepts for the op; any other field is refused.
 
         ⚠️ `dry_run` DEFAULTS TO TRUE: `data` is checked, what would be sent is returned,
         nothing is logged or sent. `dry_run=False` to act.
 
         Args:
-            kind: call | message.
+            kind: call.
             clinic_id: the clinic.
             data: the fields to send.
             op: create (the only op).
             dry_run: default True."""
         if kind not in _COMMUNICATIONS:
             raise _bad(f"unknown kind: {kind!r}.")
-        if kind == "message" and isinstance(data, dict):
-            kind_type = data.get("communication_template_type")
-            if kind_type is not None and kind_type not in _COMMUNICATION_TYPES:
-                raise _bad(f"communication_template_type={kind_type!r} is not served: "
-                           f"{', '.join(_COMMUNICATION_TYPES)} only (no medical "
-                           "document or free patient text).")
         return _serve_write(_COMMUNICATIONS, kind, op, client=_client, clinic_id=clinic_id,
                             item_id=None, data=data, dry_run=dry_run, unused={})

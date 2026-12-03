@@ -154,13 +154,6 @@ _IN_LEAD = ("first_name", "last_name", "email", "phone_number", "source",
             "scheduled_appointment_time", "assigned_doctor", "follow_up_count",
             "messages_sent_count", "nurturing_time", "external_reference")
 _IN_CALL = ("patient", "phone_number", "time", "status", "direction", "duration")
-_IN_COMMUNICATION_RECORD = ("communication_template_kind", "communication_template_type",
-                            "object", _IN_TEMPLATE)
-#: The message types a send can carry: commercial and administrative
-#: documents. Prescription, consent, a treatment's documents, a patient's free document
-#: or text stay outside the connector.
-_COMMUNICATION_TYPES = ("quote", "quote_checkout", "quote_info_documents", "invoice",
-                        "administrative_document")
 _IN_COMMUNICATION_TEMPLATE = ("sendgrid_template_id", "brevo_template_id", "template",
                               "is_enabled")
 _DOCUMENT_TEMPLATE = ("master", "doctor", "name", "intro_text", _IN_TEMPLATE,
