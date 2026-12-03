@@ -367,6 +367,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "culture_spectacle_stats": "lire",
     # granting shares (Google notifies by default), `remove` revokes: judged on email/remove
     "drive_access": "detruire",
+    # replaces a file's content in place (new revision); dry_run=True, the default, only previews
+    "drive_act": {"detruire": "replace_content"},
     "drive_file": {"lire": "list metadata download export", "ecrire": "upload create_folder update", "detruire": "delete"},
     "dropcontact_credits": "lire",
     "dropcontact_enrich": "ecrire",

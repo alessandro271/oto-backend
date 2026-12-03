@@ -26,6 +26,13 @@ is that of ANOTHER object — the permission — and overlaps no parameter of
 `op` enumeration as "delete this file": two irreversible gestures one
 typo apart, for zero shared parameters.
 
+**Replacing a file's content in place** (`drive_act`, op `replace_content`): a new
+revision of the same file, same id, name and sharing — what an agent needs to put back
+an edited .docx without breaking its link. Written here by hand AS A TRANSITION, in its
+own acting tool (`<ns>_act`, `tools/lecture.ACTE`), never as an op of `drive_file`: it
+moves to the described function `google_drive.update_file_content` once the generic
+reader (`tools/decrits.py`) can pass a file.
+
 ⚠️ This module WRITES to the user's personal data. `op` defaults to `"list"`
 (a READ): a call without `op` can neither delete nor modify. Missing required
 arguments of an op raise an error naming the op and
@@ -34,6 +41,7 @@ the argument — never a silent fallback.
 from __future__ import annotations
 
 import asyncio
+import io
 from typing import Literal, Optional, Union
 
 from fastmcp import FastMCP
@@ -42,6 +50,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, file_content
 from ..auth import google as google_oauth
+from .lecture import ACTE
 
 
 def _bad(msg: str) -> McpError:
@@ -91,6 +100,35 @@ _DEFAULT_EXPORT_BY_SOURCE = {
     "application/vnd.google-apps.spreadsheet": "text/csv",
     "application/vnd.google-apps.presentation": "text/plain",
 }
+
+
+# A Google-native file (Doc, Sheet, Slides, folder, shortcut…) has no binary content: a
+# media upload onto it would re-import the whole document from the bytes. Refused by
+# `drive_act(op="replace_content")`, which names the tool that edits it.
+_NATIVE_PREFIX = "application/vnd.google-apps."
+# What `files.update` gives back after a replacement: the proof the id did not change.
+_REPLACED_FIELDS = "id,name,mimeType,size,modifiedTime,version,headRevisionId,webViewLink"
+
+
+def _mime_only(mime: Optional[str]) -> str:
+    return (mime or "").split(";")[0].strip().lower()
+
+
+def _replace_content(client, file_id: str, data: bytes, mime: str) -> dict:
+    """A new revision of `file_id` from `data`: `files.update` with media, the file's
+    own mime, and the new revision kept forever (Drive purges the others after 30
+    days). No metadata in the body: name, parents and sharing stay as they are.
+
+    Through the Google service of the lib's existing client (`DriveClient.service`),
+    not a lib method: this gesture is transitional (see the module docstring)."""
+    from googleapiclient.http import MediaIoBaseUpload
+    media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime, resumable=True)
+    try:
+        return client.service.files().update(
+            fileId=file_id, media_body=media, keepRevisionForever=True,
+            supportsAllDrives=True, fields=_REPLACED_FIELDS).execute()
+    except Exception as e:
+        raise _bad(f"Drive refused to replace the content of {file_id!r}: {e}") from None
 
 
 def _office_file_url(data: bytes, filename: str, sub: str, mime: str) -> dict:
@@ -355,6 +393,70 @@ def register(mcp: FastMCP) -> None:
 
         raise _bad("op must be 'list', 'metadata', 'download', 'export', 'upload', "
                    "'create_folder', 'update' or 'delete'")
+
+    @mcp.tool(annotations=ACTE)
+    async def drive_act(
+        op: Literal["replace_content"],
+        file_id: str,
+        source: dict,
+        dry_run: bool = True,
+        account: Optional[str] = None,
+    ) -> dict:
+        """⚠️ CHANGES a file in the user's Drive. `replace_content` REPLACES the content
+        of an existing file with a new version: the file keeps its id (its link), its
+        name, its folder and its sharing — e.g. put back a .docx you edited without
+        breaking the link people have. Listing, reading and uploading a NEW file is
+        `drive_file`.
+
+        ⚠️ `dry_run` defaults to **True**: the call only describes the file that would
+        be replaced (name, size, type, last modification) and the incoming content,
+        and writes nothing. Pass `dry_run=false` deliberately to replace.
+
+        The new content becomes the file's current revision, kept forever; the
+        replaced one stays in the file's version history (Drive purges unkept
+        revisions after 30 days). The file keeps its type: a source of another type
+        is refused. A Google-native file (Doc, Sheet, Slides) is refused — its
+        content is edited with the Docs or Sheets tools, never re-imported.
+
+        Args:
+            op: "replace_content".
+            file_id: the file whose content is replaced, from `drive_file(op="list")`.
+            source: the new content, a file reference oto fetches itself — the same
+                as `drive_file(op="upload")`: `{"kind": "project_file", "project_id": …,
+                "file_id": …}`, `{"kind": "url", "url": …}`, `{"kind": "api", "path":
+                "/…"}`, `{"kind": "drive", "file_id": …}`. ≤ 25 MB.
+            dry_run: describe what would be replaced, write nothing. DEFAULTS TO TRUE.
+            account: email of the Google account to use — same choice as `_account`.
+        """
+        if op != "replace_content":
+            raise _bad(f"Invalid `op`: {op!r} (expected: replace_content).")
+        client = await _client_for_user_async(account)
+        from oto.tools.google.drive.lib.drive_client import DriveClientError
+        try:
+            meta = await asyncio.to_thread(client.get_file_metadata, file_id)
+        except DriveClientError as e:
+            raise _bad(str(e)) from None
+        mime = meta.get("mimeType") or ""
+        name = meta.get("name") or file_id
+        if mime.startswith(_NATIVE_PREFIX):
+            raise _bad(f"\"{name}\" is a Google-native file ({mime}): its content is not "
+                       "replaced by an upload, which would re-import the whole document. "
+                       "Edit it with the Google Docs or Google Sheets tools.")
+        rf = await asyncio.to_thread(_resolve_upload, source)
+        incoming = _mime_only(rf.mime)
+        if incoming not in ("", "application/octet-stream") and incoming != _mime_only(mime):
+            raise _bad(f"\"{name}\" is {mime}; the source \"{rf.filename}\" is {rf.mime}. "
+                       "The file keeps its type: give a source of the same type, or "
+                       "upload a new file with drive_file(op=\"upload\").")
+        if dry_run:
+            return {"dry_run": True, "would": "replace_content",
+                    "file": {k: meta.get(k) for k in ("id", "name", "mimeType", "size",
+                                                      "modifiedTime", "webViewLink")},
+                    "incoming": {"filename": rf.filename, "mimeType": rf.mime,
+                                 "size": len(rf.data)},
+                    "note": ("Nothing was written. Call again with dry_run=false to "
+                             "replace the content: same id, name and sharing.")}
+        return await asyncio.to_thread(_replace_content, client, file_id, rf.data, mime)
 
     @mcp.tool()
     async def drive_access(
