@@ -199,6 +199,22 @@ def test_run_thread_function_response_form_is_judged_by_name(fil):
     assert NOM not in repr(garde) and "libre" in repr(garde)
 
 
+@pytest.mark.parametrize("inconnus", [True, False])
+def test_a_function_response_named_oto_call_is_judged_as_unknown(inconnus):
+    """Le nom `oto_call` ne dit pas la cible : le résultat suit le réglage des appels
+    inconnus ; une `functionResponse` d'un outil libre reste gardée."""
+    from oto_mcp.lectures_sensibles import resultats
+
+    segment = {"role": "user", "parts": [
+        {"functionResponse": {"name": "oto_call", "response": {"x": NOM}}},
+        {"functionResponse": {"name": "mcp__oto__oto_call", "response": {"x": NOM}}},
+        {"functionResponse": {"name": "serper_search", "response": {"n": "libre"}}}]}
+    garde = resultats.retirer_de(segment, [], lambda o: o.startswith("nextmotion_"),
+                                 inconnus=inconnus)
+    assert "libre" in repr(garde)
+    assert (NOM not in repr(garde)) is inconnus
+
+
 def test_what_lies_deeper_than_the_walk_is_never_kept():
     from oto_mcp.lectures_sensibles import resultats
 
