@@ -760,13 +760,16 @@ def test_un_statut_propre_a_la_clinique_n_entre_pas(client):
 
 @pytest.mark.parametrize("champ, valeur", [("status", "statut_de_demain"),
                                            ("status", "paid"),
+                                           ("status+statuses", "paid"),
                                            ("statuses", ["late", "etiquette_de_demain"])])
 def test_un_statut_hors_liste_blanche_est_refuse(client, champ, valeur):
     """Liste blanche : une valeur ajoutée demain par Nextmotion ne passe pas sans revue,
     et une étiquette n'est pas un statut principal."""
+    data = ({"status": valeur, "statuses": [valeur]} if champ == "status+statuses"
+            else {champ: valeur})
     with pytest.raises(McpError, match="is not accepted"):
         _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
-                                        data={"calendar_event": EVENT, champ: valeur})
+                                        data={"calendar_event": EVENT, **data})
     client.update_appointment.assert_not_called()
 
 

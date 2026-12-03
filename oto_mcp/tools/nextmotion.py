@@ -123,18 +123,16 @@ def _refuse_annulation(data) -> None:
     appointment is refused by name, as done in Nextmotion."""
     if not isinstance(data, dict):
         return
-    demandes = {}
-    if isinstance(data.get("status"), str):
-        demandes[data["status"]] = STATUTS_ADMIS
-    if isinstance(data.get("statuses"), list):
-        demandes.update({s: ETIQUETTES_ADMISES for s in data["statuses"]
-                         if isinstance(s, str)})
-    refuses = sorted(set(demandes) & STATUTS_REFUSES)
+    statut = {data["status"]} if isinstance(data.get("status"), str) else set()
+    etiquettes = ({s for s in data["statuses"] if isinstance(s, str)}
+                  if isinstance(data.get("statuses"), list) else set())
+    refuses = sorted((statut | etiquettes) & STATUTS_REFUSES)
     if refuses:
         raise _bad(f"status {', '.join(refuses)} is refused: cancelling, marking absent or "
                    "confirming an appointment is done in Nextmotion (whether Nextmotion "
                    "notifies the patient is not documented).")
-    inconnus = sorted(v for v, admis in demandes.items() if v not in admis)
+    # Each field against its own allowlist: a tag is not a main status.
+    inconnus = sorted((statut - STATUTS_ADMIS) | (etiquettes - ETIQUETTES_ADMISES))
     if inconnus:
         raise _bad(f"status {', '.join(inconnus)} is not accepted; `status` accepts "
                    f"{', '.join(sorted(STATUTS_ADMIS))}; `statuses` accepts "
