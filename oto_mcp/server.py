@@ -1102,9 +1102,13 @@ def main():
     )
     # Les clients HTTP écrivent une ligne INFO par requête (« HTTP Request: POST … 200 ») :
     # ~6 300 par heure pour le seul worker d'indexation le 23/11/2026, de quoi faire
-    # tourner le journal système. Leurs avertissements et erreurs restent.
-    for bavard in ("httpx", "httpcore"):
+    # tourner le journal système. Leurs avertissements et erreurs restent. `urllib3`
+    # (sous `requests`) écrit le chemin des requêtes sortantes en DEBUG : plafonné pareil.
+    for bavard in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(bavard).setLevel(logging.WARNING)
+    # La production ne démarre pas au niveau DEBUG (#2067, `journal_erreurs`).
+    from . import journal_erreurs
+    journal_erreurs.verifier_niveau()
 
     # Garde-fou (revue de sécurité 2026-08-29, oto-backend#572) : refuse de démarrer
     # si le repli d'identité dev (`OTO_MCP_DEV_SUB`) est posé en même temps qu'un
@@ -1161,6 +1165,9 @@ def main():
     # garde les filtres.
     from . import journal_secrets
     journal_secrets.installer_masques_du_journal()
+    # La trace d'une erreur levée pendant un appel (fastmcp, uvicorn, agent intégré,
+    # journal d'appels, `oto_call`) s'écrit sans son message : le type et la pile.
+    journal_erreurs.installer()
 
     # Droits déclarés (ADR 0070 §7, #1066) : l'instance déclare la valeur de chaque droit
     # du catalogue pour qui n'en a aucun posé. Une clé sans défaut déclaré refuse le

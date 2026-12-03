@@ -596,7 +596,8 @@ _REGLAGES: tuple[Variable, ...] = (
              "Rétention (jours) des fils de run avant purge.",
              ("oto_mcp/maintenance.py:63",)),
     Variable("LOG_LEVEL", Classe.REGLAGE, "INFO",
-             "Niveau de log du process.",
+             "Niveau de log du process. DEBUG est refusé en production "
+             "(`journal_erreurs.verifier_niveau`).",
              ("oto_mcp/server.py:887", "oto_mcp/cli.py:40")),
     Variable("OTO_MCP_CLAIM_DEADLOCK_ATTEMPTS", Classe.REGLAGE, "3",
              "Nombre d'essais de `datastore_claim_next` sur `DeadlockDetected` "
