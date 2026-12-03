@@ -41,7 +41,7 @@ class Droit:
     description: str
     # « Défaut fermé si non déclaré » : la valeur que prend ce droit quand l'instance ne
     # le déclare PAS dans ses défauts (`OTO_ENTITLEMENT_DEFAULTS`) — toujours une
-    # fermeture, signalée au journal au démarrage. None (la règle) : non déclaré, le
+    # fermeture, signalée au journal au démarrage. False (la règle) : non déclaré, le
     # démarrage est refusé. Une valeur déclarée et invalide est refusée dans tous les cas.
     ferme_si_non_declare: bool = False
 
