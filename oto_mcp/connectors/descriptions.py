@@ -21,12 +21,18 @@ This module is PURE (no I/O, no `oto_mcp` import at module level): from a served
 - the PERSONAL arguments (`personal: true`, at any depth), that the call log never writes in clear;
 - the CREDENTIAL: one secret of the account, a key (`api_key`, `bearer`) kept in the vault under `key`, or a service
   account's JSON key file (`oauth2_jwt_bearer`) kept under the description's field name; or a login and a password
-  (`basic`), kept as two fields under the description's names (since 11/11/2026);
+  (`basic`), kept as two fields under the description's names (since 11/11/2026); or a person's CONSENT
+  (`oauth2_user`, since 04/12/2026): no field at all, the call signs with the access token of the caller's Google
+  account under the oto 1 Google service card the registry entry names (`providers._model._decrit`,
+  `google_service`): that card's consent and scopes, never the description's `authorize_url` nor a scope of its own.
+  Both tools then take the `account` argument of the hand-written Google tools (`PARAMETRE_DE_COMPTE`);
 - the PLATFORM key (mode `platform`, since 11/11/2026): resolved by the cascade like any shared key (grants, quota),
   each call noting the quantity its declared cost settles (`tools/decrits.py`); the probe function, which reads the
   account itself, is not served on it;
 - the ACCESS LEVELS (`auth.access_levels`, since 13/11/2026): the declaration `connectors.access_levels` reads like a
-  hand-written connector's `ACCESS_LEVELS`, its default level included (`auth.default_level`);
+  hand-written connector's `ACCESS_LEVELS`, its default level included (`auth.default_level`); a consent's level is
+  set under its own name (`own_setting`), never under the account it borrows, and every level must be covered by
+  the scopes its card grants (`niveaux_non_couverts`);
 - the ACCESS of a connector that opens by several (`connector.accesses`, since oto-core v1.243.0): oto 1 serves ONE
   of them, named in `ACCES_SERVIS`, and reads the description as that access sees it (`charger`); a connector with
   several accesses and none named here is refused at load, never served by a default one;
@@ -48,6 +54,11 @@ _AUTH_A_COMPTE_DE_SERVICE = "oauth2_jwt_bearer"
 #: The kind of `auth` of a login and a password: two fields of the account, kept under the description's names
 #: (`access.resolve_credential`), the login not secret, the password secret.
 _AUTH_BASIQUE = "basic"
+#: The kind of `auth` of a person's consent: no field, the access token of the account the caller consented with.
+_AUTH_CONSENTEMENT = "oauth2_user"
+#: The argument both tools of a consent take, as the hand-written Google tools do: the email of the account to use,
+#: the same choice as the call axis `_account=`. The engine never receives it.
+PARAMETRE_DE_COMPTE = "account"
 #: The key field of a served connector's credential in the vault, for a key (`_AUTH_A_CLE`).
 CHAMP_DE_CLE = "key"
 
@@ -237,11 +248,23 @@ def identifiant_et_mot_de_passe(description: dict) -> bool:
     return description["connector"]["auth"]["kind"] == _AUTH_BASIQUE
 
 
+def consentement(description: dict) -> bool:
+    """The call signs with the access token of a person's consent (`oauth2_user`), not with a credential."""
+    return description["connector"]["auth"]["kind"] == _AUTH_CONSENTEMENT
+
+
 def champs_du_compte(description: dict) -> tuple:
     """The credential fields the reader serves, in the order of the description: the one secret
     (`secret_unique`), or the login then the password that a `basic` auth names — the login not secret, the password
-    secret, both of the account. `DescriptionNonServie` otherwise."""
+    secret, both of the account; none for a consent, whose account types nothing in (a field the host holds is not
+    read by the engine for a consent). `DescriptionNonServie` otherwise."""
     connecteur = description["connector"]
+    if consentement(description):
+        tenus = [c["name"] for c in connecteur.get("credential") or [] if c.get("holder", "account") == "account"]
+        if tenus:
+            raise DescriptionNonServie(f"{connecteur['name']}: a consent whose account holds credential fields "
+                                       f"({', '.join(tenus)})")
+        return ()
     if not identifiant_et_mot_de_passe(description):
         return (secret_unique(description),)
     champs = connecteur.get("credential") or []
@@ -306,7 +329,32 @@ def niveaux_d_acces(description: dict) -> Optional[dict]:
                   for outil, fonctions in outils(description).items()},
         "default": auth.get("default_level", "full"),
         "widening_needs_consent": not compte_de_service(description),
+        "own_setting": consentement(description),
     }
+
+
+def _fermeture(scopes, *implications) -> frozenset:
+    """`scopes` and every scope they imply, transitively, by any of the `implications` tables."""
+    vus: set = set()
+    pile = list(scopes)
+    while pile:
+        s = pile.pop()
+        if s not in vus:
+            vus.add(s)
+            for table in implications:
+                pile.extend(table.get(s, ()))
+    return frozenset(vus)
+
+
+def niveaux_non_couverts(description: dict, accordes, implications_de_l_hote=None) -> list[str]:
+    """The access levels of a consent whose scopes `accordes` (the scopes granted to the account, or those its card
+    asks for) do not cover, in the order of the description: a level is covered when each of its scopes is granted
+    or implied by a granted one, by the description's `scope_implies` or by the host's own table
+    (`implications_de_l_hote`, the provider facts the host already knows). `[]` without levels."""
+    auth = description["connector"]["auth"]
+    couverts = _fermeture(accordes, auth.get("scope_implies") or {}, implications_de_l_hote or {})
+    return [nom for nom, niveau in (auth.get("access_levels") or {}).items()
+            if not set(niveau["scopes"]) <= couverts]
 
 
 def refus_de_montage(description: dict) -> list[str]:
@@ -321,6 +369,11 @@ def refus_de_montage(description: dict) -> list[str]:
     if "settings" in connecteur:
         # The engine resolves them, but oto 1 keeps no setting of a described account to give it.
         raisons.append("connector.settings")
+    if consentement(description):
+        if "platform" in connecteur["modes"]:
+            raisons.append("a consent (oauth2_user) on a platform key")
+        raisons += [f"function {f['name']}: declares `{PARAMETRE_DE_COMPTE}`, the argument of the account to use"
+                    for f in description["functions"] if PARAMETRE_DE_COMPTE in f["input"]["properties"]]
     for f in description["functions"]:
         raisons += _refus_de_la_fonction(description, f)
         if any(a in f["input"]["properties"] and "pagination" not in f for a in ARGUMENTS_DE_PAGINATION):
