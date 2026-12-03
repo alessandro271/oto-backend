@@ -185,9 +185,9 @@ _ECRITURES = [
                                        "gender": "0", "zip_code": "00000"}}),
     ("nextmotion_patient", {"op": "update", "patient_id": X,
                             "data": {"email": "e", "first_name": "f", "last_name": "l",
-                                     "gender": "1", "has_sms_contact_consent": False}},
+                                     "gender": "1", "is_archived": False}},
      "update_patient", (X,), {"body": {"email": "e", "first_name": "f", "last_name": "l",
-                                       "gender": "1", "has_sms_contact_consent": False}}),
+                                       "gender": "1", "is_archived": False}}),
 ]
 _IDS = [f"{t}-{k.get('kind', '')}-{k.get('op', '')}" for t, k, *_ in _ECRITURES]
 
@@ -711,6 +711,24 @@ def test_un_questionnaire_se_lit_toujours(client, survey_type):
     client.list_survey_forms.return_value = {"count": 0, "data": []}
     _tool("nextmotion_setting")(kind="survey_form", clinic_id=C, survey_type=survey_type)
     assert client.list_survey_forms.call_args.kwargs["type"] == survey_type
+
+
+@pytest.mark.parametrize("consentement", ["has_email_contact_consent",
+                                          "has_phone_contact_consent",
+                                          "has_sms_contact_consent",
+                                          "has_post_contact_consent"])
+@pytest.mark.parametrize("op, args", [("create", {"clinic_id": C}),
+                                      ("update", {"patient_id": X})])
+def test_aucun_consentement_de_contact_n_entre(client, consentement, op, args):
+    """Un consentement vient du patient (décision du 03/12) : refusé par son nom, quelle
+    que soit sa valeur, rien n'est écrit."""
+    for valeur in (True, False):
+        with pytest.raises(McpError, match=consentement):
+            _tool("nextmotion_patient")(op=op, dry_run=False, **args, data={
+                "email": "e", "first_name": "f", "last_name": "l", "gender": "0",
+                consentement: valeur})
+    for m in client.method_calls:
+        assert not m[0].startswith(("create_", "update_")), m
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):

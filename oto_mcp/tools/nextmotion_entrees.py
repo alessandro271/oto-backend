@@ -164,7 +164,7 @@ _IN_WEBHOOK_CREATE = ("action_type",) + _IN_WEBHOOK_UPDATE
 
 _IN_PATIENT = ("email", "first_name", "last_name", "gender", "birth_date",
                "postal_address", "zip_code", "city", "phone_number", "patient_number",
-               "doctor", "is_archived", "has_email_contact_consent",
-               "has_phone_contact_consent", "has_sms_contact_consent",
-               "has_post_contact_consent")
+               "doctor", "is_archived")
+#: A consent comes from the patient (decision of 2026-12-03): the contact consents
+#: (email, phone, SMS, post) are read, never set from oto — refused by name.
 _REQUIRED_PATIENT = ("email", "first_name", "last_name", "gender")

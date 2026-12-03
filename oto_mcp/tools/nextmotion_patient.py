@@ -157,8 +157,10 @@ def register(mcp: FastMCP) -> None:
         date, phone or id —, `birth_date` YYYY-MM-DD or MM-DD, `phone_number`,
         `invoice_total_gt` e.g. "100.00", `is_archived`) | "get" (`patient_id`) |
         "create" (`clinic_id` + `data`) | "update" (`patient_id` + `data`); `email`,
-        `first_name`, `last_name`, `gender` required on both. `doctor_comments` and any
-        other unlisted field are refused, with the accepted list.
+        `first_name`, `last_name`, `gender` required on both. The contact consents
+        (`has_*_contact_consent`) are read only: a consent comes from the patient.
+        `doctor_comments` and any other unlisted field are refused, with the accepted
+        list.
 
         ⚠️ Writes DEFAULT to `dry_run=True`: `data` is checked, the current object and
         what would be sent are returned, nothing is written. `dry_run=False` to act.
