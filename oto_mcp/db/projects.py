@@ -1947,14 +1947,15 @@ def liberer_gros_depot(s3_key: str) -> None:
         conn.execute("DELETE FROM large_upload_slots WHERE s3_key = %s", (s3_key,))
 
 
-def purger_gros_depots(vie_s: int) -> list[str]:
-    """Retire les lignes des dépôts que plus aucun lien ne peut clore ; rend leurs clés
-    de stockage."""
+def gros_depots_echus(vie_s: int) -> list[str]:
+    """Les clés de stockage des dépôts que plus aucun lien ne peut clore (ouverts depuis
+    `vie_s` secondes ou plus). Leur ligne reste : on la retire une fois l'objet traité
+    (`liberer_gros_depot`)."""
     with _connect() as conn:
         rows = conn.execute(
-            "DELETE FROM large_upload_slots "
+            "SELECT s3_key FROM large_upload_slots "
             "WHERE opened_at <= clock_timestamp() - make_interval(secs => %s) "
-            "RETURNING s3_key", (int(vie_s),)).fetchall()
+            "ORDER BY opened_at", (int(vie_s),)).fetchall()
         return [r["s3_key"] for r in rows]
 
 

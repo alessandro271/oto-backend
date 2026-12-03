@@ -390,13 +390,15 @@ def terminer(payload: dict) -> dict:
                                           size_bytes=total, title=target.get("title"),
                                           description=target.get("description"),
                                           created_by=sub, expires_at=echeance)
+                etape = "validation"
                 db.liberer_gros_depot(key)
     except upload_tokens.UploadError:
         raise
     except Exception:
-        # Transaction annulée : ni jeton consommé ni ligne. La base injoignable (verrou,
-        # jeton), l'objet clos attend la reprise du même lien ; la LIGNE refusée, il ne
-        # reste pas.
+        # La LIGNE refusée (`add_project_file`), la transaction est annulée : l'objet ne
+        # reste pas. Toute autre étape — la base injoignable avant, ou la validation dont
+        # l'issue est incertaine — ne retire rien : le même lien reprend, et la boucle ne
+        # retire qu'un objet qu'aucune ligne ne référence.
         if etape == "ligne":
             _retirer(key)
         raise
@@ -446,15 +448,17 @@ def _abandonner_le_depot(payload: dict) -> bool:
     return True
 
 
-def _retirer(key: str) -> None:
+def _retirer(key: str) -> bool:
     """Retire un objet clos qui ne sera jamais rangé, TOUTES versions comprises (la
     version que la clôture vient de créer d'abord) : un contenu refusé ne reste pas dans
-    l'historique du seau. Un échec du stockage est journalisé, et la réponse reste le
-    refus d'origine."""
+    l'historique du seau. Un échec du stockage est journalisé et rend False ; la réponse
+    reste le refus d'origine."""
     try:
         media_store.supprimer_toutes_versions(key)
+        return True
     except media_store.MediaError as e:
         logger.warning("large_uploads: objet refusé non retiré (%s) : %s", key, e)
+        return False
 
 
 def _juger_le_debut(target: dict) -> str:
@@ -489,11 +493,13 @@ def abandonner_depots_echus() -> int:
     de projet ne référence (une clôture arrêtée entre la fermeture et la ligne). Joué par
     la boucle `fichiers_echus` ; rend combien de dépôts du stockage."""
     from . import db
-    echues = db.purger_gros_depots(_vie_d_un_depot())
+    echues = db.gros_depots_echus(_vie_d_un_depot())
     ranges = db.cles_de_fichiers_projet(echues)
     for key in echues:
-        if key not in ranges:
-            _retirer(key)
+        # L'objet d'abord ; la place ne part que s'il est parti (ou rangé) — sinon elle
+        # reste, et la passe suivante reprend.
+        if key in ranges or _retirer(key):
+            db.liberer_gros_depot(key)
     return media_store.abandonner_depots_anciens("project-files/", _vie_d_un_depot())
 
 

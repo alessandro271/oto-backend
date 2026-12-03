@@ -180,18 +180,15 @@ def monde(monkeypatch, s3):
         etat["places"][key] = (perimetre, datetime.now(timezone.utc))
         return len(etat["places"])
 
-    def purger(vie_s):
+    def echus(vie_s):
         limite = datetime.now(timezone.utc) - timedelta(seconds=vie_s)
-        vieux = [k for k, (_p, at) in etat["places"].items() if at <= limite]
-        for k in vieux:
-            del etat["places"][k]
-        return vieux
+        return [k for k, (_p, at) in etat["places"].items() if at <= limite]
 
     monkeypatch.setattr("oto_mcp.db.gros_depots_ouverts", ouverts)
     monkeypatch.setattr("oto_mcp.db.reserver_gros_depot", reserver)
     monkeypatch.setattr("oto_mcp.db.liberer_gros_depot",
                         lambda key: etat["places"].pop(key, None))
-    monkeypatch.setattr("oto_mcp.db.purger_gros_depots", purger)
+    monkeypatch.setattr("oto_mcp.db.gros_depots_echus", echus)
     monkeypatch.setattr("oto_mcp.access.org_has", droit)
     monkeypatch.setattr("oto_mcp.db.verrou_gros_fichiers", verrou)
     return etat
@@ -613,6 +610,48 @@ def test_un_objet_clos_jamais_range_part_avec_sa_place_echue(s3, monde):
     assert monde["places"] == {}
     assert orphelin["target"]["key"] not in s3.objets
     assert range_["target"]["key"] in s3.objets
+
+
+def test_la_place_echue_reste_si_l_objet_n_a_pas_pu_partir(s3, monde, monkeypatch):
+    """La boucle retire l'objet D'ABORD : le stockage refuse, la place reste pour la
+    passe suivante, qui la libère une fois l'objet parti."""
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+    media_store.clore_multipart(t["key"], t["upload_id"],
+                                media_store.parties_recues(t["key"], t["upload_id"]))
+    per, at = monde["places"][t["key"]]
+    monde["places"][t["key"]] = (per, at - timedelta(seconds=large_uploads._vie_d_un_depot() + 1))
+    retirer = media_store.supprimer_toutes_versions
+
+    def refuse(key):
+        raise media_store.MediaError(500, "delete_failed", "refusé")
+
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse)
+    large_uploads.abandonner_depots_echus()
+    assert t["key"] in monde["places"] and t["key"] in s3.objets
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", retirer)
+    large_uploads.abandonner_depots_echus()
+    assert monde["places"] == {} and t["key"] not in s3.objets
+
+
+@pytest.mark.parametrize("panne", ["liberer", "ligne"])
+def test_seule_la_ligne_refusee_retire_l_objet(s3, monde, monkeypatch, panne):
+    """Une erreur APRÈS l'écriture de la ligne (validation à l'issue incertaine) ne
+    retire rien ; la ligne refusée retire l'objet."""
+    payload, _ = _ouvrir()
+    t = payload["target"]
+    s3.poser_partie(t["upload_id"], 1, MP4)
+
+    def tombe(*a, **k):
+        raise RuntimeError("base injoignable")
+
+    cible = ("oto_mcp.db.liberer_gros_depot" if panne == "liberer"
+             else "oto_mcp.db.add_project_file")
+    monkeypatch.setattr(cible, tombe)
+    with pytest.raises(RuntimeError):
+        large_uploads.terminer(payload)
+    assert (t["key"] in s3.objets) is (panne == "liberer")
 
 
 def test_abandonner_retire_l_objet_deja_clos(s3, monde):
