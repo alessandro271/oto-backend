@@ -1096,19 +1096,16 @@ def main():
     # (lecture en `data::text`, multi-processus) restent sur l'issue pour plus tard.
     sys.setswitchinterval(0.001)
 
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    # Hors préproduction, pas de niveau sous INFO ; toute trace d'exception sans son
+    # message (#2067). Déjà fait par `cli` avant l'import : rappelé ici, fastmcp importé.
+    from . import journal_erreurs
+    journal_erreurs.configurer()
     # Les clients HTTP écrivent une ligne INFO par requête (« HTTP Request: POST … 200 ») :
     # ~6 300 par heure pour le seul worker d'indexation le 23/11/2026, de quoi faire
     # tourner le journal système. Leurs avertissements et erreurs restent. `urllib3`
     # (sous `requests`) écrit le chemin des requêtes sortantes en DEBUG : plafonné pareil.
     for bavard in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(bavard).setLevel(logging.WARNING)
-    # Hors préproduction, pas de niveau sous INFO (#2067, `journal_erreurs`).
-    from . import journal_erreurs
-    journal_erreurs.verifier_niveau()
 
     # Garde-fou (revue de sécurité 2026-08-29, oto-backend#572) : refuse de démarrer
     # si le repli d'identité dev (`OTO_MCP_DEV_SUB`) est posé en même temps qu'un
@@ -1165,11 +1162,6 @@ def main():
     # garde les filtres.
     from . import journal_secrets
     journal_secrets.installer_masques_du_journal()
-    # Toute trace d'exception s'écrit sans son message : le type et la pile — formateur
-    # des handlers de la racine, fastmcp ramené vers elle, exceptions de thread et de
-    # process ; uvicorn reçoit le même formateur par `log_config`, la boucle asyncio son
-    # gestionnaire au démarrage.
-    journal_erreurs.poser()
 
     # Droits déclarés (ADR 0070 §7, #1066) : l'instance déclare la valeur de chaque droit
     # du catalogue pour qui n'en a aucun posé. Une clé sans défaut déclaré refuse le
@@ -1337,7 +1329,6 @@ def main():
                 await tool_registry.warm_registry(mcp)
             except Exception as e:
                 logger.warning("warm_registry at boot failed: %s", e)
-            asyncio.get_running_loop().set_exception_handler(journal_erreurs.exception_asyncio)
             tasks = [asyncio.create_task(f()) for f in _bg_loops]
             try:
                 async with _prev_lifespan(app_):
@@ -1367,6 +1358,7 @@ def main():
             host=host,
             port=port,
             log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+            # Le formateur d'uvicorn, sans message dans les traces (#2067).
             log_config=journal_erreurs.config_uvicorn(),
             # Revue de sécurité 2026-08-29 (oto-backend#572, point informatif n°9) :
             # ne pas annoncer la pile en clair sur chaque réponse anonyme.

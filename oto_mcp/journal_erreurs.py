@@ -10,8 +10,10 @@ les handlers de la racine, où remontent les loggers de ce dépôt et des biblio
 `config_uvicorn()` la met sur le handler d'uvicorn, dont la configuration de journal
 recrée ses handlers au démarrage ; fastmcp, qui pose ses propres handlers (Rich,
 `propagate=False`), est ramené vers la racine. Les exceptions qui n'ont pas de logger —
-celles d'un thread, du process, d'une tâche asyncio orpheline (dont le `repr` porte le
-message) — passent par un logger, donc par la même règle.
+celles d'un thread, du process, les non levables — passent par un logger, donc par la
+même règle ; le journal d'asyncio, qui écrit le `repr` d'une tâche, garde sa première
+ligne ; un avertissement s'écrit sans son texte. `configurer()` monte le tout pour chaque
+process d'oto (serveur, maintenance, migrations, scripts).
 
 Ce module ne couvre que la TRACE : le texte d'un message de journal qui recopierait une
 exception (`logger.warning("… %s", e)`) relève de l'appelant.
@@ -27,6 +29,7 @@ import os
 import sys
 import threading
 import traceback
+import warnings
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,10 @@ def trace_sans_message(e: BaseException) -> str:
             morceaux.append("Traceback (most recent call last):\n")
             morceaux.extend(traceback.format_tb(x.__traceback__))
         morceaux.append(f"{type_de(x)} {RETENU}\n")
+        if isinstance(x, BaseExceptionGroup):
+            for i, sous in enumerate(x.exceptions, 1):
+                morceaux.append(f"\n+ sub-exception {i}:\n")
+                ecrire(sous)
 
     ecrire(e)
     return "".join(morceaux).rstrip("\n")
@@ -138,25 +145,61 @@ def _exception_du_process(exc_type, exc_value, exc_traceback) -> None:
     logger.critical("exception non rattrapée", exc_info=(exc_type, exc_value, exc_traceback))
 
 
-def exception_asyncio(loop, context: dict) -> None:
-    """Gestionnaire d'exception de la boucle (`loop.set_exception_handler`) : le message
-    de contexte et la trace sans message. Celui d'asyncio écrit le `repr` de la tâche,
-    qui porte celui de son exception."""
-    e = context.get("exception")
-    logger.error("asyncio : %s", context.get("message") or "exception",
-                 exc_info=(type(e), e, e.__traceback__) if e is not None else None)
+def _exception_non_levable(u) -> None:
+    """`sys.unraisablehook` : le type et la pile, jamais l'objet en cause (son `repr`)."""
+    e = u.exc_value
+    logger.error("exception non levable",
+                 exc_info=(u.exc_type, e, u.exc_traceback) if e is not None else None)
+
+
+class PremiereLigne(logging.Filter):
+    """Le journal d'asyncio (gestionnaire d'exception par défaut, de TOUTE boucle) écrit,
+    après le message de contexte, le `repr` de la tâche et de ses arguments : seule la
+    première ligne reste ; la trace, elle, passe par le formateur."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = record.getMessage().split("\n", 1)[0]
+        record.args = None
+        return True
+
+
+def _avertissement(message, category, filename, lineno, file=None, line=None) -> None:
+    """`warnings.showwarning` : la catégorie et l'emplacement, jamais le texte (un
+    avertissement de sérialisation y recopie la valeur)."""
+    logging.getLogger("py.warnings").warning("%s at %s:%s", category.__name__, filename,
+                                             lineno)
 
 
 def poser() -> None:
     """Pose la règle : formateur des handlers de la racine, fastmcp ramené vers la
-    racine, exceptions de thread et de process passées par un logger. Rappelable."""
+    racine, journal d'asyncio réduit à sa première ligne, exceptions de thread, de
+    process et non levables, avertissements. Rappelable (`server.main` la rappelle une
+    fois fastmcp importé)."""
     for h in logging.root.handlers:
         if not isinstance(h.formatter, _SansMessage):
             f = h.formatter or logging.Formatter()
             h.setFormatter(Format(f._fmt, f.datefmt))
     _vers_racine(logging.getLogger("fastmcp"))
+    journal_asyncio = logging.getLogger("asyncio")
+    if not any(isinstance(f, PremiereLigne) for f in journal_asyncio.filters):
+        journal_asyncio.addFilter(PremiereLigne())
     threading.excepthook = _exception_de_thread
     sys.excepthook = _exception_du_process
+    sys.unraisablehook = _exception_non_levable
+    warnings.showwarning = _avertissement
+
+
+#: Le format des journaux d'un process d'oto.
+FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def configurer(format: str = FORMAT) -> None:
+    """Le journal d'un process d'oto (serveur, maintenance, migrations, scripts) : refuse
+    un niveau sous INFO hors préproduction, pose les handlers de la racine au niveau
+    `LOG_LEVEL`, puis la règle (`poser`). À appeler AVANT tout import qui journalise."""
+    verifier_niveau()
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format=format)
+    poser()
 
 
 class NiveauInterdit(RuntimeError):

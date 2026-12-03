@@ -20,6 +20,7 @@ import io
 import logging
 import sys
 import threading
+import warnings
 
 import pytest
 
@@ -35,9 +36,10 @@ def racine():
     flux = io.StringIO()
     handler = logging.StreamHandler(flux)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    fastmcp = logging.getLogger("fastmcp")
+    fastmcp, aio = logging.getLogger("fastmcp"), logging.getLogger("asyncio")
     avant = (list(logging.root.handlers), logging.root.level, list(fastmcp.handlers),
-             fastmcp.propagate, threading.excepthook, sys.excepthook)
+             fastmcp.propagate, threading.excepthook, sys.excepthook, sys.unraisablehook,
+             warnings.showwarning, list(aio.filters))
     logging.root.addHandler(handler)
     logging.root.setLevel(logging.INFO)
     journal_erreurs.poser()
@@ -46,7 +48,9 @@ def racine():
     logging.root.setLevel(avant[1])
     fastmcp.handlers[:] = avant[2]
     fastmcp.propagate = avant[3]
-    threading.excepthook, sys.excepthook = avant[4], avant[5]
+    threading.excepthook, sys.excepthook, sys.unraisablehook = avant[4], avant[5], avant[6]
+    warnings.showwarning = avant[7]
+    aio.filters[:] = avant[8]
 
 
 def _amont():
@@ -134,12 +138,13 @@ def test_a_failing_tool_served_by_fastmcp_leaves_no_message(racine, capfd):
 
 
 def test_an_orphan_asyncio_task_leaves_no_message(racine):
-    async def orpheline():
+    """Le gestionnaire PAR DÉFAUT de la boucle (celui de toute boucle, threads compris)
+    écrit le `repr` de la tâche : seule la première ligne reste."""
+    async def orpheline(secret):
         raise _quelconque()
 
     async def boucle():
-        asyncio.get_running_loop().set_exception_handler(journal_erreurs.exception_asyncio)
-        t = asyncio.create_task(orpheline())
+        t = asyncio.get_running_loop().create_task(orpheline(SENTINELLE))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         asyncio.get_running_loop().call_exception_handler(
@@ -150,6 +155,33 @@ def test_an_orphan_asyncio_task_leaves_no_message(racine):
     texte = racine.getvalue()
     assert "Task exception was never retrieved" in texte and "(message withheld)" in texte
     assert SENTINELLE not in texte
+
+
+def test_an_exception_group_keeps_the_types_of_its_members():
+    try:
+        raise ExceptionGroup("groupe", [ValueError(SENTINELLE), KeyError(SENTINELLE)])
+    except ExceptionGroup as e:
+        trace = journal_erreurs.trace_sans_message(e)
+    assert SENTINELLE not in trace
+    assert "ValueError (message withheld)" in trace and "KeyError (message withheld)" in trace
+
+
+def test_an_unraisable_exception_leaves_no_message(racine):
+    class Fuit:
+        def __del__(self):
+            raise RuntimeError(SENTINELLE)
+
+    Fuit()
+    texte = racine.getvalue()
+    assert "exception non levable" in texte and "(message withheld)" in texte
+    assert SENTINELLE not in texte
+
+
+def test_a_warning_is_written_without_its_text(racine, capfd):
+    warnings.warn(f"valeur inattendue {SENTINELLE}", UserWarning, stacklevel=1)
+    texte = racine.getvalue()
+    assert "UserWarning at" in texte
+    assert SENTINELLE not in texte + capfd.readouterr().err
 
 
 def test_a_thread_exception_leaves_no_message(racine, capfd):
