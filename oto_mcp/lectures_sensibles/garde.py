@@ -153,15 +153,40 @@ class Appel:
     args: dict
 
 
-def _indirect() -> Optional[str]:
-    """Ce qui fait qu'une requête n'est pas l'appel direct de la personne qu'elle nomme,
-    ou None : un jeton de délégation, le travail qu'un jeton porte
-    (`verrou_org.travail_de_la_requete`), ou un opérateur plateforme qui « voit en tant
-    que » cette personne (REST : le sub de l'appel est alors celui de la cible)."""
-    from .. import session_org, verrou_org
+#: Les porteurs qui nomment une personne : une session interactive (aucun jeton nommé)
+#: et le jeton d'API d'une personne. Tout autre type de jeton est refusé.
+JETONS_D_UNE_PERSONNE = frozenset({None, "user"})
+
+
+#: Le `token_kind` journalisé d'une session interactive sur la face REST.
+SESSION_REST = "rest"
+
+
+def type_rest() -> str:
+    """Le type du porteur de la requête REST courante, tel que le journal le porte : le
+    type de son jeton nommé (`user`…), ou `rest` pour une session interactive."""
     from ..auth import hooks
-    if hooks.current_token_axes().get("token_kind") == "delegation":
+    return str((hooks.porteur_rest() or {}).get("token_kind") or SESSION_REST)
+
+
+def appel_indirect() -> Optional[str]:
+    """Ce qui fait qu'une requête n'est pas l'appel direct de la personne qu'elle nomme,
+    ou None : un jeton de délégation, tout jeton qui ne nomme pas une personne (clé
+    d'org, worker, service ; MCP comme REST), une identité de la plateforme, le travail
+    qu'un jeton porte (`verrou_org.travail_de_la_requete`), ou un opérateur plateforme
+    qui « voit en tant que » cette personne (REST : le sub de l'appel est alors celui de
+    la cible)."""
+    from .. import session_org, verrou_org
+    from ..auth import hooks, platform_worker, service_identity
+    porteur = hooks.porteur_rest()
+    types = {hooks.current_token_axes().get("token_kind"),
+             *((porteur.get("token_kind"),) if porteur is not None else ())}
+    if "delegation" in types:
         return "a hosted agent's delegation token"
+    if not types <= JETONS_D_UNE_PERSONNE:
+        return "a key that names no person"
+    if platform_worker.current() is not None or service_identity.current() is not None:
+        return "a platform service"
     if verrou_org.travail_de_la_requete() is not None:
         return "a hosted agent's job"
     if session_org.current_view_user() or session_org.current_view_as_operator():
@@ -170,15 +195,17 @@ def _indirect() -> Optional[str]:
 
 
 def membre(sub: str, org_id: int) -> bool:
-    """Une PERSONNE membre de l'org, par sa ligne `org_members` (`org_member` ou
-    `org_admin`). Le compte de service de l'org (sa clé d'API) est refusé : `get_org_role`
-    le rend `org_member` sans ligne `org_members`, et il ne nomme personne. Jamais
-    `roles.is_org_admin` ni un rôle plateforme : la lecture d'un dossier sensible ne
-    connaît aucun passe-droit (ni plateforme, ni `super_admin`, ni consultation)."""
+    """Une PERSONNE membre de l'org, par sa seule ligne `org_members` (`org_member` ou
+    `org_admin`, lecture dédiée `db.lectures_sensibles.role_de_membre`). Un compte de
+    service (la clé d'API d'une org) est refusé, en plus, nommément : il ne nomme
+    personne. Jamais `roles.is_org_admin` ni un rôle plateforme : la lecture d'un dossier
+    sensible ne connaît aucun passe-droit (ni plateforme, ni `super_admin`, ni
+    consultation)."""
     from .. import org_store, roles
+    from ..db import lectures_sensibles as journal
     if org_store.org_du_compte_de_service(sub) is not None:
         return False
-    return org_store.get_org_role(int(org_id), sub) in roles.ORG_ROLE_ORDER
+    return journal.role_de_membre(int(org_id), sub) in roles.ORG_ROLE_ORDER
 
 
 def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
@@ -193,7 +220,7 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
             f"`{outil}` is served to a person calling it directly (or through "
             f"oto_call): not to a recipe, a function, a hosted or in-app agent, nor to "
             f"write into a table.")
-    indirect = _indirect()
+    indirect = appel_indirect()
     if indirect is not None:
         raise RefusLectureSensible(
             DIRECT_SEULEMENT,
