@@ -244,7 +244,7 @@ def _copilot(monkeypatch, reponses, vus, ecrits):
     monkeypatch.setattr(depense, "atteint", lambda sub: False)
     monkeypatch.setattr(depense, "noter", lambda *a: None)
     for f in ("reserver", "clore", "regler", "liberer"):
-        monkeypatch.setattr(cle, f, lambda *a: None)
+        monkeypatch.setattr(cle, f, lambda *a, **k: None)
     monkeypatch.setattr(boucle.store, "prolonger", lambda *a: None)
     monkeypatch.setattr(boucle.pieces, "resoudre", lambda messages, *a: messages)
     monkeypatch.setattr(classement, "classer", lambda *a: classement.LECTURE)
