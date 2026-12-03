@@ -371,7 +371,7 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une
 > `source` : `lighton_*`, `pennylane_upload_file`, `gmail`/`gmail_act` `attachments`,
 > `lemlist_lead op=upload_audio`) connaît le kind `{"kind":"project_file","project_id":…,
-> "file_id":…}` (ids rendus par `oto_project_files op=list`) : les octets sont lus côté
+> "file_id":…}` (ids rendus par `oto_project_files op=list`, ou le `ref` d'un hit `fichier` d'`oto_search`) : les octets sont lus côté
 > serveur dans le stockage objet (`media_store.fetch_object`), jamais par le contexte de
 > l'agent. Garde = celle d'une lecture par-id d'un projet — `ownership.visible_in_org`
 > (org active, ADR 0023) ET `can_access(read)` — et ⚠️ **un refus répond mot pour mot

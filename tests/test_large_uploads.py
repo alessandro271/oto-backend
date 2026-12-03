@@ -860,7 +860,7 @@ def test_un_gros_fichier_ne_s_ouvre_pas_au_web(monkeypatch):
     # Refermer reste possible.
     monkeypatch.setattr(media_store, "make_private", lambda k: None)
     monkeypatch.setattr(M.db, "set_project_file_public", lambda *a, **k: dict(fichier))
-    monkeypatch.setattr(M, "_signed", lambda r: r)
+    monkeypatch.setattr(M, "fichier_signe", lambda r: r)
     monkeypatch.setattr(M.db, "log_project_activity", lambda *a, **k: None)
     assert M._file_public(ResolvedCtx(sub="u1", org_id=42), M.ProjectFilePublicInput(
         project_id=7, file_id=1, public=False))["ok"] is True

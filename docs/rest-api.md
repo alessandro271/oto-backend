@@ -109,9 +109,16 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   et ré-hébergée comme avatar — **seulement sur un compte sans avatar** (un upload gagne,
   `imported: false`). Hôtes fermés : https et `*.googleusercontent.com`, aucune redirection
   hors de Google, garde d'egress « URL choisie » ; lecture bornée à la borne d'image.
-- `GET|DELETE /api/me/projects/{project_id}/files` + `POST …/files/{file_id}/public` —
-  **les fichiers bruts d'un projet**, capacités `me.project_file.{list,delete,set_public}`
-  depuis le 2026-08-27 (`capabilities/media_and_files.py`). Le **dépôt** (`POST …/files`,
+- `GET|DELETE /api/me/projects/{project_id}/files` + `GET …/files/{file_id}` + `POST
+  …/files/{file_id}/public` — **les fichiers bruts d'un projet**, capacités
+  `me.project_file.{list,delete,set_public}` depuis le 2026-08-27, `me.project_file.get`
+  depuis le 2026-12-03 (`capabilities/media_and_files.py`). La liste rend `{files, total,
+  next_offset}`, du plus récent au plus ancien ; `?name_contains=` filtre sur le nom et le
+  titre (casse et accents ignorés), `?limit=` (≤ 200) et `?offset=` découpent une page —
+  **opt-in sur cette face** : sans `limit`, tout le jeu filtré, comme le tableau de bord
+  l'a toujours lu. Filtre et page se font en base ; seules les lignes servies sont signées.
+  `GET …/files/{file_id}` rend `{file}` sous le droit de lecture de la liste ; un fichier
+  inconnu ou d'un AUTRE projet rend `404 unknown_file`. Le **dépôt** (`POST …/files`,
   multipart) et l'**export ZIP** (`GET /api/me/projects/{id}/export`) restent écrits à la
   main, classés `NATURE`. ⚠️ **`s3_key` ne sort jamais** : chaque ligne rend une
   `download_url` **signée et temporaire** (elle expire — ne pas la mettre en cache),
@@ -123,10 +130,15 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   privé », donc un client mal formé **départageait un fichier en silence, avec un 200**.
   Un corps sans `public` (ou illisible) rend maintenant `400 invalid_input` — on refuse
   plutôt qu'on agit.
-- ⚠️ **Duplication assumée** entre `me.project_file.{list,delete}` (REST, dashboard) et
+- ⚠️ **Duplication assumée** entre `me.project_file.{list,get,delete}` (REST, dashboard) et
   `me.project_files` (MCP `oto_project_files`, agent) : les RÉPONSES sont les mêmes, ce
-  qui diffère est la forme des REFUS (la face MCP joint un message à ses 404) et l'entrée
-  (`op` + `project_id` contre des paramètres de chemin). Les fusionner changerait les
+  qui diffère est la forme des REFUS (la face MCP joint un message à ses 404), l'entrée
+  (`op` + `project_id` contre des paramètres de chemin) et **le défaut de page** : la face
+  agent rend 50 fichiers par défaut (plafond 200) avec `total`/`next_offset`, la face REST
+  la liste entière sans `limit`. Un projet d'un millier de fichiers rendait plus d'un
+  million de caractères à l'agent, que son client coupait vers 100 000 : il ne retrouvait
+  jamais l'URL du fichier cherché (03/12/2026). Pour un fichier connu, `op=get file_id`
+  (le `ref` d'un hit `fichier` d'`oto_search`) ; pour chercher, `op=list name_contains`. Les fusionner changerait les
   corps servis au dashboard — même famille de décision que la toolbox (oto-backend#429).
 - `POST /api/me/projects/{project_id}/transcriptions` + `GET /api/me/transcriptions/{job_id}` —
   **la transcription d'un audio** (ADR 0074), capacités `me.transcription.{create,read}`

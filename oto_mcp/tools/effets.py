@@ -1264,7 +1264,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_procedure_comments": "lire",
     "oto_profile": {"lire": "get", "ecrire": "update"},
     "oto_project": {"lire": "list list_templates get activity runs inventory lint", "ecrire": "create update unarchive copy link rank_link", "envoyer": "handoff publish_mcp", "detruire": "archive unlink unpublish_mcp"},
-    "oto_project_files": {"lire": "list", "detruire": "delete"},
+    "oto_project_files": {"lire": "list get", "detruire": "delete"},
     # `run` writes rows into a table through declared readers
     "oto_recipe": {"lire": "list get versions describe sample test", "ecrire": "create propose run", "envoyer": "publish"},
     # transfer hands ownership away
