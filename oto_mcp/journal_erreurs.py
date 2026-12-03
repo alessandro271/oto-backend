@@ -87,7 +87,8 @@ class TypeSeulement(logging.Filter):
         if info and info[1] is not None:
             try:
                 record.exc_text = trace_sans_message(info[1])
-            except Exception:  # noqa: BLE001 — un journal ne casse pas l'appel
+            # noqa: SILENT — un journal ne casse pas l'appel ; la trace se réduit au type
+            except Exception:  # noqa: BLE001
                 record.exc_text = f"{type_de(info[1])} {RETENU}"
         return True
 
