@@ -93,9 +93,11 @@ repousse tant que le solde reste vide.
 Une route REST qui résout une clé pour son propre compte relaie le refus **tel quel**,
 code et statut : la transcription (`me.transcription.create` et le dépôt direct,
 `capabilities/_refus_de_depense.relaye`). **Limite connue** : deux relais par lien
-gardent leur refus générique `424 credential_unavailable`, la cause n'étant que dans le
-message — l'offre d'emploi relayée (`api/wttj.py`) et le dépôt d'un cabinet comptable
-(`api/pennylane_firm.py`).
+gardent leur refus générique `424 credential_unavailable` — le dépôt d'un cabinet
+comptable (`api/pennylane_firm.py`, `tools/pennylane_firm_relais.preparer`) recopie le
+message du refus dans le sien, la cause n'y est que dans le texte ; l'offre d'emploi
+relayée (`api/wttj.py`, `tools/wttj_resume`) le remplace par un message fixe, la cause
+s'y perd.
 
 La clé de l'org ou de la personne n'est **jamais** refusée : elle ne consomme pas de
 crédits. Le refus le dit, et dit quand ça reprend.
@@ -112,7 +114,8 @@ délégation de clé). Tout autre connecteur sur une clé refacturée est refus�
   liste lue reste servie (classe `relecture_illisible`). **Jamais lue** depuis le
   démarrage (classe `jamais_lue`), le processus ne sait pas qui est bloqué : il
   **refuse les appels payants** — tout appel qu'une porte du tableau ci-dessus examine,
-  dans une org — de `spend_blocks_unavailable` (503, `retryable: true`), distinct du
+  dans une org — de `spend_blocks_unavailable` (503, `retryable: true`, en REST
+  l'en-tête `Retry-After: 5`), distinct du
   refus d'un blocage, jusqu'à la première lecture réussie (décision du 02/12/2026). Le
   démarrage n'en dépend pas : la liste se lit au premier appel payant. Un travail
   d'agent hébergé n'est pas arrêté : il retourne à la file. **Et elle se voit** : chaque lecture manquée compte dans le palmarès `spend_blocks`

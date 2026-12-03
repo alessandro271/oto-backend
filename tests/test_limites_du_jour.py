@@ -620,9 +620,12 @@ def test_le_code_litteral_est_celui_du_module():
     assert limite_du_jour.CODE_CREDITS == "spend_credits_exhausted"
     src = pathlib.Path(_refus_de_depense.__file__).read_text()
     for code_, statut_ in limite_du_jour.REFUS.values():
-        assert f'AuthzDenied({statut_}, "{code_}", message)' in src
+        assert f'AuthzDenied({statut_}, "{code_}", message' in src
         r = _refus_de_depense.refus(code_, "m")
         assert (r.status, r.code) == (statut_, code_)
+        # Seul le refus de la liste inconnue passe : lui seul dit quand réessayer.
+        assert r.retry_after == (int(limite_du_jour.RETRY_S)
+                                 if code_ == limite_du_jour.CODE_LISTE_INCONNUE else None)
     with pytest.raises(ValueError):
         _refus_de_depense.refus("credits_exhausted", "m")
 
@@ -734,6 +737,59 @@ def test_un_travail_attend_la_liste_au_lieu_d_etre_arrete():
     assert "limite_du_jour.code(bloc) == limite_du_jour.CODE_LISTE_INCONNUE" in branche
     assert ("db.rendre_a_la_file(job[\"id\"], appelant, _ATTEND_LA_LISTE_DES_BLOCAGES)"
             in branche)
+
+
+def test_le_refus_rest_de_la_liste_inconnue_dit_quand_reessayer(liste):
+    """Le 503 `spend_blocks_unavailable` passe : la face REST pose `Retry-After` (la
+    liste se relit toutes les `RETRY_S` secondes). Un refus de blocage, lui, n'en porte
+    pas : il dure jusqu'à sa fin (`until`) ou jusqu'à la recharge."""
+    import asyncio
+    import json
+
+    from pydantic import BaseModel
+    from starlette.requests import Request
+
+    from oto_mcp.api.base import _json, _json_error
+    from oto_mcp.capabilities import _refus_de_depense, _rest_adapter
+    from oto_mcp.capabilities._types import Capability, RestBinding
+
+    class _In(BaseModel):
+        op: str = "run"
+
+    def _porte(ctx, inp):
+        if (bloc := limite_du_jour.refus(ctx.sub, 7)) is not None:
+            raise _refus_de_depense.du_blocage(bloc)
+        return {"ok": True}
+
+    cap = Capability(key="test.porte", Input=_In, handler=_porte,
+                     authz=lambda raw, inp: ResolvedCtx(sub=raw.sub),
+                     rest=RestBinding(verb="POST", path="/api/test/porte"))
+
+    async def _auth(request, verifier):
+        return "u-1", None
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    def _appel():
+        handler = _rest_adapter._make_handler(cap, cap.rest, object(), _auth, _json,
+                                              _json_error)
+        return asyncio.run(handler(Request({
+            "type": "http", "method": "POST", "path": "/api/test/porte", "headers": [],
+            "query_string": b"", "root_path": "", "scheme": "http",
+            "server": ("test", 80)}, _receive)))
+
+    liste["panne"] = RuntimeError("base injoignable")
+    rep = _appel()
+    assert rep.status_code == 503
+    assert rep.headers["Retry-After"] == str(int(limite_du_jour.RETRY_S))
+    assert json.loads(bytes(rep.body))["error"] == "spend_blocks_unavailable"
+
+    liste["panne"] = None
+    liste["blocs"] = [_bloc(7)]
+    limite_du_jour.invalider()
+    rep = _appel()
+    assert (rep.status_code, "Retry-After" in rep.headers) == (429, False)
 
 
 # ── 3 bis. sans aucune limite posée : rien ne change ───────────────────────

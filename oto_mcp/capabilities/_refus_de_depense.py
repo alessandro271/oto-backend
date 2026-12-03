@@ -24,7 +24,10 @@ def refus(code: str, message: str) -> AuthzDenied:
     if code == "daily_spend_limit":
         return AuthzDenied(429, "daily_spend_limit", message)
     if code == "spend_blocks_unavailable":
-        return AuthzDenied(503, "spend_blocks_unavailable", message)
+        # La liste se relit toutes les `RETRY_S` secondes : la face REST le dit en
+        # `Retry-After`, la face MCP en `retry_after_seconds`.
+        return AuthzDenied(503, "spend_blocks_unavailable", message,
+                           retry_after=int(limite_du_jour.RETRY_S))
     raise ValueError(f"{code!r} n'est pas un refus de blocage de dépense")
 
 
