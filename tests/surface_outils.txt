@@ -710,7 +710,7 @@ pennylane_ref_edit	create_category create_category_group create_journal create_l
 pennylane_supplier	create get list update	27bd24aed76131fe
 pennylane_supplier_invoice	categories categorize get import lines list matched_transactions payment_status payments unmatch_transaction update validate	7298a0e54edb69eb
 pennylane_transactions	-	d270045bd64ca471
-pennylane_trial_balance	-	1ca5da1233f240cb
+pennylane_trial_balance	-	b3a2530c4bac83ce
 pennylane_upload_file	-	9bfb34823fe469c1
 pennylaneged_companies	-	56d157782c8bdaf2
 pennylaneged_company	-	c844c1027cbe0974

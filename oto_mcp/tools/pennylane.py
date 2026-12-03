@@ -754,14 +754,26 @@ def register(mcp: FastMCP) -> None:
         } for a in comptes]}
 
     @mcp.tool()
-    def pennylane_trial_balance(start_date: str, end_date: str) -> list:
+    def pennylane_trial_balance(start_date: str, end_date: str,
+                                auxiliary: bool = False) -> list:
         """Trial balance over a period.
+
+        For a balance or a general ledger by supplier or by customer (matching
+        invoice by invoice), set `auxiliary=True`: the auxiliary accounts come
+        back, one line per third party (`401…` per supplier, `411…` per
+        customer), its label the third party's name, instead of the collective
+        `401` / `411` alone. A line carries the account `number`, not its id:
+        resolve the id with `pennylane_ref(kind="ledger_accounts")`, then read
+        that account's lines with `pennylane_ledger_entry(op="search_lines",
+        clauses=[{"field": "ledger_account_id", "operator": "eq", "value": …}])`.
 
         Args:
             start_date: start of period (YYYY-MM-DD).
             end_date: end of period (YYYY-MM-DD).
+            auxiliary: True adds the auxiliary accounts, one per supplier and
+                per customer.
         """
-        return _client().get_trial_balance(start_date, end_date)
+        return _client().get_trial_balance(start_date, end_date, auxiliary=auxiliary)
 
     @mcp.tool()
     def pennylane_match(
