@@ -211,7 +211,8 @@ def register(mcp: FastMCP) -> None:
         - "list" (default, `clinic_id`, optional `date` YYYY-MM-DD or `patient_id`) |
           "get" (`appointment_id`).
         - "update" (`appointment_id` + `data`, `calendar_event` with `start_time` /
-          `end_time` required; the link to a clinical visit is refused). ⚠️ Nextmotion
+          `end_time` required; its title and notes, and the link to a clinical visit,
+          are refused). ⚠️ Nextmotion
           would email/SMS the patient by default: this tool sends
           `send_appointment_modified_email` / `_sms` = false unless you pass true; the
           preview lists who is notified (`notifie_le_patient`). `data` takes the fields the

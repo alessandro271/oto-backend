@@ -289,7 +289,7 @@ def register(mcp: FastMCP) -> None:
         Status codes: 1 NEW, 2 QUOTED, 3 ACCEPTED, 4 REJECTED, 5 INVOICED, 6 ACQUAINTED.
 
         `op`: "list" (default, `clinic_id`, optional `patient_id`) | "get" | "update"
-        (`data`: rebate, title, free text, dates, follow-up fields…) | "validate" (draft
+        (`data`: rebate, dates, follow-up fields…; no title nor free text) | "validate" (draft
         → validated quote, optional `data`) | "delete" — all by `quote_id`. Lines
         cannot be edited here (each carries a clinical treatment id), nor can a quote
         be created (Nextmotion creates it under a consultation). `data` takes the fields the
@@ -359,7 +359,7 @@ def register(mcp: FastMCP) -> None:
         (`nextmotion_product` is not linked to invoices). Payments:
         `nextmotion_payment(invoice_id=…)`.
 
-        `op` writes: "update" (`invoice_id` + `data`: rebate, title, free text, dates) |
+        `op` writes: "update" (`invoice_id` + `data`: rebate, dates; no title nor free text) |
         "validate" (draft → validated, optional `issued_time` / `invoiced_time`) | "pay"
         (`invoice_id` + amounts per means) | "credit_note" (`clinic_id` + `data`,
         `patient` and `items` [{name, amount, vat_rate…}] required; preview shows the
