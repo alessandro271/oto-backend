@@ -84,7 +84,8 @@ from typing import Literal, Optional
 from fastmcp import FastMCP
 
 from ..connectors import verify as connector_verify
-from .nextmotion_entrees import (STATUTS_REFUSES, _IN_APPOINTMENT, _IN_DOCTOR_CREATE, _IN_DOCTOR_UPDATE,
+from .nextmotion_entrees import (ETIQUETTES_ADMISES, STATUTS_ADMIS, STATUTS_REFUSES,
+                                 _IN_APPOINTMENT, _IN_DOCTOR_CREATE, _IN_DOCTOR_UPDATE,
                                  _IN_PRODUCT_CREATE, _IN_PRODUCT_UPDATE,
                                  _NO_NOTIFY_APPOINTMENT)
 from .nextmotion_garde import (_NAME, Kind, Write, _bad, _client, _crud, _need, _paging,
@@ -118,17 +119,26 @@ _SANS_DEPLACEMENT = ("op must be 'list', 'get' or 'update'. Moving (reschedule) 
 
 
 def _refuse_annulation(data) -> None:
-    """Refuse, by name, a status that cancels, marks absent or confirms an appointment."""
+    """Admit only the allowlisted statuses; one that cancels, marks absent or confirms an
+    appointment is refused by name, as done in Nextmotion."""
     if not isinstance(data, dict):
         return
-    demandes = {data["status"]} if isinstance(data.get("status"), str) else set()
+    demandes = {}
+    if isinstance(data.get("status"), str):
+        demandes[data["status"]] = STATUTS_ADMIS
     if isinstance(data.get("statuses"), list):
-        demandes |= {s for s in data["statuses"] if isinstance(s, str)}
-    refuses = sorted(demandes & STATUTS_REFUSES)
+        demandes.update({s: ETIQUETTES_ADMISES for s in data["statuses"]
+                         if isinstance(s, str)})
+    refuses = sorted(set(demandes) & STATUTS_REFUSES)
     if refuses:
         raise _bad(f"status {', '.join(refuses)} is refused: cancelling, marking absent or "
                    "confirming an appointment is done in Nextmotion (whether Nextmotion "
                    "notifies the patient is not documented).")
+    inconnus = sorted(v for v, admis in demandes.items() if v not in admis)
+    if inconnus:
+        raise _bad(f"status {', '.join(inconnus)} is not accepted; `status` accepts "
+                   f"{', '.join(sorted(STATUTS_ADMIS))}; `statuses` accepts "
+                   f"{', '.join(sorted(ETIQUETTES_ADMISES))}.")
 
 
 _PRODUCTS = {"product": Kind(
