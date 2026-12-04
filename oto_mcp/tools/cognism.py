@@ -679,8 +679,8 @@ def register(mcp: FastMCP) -> None:
         op: Literal["email", "id", "list"],
         email: Optional[str] = None,
         emails: Optional[list[str]] = None,
-        contact_id: Optional[str] = None,
-        contact_ids: Optional[list[str]] = None,
+        redeem_id: Optional[str] = None,
+        redeem_ids: Optional[list[str]] = None,
         page_size: int = 100,
         page_key: Optional[str] = None,
     ) -> dict:
@@ -689,10 +689,15 @@ def register(mcp: FastMCP) -> None:
 
         `op`:
         - **"email"**: one `email`, or up to 50 `emails`.
-        - **"id"**: one Cognism `contact_id`, or up to 50 `contact_ids` (the `id`
-          from a search, enrich or redeem).
+        - **"id"**: one `redeem_id`, or up to 50 `redeem_ids` — the `redeemId`
+          from a search, enrich or redeem (Cognism looks up opt-outs by redeemId,
+          not by the bare contact `id`). Prefer "email" when the email is known:
+          it is the reliable check.
         - **"list"**: the full opt-out list, paged — `page_size` (default 100) and
           the `page_key` returned by the previous page.
+
+        `opted_out: false` means Cognism found no opt-out for THIS exact value
+        (its 404) — not a proof of consent.
 
         Returns, for one value: `{"opted_out": bool, "record"?}`. For several:
         `{total, opted_out: [values], not_opted_out: [values], failed: [{value,
@@ -702,8 +707,8 @@ def register(mcp: FastMCP) -> None:
             raise _bad("op must be 'email', 'id' or 'list'")
         if op == "list":
             return _run(lambda c: c.opt_out_list(page_size=page_size, page_key=page_key))
-        one, many = (email, emails) if op == "email" else (contact_id, contact_ids)
-        names = ("email", "emails") if op == "email" else ("contact_id", "contact_ids")
+        one, many = (email, emails) if op == "email" else (redeem_id, redeem_ids)
+        names = ("email", "emails") if op == "email" else ("redeem_id", "redeem_ids")
         if (one is None) == (many is None):
             raise _bad(f"cognism_opt_out(op='{op}') needs exactly one of "
                        f"`{names[0]}` or `{names[1]}`.")

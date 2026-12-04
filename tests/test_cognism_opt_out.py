@@ -37,7 +37,7 @@ def test_many_ids_receipt(client):
     client.opt_out_by_id.side_effect = lambda v: (
         {"opted_out": True} if v == "x" else
         (_ for _ in ()).throw(RuntimeError("boom")) if v == "z" else {"opted_out": False})
-    out = _tool()(op="id", contact_ids=["x", "y", "z"])
+    out = _tool()(op="id", redeem_ids=["x", "y", "z"])
     assert out["opted_out"] == ["x"] and out["not_opted_out"] == ["y"]
     assert out["failed"] == [{"value": "z", "error": "boom"}]
     assert out["total"] == 3
@@ -52,7 +52,7 @@ def test_list_paging(client):
 @pytest.mark.parametrize("kwargs", [
     dict(op="email"),
     dict(op="email", email="a@b.io", emails=["c@d.io"]),
-    dict(op="id", contact_ids=[]),
+    dict(op="id", redeem_ids=[]),
     dict(op="email", emails=[f"{i}@x.io" for i in range(51)]),
 ])
 def test_refused_before_any_call(client, kwargs):
