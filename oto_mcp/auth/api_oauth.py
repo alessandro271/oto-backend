@@ -98,6 +98,9 @@ class ApiOAuthRefused(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code, self.message = code, message
+        # The same refusal for a PERSON's screen, when it quotes the sign-in server
+        # (unfenced); None = `message` says it already.
+        self.ecran: Optional[str] = None
 
 
 def _reconnecter(account: str) -> str:
@@ -276,15 +279,24 @@ def _session(titulaire: tuple) -> requests.Session:
                                     titulaire=titulaire)
 
 
-def _detail_d_erreur(body, status: int) -> str:
-    """The sign-in server's `error` and `error_description`, bounded and fenced: its
-    words, never ours."""
+def _detail_brut(body, status: int) -> str:
+    """The sign-in server's `error` and `error_description`, bounded, NOT fenced: for a
+    person's screen (`exchange_and_persist`), never for an agent's context."""
     if not isinstance(body, dict):
         return f"HTTP {status}"
     detail = " : ".join(str(v).strip() for v in (
         body.get("error") or f"HTTP {status}", body.get("error_description")) if v)
     if len(detail) > _MAX_ERREUR:
         detail = detail[:_MAX_ERREUR] + "…"
+    return detail
+
+
+def _detail_d_erreur(body, status: int) -> str:
+    """The sign-in server's `error` and `error_description`, bounded and fenced: its
+    words, never ours."""
+    if not isinstance(body, dict):
+        return f"HTTP {status}"
+    detail = _detail_brut(body, status)
     return cloture("sign-in-server-error", detail,
                    origine="Error written by the sign-in server", lecture="a diagnostic")
 
@@ -368,6 +380,9 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
         detail = _detail_d_erreur(body, r.status_code)
         e = oauth_flow.OAuthExchangeRefused(f"The sign-in server ({host}) refused:{detail}")
         e.status_code, e.body_text = r.status_code, texte  # type: ignore[attr-defined]
+        # The same refusal unfenced, for the person's screen (`exchange_and_persist`).
+        e.ecran = (f"The sign-in server ({host}) refused: "  # type: ignore[attr-defined]
+                   f"{_detail_brut(body, r.status_code)}")
         raise e
     if not isinstance(body, dict) or not body.get("access_token"):
         raise oauth_flow.OAuthExchangeRefused(
@@ -441,8 +456,26 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
         data["resource"] = c["resource"]
     # The token URL is the APP's, set by an admin of its org: the named exceptions
     # that name that org apply (`_titulaire_du_jeton`).
-    tokens = _token_request(c["token_url"], data, annoncee=_annoncee(app, c["token_url"]),
-                            titulaire=_titulaire_du_jeton(app, None), client_secret=secret)
+    try:
+        tokens = _token_request(c["token_url"], data,
+                                annoncee=_annoncee(app, c["token_url"]),
+                                titulaire=_titulaire_du_jeton(app, None),
+                                client_secret=secret)
+    except oauth_flow.OAuthExchangeRefused as e:
+        # The sign-in server's refusal, SAID to the person (it is what an admin fixes:
+        # `invalid_client`, a redirect URI not allowed…) instead of the generic
+        # `exchange_failed` text. Same code, so every client keeps working. The text
+        # is built by `_token_request` from the server's `error` / `error_description`
+        # and the host: never the code, the verifier or the client secret.
+        logger.info("api oauth: exchange refused (org=%s app=%s): %s",
+                    d["org"], d["api_app"], e)
+        # `ecran`: the server's own words, unfenced (a person reads them); our own
+        # refusals (egress, redirect, unreadable answer) carry no such text and are
+        # said as they are.
+        dit = getattr(e, "ecran", None) or str(e)
+        raise oauth_flow.CompletionRefused(
+            502, "exchange_failed", f"The connection did not complete. {dit}",
+            details={"provider_error": dit}) from None
     rt = tokens.get("refresh_token")
     if not rt:
         raise oauth_flow.CompletionRefused(
@@ -515,10 +548,13 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
     except oauth_flow.OAuthExchangeRefused as e:
         if not oauth_flow.grant_is_dead(getattr(e, "status_code", 0),
                                         getattr(e, "body_text", "")):
-            raise ApiOAuthRefused(
-                "api_oauth_renewal_refused",
-                f"{e} The access could not be renewed; if it persists, an org admin "
-                "checks the app's sign-in settings.") from e
+            suite = (" The access could not be renewed; if it persists, an org admin "
+                     "checks the app's sign-in settings.")
+            refuse = ApiOAuthRefused("api_oauth_renewal_refused", f"{e}{suite}")
+            # For a person's screen (`custom_api.apps.test`): the server's words unfenced.
+            dit = (getattr(e, "ecran", None) or str(e)).rstrip()
+            refuse.ecran = f"{dit}{'' if dit.endswith('.') else '.'}{suite}"
+            raise refuse from e
         refus = e
     if refus is None:
         nouveau = tokens.get("refresh_token") or rt
