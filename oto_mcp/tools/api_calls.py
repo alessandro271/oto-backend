@@ -36,7 +36,7 @@ from ..connectors import api_operations as store
 from ..db import api_apps as api_apps_store
 from . import api as api_tool
 from .api_ops import (_auth_header, _bad, _definition, _org_connectors, _require_admin,
-                       _resolved, _sub, refuse_foreign)
+                       _resolved, _sub, refuse_foreign, refuse_mcp)
 from .lecture import ACTE
 
 #: What each op reads; any other argument given is refused by name.
@@ -143,6 +143,7 @@ def action_jugee(operation: Optional[str]) -> dict:
 def _call(sub: str, operation: Optional[str], args: Optional[dict],
           dry_run: bool) -> dict:
     rc, d, found = _action(sub, operation)
+    refuse_mcp(rc)
     try:
         plan = custom_ops.plan_call(found, args, d["variables"])
     except custom_ops.CallRefused as e:
@@ -162,6 +163,7 @@ def _request(method: Optional[str], path: Optional[str], params: Optional[dict],
     if errs:
         raise _bad("; ".join(errs))
     rc = _resolved()
+    refuse_mcp(rc)
     api_tool.refuse_write(rc.fields, verb)
     plan = {"method": verb, "path": path, "query": params or {}, "body": body}
     if dry_run:
