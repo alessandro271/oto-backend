@@ -963,3 +963,17 @@ def test_tester_dit_le_refus_du_serveur_de_connexion_en_clair(rest, monde, monke
     assert "invalid_client : client authentication failed. The access" in out["message"]
     assert "<fenced>" not in out["message"] and "rt-client" not in str(out)
     assert not serveur_mcp.auth
+
+
+def test_la_liste_et_la_fiche_disent_connexion_par_membre_et_test(rest, monde):
+    _creer_sso(rest, monde, "mcp_traits", MCP_SSO)
+    _creer_sso(rest, monde, "crm_traits")
+    assert _creer(rest, monde, "crm_traits_cle").status_code == 200
+    vus = {a["account"]: a for a in rest.get(_apps(monde),
+                                             headers=_h(VENTE, monde["org"])).json()["apps"]}
+    assert (vus["mcp_traits"]["per_member"], vus["mcp_traits"]["testable"]) == (True, True)
+    assert (vus["crm_traits"]["per_member"], vus["crm_traits"]["testable"]) == (True, False)
+    assert (vus["crm_traits_cle"]["per_member"], vus["crm_traits_cle"]["testable"]) == (
+        False, False)
+    fiche = _app_vue(rest, monde, "mcp_traits", sub=VENTE)
+    assert (fiche["per_member"], fiche["testable"]) == (True, True)

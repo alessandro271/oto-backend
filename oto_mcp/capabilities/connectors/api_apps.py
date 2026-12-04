@@ -80,6 +80,12 @@ class ApiApp(BaseModel):
     client_secret_set: Optional[bool] = Field(default=None, description=(
         "`oauth2_user` mode only: a client secret is set for the app's client "
         "(confidential client). Never the secret itself."))
+    per_member: bool = Field(default=False, description=(
+        "Each member signs in with their own account (`oauth2_user`): with `access` "
+        "null, the caller is not connected yet."))
+    testable: bool = Field(default=False, description=(
+        "The app is an MCP server: the caller's own connection can be tried with "
+        "`POST …/apps/{account}/test`."))
 
 
 class ApiApps(BaseModel):
@@ -211,6 +217,14 @@ def _app(org_id: int, account: str) -> dict:
     return app
 
 
+def _traits(connection: Optional[dict]) -> dict:
+    """What a client shows without reading the connection: per-member sign-in, and
+    whether the caller's connection can be tested (`custom_api.apps.test`)."""
+    c = connection or {}
+    return {"per_member": c.get("auth_mode") == "oauth2_user",
+            "testable": c.get("protocol") == "mcp"}
+
+
 def _vue(ctx: ResolvedCtx, app: dict) -> dict:
     org = int(app["org_id"])
     out = apps.apercu(app, avec_cles=roles.is_org_admin(ctx.sub, org))
@@ -220,6 +234,7 @@ def _vue(ctx: ResolvedCtx, app: dict) -> dict:
     out["access_team"] = team if out["access"] == "group" else None
     for k in ("operations", "scope", "id"):
         out.pop(k, None)
+    out.update(_traits(app.get("connection")))
     if (out.get("connection") or {}).get("auth_mode") == "oauth2_user":
         from ...auth import api_oauth
         out["redirect_uri"] = api_oauth.redirect()
@@ -233,7 +248,16 @@ def _definition_given(inp: _DefinitionParts) -> dict:
 
 def _list(ctx: ResolvedCtx, inp: ListInput) -> dict:
     found = apps.pour_membre(inp.org_id, ctx.sub)
-    return {"apps": [{k: v for k, v in a.items() if k not in ("operations", "scope")}
+    connexions: dict = {}
+    if found:
+        try:
+            connexions = {a["account"]: a.get("connection") for a in store.lister(inp.org_id)}
+        # noqa: SILENT — the traits only help a card; the list itself must not fall
+        except Exception:  # noqa: BLE001
+            logger.warning("custom api: app traits unreadable (org=%s)", inp.org_id,
+                           exc_info=True)
+    return {"apps": [{**{k: v for k, v in a.items() if k not in ("operations", "scope")},
+                      **_traits(connexions.get(a["account"]))}
                      for a in found]}
 
 
