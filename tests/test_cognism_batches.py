@@ -343,6 +343,71 @@ def test_calls_counts_only_requests_sent_after_a_fatal_error(client):
     assert out["failed"][0]["error"].startswith("Cognism key invalid or revoked (401)")
 
 
+def _redeem_failing_at(n_fail, exc):
+    """Redeem answering every request but the `n_fail`-th (1-based), which raises."""
+    calls = []
+
+    def redeem(*, ids=None, redeem_ids=None, merge_phones_and_locations=False):
+        calls.append(ids)
+        if len(calls) == n_fail:
+            raise exc
+        return {"total": len(ids), "result": [{"id": i} for i in ids]}
+    return redeem
+
+
+def _refused_connection():
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+    return requests.exceptions.ConnectionError(
+        MaxRetryError(None, "/contact/redeem", NewConnectionError(None, "refused")))
+
+
+@pytest.mark.parametrize("exc", [
+    _http(502), requests.exceptions.ReadTimeout("read timed out"),
+    requests.exceptions.ConnectionError("Connection aborted: RemoteDisconnected"),
+], ids=["5xx", "read-timeout", "cut-after-send"])
+def test_ambiguous_chunk_is_counted_and_named_maybe_spent(client, platform, exc):
+    client.redeem_contacts.side_effect = _redeem_failing_at(2, exc)
+    out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(45)])
+    lost = [f"c{i}" for i in range(20, 40)]
+    assert out["maybe_spent"] == {"ids": lost}
+    assert out["failed"][0]["maybe_spent"] is True
+    assert "MAYBE CHARGED: 20 id(s)" in out["next_step"]
+    revealed = len(out["result"])
+    # revealed + maybe spent; never-sent ids (after a fatal timeout/cut) count nothing
+    assert platform.traced == [revealed + 20]
+    if "not_attempted" in out:
+        assert revealed == 20 and out["not_attempted"] == {"ids": [f"c{i}" for i in range(40, 45)]}
+    else:
+        assert revealed == 25
+
+
+@pytest.mark.parametrize("exc", [_http(400), _http(404), _http(422), _http(429),
+                                 _refused_connection()],
+                         ids=["400", "404", "422", "429", "connection-refused"])
+def test_frank_refusal_is_not_counted(client, platform, exc):
+    client.redeem_contacts.side_effect = _redeem_failing_at(2, exc)
+    out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(45)])
+    assert "maybe_spent" not in out
+    assert out["failed"][0]["maybe_spent"] is False
+    assert platform.traced == [len(out["result"])]
+    assert "refused before any charge" in out["next_step"]
+
+
+def test_single_request_lost_answer_is_a_receipt_not_an_error(client, platform):
+    client.redeem_contacts.side_effect = requests.exceptions.ReadTimeout("read timed out")
+    out = _tool("cognism_redeem")(op="contact", ids=["a", "b", "c"])
+    assert out["result"] == [] and out["calls"] == 1
+    assert out["maybe_spent"] == {"ids": ["a", "b", "c"]}
+    assert platform.traced == [3]
+
+
+def test_single_request_frank_refusal_raises_and_debits_nothing(client, platform):
+    client.redeem_contacts.side_effect = _http(403)
+    with pytest.raises(McpError):
+        _tool("cognism_redeem")(op="contact", ids=["a"])
+    assert platform.traced == []
+
+
 def test_client_timeout_copy_matches_oto_core():
     from oto.tools.cognism.client import CognismClient
     from oto_mcp.tools import cognism as C

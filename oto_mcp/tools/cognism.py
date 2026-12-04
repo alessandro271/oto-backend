@@ -44,7 +44,8 @@ reveal stays on its own tool. `cognism_redeem` takes ≤ 100 ids and sends them 
 what early chunks revealed (and paid) is never lost when a later one fails. Both
 batch paths stop starting requests once one could no longer finish before the
 REST invoke timeout, and answer a partial receipt (done / `not_attempted`).
-Platform metering: one unit per item enriched, one per record revealed.
+Platform metering: one unit per item enriched, one per record revealed, and
+one per id of a redeem request possibly billed without an answer (`maybe_spent`).
 
 Three tools stay STANDALONE:
 - `cognism_enrich_contact` / `cognism_enrich_account`: DISJOINT variants —
@@ -366,21 +367,50 @@ def _records_key(res: dict) -> Optional[str]:
     return None
 
 
+def _maybe_spent(exc: Exception) -> bool:
+    """Could Cognism have billed a redeem request that failed? True when the
+    request may have reached Cognism and its answer was lost: a 5xx, a read
+    timeout, a network error after the connection was made, an unreadable
+    answer. False for a frank refusal before billing (any 4xx: 400, 401, 403,
+    404, 422, 429), a connection never made (refused, name not resolved,
+    connect timeout) and a client-side ValueError (nothing sent). Anything
+    else counts as possibly spent: the safe side for the quota."""
+    import requests
+    from urllib3.exceptions import NewConnectionError
+
+    status = _status(exc)
+    if status is not None:
+        return status >= 500
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return False
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        reason = getattr(exc.args[0], "reason", None) if exc.args else None
+        return not isinstance(reason, NewConnectionError)
+    if isinstance(exc, requests.exceptions.JSONDecodeError):
+        return True  # Cognism answered (and billed), the body was unreadable
+    if isinstance(exc, ValueError):
+        return False
+    return True
+
+
 def _redeem_chunked(call, key: str, values: list) -> dict:
     """Redeem `values` 20 at a time and merge the pages into ONE answer, in
     Cognism's own shape (`total`/`result`, or `totalResults`/`results`).
 
-    The first chunk failing raises (nothing was spent). A later chunk failing
-    must NOT lose what earlier chunks already paid for: its ids go to
-    `failed`, and after a fatal error — or once a chunk could no longer end
-    before `_DEADLINE_S` — the rest to `not_attempted`. `calls` = requests
-    actually sent."""
+    A request that fails is sorted by `_maybe_spent`. A frank refusal of the
+    first request raises (nothing was spent, nothing to keep). Otherwise what
+    earlier requests already paid for is never lost: the failed ids go to
+    `failed` (each entry says `maybe_spent`), the ids of requests that may have
+    been billed without an answer also to `maybe_spent` — counted on the
+    platform key, and named so that a retry does not spend twice blindly —
+    and after a fatal error, or once a request could no longer end before
+    `_DEADLINE_S`, the unsent rest to `not_attempted`. `calls` = requests
+    actually sent. ≤ 20 ids answered normally = Cognism's answer, untouched."""
     started = time.monotonic()
     chunks = [values[i:i + _REDEEM_CHUNK] for i in range(0, len(values), _REDEEM_CHUNK)]
-    if len(chunks) == 1:
-        return call(**{key: values})  # Cognism's answer, untouched
     merged: Optional[dict] = None
     failed: list = []
+    maybe_spent: list = []
     not_attempted: list = []
     sent = 0
     for n, chunk in enumerate(chunks):
@@ -391,13 +421,18 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
         try:
             res = call(**{key: chunk})
         except Exception as e:
-            if n == 0:
+            spent = _maybe_spent(e)
+            if n == 0 and not spent:
                 raise
-            failed.append({key: chunk, "error": _error_message(e)})
+            failed.append({key: chunk, "error": _error_message(e), "maybe_spent": spent})
+            if spent:
+                maybe_spent.extend(chunk)
             if _fatal(e):
                 not_attempted = [v for rest in chunks[n + 1:] for v in rest]
                 break
             continue
+        if len(chunks) == 1:
+            return res  # Cognism's answer, untouched
         if not isinstance(res, dict):
             continue
         if merged is None:
@@ -414,27 +449,44 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
                 merged[tk] = (merged.get(tk) or 0) + res[tk]
     merged = merged or {"total": 0, "result": []}
     merged["calls"] = sent
+    steps = []
     if failed:
         merged["failed"] = failed
+    if maybe_spent:
+        merged["maybe_spent"] = {key: maybe_spent}
+        steps.append(
+            f"MAYBE CHARGED: {len(maybe_spent)} id(s) in `maybe_spent.{key}` were sent "
+            "but Cognism's answer was lost (server, timeout or network error): they "
+            "may have been charged WITHOUT being revealed. Do not re-send them "
+            "blindly — a retry may charge them again; only if you still need them.")
+    frank = [v for f in failed if not f["maybe_spent"] for v in f[key]]
+    if frank:
+        steps.append(f"{len(frank)} id(s) in `failed` were refused before any charge "
+                     "(see `error`): fix the cause, then retry those.")
     if not_attempted:
         merged["not_attempted"] = {key: not_attempted}
-        merged["next_step"] = (
+        steps.append(
             f"PARTIAL: {len(not_attempted)} id(s) never sent (not charged) — "
             f"call cognism_redeem again with only `not_attempted.{key}`.")
+    if steps:
+        merged["next_step"] = " ".join(steps)
     return merged
 
 
-def _revealed(result, submitted: int) -> int:
-    """Records a redeem revealed = the platform units it costs (one per contact
-    or company revealed, as `apollo` counts its credits). An answer without a
-    readable record list is counted on the ids submitted — the safe side for
-    the quota — and SAID in the log, never guessed silently."""
+def _redeem_units(result, submitted: int, key: str) -> int:
+    """Platform units of a redeem: one per record revealed (as `apollo` counts
+    its credits), plus one per id of a request that may have been billed
+    without an answer (`maybe_spent`). Never-sent ids and frank refusals cost
+    nothing. An answer without a readable record list is counted on the ids
+    submitted — the safe side for the quota — and SAID in the log, never
+    guessed silently."""
     rk = _records_key(result) if isinstance(result, dict) else None
     if rk is None:
         logger.warning("cognism_redeem: no record list in Cognism's answer — "
                        "platform units counted on the %d ids submitted", submitted)
         return submitted
-    return len(result[rk])
+    maybe = (result.get("maybe_spent") or {}).get(key) or []
+    return min(submitted, len(result[rk]) + len(maybe))
 
 
 def register(mcp: FastMCP) -> None:
@@ -566,10 +618,12 @@ def register(mcp: FastMCP) -> None:
         Returns Cognism's answer with the full records (`total` + `result`, or
         `totalResults` + `results`). Up to 100 ids per call: Cognism takes 20 per
         request, so more are sent 20 at a time and merged into one answer
-        (`calls` = requests actually sent). If a later batch fails, what earlier
-        batches revealed is still returned — the failed ids are in `failed` (and,
-        after a key/network error or when Cognism is too slow to finish in time,
-        the unsent ones, not charged, in `not_attempted`): retry only those.
+        (`calls` = requests actually sent). If a batch fails, what other batches
+        revealed is still returned — the failed ids are in `failed`; those whose
+        request may have been charged without an answer (server, timeout or
+        network error) also in `maybe_spent`: do not re-send them blindly. After
+        a key/network error or when Cognism is too slow to finish in time, the
+        unsent ones, not charged, are in `not_attempted`: retry only those.
 
         Args:
             op: contact | account.
@@ -611,9 +665,10 @@ def register(mcp: FastMCP) -> None:
                                     merge_phones_and_locations=merge_phones_and_locations),
                 key, values)
 
-        # One unit per record revealed (decided 04/12/2026, as `apollo`): the
-        # quota is checked on every id submitted, debited on what came back.
-        result = _run(_go, units=lambda r: _revealed(r, len(values)),
+        # One unit per record revealed (decided 04/12/2026, as `apollo`), plus
+        # the ids of requests possibly billed without an answer: the quota is
+        # checked on every id submitted, debited on what was (maybe) spent.
+        result = _run(_go, units=lambda r: _redeem_units(r, len(values), key),
                       need=len(values))
         return trim_hiring_events(result, max_hiring_events)
 
