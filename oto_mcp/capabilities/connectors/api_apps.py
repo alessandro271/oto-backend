@@ -21,6 +21,10 @@ app's `account`, with their secret fields only: the app fills the rest and binds
   actions from an OpenAPI document (`url` or `inline`), saved by a PATCH;
 - `DELETE /api/orgs/{id}/connectors/api/apps/{account}`      — org admin: retire it
   (archived); its keys stay in the vault and refuse by name until removed;
+- `POST   /api/orgs/{id}/connectors/api/apps/{account}/test` — members: an MCP server
+  app — tries the caller's OWN connection now: `ok` and the server's tools (name and a
+  short description, all of them, the allowlist apart), or `ok: false` and the named
+  refusal, said as is (never a 500);
 - `POST   /api/orgs/{id}/connectors/api/apps/{account}/connect` — members: an app in
   `oauth2_user` mode — the URL of the API's sign-in page for the caller; on return the
   front completes (`POST /api/me/connectors/api/complete`) and the caller's own key of
@@ -28,6 +32,8 @@ app's `account`, with their secret fields only: the app fills the rest and binds
 """
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,6 +46,8 @@ from ...db import api_apps as store
 from .._authz import ORG_ADMIN_OF, ORG_MEMBER_OF
 from .._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from ..registry import CAPABILITIES
+
+logger = logging.getLogger(__name__)
 
 _ID = {"id": "org_id"}
 _PATH = "/api/orgs/{id}/connectors/api/apps"
@@ -380,6 +388,104 @@ def _connect(ctx: ResolvedCtx, inp: ConnectInput) -> dict:
     return {"auth_url": url, "redirect_uri": api_oauth.redirect(), **api_oauth.hotes(app)}
 
 
+class ApiAppTool(BaseModel):
+    """One tool of the remote MCP server: its name and the start of its description,
+    plain text written by that server (shown to a person, never given to an agent)."""
+    name: str
+    description: Optional[str] = None
+
+
+class ApiAppTest(BaseModel):
+    """The caller's own connection, tried now. `ok: false` is a RESULT, not an error:
+    `code` names it (`not_connected`, `api_app_key_stale`, `mcp_unauthorized`,
+    `mcp_unreachable`, `egress_refused`, `test_failed`…) and `message` says it to a
+    person. On success, `tools` = every tool the server lists (`allowlist` = the names an
+    admin opened to agents, empty = all of them)."""
+    ok: bool
+    code: Optional[str] = None
+    message: Optional[str] = None
+    tools: list[ApiAppTool] = Field(default_factory=list)
+    truncated: bool = False
+    allowlist: list[str] = Field(default_factory=list)
+
+
+_TEST_DESC = 240
+
+
+def _test(ctx: ResolvedCtx, inp: OneInput) -> dict:
+    from ...connectors import api_mcp
+    app = _app(inp.org_id, inp.account)
+    if (app.get("connection") or {}).get("protocol") != "mcp":
+        raise AuthzDenied(409, "api_app_test_unavailable", (
+            "Only an MCP server app can be tested here: for an API, run one of its "
+            "actions."))
+
+    def refus(code: str, message: str) -> dict:
+        return {"ok": False, "code": code, "message": message}
+
+    from ...connectors import cle_perso
+    if cle_perso.interdite(inp.org_id, store.CONNECTOR):
+        return refus("personal_key_forbidden", cle_perso.texte_refus(
+            inp.org_id, store.CONNECTOR, cle_perso.A_LA_CONNEXION))
+    # The caller's OWN key of this app — never a team's or the org's: the test says
+    # whether YOUR connection works.
+    eid = credentials_store.member_id(inp.org_id, ctx.sub)
+    row = credentials_store.get_credential_with_meta(
+        credentials_store.MEMBER, eid, store.CONNECTOR, app["account"])
+    if not row:
+        return refus("not_connected", "You are not connected to this app yet: click "
+                                      "Connect.")
+    try:
+        cle = apps.servie(SimpleNamespace(
+            entity_type=credentials_store.MEMBER, entity_id=eid, account=app["account"],
+            fields=credentials_store.unpack_secret(store.CONNECTOR, row["secret"])))
+    except apps.AppRefused as e:
+        return refus(e.code, e.message)
+    if cle.app is None or int(cle.app["id"]) != int(app["id"]):
+        return refus("api_app_masked", (
+            "Your key of this name was set before the app existed and is not the app's: "
+            "remove it, then click Connect."))
+
+    def lister(c) -> dict:
+        tools: list[dict] = []
+        cursor = None
+        for _ in range(api_mcp.MAX_PAGES):
+            res = c.request("tools/list", {"cursor": cursor} if cursor else {}) or {}
+            tools += [t for t in (res.get("tools") or []) if isinstance(t, dict)]
+            cursor = res.get("nextCursor")
+            if not cursor or len(tools) >= api_mcp.MAX_TOOLS:
+                break
+        vus, coupe = [], False
+        for t in tools:
+            if not api_mcp.nom_valide(t.get("name")):
+                continue
+            if len(vus) >= api_mcp.MAX_TOOLS:
+                coupe = True
+                break
+            d = t.get("description")
+            d = " ".join(str(d).split()) if d else None
+            vus.append({"name": t["name"],
+                        "description": (d[:_TEST_DESC] + "…") if d and len(d) > _TEST_DESC
+                        else d})
+        return {"tools": vus, "truncated": bool(cursor) or coupe}
+
+    ligne = (credentials_store.MEMBER, eid, app["account"])
+    try:
+        out = api_mcp._une_fois(cle.fields, ligne, lister)
+    except api_mcp.McpRefused as e:
+        return refus(e.code, e.ecran or e.message)
+    except egress.EgressRefused as e:
+        return refus("egress_refused", str(e))
+    # noqa: SILENT — the failure IS the result for the person; the trace goes to the log
+    except Exception:  # noqa: BLE001
+        logger.exception("custom api test: failed (org=%s app=%s)", inp.org_id,
+                         app["id"])
+        return refus("test_failed", "The test could not run. Try again; if it keeps "
+                                    "failing, tell an admin of your organization.")
+    return {"ok": True, **out,
+            "allowlist": api_mcp.allowlist(apps.definition(app)) or []}
+
+
 def _remove(ctx: ResolvedCtx, inp: OneInput) -> dict:
     app = _app(inp.org_id, inp.account)
     store.archiver(int(app["id"]), ctx.sub)
@@ -477,6 +583,16 @@ CAPABILITIES += [
                # `me.connector_connect` is not used: declaring a flow for `api` would turn
                # EVERY Custom API card's form into an OAuth one.
                rest=RestBinding("POST", _ONE + "/connect", _ID)),
+    Capability(key="custom_api.apps.test", handler=_test, Input=OneInput,
+               Output=ApiAppTest, authz=ORG_MEMBER_OF("org_id"), mcp=None,
+               description=("Try the caller's own connection to a Custom API app that is "
+                            "an MCP server, now: the server's tools, or the named reason "
+                            "it fails (a result, not an error)."),
+               errors=(_NOT_FOUND,
+                       DeclaredError(409, "api_app_test_unavailable",
+                                     "the app is not an MCP server")),
+               # A sub-action of the app resource, like `/connect`.
+               rest=RestBinding("POST", _ONE + "/test", _ID)),
     Capability(key="custom_api.apps.remove", handler=_remove, Input=OneInput,
                Output=ApiAppRemoved, authz=ORG_ADMIN_OF("org_id"), mcp=None,
                description="Retire a Custom API app (org admin); its keys then refuse.",
