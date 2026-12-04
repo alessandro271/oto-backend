@@ -218,6 +218,9 @@ _DECLARATIONS: tuple[str, ...] = (
     # French open data again: the BODACC as a whole, searched by period, family,
     # department — not by SIREN, which `sirene` (`fr_events`) already serves.
     "bodacc",
+    # Registered trademarks (INPI: French, EU and international marks), served by the
+    # FOD service — searched by name, not by company. Its own card: INPI's quota is shared.
+    "ip",
     # --- third-party API connectors (oto-core clients already written, wired 2026-06-19) ---
     "hubspot",
     "brevo",
