@@ -685,6 +685,37 @@ def test_changer_autre_chose_garde_le_secret(rest, monde):
         (True, False)
 
 
+def test_changer_le_client_perime_la_connexion_des_membres_et_ils_le_voient(rest, monde,
+                                                                          comme):
+    """Un autre client : le jeton de renouvellement du membre a été émis pour l'ancien.
+    Sa clé est comptée, marquée, sa vue le dit, et l'appel refuse sans rien envoyer."""
+    _creer_sso(rest, monde, "crm_sso_client")
+    assert _cle_perso(rest, monde, VENTE, "crm_sso_client",
+                      {"refresh_token": "rt-vente"}).status_code == 200
+    vue = _app_vue(rest, monde, "crm_sso_client", sub=VENTE)
+    assert (vue["access"], vue["access_health"], vue["access_issue"]) == \
+        ("member", "ok", None)
+    # Faire tourner le secret client ne périme aucune connexion.
+    r = _patch(rest, monde, "crm_sso_client", {"oauth_client_secret": "s"})
+    assert (r.status_code, r.json()["stale_keys"]) == (200, 0), r.text
+    r = _patch(rest, monde, "crm_sso_client",
+               {"connection": {"oauth_client_id": "client-neuf"}})
+    assert (r.status_code, r.json()["stale_keys"]) == (200, 1), r.text
+    vue = _app_vue(rest, monde, "crm_sso_client", sub=VENTE)
+    assert (vue["access"], vue["access_health"]) == ("member", "rejected")
+    assert "Connect" in vue["access_issue"]
+    listee = {a["account"]: a for a in rest.get(
+        _apps(monde), headers=_h(VENTE, monde["org"])).json()["apps"]}["crm_sso_client"]
+    assert listee["access_health"] == "rejected"
+    with pytest.raises(Exception) as e:
+        comme(VENTE)._resolved("crm_sso_client")
+    assert "Connect" in str(e.value) and "another client" in str(e.value)
+    # Se reconnecter (une clé reposée pour le client actuel) lève la marque.
+    assert _cle_perso(rest, monde, VENTE, "crm_sso_client",
+                      {"refresh_token": "rt-neuf"}).status_code == 200
+    assert _app_vue(rest, monde, "crm_sso_client", sub=VENTE)["access_health"] == "ok"
+
+
 def test_changer_le_client_avec_son_secret_le_garde(rest, monde):
     from oto_mcp.connectors import api_apps
     from oto_mcp.db import api_apps as store
@@ -953,16 +984,53 @@ def test_tester_dit_le_refus_du_serveur_de_connexion_en_clair(rest, monde, monke
     def refuse(url, data, **k):
         e = oauth_flow.OAuthExchangeRefused(
             "The sign-in server (crm2.example.test) refused:<fenced>")
-        e.status_code, e.body_text = 401, '{"error": "invalid_client"}'
-        e.ecran = ("The sign-in server (crm2.example.test) refused: invalid_client : "
-                   "client authentication failed")
+        e.status_code, e.body_text = 400, '{"error": "unauthorized_client"}'
+        e.ecran = ("The sign-in server (crm2.example.test) refused: unauthorized_client : "
+                   "grant type not allowed")
         raise e
     monkeypatch.setattr(api_oauth, "_token_request", refuse)
     out = _tester(rest, monde, "mcp_test_client").json()
     assert out["ok"] is False and out["code"] == "api_oauth_renewal_refused", out
-    assert "invalid_client : client authentication failed. The access" in out["message"]
+    assert "unauthorized_client : grant type not allowed. The access" in out["message"]
     assert "<fenced>" not in out["message"] and "rt-client" not in str(out)
     assert not serveur_mcp.auth
+
+
+def test_tester_un_client_refuse_invite_a_se_reconnecter(rest, monde, monkeypatch,
+                                                         serveur_mcp):
+    """`invalid_client` au renouvellement : le jeton du membre a été émis pour un client
+    que le serveur n'accepte plus pour lui — sa clé est marquée, il se reconnecte."""
+    from oto_mcp.auth import api_oauth
+    from oto_mcp.auth import flow as oauth_flow
+    _creer_sso(rest, monde, "mcp_test_client_ko", MCP_DECOUVERT)
+    _connecte(monde, VENTE, "mcp_test_client_ko", "rt-client-ko")
+
+    def refuse(url, data, **k):
+        e = oauth_flow.OAuthExchangeRefused(
+            "The sign-in server (crm2.example.test) refused:<fenced>")
+        e.status_code, e.body_text = 401, '{"error": "invalid_client"}'
+        raise e
+    monkeypatch.setattr(api_oauth, "_token_request", refuse)
+    out = _tester(rest, monde, "mcp_test_client_ko").json()
+    assert out["ok"] is False and out["code"] == "api_oauth_reconnect", out
+    assert "Connect" in out["message"] and "rt-client-ko" not in str(out)
+    assert not serveur_mcp.auth
+    vue = _app_vue(rest, monde, "mcp_test_client_ko", sub=VENTE)
+    assert vue["access_health"] == "rejected" and "Connect" in vue["access_issue"]
+
+
+def test_tester_un_connecteur_coupe_pour_l_org_est_refuse(rest, monde, serveur_mcp):
+    """La même garde que « Connect » : coupé pour l'org, rien n'est appelé."""
+    from oto_mcp.connectors import activation
+    _creer_sso(rest, monde, "mcp_test_coupe", MCP_DECOUVERT)
+    _connecte(monde, VENTE, "mcp_test_coupe", "rt-coupe")
+    activation.set_activation("api", False, org_id=monde["org"], set_by=ADMIN)
+    try:
+        r = _tester(rest, monde, "mcp_test_coupe")
+        assert (r.status_code, r.json()["error"]) == (403, "connector_disabled"), r.text
+        assert not serveur_mcp.auth
+    finally:
+        activation.clear_activation("api", monde["org"])
 
 
 def test_la_liste_et_la_fiche_disent_connexion_par_membre_et_test(rest, monde):
