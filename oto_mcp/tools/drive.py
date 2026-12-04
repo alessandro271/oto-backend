@@ -220,8 +220,9 @@ def register(mcp: FastMCP) -> None:
         - **"update"**: Rename and/or move a file/folder. `new_name` = new name
           (rename) ; `move_to_folder` = destination folder id (move). You can do
           both at once ; at least one of the two is required.
-        - **"delete"**: ⚠️ DESTRUCTIVE — delete a file/folder (moves it to trash).
-          Irreversible from the API's point of view.
+        - **"delete"**: ⚠️ DESTRUCTIVE — moves a file/folder to the Drive trash. Its
+          owner can restore it from the Drive trash for 30 days, then Google erases
+          it. Returns `trashed: true`.
 
         Sharing is NOT here: who can access a file is `drive_access` (list, grant
         or revoke), a separate tool on purpose.
