@@ -275,7 +275,9 @@ def test_a_sensitive_function_without_effect_is_refused_at_mount():
      "connector.settings"),
     (lambda d: d["connector"]["credential"].append({"name": "secret", "label": "S", "secret": True}),
      "the credential is not one secret of the account"),
-    (lambda d: d["connector"].update(auth={"kind": "oauth2_user"}), "the credential is not one secret"),
+    # A consent is served since 04/12/2026 (`tests/test_decrits_consentement.py`), but no account types in a key.
+    (lambda d: d["connector"].update(auth={"kind": "oauth2_user"}),
+     r"a consent whose account holds credential fields \(api_key\)"),
     (lambda d: d["connector"].update(auth={"kind": "basic", "username": "api_key", "password": "api_key"}),
      "the credential is not one secret"),
 ])

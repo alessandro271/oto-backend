@@ -133,6 +133,30 @@ def _contrat_coupure(connector: str, sub: str, org: Optional[int], group: Option
                                          space=space)
 
 
+def refus_de_la_carte_pretee(connector: str, carte: str, sub: Optional[str]) -> Optional[ErrorData]:
+    """Sync: a connector described as a consent signs with the Google account under the service card it borrows
+    (`Connector.google_service`), so it is served only while that card is active too for the org and team under
+    which `sub` acts: an org that disables Drive disables every described connector borrowing `drive`. The refusal
+    (`connector_disabled`, on the card) names the card to enable, by its displayed name; `None` when it is active,
+    or without a sub."""
+    if not sub:
+        return None
+    org = access.current_org(sub)
+    group = access.current_group(sub)
+    coupure = _coupure(carte, org, group)
+    if coupure is None:
+        return None
+    cran, pourquoi, geste = coupure
+    entree = providers.REGISTRY.get(carte)
+    nom = entree.label if entree is not None else carte
+    return ErrorData(
+        code=INVALID_PARAMS,
+        message=(f"Refusal `{CODE}`: `{connector}` works through the « {nom} » card (`{carte}`), which is "
+                 f"{pourquoi}. Nothing was sent. To enable « {nom} », {geste}"),
+        data={"code": CODE, "retryable": False, "connector": carte, "borrowed_by": connector,
+              "org_id": org, "group_id": group, "scope": cran})
+
+
 class ConnecteurCoupe(Exception):
     """A connection was asked for a connector cut for the caller (`connector_disabled`),
     or for a personal key the org forbids for it (`personal_key_forbidden`, #1239).
