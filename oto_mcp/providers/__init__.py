@@ -140,6 +140,10 @@ _DECLARATIONS: tuple[str, ...] = (
     "threecx",
     # --- gocardless: keyed BYO self-serve ------------------------------------
     "gocardless",
+    # Neighbour of `gocardless` by trade (payments collected for a merchant), read only,
+    # by the merchant's own key at the org tier, one named account per merchant account;
+    # served by the generic reader of its description.
+    "alma",
     # --- yousign: BYO self-serve (key + environment), really writes (sends invitations)
     "yousign",
     # `planity` stays HERE, in the spot it held when it was federated: this
