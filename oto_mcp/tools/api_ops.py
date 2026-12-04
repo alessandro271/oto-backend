@@ -20,6 +20,7 @@ call (`_account`, team, org) — the same key the calls use.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Literal, Optional
 from urllib.parse import urlsplit
@@ -34,6 +35,8 @@ from ..connectors import api_operations as store
 from ..mcp_errors import McpError
 from ..providers.api import AUTH_MODES
 from .lecture import LECTURE
+
+log = logging.getLogger("oto_mcp.tools.api_ops")
 
 # A header name is an RFC 9110 token — `api_key` (underscore) is one, and real APIs use it.
 _HEADER_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
@@ -136,7 +139,7 @@ def _sans_cle_de_l_app(e) -> McpError:
                  "Connect, then try again.")
     else:
         texte = (f"No key of yours serves the custom connector `{e.account}` yet: set "
-                 "yours on its card in Connectors, or ask an admin of your workspace.")
+                 "yours on its card in Connectors, or ask an admin of your organization.")
     if conn.get("protocol") == "mcp":
         texte += (" It is an MCP server: once connected, list its tools with "
                   "`api(op=\"mcp_tools\")`.")
@@ -150,8 +153,10 @@ def _app_nommee(sub: str, account: str) -> Optional[dict]:
     try:
         org = access.current_org(sub)
         return apps_store.vivante(org, account) if org else None
-    # noqa: SILENT — the rewording is a courtesy; the original refusal stands without it
-    except Exception:  # noqa: BLE001
+    # The rewording is a courtesy: the original refusal stands without it. The type
+    # only — the message may carry what the caller must not read.
+    except Exception as e:  # noqa: BLE001
+        log.debug("custom connector refusal not reworded: %s", type(e).__name__)
         return None
 
 

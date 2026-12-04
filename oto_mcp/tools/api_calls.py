@@ -120,6 +120,9 @@ def _action(sub: str, operation: Optional[str]):
         raise _bad("`api_act(op=\"call\")` needs `operation` — the action's name, "
                    "from `api(op=\"list\")`.")
     rc = _resolved(_account_for(sub, operation))
+    # Before `find`: an MCP server has no saved action, so "no action … available:
+    # none yet" would hide the way to its tools — for the call and for `action_jugee`.
+    refuse_mcp(rc)
     d = _definition(rc)
     found = custom_ops.find(d["operations"], operation)
     if found is None:
@@ -143,7 +146,6 @@ def action_jugee(operation: Optional[str]) -> dict:
 def _call(sub: str, operation: Optional[str], args: Optional[dict],
           dry_run: bool) -> dict:
     rc, d, found = _action(sub, operation)
-    refuse_mcp(rc)
     try:
         plan = custom_ops.plan_call(found, args, d["variables"])
     except custom_ops.CallRefused as e:
