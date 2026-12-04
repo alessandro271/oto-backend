@@ -39,12 +39,15 @@ never holds a database lock); calls of one process for one row are serialised in
 so they share one renewal. Only the write of a rotated refresh token takes the advisory
 lock on the vault ROW, re-reads it and writes only if the row still holds the refresh
 token the request was made with — a token changed meanwhile (a reconnection, another
-process's renewal) is kept, never overwritten. A dead grant (`invalid_grant`) is
-re-checked against the row before it marks anything — a refresh token that changed
-meanwhile is a reconnection, retried once. A dead grant MARKS the row (`health_ko`),
-never purges it; any other refusal (client unknown, server error) marks nothing. The
-access token never goes to the database: a process cache keyed by the hash of the row
-and its refresh token.
+process's renewal) is kept, never overwritten. A dead grant (`invalid_grant`) or a
+refused client (`invalid_client`: the refresh token was issued to a client the server no
+longer accepts for it) is re-checked against the row before it marks anything — a
+refresh token that changed meanwhile is a reconnection, retried once. Either MARKS the
+row (`health_ko`) and asks the member to connect again, never purges it — a client
+refused because an admin mistyped the app's secret clears on the next successful
+renewal, once corrected. Any other refusal (malformed request, server error) marks
+nothing. The access token never goes to the database: a process cache keyed by the hash
+of the row and its refresh token.
 
 Every request goes out on a session pinned by the egress guard (`egress_transport`).
 """
@@ -98,8 +101,8 @@ class ApiOAuthRefused(RuntimeError):
 
 
 def _reconnecter(account: str) -> str:
-    return (f"click « Connect » again on the Custom API app « {account} » "
-            "(your connectors page)")
+    from ..connectors import api_apps
+    return api_apps.inviter_a_reconnecter(account)
 
 
 # --- the app's sign-in coordinates -------------------------------------------
@@ -201,6 +204,8 @@ def authorize_url(app: dict, sub: str, return_app: str = "") -> str:
     if c["resource"]:
         params["resource"] = c["resource"]
     sep = "&" if urlsplit(c["authorize_url"]).query else "?"
+    logger.info("custom api: connexion démarrée (app #%s, org=%s, sub=%s, hôte=%s)",
+                app["id"], app["org_id"], sub, urlsplit(c["authorize_url"]).hostname)
     return f"{c['authorize_url']}{sep}{urlencode(params)}"
 
 
@@ -501,10 +506,12 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
     refus = None
     # The request goes out with NO transaction open: only the write below locks.
     try:
-        tokens = _token_request(c["token_url"], data,
-                                annoncee=_annoncee(app, c["token_url"]),
-                                titulaire=_titulaire_du_jeton(app, ligne),
-                                client_secret=secret)
+        tokens = _demande_de_renouvellement(c["token_url"], data,
+                                            annoncee=_annoncee(app, c["token_url"]),
+                                            titulaire=_titulaire_du_jeton(app, ligne),
+                                            client_secret=secret)
+    except ClientRefuse as e:
+        refus = e
     except oauth_flow.OAuthExchangeRefused as e:
         if not oauth_flow.grant_is_dead(getattr(e, "status_code", 0),
                                         getattr(e, "body_text", "")):
@@ -538,10 +545,41 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
         now = credentials_store.unpack_secret(CONNECTOR, _lire(ligne)["secret"])
         if now.get("refresh_token") != rt:
             return _renouveler_seul(ligne, fields, reprise=True)
-    message = (f"The sign-in server no longer accepts this connection (expired or "
-               f"revoked): {_reconnecter(ligne[2])}.")
+    if not isinstance(refus, ClientRefuse):
+        message = (f"The sign-in server no longer accepts this connection (expired or "
+                   f"revoked): {_reconnecter(ligne[2])}.")
+    else:
+        message = ("The sign-in server refuses the client this connection was made with "
+                   f"(`invalid_client`): {_reconnecter(ligne[2])}. If it persists after "
+                   "connecting again, an org admin checks the app's client ID and client "
+                   "secret.")
+    logger.info("custom api: connexion refusée au renouvellement, marquée (app #%s, "
+                "titulaire=%s)", (app or {}).get("id"), ligne[1])
     connector_health.mark_rejected(ligne[0], ligne[1], CONNECTOR, ligne[2], message)
     raise ApiOAuthRefused("api_oauth_reconnect", message) from refus
+
+
+class ClientRefuse(oauth_flow.OAuthExchangeRefused):
+    """The sign-in server refused the CLIENT at a renewal (`invalid_client`, RFC 6749
+    §5.2): the member's refresh token was issued to a client the server no longer
+    accepts for it (the app's client changed). Here — unlike `flow.grant_is_dead`'s
+    callers, which purge — it only MARKS the row, like a dead grant: connecting again is
+    what repairs it."""
+
+
+def _demande_de_renouvellement(token_url: str, data: dict, **k) -> dict:
+    """`_token_request` for a renewal: an `invalid_client` refusal comes back as
+    `ClientRefuse` (same message, status and body), any other as it is."""
+    try:
+        return _token_request(token_url, data, **k)
+    except oauth_flow.OAuthExchangeRefused as e:
+        corps = getattr(e, "body_text", "") or ""
+        if "invalid_client" not in corps.lower():
+            raise
+        refus = ClientRefuse(str(e))
+        refus.status_code, refus.body_text = (  # type: ignore[attr-defined]
+            getattr(e, "status_code", 0), corps)
+        raise refus from e
 
 
 def access_token_for(ligne: tuple, fields: dict) -> str:

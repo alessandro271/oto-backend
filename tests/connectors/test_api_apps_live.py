@@ -683,6 +683,37 @@ def test_changer_autre_chose_garde_le_secret(rest, monde):
         (True, False)
 
 
+def test_changer_le_client_perime_la_connexion_des_membres_et_ils_le_voient(rest, monde,
+                                                                          comme):
+    """Un autre client : le jeton de renouvellement du membre a été émis pour l'ancien.
+    Sa clé est comptée, marquée, sa vue le dit, et l'appel refuse sans rien envoyer."""
+    _creer_sso(rest, monde, "crm_sso_client")
+    assert _cle_perso(rest, monde, VENTE, "crm_sso_client",
+                      {"refresh_token": "rt-vente"}).status_code == 200
+    vue = _app_vue(rest, monde, "crm_sso_client", sub=VENTE)
+    assert (vue["access"], vue["access_health"], vue["access_issue"]) == \
+        ("member", "ok", None)
+    # Faire tourner le secret client ne périme aucune connexion.
+    r = _patch(rest, monde, "crm_sso_client", {"oauth_client_secret": "s"})
+    assert (r.status_code, r.json()["stale_keys"]) == (200, 0), r.text
+    r = _patch(rest, monde, "crm_sso_client",
+               {"connection": {"oauth_client_id": "client-neuf"}})
+    assert (r.status_code, r.json()["stale_keys"]) == (200, 1), r.text
+    vue = _app_vue(rest, monde, "crm_sso_client", sub=VENTE)
+    assert (vue["access"], vue["access_health"]) == ("member", "rejected")
+    assert "Connect" in vue["access_issue"]
+    listee = {a["account"]: a for a in rest.get(
+        _apps(monde), headers=_h(VENTE, monde["org"])).json()["apps"]}["crm_sso_client"]
+    assert listee["access_health"] == "rejected"
+    with pytest.raises(Exception) as e:
+        comme(VENTE)._resolved("crm_sso_client")
+    assert "Connect" in str(e.value) and "another client" in str(e.value)
+    # Se reconnecter (une clé reposée pour le client actuel) lève la marque.
+    assert _cle_perso(rest, monde, VENTE, "crm_sso_client",
+                      {"refresh_token": "rt-neuf"}).status_code == 200
+    assert _app_vue(rest, monde, "crm_sso_client", sub=VENTE)["access_health"] == "ok"
+
+
 def test_changer_le_client_avec_son_secret_le_garde(rest, monde):
     from oto_mcp.connectors import api_apps
     from oto_mcp.db import api_apps as store

@@ -16,7 +16,9 @@ app's `account`, with their secret fields only: the app fills the rest and binds
   or turn the org's existing Custom API card of that name into one (`adopt_org_key`);
 - `PATCH  /api/orgs/{id}/connectors/api/apps/{account}`      — org admin: change its
   connection or definition (only the parts given) — `stale_keys` counts the keys that
-  must be set again because the host or the auth mode changed;
+  must be set again because the host or the auth mode changed (in `oauth2_user`, also
+  the client or the token endpoint: each member connects again); each is marked, and
+  the members' views say so (`access_health`);
 - `POST   /api/orgs/{id}/connectors/api/apps/{account}/import` — org admin: candidate
   actions from an OpenAPI document (`url` or `inline`), saved by a PATCH;
 - `DELETE /api/orgs/{id}/connectors/api/apps/{account}`      — org admin: retire it
@@ -69,6 +71,16 @@ class ApiApp(BaseModel):
     access: Optional[str] = None
     masked_by: Optional[str] = None
     access_team: Optional[int] = None
+    access_health: Optional[Literal["ok", "rejected", "no_quota"]] = Field(
+        default=None, description=(
+            "What is known of the key that serves the caller (`access`), from its last "
+            "recorded check, no network call: `ok`; `rejected` = it no longer works "
+            "(sign-in expired or revoked, the app's host or sign-in changed, a failed "
+            "check) — set it again, or click « Connect » again in `oauth2_user` mode; "
+            "`no_quota` = the account behind it is out of credits. `null` when "
+            "`access` is `null`."))
+    access_issue: Optional[str] = Field(default=None, description=(
+        "When `access_health` is not `ok`: the recorded reason, and what to do."))
     client_secret_set: Optional[bool] = Field(default=None, description=(
         "`oauth2_user` mode only: a client secret is set for the app's client "
         "(confidential client). Never the secret itself."))
@@ -80,9 +92,11 @@ class ApiApps(BaseModel):
 
 
 class ApiAppSaved(ApiApp):
-    """The app after the change. `stale_keys` = keys set for another host or auth mode,
-    which refuse until set again (`api_app_key_stale`). `client_secret_removed` = the
-    change of client, API or token endpoint removed the client secret: set it again."""
+    """The app after the change. `stale_keys` = keys set for another host or auth mode
+    — in `oauth2_user` mode, also for another client or token endpoint — which refuse
+    until set again, or connected again (`api_app_key_stale`); each is marked, its
+    holder sees it (`access_health`). `client_secret_removed` = the change of client,
+    API or token endpoint removed the client secret: set it again."""
     stale_keys: int = 0
     client_secret_removed: bool = False
 
@@ -209,6 +223,7 @@ def _vue(ctx: ResolvedCtx, app: dict) -> dict:
     team = apps.equipe_active(ctx.sub, org)
     servi = apps.acces(app, org, ctx.sub, team)
     out["access"], out["masked_by"] = servi.access, servi.masked_by
+    out.update(apps.sante_d_acces(servi))
     out["access_team"] = team if out["access"] == "group" else None
     for k in ("operations", "scope", "id"):
         out.pop(k, None)
@@ -319,9 +334,12 @@ def _patch(ctx: ResolvedCtx, inp: PatchInput) -> dict:
         raise AuthzDenied(404, "api_app_not_found",
                           f"No Custom API app `{inp.account}` in org #{inp.org_id}.")
     # Même prédicat qu'à l'appel (`apps.destination`) : ce que compte `stale_keys` est
-    # exactement ce qui refusera `api_app_key_stale`.
+    # exactement ce qui refusera `api_app_key_stale`. Chacune est MARQUÉE (sa marque de
+    # santé, lue par la vue du membre) : qui la détient voit qu'il doit la reposer, ou se
+    # reconnecter, sans attendre qu'un appel échoue.
     moved = apps.destination(old) != apps.destination(connection)
-    stale = len(store.cles_liees(int(app["id"]))) if moved else 0
+    stale = (store.marquer_cles_liees(int(app["id"]), apps.raison_perimee(saved))
+             if moved else 0)
     # The client secret: set (bound to the connection just saved), removed (""), or
     # removed because the client or a destination changed without it being sent again.
     retire = False

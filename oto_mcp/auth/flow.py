@@ -411,6 +411,9 @@ def callback_url(retour: OAuthReturn, query: Mapping) -> str:
         logger.info("%s: consentement non abouti (sub=%s, carte=%s, etat=%s)",
                     retour.audience, rs.sub, rs.connector, etat)
         return connector_return_url(rs.app, rs.connector, etat, org=rs.org)
+    # Ni le code ni le state au journal : qui, où, pour quelle carte.
+    logger.info("%s: retour de consentement reçu, remis au front (sub=%s, org=%s, "
+                "carte=%s)", retour.audience, rs.sub, rs.org, rs.connector)
     remise = urlencode({"code": code, "state": state})
     return f"{connector_return_url(rs.app, rs.connector, 'confirm', org=rs.org)}#{remise}"
 
@@ -463,6 +466,9 @@ def complete(retour: OAuthReturn, sub: Optional[str], code: str, state: str, *,
         raise CompletionRefused(
             502, "exchange_failed",
             f"{label} did not complete the connection. Start it again.")
+    logger.info("%s: connexion terminée (sub=%s, org=%s, carte=%s, palier=%s)",
+                retour.audience, rs.sub, rs.org, rs.connector,
+                fin.get("scope") or "member")
     out = {"ok": True, "connector": rs.connector, "account": fin.get("account"),
            "scope": fin.get("scope") or "member"}
     for cle in ("warning", "details"):
