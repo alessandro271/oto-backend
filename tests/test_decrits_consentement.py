@@ -18,7 +18,7 @@ import _decrit_d_essai as essai
 from _coffre_google import installer
 from oto_mcp import providers
 from oto_mcp.auth import google as google_oauth
-from oto_mcp.connectors import descriptions
+from oto_mcp.connectors import activation, descriptions
 from oto_mcp.connectors import verify as connector_verify
 from oto_mcp.mcp_errors import McpError
 from oto_mcp.tools import decrits
@@ -48,8 +48,9 @@ def description_drive() -> dict:
 def description_essai() -> dict:
     """The connector of test as a consent: no credential, no level, no probe of its own."""
     d = essai.description()
-    d["connector"]["auth"] = {"kind": "oauth2_user", "authorize_url": "https://auth.example.test/authorize",
-                              "token_url": "https://auth.example.test/token"}
+    d["connector"]["base_url"] = "https://www.googleapis.com/essai/v1"
+    d["connector"]["auth"] = {"kind": "oauth2_user", "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+                              "token_url": "https://oauth2.googleapis.com/token"}
     d["connector"].pop("credential")
     d["connector"]["modes"] = ["byo_user"]
     return d
@@ -73,6 +74,10 @@ def coffre(monkeypatch):
     monkeypatch.setattr(decrits.access, "current_user_sub_or_raise", lambda: "sub")
     monkeypatch.setattr(google_oauth, "app_for", lambda sub: google_oauth.OAuthApp("cid-env", "sec", "https://x/cb"))
     monkeypatch.setattr(google_oauth, "config_dashboard", lambda sub: "https://dashboard.example.test")
+    # Activation, read from the base: every card active unless a test cuts it at the org's tier.
+    env.coupees = {}
+    monkeypatch.setattr(activation, "cran_qui_coupe",
+                        lambda connector, org_id=None, group_id=None: env.coupees.get(connector))
     return env
 
 
@@ -163,6 +168,37 @@ def test_a_consent_on_a_platform_key_a_field_of_the_account_or_an_account_argume
     assert any("a consent whose account holds credential fields (client_secret)" in r for r in raisons), raisons
 
 
+@pytest.mark.parametrize("mutate, raison", [
+    (lambda c: c.update(base_url="https://api.example.test/v1"),
+     "API address 'https://api.example.test/v1': not https on a Google API host"),
+    (lambda c: c.update(base_url="http://www.googleapis.com/essai/v1"),
+     "API address 'http://www.googleapis.com/essai/v1': not https on a Google API host"),
+    (lambda c: c.update(base_url="https://www.googleapis.com:8443/essai"), "not https on a Google API host"),
+    (lambda c: c.update(base_url="https://storage.googleapis.com/essai"), "not https on a Google API host"),
+    (lambda c: (c.pop("base_url"), c.update(base_urls={"setting": "region", "values": {
+        "eu": "https://www.googleapis.com/essai", "us": "https://api.example.test/essai"}})),
+     "API address 'https://api.example.test/essai': not https on a Google API host"),
+    (lambda c: c["auth"].update(authorize_url="https://auth.example.test/authorize"),
+     "auth.authorize_url 'https://auth.example.test/authorize': not https on accounts.google.com"),
+    (lambda c: c["auth"].update(token_url="https://auth.example.test/token"),
+     "auth.token_url 'https://auth.example.test/token': not https on oauth2.googleapis.com"),
+    (lambda c: c["auth"].update(token_url="http://oauth2.googleapis.com/token"),
+     "auth.token_url 'http://oauth2.googleapis.com/token': not https on oauth2.googleapis.com"),
+])
+def test_a_consent_reaches_google_s_own_hosts_only(mutate, raison):
+    """Refused at mount, named, before any tool exists."""
+    d = description_essai()
+    mutate(d["connector"])
+    assert raison in "; ".join(descriptions.refus_de_montage(d))
+    with pytest.raises(descriptions.DescriptionNonServie, match="not https on"):
+        decrits.monter(FastMCP("essai"), "essai", d, service="calendar")
+
+
+def test_every_served_google_consent_of_the_library_is_on_the_listed_hosts():
+    for nom in ("google_drive", "gmail", "google_calendar", "google_sheets"):
+        assert descriptions.refus_d_adresses_du_consentement(servies.load(nom)) == [], nom
+
+
 def test_a_field_the_host_holds_is_not_the_accounts():
     d = description_essai()
     d["connector"]["credential"] = [{"name": "client_id", "label": "Client", "holder": "host"}]
@@ -220,7 +256,7 @@ def test_both_tools_take_the_account_and_no_probe_is_registered(drive, agenda):
 
 @pytest.mark.parametrize("connecteur, outil, arguments, chemin", [
     ("drive", "google_drive", {"op": "get_file", "file_id": "f1"}, "/drive/v3/files/f1"),
-    ("agenda", "essai", {"op": "get_thing", "thing_id": 3}, "/things/3"),
+    ("agenda", "essai", {"op": "get_thing", "thing_id": 3}, "/essai/v1/things/3"),
 ])
 def test_the_engine_signs_with_the_token_of_the_default_account(request, vendeur, connecteur, outil, arguments,
                                                                 chemin):
@@ -276,6 +312,33 @@ def test_the_account_is_not_an_argument_of_the_function(agenda, vendeur):
     vendeur.answers.append((200, {"id": 3}))
     _appel(agenda["essai"], op="get_thing", thing_id=3, account="a@example.test")
     assert "account" not in str(essai.envoyee(vendeur.requests[0])["query"])
+
+
+# --- the card the consent borrows must be active ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("connecteur, outil, arguments, carte, nom", [
+    ("drive", "google_drive", {"op": "get_file", "file_id": "f1"}, "drive", "Google Drive"),
+    ("agenda", "essai", {"op": "get_thing", "thing_id": 3}, "calendar", "Google Calendar"),
+])
+def test_a_disabled_card_refuses_every_connector_that_borrows_it(request, coffre, vendeur, connecteur, outil,
+                                                                 arguments, carte, nom):
+    outils = request.getfixturevalue(connecteur)
+    coffre.coupees[carte] = "org"
+    with pytest.raises(McpError) as refus:
+        asyncio.run(outils[outil].run(arguments))
+    erreur = refus.value.error
+    assert erreur.data["code"] == "connector_disabled" and erreur.data["connector"] == carte
+    assert f"« {nom} » card (`{carte}`)" in erreur.message and f"To enable « {nom} »" in erreur.message
+    assert f"name='{carte}', enabled=true" in erreur.message
+    assert vendeur.requests == []
+
+
+def test_an_active_card_serves_and_another_card_cut_changes_nothing(agenda, coffre, vendeur):
+    coffre.coupees["drive"] = "org"
+    vendeur.answers.append((200, {"id": 3}))
+    assert _appel(agenda["essai"], op="get_thing", thing_id=3)["id"] == 3
+    assert _jeton(vendeur) == "Bearer AT-a"
 
 
 # --- the level of the call and the scopes granted -----------------------------------------------------------------

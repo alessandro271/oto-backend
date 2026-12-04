@@ -19,7 +19,9 @@ connector. What the description derives (pair, effects, batches, personal argume
   account, service=<card>)` chooses the account as every Google tool does (`account`, or the axis `_account=`, one
   choice; the project's pin; the single account; the default one), refreshes the token, and refuses by name an
   account missing or that has not authorized the card. Its `.token` goes to the engine (`token=`), never logged.
-  Both tools take `account`; the card's scopes must cover every level the description declares (refused at mount),
+  The card must be active for the org and team of the call (`activation_gate.refus_de_la_carte_pretee`, named
+  refusal before anything else). Both tools take `account`; the card's scopes must cover every level the
+  description declares (refused at mount), and every address it declares must be Google's own (refused at mount),
   and the scopes the account actually granted must cover the level of the call (`access_level_not_granted`). The
   consent stays the card's: never the description's `authorize_url`, never a scope of its own. No probe is
   registered: the account's health is the card's.
@@ -59,7 +61,7 @@ from oto.connectors import cost, engine, serve
 
 from .. import access, session_org
 from ..auth import google as google_oauth
-from ..connectors import access_level_gate, descriptions
+from ..connectors import access_level_gate, activation_gate, descriptions
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 from .lecture import ACTE, LECTURE, SIMULATION
@@ -174,6 +176,8 @@ class Servi:
         every Google tool chooses it, refreshed, refused by name when missing or when it has not authorized the card);
         refused (`access_level_not_granted`) when the scopes it granted do not cover the level of the call."""
         sub = access.current_user_sub_or_raise()
+        if (coupee := activation_gate.refus_de_la_carte_pretee(self.nom, self.service, sub)) is not None:
+            raise McpError(coupee)
         try:
             creds = google_oauth.credentials_for(sub, account=account, service=self.service)
         except RuntimeError as e:

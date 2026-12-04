@@ -25,7 +25,9 @@ This module is PURE (no I/O, no `oto_mcp` import at module level): from a served
   (`oauth2_user`, since 04/12/2026): no field at all, the call signs with the access token of the caller's Google
   account under the oto 1 Google service card the registry entry names (`providers._model._decrit`,
   `google_service`): that card's consent and scopes, never the description's `authorize_url` nor a scope of its own.
-  Both tools then take the `account` argument of the hand-written Google tools (`PARAMETRE_DE_COMPTE`);
+  Both tools then take the `account` argument of the hand-written Google tools (`PARAMETRE_DE_COMPTE`), and every
+  address the description declares must be Google's own (`refus_d_adresses_du_consentement`: API hosts named one by
+  one, `accounts.google.com`, `oauth2.googleapis.com`), refused at mount otherwise;
 - the PLATFORM key (mode `platform`, since 11/11/2026): resolved by the cascade like any shared key (grants, quota),
   each call noting the quantity its declared cost settles (`tools/decrits.py`); the probe function, which reads the
   account itself, is not served on it;
@@ -56,6 +58,18 @@ _AUTH_A_COMPTE_DE_SERVICE = "oauth2_jwt_bearer"
 _AUTH_BASIQUE = "basic"
 #: The kind of `auth` of a person's consent: no field, the access token of the account the caller consented with.
 _AUTH_CONSENTEMENT = "oauth2_user"
+#: The hosts a consent's calls may reach, named one by one (no wildcard): the token of the person's Google account is
+#: sent to Google's own API hosts only, over https. One line per host a served Google description needs.
+HOTES_GOOGLE = frozenset({
+    "www.googleapis.com",            # Drive, Calendar
+    "gmail.googleapis.com",
+    "sheets.googleapis.com",
+    "docs.googleapis.com",
+    "searchconsole.googleapis.com",
+})
+#: Where a consent's `authorize_url` and `token_url` may point: Google's own OAuth hosts.
+HOTE_D_AUTORISATION_GOOGLE = "accounts.google.com"
+HOTE_DE_JETON_GOOGLE = "oauth2.googleapis.com"
 #: The argument both tools of a consent take, as the hand-written Google tools do: the email of the account to use,
 #: the same choice as the call axis `_account=`. The engine never receives it.
 PARAMETRE_DE_COMPTE = "account"
@@ -290,6 +304,45 @@ def champ_du_coffre(description: dict) -> str:
     return secret_unique(description)["name"] if compte_de_service(description) else CHAMP_DE_CLE
 
 
+def _adresses(spec) -> list:
+    """The addresses an address declaration holds: a template, or `{setting, values}` (one address per value)."""
+    if isinstance(spec, dict):
+        valeurs = spec.get("values") or {}
+        return [str(v) for v in (valeurs.values() if isinstance(valeurs, dict) else valeurs)]
+    return [] if spec is None else [str(spec)]
+
+
+def _hote_https(adresse: str) -> Optional[str]:
+    """The host of an https address with neither port nor user, `None` otherwise."""
+    from urllib.parse import urlsplit
+    try:
+        parties = urlsplit(adresse)
+    except ValueError:
+        return None
+    if parties.scheme != "https" or not parties.hostname or parties.netloc != parties.hostname:
+        return None
+    return parties.hostname
+
+
+def refus_d_adresses_du_consentement(description: dict) -> list[str]:
+    """What a consent declares outside Google's own hosts: an API address that is not https on one of `HOTES_GOOGLE`,
+    an `authorize_url` not on `HOTE_D_AUTORISATION_GOOGLE`, a `token_url` not on `HOTE_DE_JETON_GOOGLE`. `[]` when
+    every address is Google's."""
+    connecteur = description["connector"]
+    auth = connecteur["auth"]
+    raisons = []
+    api = _adresses(connecteur.get("base_urls")) + _adresses(connecteur.get("base_url"))
+    if not api:
+        raisons.append("a consent without an API address")
+    raisons += [f"API address {a!r}: not https on a Google API host" for a in api
+                if _hote_https(a) not in HOTES_GOOGLE]
+    for cle, hote in (("authorize_url", HOTE_D_AUTORISATION_GOOGLE), ("token_url", HOTE_DE_JETON_GOOGLE),
+                      ("token_urls", HOTE_DE_JETON_GOOGLE)):
+        raisons += [f"auth.{cle} {a!r}: not https on {hote}" for a in _adresses(auth.get(cle))
+                    if _hote_https(a) != hote]
+    return raisons
+
+
 def _refus_du_moteur(description: dict, f: dict) -> Optional[str]:
     """What the engine would refuse of the function before sending anything (`Unsupported`), judged here at mount."""
     from oto.connectors.engine.errors import Unsupported
@@ -372,6 +425,7 @@ def refus_de_montage(description: dict) -> list[str]:
     if consentement(description):
         if "platform" in connecteur["modes"]:
             raisons.append("a consent (oauth2_user) on a platform key")
+        raisons += refus_d_adresses_du_consentement(description)
         raisons += [f"function {f['name']}: declares `{PARAMETRE_DE_COMPTE}`, the argument of the account to use"
                     for f in description["functions"] if PARAMETRE_DE_COMPTE in f["input"]["properties"]]
     for f in description["functions"]:
