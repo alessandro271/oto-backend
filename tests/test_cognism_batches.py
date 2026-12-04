@@ -201,7 +201,7 @@ def test_redeem_refused_before_any_call(client, kwargs, msg):
     client.redeem_contacts.assert_not_called()
 
 
-def test_redeem_meters_contacts_revealed(client, monkeypatch):
+def test_redeem_meters_one_unit_per_upstream_call(client, monkeypatch):
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
                         lambda provider, account=None: ("k", True))
     seen = []
@@ -210,7 +210,18 @@ def test_redeem_meters_contacts_revealed(client, monkeypatch):
     client.redeem_contacts.side_effect = lambda *, ids=None, **k: {
         "total": len(ids), "result": [{"id": i} for i in ids]}
     _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(25)])
-    assert seen == [25]
+    assert seen == [2]
+
+
+def test_redeem_stops_when_time_budget_spent(client, monkeypatch):
+    from oto_mcp.tools import cognism as C
+    monkeypatch.setattr(C, "_REDEEM_BUDGET_S", -1.0)  # spent after chunk 1
+    client.redeem_contacts.side_effect = lambda *, ids=None, **k: {
+        "total": len(ids), "result": [{"id": i} for i in ids]}
+    out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(80)])
+    assert len(out["result"]) == 20
+    assert client.redeem_contacts.call_count == 1
+    assert out["not_attempted"]["ids"] == [f"c{i}" for i in range(20, 80)]
 
 
 def test_trim_applies_to_results_shape(client):

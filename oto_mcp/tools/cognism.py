@@ -37,8 +37,8 @@ would return an empty or wrong page, not an error).
 **Batches (04/12/2026)**: Cognism has no batch enrich endpoint and redeems 20
 ids per request. `cognism_enrich_contact`/`_account` take `items` (≤ 50, a loop
 here, 5 in flight) and answer a compact receipt whose `redeem_ids`/`account_ids`
-go straight to `cognism_redeem` — enrich stays FREE, the credit boundary stays on
-the tool name. `cognism_redeem` takes ≤ 100 ids and sends them 20 at a time;
+go straight to `cognism_redeem` — enrich stays a preview (no email/phone), the
+reveal stays on its own tool. `cognism_redeem` takes ≤ 100 ids and sends them 20 at a time;
 what early chunks revealed (and paid) is never lost when a later one fails.
 
 Three tools stay STANDALONE:
@@ -56,6 +56,7 @@ Three tools stay STANDALONE:
 """
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal, Optional
 
@@ -149,9 +150,11 @@ def trim_hiring_events(result, keep: Optional[int]):
 # redeem takes at most 20 ids per call (developers.cognism.com, Redeem API:
 # "Provide one or up to 20 IDs"). The batch paths below loop server-side.
 #
-# Caps come from the REST invoke timeout (`api_routes.py`, 45 s): 50 enrich
-# calls at 5 in flight is ~10 round-trips of ~1-2 s; 100 redeem ids is 5
-# sequential calls.
+# Caps come from the REST invoke timeout (`capabilities/tools_me.py`, 45 s): 50
+# enrich calls at 5 in flight is ~10 round-trips of ~1-2 s; 100 redeem ids is 5
+# sequential calls, cut by `_REDEEM_BUDGET_S` so a slow Cognism never makes the
+# caller time out AFTER credits were spent (paid records would be lost).
+_REDEEM_BUDGET_S = 25.0
 _BULK_MAX_ITEMS = 50
 _BULK_CONCURRENCY = 5
 _REDEEM_CHUNK = 20
@@ -289,7 +292,9 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
 
     The first chunk failing raises (nothing was spent). A later chunk failing
     must NOT lose what earlier chunks already paid for: its ids go to
-    `failed`, and after a fatal error the rest to `not_attempted`."""
+    `failed`, and after a fatal error — or once `_REDEEM_BUDGET_S` is spent —
+    the rest to `not_attempted`."""
+    started = time.monotonic()
     chunks = [values[i:i + _REDEEM_CHUNK] for i in range(0, len(values), _REDEEM_CHUNK)]
     if len(chunks) == 1:
         return call(**{key: values})  # Cognism's answer, untouched
@@ -297,6 +302,10 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
     failed: list = []
     not_attempted: list = []
     for n, chunk in enumerate(chunks):
+        if n and time.monotonic() - started > _REDEEM_BUDGET_S:
+            for rest in chunks[n:]:
+                not_attempted.extend(rest)
+            break
         try:
             res = call(**{key: chunk})
         except Exception as e:
@@ -468,7 +477,8 @@ def register(mcp: FastMCP) -> None:
         request, so more are sent 20 at a time and merged into one answer
         (`calls` = requests made). If a later batch fails, what earlier batches
         revealed is still returned — the failed ids are in `failed` (and, after a
-        key/network error, the unsent ones in `not_attempted`): retry only those.
+        key/network error or when Cognism is too slow to finish in time, the
+        unsent ones in `not_attempted`): retry only those.
 
         Args:
             op: contact | account.
@@ -511,10 +521,8 @@ def register(mcp: FastMCP) -> None:
                 key, values)
 
         def _units(result):
-            # Cognism bills contacts, not accounts (Redeem API: "credit burn …
-            # currently only on contacts"): one unit per contact revealed.
-            if target == "contact" and isinstance(result, dict):
-                return len(result.get(_records_key(result) or "result") or [])
+            # One unit per upstream request, as before chunking (1 call = 1):
+            # the platform price is not changed here.
             return result.get("calls", 1) if isinstance(result, dict) else 1
 
         result = _run(_go, units=_units)
@@ -537,7 +545,7 @@ def register(mcp: FastMCP) -> None:
         compact: bool = True,
     ) -> dict:
         """Find the best-match contact from identity details — for ONE person, or
-        up to 50 in one call (`items`). No search step. FREE preview: like
+        up to 50 in one call (`items`). No search step. A PREVIEW: like
         `cognism_search`, it returns `has*` flags and a `redeemId`, not the email or
         phone — reveal those with `cognism_redeem` (Cognism).
 
