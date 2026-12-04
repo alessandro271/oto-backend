@@ -11,14 +11,14 @@ Sibling module of `nextmotion.py` (see `Connector.modules`). Three tools:
   assigned practitioner. The API's `search` filter (name, email, phone) is not
   exposed. `convert` returns the created patient by id alone.
 - `nextmotion_setting` — settings, `kind` × list | get | create | update | delete
-  (+ `duplicate` of a document template, `placeholders` of merge fields):
-  Nextmotion subscription (`feature`), custom payment means, labels,
-  communication and document templates, questionnaire models (`survey_form`:
-  BoltNote notes and treatment consents — the MODEL, never a patient's answer),
-  webhooks. Templates and models come out as METADATA (their body is a free
-  object not described by the spec) but are written whole; webhooks are read and
-  deleted only, never created nor changed from oto (decision of 2026-12-03), and
-  their `headers` never come out (recipient's secret).
+  (+ `placeholders` of merge fields): Nextmotion subscription (`feature`), custom
+  payment means, labels, communication and document templates, questionnaire
+  models (`survey_form`: BoltNote notes and treatment consents — the MODEL, never
+  a patient's answer), webhooks. Templates and models come out as METADATA (their
+  body is a free object not described by the spec) and are read only (decision of
+  2026-12-03): no template nor questionnaire model is written from oto; webhooks
+  are read and deleted only, never created nor changed from oto, and their
+  `headers` never come out (recipient's secret).
 - `nextmotion_communication` — create only: log a call, without free text (no notes,
   summary, transcript nor recording); its number does not come back out. No message
   (email, SMS, WhatsApp) is ever sent to a patient from oto (owner's decision of
@@ -33,10 +33,7 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 
-from .nextmotion_entrees import (_IN_CALL, _IN_DOCUMENT_TEMPLATE_CREATE,
-                                 _IN_DOCUMENT_TEMPLATE_UPDATE, _IN_LEAD,
-                                 _IN_PAYMENT_MEDIUM, _IN_SURVEY_FORM_CREATE,
-                                 _IN_SURVEY_FORM_UPDATE)
+from .nextmotion_entrees import _IN_CALL, _IN_LEAD, _IN_PAYMENT_MEDIUM
 from .nextmotion_garde import (Kind, Write, _bad, _client, _crud, _need, _refuse_ignored,
                                _run, _serve, _serve_write)
 from .nextmotion_socle import (_CALL, _COMMUNICATION_TEMPLATE,
@@ -77,24 +74,12 @@ _SETTINGS = {
         "document_templates", _shape(_DOCUMENT_TEMPLATE),
         lambda c, cid, document_type, master_template_id, **p: c.list_document_templates(
             cid, type=document_type, master_id=master_template_id, **p),
-        lambda c, i: c.get_document_template(i), ("document_type", "master_template_id"),
-        writes={**_crud(lambda c, cid, b: c.create_document_template(cid, body=b),
-                        lambda c, i, b: c.update_document_template(i, body=b),
-                        lambda c, i, b: c.delete_document_template(i),
-                        _IN_DOCUMENT_TEMPLATE_CREATE, ("name", "template", "type"),
-                        accepted_update=_IN_DOCUMENT_TEMPLATE_UPDATE,
-                        required_update=("name", "template")),
-                "duplicate": Write(lambda c, i, b: c.duplicate_document_template(i))}),
+        lambda c, i: c.get_document_template(i), ("document_type", "master_template_id")),
     "survey_form": Kind(
         "survey_forms", _shape(_SURVEY_FORM),
         lambda c, cid, search, survey_type, **p: c.list_survey_forms(
             cid, search=search, type=survey_type, **p),
-        lambda c, i: c.get_survey_form(i), ("search", "survey_type"),
-        writes=_crud(lambda c, cid, b: c.create_survey_form(cid, body=b),
-                     lambda c, i, b: c.update_survey_form(i, body=b),
-                     lambda c, i, b: c.delete_survey_form(i), _IN_SURVEY_FORM_CREATE,
-                     ("type", "name", "fields_tmpl"),
-                     accepted_update=_IN_SURVEY_FORM_UPDATE, required_update=())),
+        lambda c, i: c.get_survey_form(i), ("search", "survey_type")),
     "webhook": Kind(
         "webhooks", _shape(_WEBHOOK), lambda c, cid, **p: c.list_webhooks(cid, **p),
         lambda c, i: c.get_webhook(i),
@@ -173,8 +158,7 @@ def register(mcp: FastMCP) -> None:
     def nextmotion_setting(
         kind: Literal["feature", "payment_medium", "object_label", "communication_template",
                       "document_template", "survey_form", "webhook"],
-        op: Literal["list", "get", "create", "update", "delete", "duplicate",
-                    "placeholders"] = "list",
+        op: Literal["list", "get", "create", "update", "delete", "placeholders"] = "list",
         clinic_id: Optional[str] = None,
         item_id: Optional[str] = None,
         label_types: Optional[list[_LABEL_TYPES]] = None,
@@ -203,15 +187,17 @@ def register(mcp: FastMCP) -> None:
         - "document_template" — document templates (metadata); filters `document_type`
           (0 PRESCRIPTION, 1 QUOTE, 2 INVOICE, 3 DEPOSIT_INVOICE, 4 CREDIT_NOTE,
           6 IMAGE_RIGHTS_CONSENT, 7 ADMINISTRATIVE, 8 VISIT), `master_template_id`;
-          + "duplicate".
+          read only, whatever the type: no document template is created, changed,
+          duplicated or deleted from oto.
         - "survey_form" — survey-form TEMPLATES (BoltNote notes, treatment consents),
-          never a patient's answers; filters `search`, `survey_type`.
+          never a patient's answers; filters `search`, `survey_type`; read only.
         - "webhook" — action type and URL; list, get and delete only (never created
           nor changed from oto); `headers` are NEVER returned.
-        Bodies of templates and forms are written whole, read as metadata.
+        Bodies of templates and forms are read as metadata; templates and forms are
+        read only.
 
         `op`: "list" (default, `clinic_id`) | "get" (`item_id`) | "create" (`clinic_id` +
-        `data`) | "update" (`item_id` + `data`) | "delete" / "duplicate" (`item_id`) |
+        `data`) | "update" (`item_id` + `data`) | "delete" (`item_id`) |
         "placeholders" — merge fields: communication_template (`communication_type`),
         document_template (`document_type`), survey_form (`survey_type`, required).
         `data` takes the fields the Nextmotion spec accepts for the op; any other field is
@@ -225,7 +211,7 @@ def register(mcp: FastMCP) -> None:
             kind: which setting.
             op: see above (default "list").
             clinic_id: op="list"/"create".
-            item_id: op="get"/"update"/"delete"/"duplicate".
+            item_id: op="get"/"update"/"delete".
             label_types / template_kind / document_type / master_template_id / search /
                 survey_type: list filters (see above).
             communication_type / document_type / survey_type: op="placeholders".

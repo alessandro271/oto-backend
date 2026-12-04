@@ -42,12 +42,12 @@ from __future__ import annotations
 
 _SECRETS = ("headers",)
 #: The fields written WHOLE, as a free object the spec does not describe, by kind: the
-#: clinic's configuration (a questionnaire model's fields, a document template's
-#: questionnaire), never a patient's. Every other field
+#: clinic's configuration, never a patient's. None is left since templates,
+#: questionnaire models and webhooks stopped being written (decision of 2026-12-03).
+#: Every other field
 #: without a sub-list takes a value or a list of values, never an object
 #: (`nextmotion_garde._check_fields`).
-OBJETS_ENTIERS = {"survey_form": frozenset({"fields_tmpl"}),
-                  "document_template": frozenset({"autocomplete_template"})}
+OBJETS_ENTIERS: dict = {}
 #: The longest `name` a write accepts (a credit-note line's label, a room's, a
 #: product's…): a label, not a text.
 LIBELLE_MAX = 200
@@ -114,7 +114,6 @@ _IN_PRICING = ("id", "price", "rebate", "details", "vat_rate",
 _IN_TREATMENT_TYPE_UPDATE = ("name", ("pricings", _IN_PRICING), "visit_type",
                              "sub_visit_type", "display_in_dashboard", "create_visit")
 _IN_TREATMENT_TYPE_CREATE = ("id",) + _IN_TREATMENT_TYPE_UPDATE
-_IN_TEMPLATE = ("template", ("html", "subject"))
 _IN_POST_TREATMENT = ("deal_lost_after_seconds",)
 _IN_PACKAGE = ("name", "price", "vat_rate", "accounting_distribution", "distributed_to")
 _IN_PACKAGE_ITEM = ("pricing", "sessions")
@@ -161,19 +160,12 @@ _IN_LEAD = ("first_name", "last_name", "email", "phone_number", "source",
             "scheduled_appointment_time", "assigned_doctor", "follow_up_count",
             "messages_sent_count", "nurturing_time", "external_reference")
 _IN_CALL = ("patient", "phone_number", "time", "status", "direction", "duration")
-_DOCUMENT_TEMPLATE = ("master", "doctor", "name", "intro_text", _IN_TEMPLATE,
-                      "autocomplete_template", ("template_texts", ("name", "content")),
-                      "display_in_consultations", "autoshow")
-_IN_DOCUMENT_TEMPLATE_CREATE = _DOCUMENT_TEMPLATE + ("type",)
-_IN_DOCUMENT_TEMPLATE_UPDATE = _DOCUMENT_TEMPLATE
-_IN_SURVEY_FORM_UPDATE = ("name", "fields_tmpl", ("note_tmpl", (_IN_TEMPLATE,)))
-_IN_SURVEY_FORM_CREATE = ("type",) + _IN_SURVEY_FORM_UPDATE
 
 # --- patient: the identity, without the practitioner's comments -----------------------
 
 _IN_PATIENT = ("email", "first_name", "last_name", "gender", "birth_date",
                "postal_address", "zip_code", "city", "phone_number", "patient_number",
-               "doctor", "is_archived", "has_email_contact_consent",
-               "has_phone_contact_consent", "has_sms_contact_consent",
-               "has_post_contact_consent")
+               "doctor", "is_archived")
+#: A consent comes from the patient (decision of 2026-12-03): the contact consents
+#: (email, phone, SMS, post) are read, never set from oto — refused by name.
 _REQUIRED_PATIENT = ("email", "first_name", "last_name", "gender")

@@ -736,7 +736,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "nextmotion_quote": {"lire": "list get", "ecrire": "update validate", "detruire": "delete"},
     # placeholders reads; update writes template and form bodies whole (overwrite).
     # create may register a webhook setting: data then leaves to its URL (decided: a send)
-    "nextmotion_setting": {"lire": "list get placeholders", "ecrire": "duplicate", "envoyer": "create", "detruire": "update delete"},
+    "nextmotion_setting": {"lire": "list get placeholders", "envoyer": "create", "detruire": "update delete"},
     "nextmotion_statistics": "lire",
     "notion_add_comment": "envoyer",
     "notion_append_blocks": "ecrire",
