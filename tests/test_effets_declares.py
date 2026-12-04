@@ -334,7 +334,8 @@ def _action_enregistree(monkeypatch, operations):
     monkeypatch.setattr(api_calls, "_sub", lambda: "sub-1")
     monkeypatch.setattr(api_calls, "_account_for", lambda sub, operation: None)
     monkeypatch.setattr(api_calls, "_resolved",
-                        lambda account=None: type("Rc", (), {"account": "acme"})())
+                        lambda account=None: type("Rc", (), {"account": "acme",
+                                                             "fields": {}})())
     monkeypatch.setattr(api_calls, "_definition", lambda rc: {"operations": operations})
 
 

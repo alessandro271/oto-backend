@@ -114,7 +114,7 @@ def _register_and_get(name: str):
 @pytest.fixture(autouse=True)
 def _fake_key(monkeypatch):
     monkeypatch.setattr(
-        "oto_mcp.access.resolve_api_key", lambda provider, account=None: ("k", False)
+        "oto_mcp.access.resolve_api_key", lambda provider, account=None, units=1: ("k", False)
     )
 
 

@@ -632,7 +632,9 @@ def resume(app: dict, *, access: Optional[str], masked_by: Optional[str] = None)
     return {"account": app["account"], "label": d["label"],
             "description": d["description"], "logo_domain": d["logo_domain"],
             "actions_count": len(d["operations"]), "scope": "app", "access": access,
-            "masked_by": masked_by, "operations": d["operations"]}
+            "masked_by": masked_by, "operations": d["operations"],
+            **({"protocol": "mcp"}
+               if (app.get("connection") or {}).get("protocol") == "mcp" else {})}
 
 
 def sante_d_acces(servi: Acces) -> dict:
