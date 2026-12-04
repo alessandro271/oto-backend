@@ -57,6 +57,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -279,24 +280,53 @@ def _session(titulaire: tuple) -> requests.Session:
                                     titulaire=titulaire)
 
 
-def _detail_brut(body, status: int) -> str:
+#: What RFC 6749 §5.2 allows in `error` / `error_description`: printable ASCII but `"`
+#: and `\`. Anything else in the server's answer is dropped before it is shown.
+_HORS_RFC_6749 = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
+#: What we sent that is secret: never shown back, even when the server echoes it.
+_ENVOIS_SECRETS = ("code", "code_verifier", "refresh_token")
+_MASQUE = "[redacted]"
+#: From this length a sent value is removed wherever it appears; a shorter one only
+#: where it stands alone.
+_MASQUE_PARTOUT = 6
+
+
+def _envoyes(data: dict, client_secret: Optional[str]) -> tuple[str, ...]:
+    """The exact secret values a token request sends (code, verifier, refresh token,
+    client secret) — what `_detail_brut` removes from the server's answer."""
+    vals = [str(data.get(k) or "") for k in _ENVOIS_SECRETS] + [client_secret or ""]
+    return tuple(v for v in vals if v)
+
+
+def _detail_brut(body, status: int, envoyes: tuple = ()) -> str:
     """The sign-in server's `error` and `error_description`, bounded, NOT fenced: for a
-    person's screen (`exchange_and_persist`), never for an agent's context."""
+    person's screen (`exchange_and_persist`), never for an agent's context. One line,
+    the RFC 6749 §5.2 character set only, and every secret value we sent (`envoyes`:
+    as sent, as filtered, as percent-encoded in a Basic header) removed — a server that
+    echoes the request never shows it back."""
     if not isinstance(body, dict):
         return f"HTTP {status}"
     detail = " : ".join(str(v).strip() for v in (
         body.get("error") or f"HTTP {status}", body.get("error_description")) if v)
+    detail = _HORS_RFC_6749.sub("", " ".join(detail.split()))
+    formes = {f for v in envoyes for f in (v, _HORS_RFC_6749.sub("", v), quote(v, safe=""))
+              if f}
+    for f in sorted(formes, key=len, reverse=True):
+        if len(f) >= _MASQUE_PARTOUT:
+            detail = detail.replace(f, _MASQUE)
+        else:   # too short to hunt inside words (`c` in « client »): only as a token
+            detail = re.sub(rf"(?<![\w.~-]){re.escape(f)}(?![\w.~-])", _MASQUE, detail)
     if len(detail) > _MAX_ERREUR:
         detail = detail[:_MAX_ERREUR] + "…"
     return detail
 
 
-def _detail_d_erreur(body, status: int) -> str:
+def _detail_d_erreur(body, status: int, envoyes: tuple = ()) -> str:
     """The sign-in server's `error` and `error_description`, bounded and fenced: its
     words, never ours."""
     if not isinstance(body, dict):
         return f"HTTP {status}"
-    detail = _detail_brut(body, status)
+    detail = _detail_brut(body, status, envoyes)
     return cloture("sign-in-server-error", detail,
                    origine="Error written by the sign-in server", lecture="a diagnostic")
 
@@ -354,6 +384,7 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
         raise oauth_flow.OAuthExchangeRefused(str(e)) from None
     host = urlsplit(token_url).hostname or "?"
     data = dict(data)
+    envoyes = _envoyes(data, client_secret)
     headers = _authentifier(data, client_secret)
     try:
         r = _session(titulaire).post(token_url, data=data, timeout=_TIMEOUT,
@@ -377,12 +408,12 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
         raise oauth_flow.OAuthExchangeRefused(
             f"Unreadable answer from the sign-in server ({host}, HTTP {r.status_code}).")
     if r.status_code >= 400 or (isinstance(body, dict) and "error" in body):
-        detail = _detail_d_erreur(body, r.status_code)
+        detail = _detail_d_erreur(body, r.status_code, envoyes)
         e = oauth_flow.OAuthExchangeRefused(f"The sign-in server ({host}) refused:{detail}")
         e.status_code, e.body_text = r.status_code, texte  # type: ignore[attr-defined]
         # The same refusal unfenced, for the person's screen (`exchange_and_persist`).
         e.ecran = (f"The sign-in server ({host}) refused: "  # type: ignore[attr-defined]
-                   f"{_detail_brut(body, r.status_code)}")
+                   f"{_detail_brut(body, r.status_code, envoyes)}")
         raise e
     if not isinstance(body, dict) or not body.get("access_token"):
         raise oauth_flow.OAuthExchangeRefused(
@@ -468,7 +499,7 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
         # is built by `_token_request` from the server's `error` / `error_description`
         # and the host: never the code, the verifier or the client secret.
         logger.info("api oauth: exchange refused (org=%s app=%s): %s",
-                    d["org"], d["api_app"], e)
+                    d["org"], d["api_app"], type(e).__name__)
         # `ecran`: the server's own words, unfenced (a person reads them); our own
         # refusals (egress, redirect, unreadable answer) carry no such text and are
         # said as they are.

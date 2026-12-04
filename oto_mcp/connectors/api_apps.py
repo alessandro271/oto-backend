@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from .. import credentials_store, custom_ops, custom_ops_definition, egress, group_store
@@ -659,11 +659,13 @@ def equipe_active(sub: str, org_id: int) -> Optional[int]:
 
 
 def pour_membre(org_id: int, sub: Optional[str],
-                group_id: Optional[int] = None) -> list[dict]:
+                group_id: Optional[int] = None, *,
+                avec: Optional[Callable[[dict], dict]] = None) -> list[dict]:
     """Les applications de l'org vues par `sub` : chacune avec le palier de la clé qui
     le servirait (`access`, None = pas de clé pour lui) et, quand une clé du même nom
     qui n'est pas la sienne sert à sa place, son palier (`masked_by`). `group_id` = son
-    équipe ACTIVE, lue ici quand elle n'est pas donnée. Fail-open, journalisé : une liste
+    équipe ACTIVE, lue ici quand elle n'est pas donnée. `avec(app)` = des champs de plus
+    par application, tirés de l'application déjà lue. Fail-open, journalisé : une liste
     qui tombe ne doit pas emporter celle des connecteurs d'avant."""
     try:
         apps = store.lister(org_id)
@@ -674,7 +676,8 @@ def pour_membre(org_id: int, sub: Optional[str],
         servies = acces_par_app(org_id, sub, group_id, apps)
         return [{**resume(a, access=servies[int(a["id"])].access,
                           masked_by=servies[int(a["id"])].masked_by),
-                 **sante_d_acces(servies[int(a["id"])])} for a in apps]
+                 **sante_d_acces(servies[int(a["id"])]), **(avec(a) if avec else {})}
+                for a in apps]
     except Exception:
         logger.warning("api_apps : applications de l'org %s illisibles (omises)", org_id,
                        exc_info=True)

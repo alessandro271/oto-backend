@@ -262,17 +262,10 @@ def _definition_given(inp: _DefinitionParts) -> dict:
 
 
 def _list(ctx: ResolvedCtx, inp: ListInput) -> dict:
-    found = apps.pour_membre(inp.org_id, ctx.sub)
-    connexions: dict = {}
-    if found:
-        try:
-            connexions = {a["account"]: a.get("connection") for a in store.lister(inp.org_id)}
-        # noqa: SILENT — the traits only help a card; the list itself must not fall
-        except Exception:  # noqa: BLE001
-            logger.warning("custom api: app traits unreadable (org=%s)", inp.org_id,
-                           exc_info=True)
-    return {"apps": [{**{k: v for k, v in a.items() if k not in ("operations", "scope")},
-                      **_traits(connexions.get(a["account"]))}
+    # The traits come from the apps the list already read: one read of the org's apps.
+    found = apps.pour_membre(inp.org_id, ctx.sub,
+                             avec=lambda a: _traits(a.get("connection")))
+    return {"apps": [{k: v for k, v in a.items() if k not in ("operations", "scope")}
                      for a in found]}
 
 
@@ -465,10 +458,13 @@ def _test(ctx: ResolvedCtx, inp: OneInput) -> dict:
     def refus(code: str, message: str) -> dict:
         return {"ok": False, "code": code, "message": message}
 
-    from ...connectors import cle_perso
+    from ...connectors import activation_gate, cle_perso
     if cle_perso.interdite(inp.org_id, store.CONNECTOR):
         return refus("personal_key_forbidden", cle_perso.texte_refus(
             inp.org_id, store.CONNECTOR, cle_perso.A_LA_CONNEXION))
+    # The same gate as « Connect »: a connector cut for the caller's org or team is not
+    # called, not even to test a connection.
+    activation_gate.exiger_connectable_capacite(store.CONNECTOR, ctx.sub, perso=True)
     # The caller's OWN key of this app — never a team's or the org's: the test says
     # whether YOUR connection works.
     eid = credentials_store.member_id(inp.org_id, ctx.sub)

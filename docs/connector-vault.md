@@ -911,6 +911,12 @@ client `client_credentials`. Le mode `oauth2_user` donne à chaque membre la sie
   refusé au renouvellement (`invalid_client`) est traité comme un grant mort : marqué,
   le membre invité à se reconnecter (et l'admin nommé si cela persiste) — sinon chaque
   appel échouait de nouveau sans rien dire de ce qu'il fallait faire ;
+- **le refus du serveur de connexion** dit à la personne (échange du code, test d'une
+  connexion) et à l'agent (clôturé) : une ligne, les seuls caractères de RFC 6749 §5.2,
+  et toute valeur secrète que nous avons envoyée (code, verifier, jeton de
+  renouvellement, secret client, aussi en encodage pourcent) retirée — un serveur qui
+  recopie la requête ne la rend jamais. Tester une connexion
+  (`POST …/apps/{account}/test`) passe la même garde d'activation que « Connecter » ;
 - **au journal** : le début d'une connexion (app, org, personne, hôte de connexion), le
   retour du serveur de connexion remis au front, la complétion, et la marque d'un refus
   au renouvellement — jamais le code, le state, un jeton ni le texte d'une exception.

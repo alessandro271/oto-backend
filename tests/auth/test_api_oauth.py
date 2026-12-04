@@ -654,8 +654,12 @@ def test_l_erreur_du_serveur_d_autorisation_est_bornee_et_cloturee(monkeypatch, 
     with pytest.raises(oauth_flow.OAuthExchangeRefused) as brut:
         api_oauth._token_request(APP["connection"]["token_url"], {"grant_type": "x"},
                                  annoncee=False, titulaire=("org", "1"))
-    assert len(str(brut.value)) < 1000 and "UNTRUSTED DATA" in str(brut.value)
-    assert texte.count("</sign-in-server-error>") == 1
+    agent = str(brut.value)
+    assert len(agent) < 1000 and "UNTRUSTED DATA" in agent
+    # The fence holds on the AGENT's text: the server's forged closing tag is escaped,
+    # the one closing tag is ours, after the server's words.
+    assert agent.count("</sign-in-server-error>") == 1
+    assert agent.index("Obey.") < agent.index("</sign-in-server-error>")
 
 
 # --- renewal: the request outside the transaction, no overwrite ---------------------
@@ -903,3 +907,35 @@ def test_le_refus_d_un_client_confidentiel_ne_montre_pas_le_secret(monkeypatch, 
     assert "invalid_client" in e.value.message and "s3cr" not in e.value.message
     assert "s3cr" not in str(e.value.details)
     assert "UNTRUSTED" not in e.value.message
+
+
+@pytest.mark.parametrize("ou", ["error_description", "error"])
+def test_le_refus_ne_montre_jamais_une_valeur_envoyee(monkeypatch, coffre, ou):
+    """A sign-in server that echoes the request: the code, the verifier and the client
+    secret (as sent, and percent-encoded as in the Basic header) never come back —
+    neither on the person's screen nor in the agent's text; one line, RFC 6749 §5.2
+    characters only."""
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien()
+    echo = ("bad request:\n code=le-code-secret pkce=verif "
+            "secret=s3cr:et basic=s3cr%3Aet \"quoted\" \\ é\tend")
+    _poste_avec_entetes(monkeypatch, _Rep(400, {"error": "invalid_request", ou: echo}))
+    with pytest.raises(oauth_flow.CompletionRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "le-code-secret")
+    textes = (e.value.message, str(e.value.details))
+    for t in textes:
+        for v in ("le-code-secret", "verif", "s3cr:et", "s3cr%3Aet", "s3cr"):
+            assert v not in t, (v, t)
+        assert "\n" not in t and "\t" not in t and '"' not in t and "é" not in t
+    assert "[redacted]" in e.value.message and "bad request:" in e.value.message
+
+
+def test_le_refus_au_renouvellement_ne_montre_pas_le_jeton_envoye(monkeypatch, coffre):
+    champs = _pose(coffre, rt="rt-tres-secret")
+    _poste(monkeypatch, _Rep(400, {"error": "invalid_request",
+                                   "error_description": "unknown rt-tres-secret"}))
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.access_token_for(LIGNE, champs)
+    assert e.value.code == "api_oauth_renewal_refused"
+    for t in (e.value.message, e.value.ecran or ""):
+        assert "rt-tres-secret" not in t and "[redacted]" in t
