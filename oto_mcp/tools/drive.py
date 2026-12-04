@@ -106,18 +106,80 @@ _DEFAULT_EXPORT_BY_SOURCE = {
 # media upload onto it would re-import the whole document from the bytes. Refused by
 # `drive_act(op="replace_content")`, which names the tool that edits it.
 _NATIVE_PREFIX = "application/vnd.google-apps."
+# What `drive_act` reads before replacing: the type (native refusal), the head revision
+# (kept before the write), and what the preview tells — owners, sharing, shared drive.
+_BEFORE_FIELDS = ("id,name,mimeType,size,modifiedTime,webViewLink,headRevisionId,"
+                  "owners(displayName,emailAddress),shared,driveId,permissionIds,"
+                  "permissions(type,role)")
 # What `files.update` gives back after a replacement: the proof the id did not change.
 _REPLACED_FIELDS = "id,name,mimeType,size,modifiedTime,version,headRevisionId,webViewLink"
+_LINK_VERB = {"reader": "read", "commenter": "comment on", "writer": "edit"}
+_KEPT = "the replaced version is kept with no time limit (pinned in the file's version history)"
 
 
 def _mime_only(mime: Optional[str]) -> str:
     return (mime or "").split(";")[0].strip().lower()
 
 
+def _google_refusal(what: str, e: Exception) -> McpError:
+    """A refusal from Google, told by its HTTP status and Google's reason only — never the
+    raw message of the error, which carries the URL that was called."""
+    from googleapiclient.errors import HttpError
+    if not isinstance(e, HttpError):
+        return _bad(f"{what}: Google Drive did not answer ({type(e).__name__}).")
+    import json
+    reason = None
+    try:
+        errors = (json.loads(e.content or b"{}").get("error") or {}).get("errors") or []
+        reason = errors[0].get("reason") if errors else None
+    except (ValueError, AttributeError):
+        reason = None
+    status = getattr(e.resp, "status", None)
+    return _bad(f"{what}: Google Drive refused (HTTP {status}"
+                f"{', ' + reason if reason else ''}).")
+
+
+def _before_replace(client, file_id: str) -> dict:
+    try:
+        return client.service.files().get(fileId=file_id, fields=_BEFORE_FIELDS,
+                                          supportsAllDrives=True).execute()
+    except Exception as e:
+        raise _google_refusal(f"reading {file_id!r}", e) from None
+
+
+def _sharing(meta: dict) -> dict:
+    """What the preview tells about who sees the file: its owners, whether it is shared,
+    whether anyone with the link can open it, and its shared drive."""
+    anyone = next((p for p in meta.get("permissions") or [] if p.get("type") == "anyone"),
+                  None)
+    if anyone is None and "anyoneWithLink" in (meta.get("permissionIds") or []):
+        anyone = {"role": "reader"}
+    out = {"owners": [{"name": o.get("displayName"), "email": o.get("emailAddress")}
+                      for o in meta.get("owners") or []],
+           "shared": bool(meta.get("shared")),
+           "shared_drive": meta.get("driveId")}
+    if anyone is not None:
+        out["link_access"] = (f"anyone with the link can "
+                              f"{_LINK_VERB.get(anyone.get('role'), 'read')} it")
+    return out
+
+
+def _keep_head_revision(client, file_id: str, revision_id: str) -> None:
+    """Pin the revision about to be replaced, so that it is kept with no time limit
+    (Drive purges unpinned revisions after 30 days). Before any write: if it fails,
+    nothing is written."""
+    try:
+        client.service.revisions().update(fileId=file_id, revisionId=revision_id,
+                                          body={"keepForever": True},
+                                          fields="id,keepForever").execute()
+    except Exception as e:
+        raise _google_refusal(f"keeping the current version of {file_id!r} "
+                              "(nothing was replaced)", e) from None
+
+
 def _replace_content(client, file_id: str, data: bytes, mime: str) -> dict:
-    """A new revision of `file_id` from `data`: `files.update` with media, the file's
-    own mime, and the new revision kept forever (Drive purges the others after 30
-    days). No metadata in the body: name, parents and sharing stay as they are.
+    """A new revision of `file_id` from `data`: `files.update` with media and the file's
+    own mime. No metadata in the body: name, parents and sharing stay as they are.
 
     Through the Google service of the lib's existing client (`DriveClient.service`),
     not a lib method: this gesture is transitional (see the module docstring)."""
@@ -125,10 +187,10 @@ def _replace_content(client, file_id: str, data: bytes, mime: str) -> dict:
     media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime, resumable=True)
     try:
         return client.service.files().update(
-            fileId=file_id, media_body=media, keepRevisionForever=True,
-            supportsAllDrives=True, fields=_REPLACED_FIELDS).execute()
+            fileId=file_id, media_body=media, supportsAllDrives=True,
+            fields=_REPLACED_FIELDS).execute()
     except Exception as e:
-        raise _bad(f"Drive refused to replace the content of {file_id!r}: {e}") from None
+        raise _google_refusal(f"replacing the content of {file_id!r}", e) from None
 
 
 def _office_file_url(data: bytes, filename: str, sub: str, mime: str) -> dict:
@@ -409,14 +471,15 @@ def register(mcp: FastMCP) -> None:
         `drive_file`.
 
         ⚠️ `dry_run` defaults to **True**: the call only describes the file that would
-        be replaced (name, size, type, last modification) and the incoming content,
-        and writes nothing. Pass `dry_run=false` deliberately to replace.
+        be replaced (name, size, type, last modification, owners, who it is shared
+        with, its shared drive) and the incoming content, and writes nothing. Pass
+        `dry_run=false` deliberately to replace.
 
-        The new content becomes the file's current revision, kept forever; the
-        replaced one stays in the file's version history (Drive purges unkept
-        revisions after 30 days). The file keeps its type: a source of another type
-        is refused. A Google-native file (Doc, Sheet, Slides) is refused — its
-        content is edited with the Docs or Sheets tools, never re-imported.
+        The replaced version is kept with no time limit: it is pinned in the file's
+        version history before the new content is written (if Google refuses to keep
+        it, nothing is replaced). The file keeps its type: a source of another type is
+        refused. A Google-native file (Doc, Sheet, Slides) is refused — its content is
+        edited with the Docs or Sheets tools, never re-imported.
 
         Args:
             op: "replace_content".
@@ -431,17 +494,17 @@ def register(mcp: FastMCP) -> None:
         if op != "replace_content":
             raise _bad(f"Invalid `op`: {op!r} (expected: replace_content).")
         client = await _client_for_user_async(account)
-        from oto.tools.google.drive.lib.drive_client import DriveClientError
-        try:
-            meta = await asyncio.to_thread(client.get_file_metadata, file_id)
-        except DriveClientError as e:
-            raise _bad(str(e)) from None
+        meta = await asyncio.to_thread(_before_replace, client, file_id)
         mime = meta.get("mimeType") or ""
         name = meta.get("name") or file_id
         if mime.startswith(_NATIVE_PREFIX):
             raise _bad(f"\"{name}\" is a Google-native file ({mime}): its content is not "
                        "replaced by an upload, which would re-import the whole document. "
                        "Edit it with the Google Docs or Google Sheets tools.")
+        head = meta.get("headRevisionId")
+        if not head:
+            raise _bad(f"\"{name}\": Google Drive gave no current version to keep, so "
+                       "its content is not replaced.")
         rf = await asyncio.to_thread(_resolve_upload, source)
         incoming = _mime_only(rf.mime)
         if incoming not in ("", "application/octet-stream") and incoming != _mime_only(mime):
@@ -452,11 +515,15 @@ def register(mcp: FastMCP) -> None:
             return {"dry_run": True, "would": "replace_content",
                     "file": {k: meta.get(k) for k in ("id", "name", "mimeType", "size",
                                                       "modifiedTime", "webViewLink")},
+                    "sharing": _sharing(meta),
                     "incoming": {"filename": rf.filename, "mimeType": rf.mime,
                                  "size": len(rf.data)},
+                    "replaced_version": _KEPT,
                     "note": ("Nothing was written. Call again with dry_run=false to "
                              "replace the content: same id, name and sharing.")}
-        return await asyncio.to_thread(_replace_content, client, file_id, rf.data, mime)
+        await asyncio.to_thread(_keep_head_revision, client, file_id, head)
+        out = await asyncio.to_thread(_replace_content, client, file_id, rf.data, mime)
+        return {**out, "replaced_version": _KEPT, "kept_revision_id": head}
 
     @mcp.tool()
     async def drive_access(
