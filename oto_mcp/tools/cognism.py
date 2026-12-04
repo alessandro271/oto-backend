@@ -40,6 +40,8 @@ here, 5 in flight) and answer a compact receipt whose `redeem_ids`/`account_ids`
 go straight to `cognism_redeem` — enrich stays a preview (no email/phone), the
 reveal stays on its own tool. `cognism_redeem` takes ≤ 100 ids and sends them 20 at a time;
 what early chunks revealed (and paid) is never lost when a later one fails.
+`cognism_opt_out` covers the Compliance API (free): with it, every request of
+Cognism's public API collection has a tool.
 
 Three tools stay STANDALONE:
 - `cognism_enrich_contact` / `cognism_enrich_account`: DISJOINT variants —
@@ -246,6 +248,14 @@ def _run_batch(items: list, fn) -> list:
     finally:
         pool.shutdown(wait=True)
     return [r for r in results if r is not None]
+
+
+def _check_values(values, name: str) -> list:
+    if not isinstance(values, list) or not values:
+        raise _bad(f"`{name}` must be a non-empty list.")
+    if len(values) > _BULK_MAX_ITEMS:
+        raise _bad(f"`{name}`: {len(values)} values — max {_BULK_MAX_ITEMS} per call.")
+    return values
 
 
 def _enrich_receipt(target: str, outcomes: list, compact: bool) -> dict:
@@ -663,6 +673,58 @@ def register(mcp: FastMCP) -> None:
         if target == "contact":
             return _run(lambda c: c.contact_entitlement())
         return _run(lambda c: c.account_entitlement())
+
+    @mcp.tool()
+    def cognism_opt_out(
+        op: Literal["email", "id", "list"],
+        email: Optional[str] = None,
+        emails: Optional[list[str]] = None,
+        contact_id: Optional[str] = None,
+        contact_ids: Optional[list[str]] = None,
+        page_size: int = 100,
+        page_key: Optional[str] = None,
+    ) -> dict:
+        """Has a contact opted out of Cognism? Check BEFORE sequencing anyone
+        found through Cognism (GDPR). FREE: no credits (Cognism Compliance API).
+
+        `op`:
+        - **"email"**: one `email`, or up to 50 `emails`.
+        - **"id"**: one Cognism `contact_id`, or up to 50 `contact_ids` (the `id`
+          from a search, enrich or redeem).
+        - **"list"**: the full opt-out list, paged — `page_size` (default 100) and
+          the `page_key` returned by the previous page.
+
+        Returns, for one value: `{"opted_out": bool, "record"?}`. For several:
+        `{total, opted_out: [values], not_opted_out: [values], failed: [{value,
+        error}]}`. For "list": Cognism's page as is.
+        """
+        if op not in ("email", "id", "list"):
+            raise _bad("op must be 'email', 'id' or 'list'")
+        if op == "list":
+            return _run(lambda c: c.opt_out_list(page_size=page_size, page_key=page_key))
+        one, many = (email, emails) if op == "email" else (contact_id, contact_ids)
+        names = ("email", "emails") if op == "email" else ("contact_id", "contact_ids")
+        if (one is None) == (many is None):
+            raise _bad(f"cognism_opt_out(op='{op}') needs exactly one of "
+                       f"`{names[0]}` or `{names[1]}`.")
+        method = "opt_out_by_email" if op == "email" else "opt_out_by_id"
+        if one is not None:
+            return _run(lambda c: getattr(c, method)(one))
+        values = _check_values(many, names[1])
+
+        def _all(c):
+            return _run_batch(values, lambda v: getattr(c, method)(v))
+
+        outcomes = _run(_all, units=lambda out: len(out))
+        receipt = {"total": len(values), "opted_out": [], "not_opted_out": [], "failed": []}
+        for i, ok, val in outcomes:
+            if not ok:
+                receipt["failed"].append({"value": values[i], "error": val})
+            elif val.get("opted_out"):
+                receipt["opted_out"].append(values[i])
+            else:
+                receipt["not_opted_out"].append(values[i])
+        return receipt
 
     @mcp.tool()
     def cognism_filter_values(
