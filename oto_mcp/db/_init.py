@@ -958,6 +958,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
         conn.execute(rowlock.DDL_COLONNE_DERNIERE_PRISE)
     if _index_absent(conn, rowlock.INDEX_FILE):
         conn.execute(rowlock.DDL_INDEX_FILE)
+    # Les lignes que tient un RUN (`claimed_run = %s`), sous le verdict CONCURRENTLY :
+    # construit ici sur une base neuve seulement ; une base servie le reçoit de la
+    # révision `20261204_1600_lignes_par_run` ou à la main. APRÈS la colonne.
+    index_concurrent.poser_au_demarrage(conn, rowlock.INDEX_PAR_RUN)
     # La RÉVISION de ligne (12/09/2026) : colonne `rev` + le premier déclencheur du
     # dépôt, qui l'avance quelle que soit la version du code qui écrit (bleu/vert sur
     # base partagée). Posé seulement s'il manque — cf. `db/revision.py`. Appelé par le
