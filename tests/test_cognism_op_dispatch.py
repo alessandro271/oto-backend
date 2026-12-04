@@ -38,7 +38,7 @@ def client(monkeypatch):
     monkeypatch.setattr("oto.tools.cognism.client.CognismClient",
                         lambda api_key=None: inst)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("k", False))
+                        lambda provider, account=None, units=1: ("k", False))
     return inst
 
 
