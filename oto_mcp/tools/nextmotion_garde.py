@@ -22,6 +22,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from .. import access
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
+from .nextmotion_entrees import LIBELLE_MAX, OBJETS_ENTIERS
 
 if TYPE_CHECKING:
     from oto.tools.nextmotion import NextmotionClient
@@ -374,6 +375,15 @@ def _check_fields(kind: str, op: str, obj: dict, accepted: tuple, path: str) -> 
         raise _bad(f"`{path}`: field(s) not accepted by kind={kind!r} op={op!r}: "
                    f"{', '.join('`' + u + '`' for u in unknown)}. Accepted: "
                    f"{', '.join(sorted(names))}.")
+    name_value = obj.get("name")
+    if isinstance(name_value, str) and len(name_value) > LIBELLE_MAX:
+        raise _bad(f"`{path}.name`: a label of {LIBELLE_MAX} characters at most.")
+    for name in names - set(subs) - OBJETS_ENTIERS.get(kind, frozenset()):
+        value = obj.get(name)
+        if isinstance(value, dict) or (isinstance(value, list)
+                                       and any(isinstance(v, (dict, list)) for v in value)):
+            raise _bad(f"`{path}.{name}`: a value, or a list of values, is expected — "
+                       f"not an object (kind={kind!r} op={op!r}).")
     for name, sub in subs.items():
         value = obj.get(name)
         rows = value if isinstance(value, list) else [value]

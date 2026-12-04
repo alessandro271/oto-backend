@@ -172,6 +172,7 @@ def test_ce_qu_emet_une_cle_emettrice_reste_verrouille(monkeypatch):
                      body={"scopes": {"namespaces": {"12": "write"}}, "ttl_days": 30})
     assert code == 201, out
     assert (vus[-1]["verrou_org"], vus[-1]["verrou_org_id"]) == (True, 2)
+    assert vus[-1]["kind"] == "org", "l'enfant d'une clé d'org est une clé d'org"
 
 
 # --- 3. La base -----------------------------------------------------------------
