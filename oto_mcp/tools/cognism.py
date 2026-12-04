@@ -4,8 +4,10 @@ identity enrichment.
 Classic connector (`kind="tools"`) on Cognism's synchronous REST API
 (developers.cognism.com). LLM contract curated here; the HTTP client lives in
 oto-core (`oto.tools.cognism.client.CognismClient`). Standard key cascade
-(`resolve_api_key("cognism")`: BYO user > BYO org) — no platform mode
-(key shared at org scale via BYO org, not an Otomata grant).
+(`resolve_api_key("cognism")`: BYO user > BYO org > platform key). The platform
+key is served on explicit grant only (`providers/cognism.py`: data bought by
+credit, `platform_key_open=False`); on it, the quota is checked for the whole
+batch BEFORE the call (`units=`) and debited on what was actually served.
 
 The filter DSL (`filters`) is a dict passed almost as is to Cognism — too
 large (~150 fields, deep nesting) to be modeled field by field
@@ -39,7 +41,10 @@ ids per request. `cognism_enrich_contact`/`_account` take `items` (≤ 50, a loo
 here, 5 in flight) and answer a compact receipt whose `redeem_ids`/`account_ids`
 go straight to `cognism_redeem` — enrich stays a preview (no email/phone), the
 reveal stays on its own tool. `cognism_redeem` takes ≤ 100 ids and sends them 20 at a time;
-what early chunks revealed (and paid) is never lost when a later one fails.
+what early chunks revealed (and paid) is never lost when a later one fails. Both
+batch paths stop starting requests once one could no longer finish before the
+REST invoke timeout, and answer a partial receipt (done / `not_attempted`).
+Platform metering: one unit per item enriched, one per record revealed.
 
 Three tools stay STANDALONE:
 - `cognism_enrich_contact` / `cognism_enrich_account`: DISJOINT variants —
@@ -56,6 +61,8 @@ Three tools stay STANDALONE:
 """
 from __future__ import annotations
 
+import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal, Optional
@@ -66,6 +73,8 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, session_org
 from ..connectors import verify as connector_verify
+
+logger = logging.getLogger(__name__)
 
 
 def _verify(fields: dict, config: dict | None = None) -> None:
@@ -152,9 +161,13 @@ def trim_hiring_events(result, keep: Optional[int]):
 #
 # Caps come from the REST invoke timeout (`capabilities/tools_me.py`, 45 s): 50
 # enrich calls at 5 in flight is ~10 round-trips of ~1-2 s; 100 redeem ids is 5
-# sequential calls, cut by `_REDEEM_BUDGET_S` so a slow Cognism never makes the
+# sequential calls. A request only STARTS if it can end (client timeout) before
+# `_DEADLINE_S`, a margin under the 45 s: a slow Cognism must never make the
 # caller time out AFTER credits were spent (paid records would be lost).
-_REDEEM_BUDGET_S = 25.0
+_DEADLINE_S = 40.0
+# `CognismClient.TIMEOUT` (oto-core), copied here because tests replace the
+# client class; `test_cognism_batches` checks both stay equal.
+_CLIENT_TIMEOUT_S = 30.0
 _BULK_MAX_ITEMS = 50
 _BULK_CONCURRENCY = 5
 _REDEEM_CHUNK = 20
@@ -174,6 +187,32 @@ def _status(exc: Exception) -> Optional[int]:
     if code is None:
         code = getattr(getattr(exc, "response", None), "status_code", None)
     return code
+
+
+def _time_left(started: float) -> bool:
+    """True if a request started now can still end before `_DEADLINE_S`."""
+    return time.monotonic() - started + _CLIENT_TIMEOUT_S <= _DEADLINE_S
+
+
+def _error_message(exc: Exception) -> str:
+    """The actionable message for a failed Cognism call — one wording for a
+    solo call, a batch item and a redeem chunk (never the raw exception alone).
+    ValueError = refused client-side before any network call: its text IS the
+    message."""
+    if isinstance(exc, ValueError):
+        return str(exc)
+    status = _status(exc)
+    if status and status >= 500:
+        return (f"Cognism returned a server error ({status}). An upstream 5xx "
+                "does not prove an outage: first check the call's "
+                "parameters. If the input is correct: a single new "
+                "attempt, deferred.")
+    if status == 401:
+        return "Cognism key invalid or revoked (401). Check the key that was set."
+    if status == 429:
+        return ("Cognism rate limit reached (429). Wait about a minute, then retry "
+                "only what failed.")
+    return f"Cognism could not process the request ({exc})."
 
 
 def _fatal(exc: Exception) -> bool:
@@ -226,29 +265,60 @@ def _summary(res, target: str) -> dict:
     return out
 
 
-def _run_batch(items: list, fn) -> list:
+_NOT_STARTED = object()
+
+
+def _run_batch(items: list, fn) -> tuple[list, list, Optional[Exception]]:
     """`fn(item)` for each item, `_BULK_CONCURRENCY` in flight. Returns
-    `(index, ok, value_or_error)` in INDEX order. A fatal error (see `_fatal`)
-    cancels what has not started and re-raises."""
-    results: list = [None] * len(items)
+    `(outcomes, not_attempted, fatal)`: `outcomes` = `(index, ok, value_or_message)`
+    in INDEX order for the items actually sent; `not_attempted` = indexes never
+    started, because a fatal error (see `_fatal`) stopped the batch or because a
+    request started at that moment could no longer end before `_DEADLINE_S`;
+    `fatal` = that error, or None. What was answered before a fatal error is
+    kept."""
+    started = time.monotonic()
+    stop = threading.Event()
+
+    def _guarded(item):
+        if stop.is_set() or not _time_left(started):
+            return _NOT_STARTED
+        try:
+            return fn(item)
+        except Exception as e:
+            if _fatal(e):
+                stop.set()  # before this worker takes another item
+            raise
+
+    fatal: Optional[Exception] = None
     pool = ThreadPoolExecutor(max_workers=min(_BULK_CONCURRENCY, len(items)))
-    futures = {pool.submit(fn, it): i for i, it in enumerate(items)}
+    futures = [pool.submit(_guarded, it) for it in items]
     try:
         for fut in as_completed(futures):
-            i = futures[fut]
-            try:
-                results[i] = (i, True, fut.result())
-            except Exception as e:
-                if _fatal(e):
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise
-                results[i] = (i, False, str(e))
+            exc = None if fut.cancelled() else fut.exception()
+            if exc is not None and fatal is None and _fatal(exc):
+                fatal = exc
+                stop.set()
+                for f in futures:
+                    f.cancel()
     finally:
         pool.shutdown(wait=True)
-    return [r for r in results if r is not None]
+    outcomes, not_attempted = [], []
+    for i, fut in enumerate(futures):
+        if fut.cancelled():
+            not_attempted.append(i)
+            continue
+        exc = fut.exception()
+        if exc is not None:
+            outcomes.append((i, False, _error_message(exc)))
+        elif fut.result() is _NOT_STARTED:
+            not_attempted.append(i)
+        else:
+            outcomes.append((i, True, fut.result()))
+    return outcomes, not_attempted, fatal
 
 
-def _enrich_receipt(target: str, outcomes: list, compact: bool) -> dict:
+def _enrich_receipt(target: str, total: int, outcomes: list, not_attempted: list,
+                    fatal: Optional[Exception], compact: bool) -> dict:
     results, failed = [], []
     for i, ok, val in outcomes:
         if not ok:
@@ -260,7 +330,7 @@ def _enrich_receipt(target: str, outcomes: list, compact: bool) -> dict:
         results.append(row)
     matched = [r for r in results if r.get("match", True) is not None]
     receipt = {
-        "total": len(outcomes),
+        "total": total,
         "matched": len(matched),
         "unmatched": len(results) - len(matched),
         "failed": failed,
@@ -270,12 +340,22 @@ def _enrich_receipt(target: str, outcomes: list, compact: bool) -> dict:
         receipt["redeem_ids"] = [r["redeemId"] for r in matched if r.get("redeemId")]
     else:
         receipt["account_ids"] = [r["id"] for r in matched if r.get("id")]
-    receipt["next_step"] = (
+    next_step = (
         "Enrich is a preview: no email or phone yet. Reveal the matches with "
         + ("cognism_redeem(op='contact', redeem_ids=<redeem_ids>) — SPENDS CREDITS, "
            "one per contact." if target == "contact" else
            "cognism_redeem(op='account', ids=<account_ids>).")
     )
+    if fatal is not None:
+        receipt["error"] = _error_message(fatal)
+    if not_attempted:
+        receipt["not_attempted"] = not_attempted
+        why = ("the error above stopped the batch" if fatal is not None else
+               "Cognism was too slow to finish them in time")
+        next_step = (f"PARTIAL: {len(not_attempted)} item(s) never sent ({why}) — "
+                     "their indexes are in `not_attempted`; send only those again. "
+                     + next_step)
+    receipt["next_step"] = next_step
     return receipt
 
 
@@ -292,8 +372,9 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
 
     The first chunk failing raises (nothing was spent). A later chunk failing
     must NOT lose what earlier chunks already paid for: its ids go to
-    `failed`, and after a fatal error — or once `_REDEEM_BUDGET_S` is spent —
-    the rest to `not_attempted`."""
+    `failed`, and after a fatal error — or once a chunk could no longer end
+    before `_DEADLINE_S` — the rest to `not_attempted`. `calls` = requests
+    actually sent."""
     started = time.monotonic()
     chunks = [values[i:i + _REDEEM_CHUNK] for i in range(0, len(values), _REDEEM_CHUNK)]
     if len(chunks) == 1:
@@ -301,20 +382,20 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
     merged: Optional[dict] = None
     failed: list = []
     not_attempted: list = []
+    sent = 0
     for n, chunk in enumerate(chunks):
-        if n and time.monotonic() - started > _REDEEM_BUDGET_S:
-            for rest in chunks[n:]:
-                not_attempted.extend(rest)
+        if n and not _time_left(started):
+            not_attempted = [v for rest in chunks[n:] for v in rest]
             break
+        sent += 1
         try:
             res = call(**{key: chunk})
         except Exception as e:
             if n == 0:
                 raise
-            failed.append({key: chunk, "error": str(e)})
+            failed.append({key: chunk, "error": _error_message(e)})
             if _fatal(e):
-                for rest in chunks[n + 1:]:
-                    not_attempted.extend(rest)
+                not_attempted = [v for rest in chunks[n + 1:] for v in rest]
                 break
             continue
         if not isinstance(res, dict):
@@ -332,13 +413,28 @@ def _redeem_chunked(call, key: str, values: list) -> dict:
             if isinstance(res.get(tk), int):
                 merged[tk] = (merged.get(tk) or 0) + res[tk]
     merged = merged or {"total": 0, "result": []}
-    if len(chunks) > 1:
-        merged["calls"] = len(chunks)
+    merged["calls"] = sent
     if failed:
         merged["failed"] = failed
     if not_attempted:
         merged["not_attempted"] = {key: not_attempted}
+        merged["next_step"] = (
+            f"PARTIAL: {len(not_attempted)} id(s) never sent (not charged) — "
+            f"call cognism_redeem again with only `not_attempted.{key}`.")
     return merged
+
+
+def _revealed(result, submitted: int) -> int:
+    """Records a redeem revealed = the platform units it costs (one per contact
+    or company revealed, as `apollo` counts its credits). An answer without a
+    readable record list is counted on the ids submitted — the safe side for
+    the quota — and SAID in the log, never guessed silently."""
+    rk = _records_key(result) if isinstance(result, dict) else None
+    if rk is None:
+        logger.warning("cognism_redeem: no record list in Cognism's answer — "
+                       "platform units counted on the %d ids submitted", submitted)
+        return submitted
+    return len(result[rk])
 
 
 def register(mcp: FastMCP) -> None:
@@ -346,38 +442,26 @@ def register(mcp: FastMCP) -> None:
 
     connector_verify.register("cognism", _verify)
 
-    def _client() -> tuple[CognismClient, bool]:
-        key, is_platform = access.resolve_api_key("cognism")
+    def _client(units: int = 1) -> tuple[CognismClient, bool]:
+        # `units`: what the call may debit at most, so that the platform key's
+        # quota is checked for the whole batch before the first request.
+        key, is_platform = access.resolve_api_key("cognism", units=units)
         return CognismClient(api_key=key), is_platform
 
-    def _run(fn, units=lambda result: 1):
-        """Run a Cognism call: translates an error into an actionable McpError
-        (ValueError = invalid filter detected client-side, no network call;
-        upstream 5xx = retry; 401 = invalid key; otherwise = Cognism error as
-        is) and counts platform usage on success (platform mode
-        currently not open for Cognism, de facto no-op)."""
-        client, is_platform = _client()
+    def _run(fn, units=lambda result: 1, need: int = 1):
+        """Run a Cognism call: `need` = the most units it may debit (quota checked
+        on it before anything is sent), `units(result)` = what it did debit,
+        counted on success on the platform key. An error becomes an actionable
+        McpError (`_error_message`)."""
+        client, is_platform = _client(units=need)
         try:
             result = fn(client)
         except McpError:
             raise
-        except ValueError as e:
-            raise McpError(ErrorData(code=INVALID_PARAMS, message=str(e)))
         except Exception as e:
-            resp = getattr(e, "response", None)
-            status = getattr(resp, "status_code", None)
-            if status and status >= 500:
-                msg = (f"Cognism returned a server error ({status}). An upstream 5xx "
-                       "does not prove an outage: first check the call's "
-                       "parameters. If the input is correct: a single new "
-                       "attempt, deferred.")
-            elif status == 401:
-                msg = "Cognism key invalid or revoked (401). Check the key that was set."
-            else:
-                msg = f"Cognism could not process the request ({e})."
-            raise McpError(ErrorData(code=INVALID_PARAMS, message=msg))
+            raise McpError(ErrorData(code=INVALID_PARAMS, message=_error_message(e)))
         if is_platform:
-            session_org.note_call_trace(units=max(1, units(result)))
+            session_org.note_call_trace(units=units(result))
         return result
 
     def _enrich_many(target: str, items, solo: dict, compact: bool) -> dict:
@@ -395,9 +479,16 @@ def register(mcp: FastMCP) -> None:
             method = c.enrich_contact if target == "contact" else c.enrich_account
             return method(**{k: item.get(k) for k in allowed})
 
-        outcomes = _run(lambda c: _run_batch(batch, lambda it: _one(c, it)),
-                        units=lambda out: len(out))
-        return _enrich_receipt(target, outcomes, compact)
+        def _go(c):
+            outcomes, not_attempted, fatal = _run_batch(batch, lambda it: _one(c, it))
+            if fatal is not None and not any(ok for _, ok, _ in outcomes):
+                raise fatal  # nothing answered: the call fails as a solo one would
+            return _enrich_receipt(target, len(batch), outcomes, not_attempted,
+                                   fatal, compact)
+
+        # One unit per item Cognism answered (matched or not).
+        return _run(_go, units=lambda r: r["matched"] + r["unmatched"],
+                    need=len(batch))
 
     @mcp.tool()
     def cognism_search(
@@ -475,10 +566,10 @@ def register(mcp: FastMCP) -> None:
         Returns Cognism's answer with the full records (`total` + `result`, or
         `totalResults` + `results`). Up to 100 ids per call: Cognism takes 20 per
         request, so more are sent 20 at a time and merged into one answer
-        (`calls` = requests made). If a later batch fails, what earlier batches
-        revealed is still returned — the failed ids are in `failed` (and, after a
-        key/network error or when Cognism is too slow to finish in time, the
-        unsent ones in `not_attempted`): retry only those.
+        (`calls` = requests actually sent). If a later batch fails, what earlier
+        batches revealed is still returned — the failed ids are in `failed` (and,
+        after a key/network error or when Cognism is too slow to finish in time,
+        the unsent ones, not charged, in `not_attempted`): retry only those.
 
         Args:
             op: contact | account.
@@ -520,12 +611,10 @@ def register(mcp: FastMCP) -> None:
                                     merge_phones_and_locations=merge_phones_and_locations),
                 key, values)
 
-        def _units(result):
-            # One unit per upstream request, as before chunking (1 call = 1):
-            # the platform price is not changed here.
-            return result.get("calls", 1) if isinstance(result, dict) else 1
-
-        result = _run(_go, units=_units)
+        # One unit per record revealed (decided 04/12/2026, as `apollo`): the
+        # quota is checked on every id submitted, debited on what came back.
+        result = _run(_go, units=lambda r: _revealed(r, len(values)),
+                      need=len(values))
         return trim_hiring_events(result, max_hiring_events)
 
     @mcp.tool()
@@ -562,8 +651,11 @@ def register(mcp: FastMCP) -> None:
         [{index, id, redeemId, fullName, jobTitle, account, matchScore,
         available}], redeem_ids}` — `available` lists the paid fields the match
         holds (email, mobilePhoneNumbers, directPhoneNumbers…) and `redeem_ids`
-        goes straight to `cognism_redeem(op="contact", redeem_ids=…)`. A bad key
-        or network error stops the batch; any other error stays on its item.
+        goes straight to `cognism_redeem(op="contact", redeem_ids=…)`. Any error
+        stays on its item, except a bad key or network error: it stops the batch,
+        what was answered comes back with that `error`. Items never sent (that
+        error, or Cognism too slow to finish in time) are listed by index in
+        `not_attempted`: send only those again.
         More than 50 rows (a whole table): a recipe or `waterfall_person`.
 
         Args:
@@ -620,7 +712,8 @@ def register(mcp: FastMCP) -> None:
         Returns a receipt: `{total, matched, unmatched, failed: [{index, error}],
         results: [{index, id, name, matchScore, available}], account_ids}` —
         `account_ids` goes straight to `cognism_redeem(op="account", ids=…)` for
-        the full company records.
+        the full company records. Errors and items never sent (`not_attempted`,
+        by index): as for `cognism_enrich_contact`.
 
         Args:
             website / domain / linkedin_url: unique identifiers — best

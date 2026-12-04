@@ -7,6 +7,7 @@ error split, the 20-id chunking with both response shapes, and that credits
 already spent on early chunks are never lost when a later one fails.
 """
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,8 +30,46 @@ def client(monkeypatch):
     monkeypatch.setattr("oto.tools.cognism.client.CognismClient",
                         lambda api_key=None: inst)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("k", False))
+                        lambda provider, account=None, units=1: ("k", False))
     return inst
+
+
+@pytest.fixture
+def platform(monkeypatch):
+    """Platform key: records the `units` asked of the resolver (quota checked
+    before the call) and the `units` traced (debited after it)."""
+    asked, traced = [], []
+
+    def resolve(provider, account=None, units=1):
+        asked.append(units)
+        return "k", True
+    monkeypatch.setattr("oto_mcp.access.resolve_api_key", resolve)
+    monkeypatch.setattr("oto_mcp.session_org.note_call_trace",
+                        lambda units=None, **kw: traced.append(units))
+    return SimpleNamespace(asked=asked, traced=traced)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A fake clock in the cognism module only: `clock.t` seconds since the call."""
+    from oto_mcp.tools import cognism as C
+    c = SimpleNamespace(t=0.0)
+    monkeypatch.setattr(C, "time", SimpleNamespace(monotonic=lambda: c.t))
+    return c
+
+
+def _sequential(monkeypatch):
+    from oto_mcp.tools import cognism as C
+    monkeypatch.setattr(C, "_BULK_CONCURRENCY", 1)
+
+
+def _records(ids, step=None, clock=None):
+    def redeem(*, ids=None, redeem_ids=None, merge_phones_and_locations=False):
+        if clock is not None:
+            clock.t += step
+        vals = ids or redeem_ids
+        return {"total": len(vals), "result": [{"id": i} for i in vals]}
+    return redeem
 
 
 def _http(status):
@@ -117,15 +156,68 @@ def test_solo_enrich_unchanged(client):
     assert out == _contact_hit(1)
 
 
-def test_platform_batch_meters_one_unit_per_item(client, monkeypatch):
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("k", True))
-    seen = []
-    monkeypatch.setattr("oto_mcp.session_org.note_call_trace",
-                        lambda units=1, **kw: seen.append(units))
+def test_platform_batch_meters_one_unit_per_item(client, platform):
     client.enrich_contact.return_value = _contact_hit(1)
     _tool("cognism_enrich_contact")(items=[{"email": "a@x.io"}, {"email": "b@x.io"}])
-    assert seen == [2]
+    assert platform.traced == [2]
+
+
+def test_platform_quota_checked_for_the_whole_enrich_batch(client, platform):
+    def enrich(**kw):
+        if kw["email"].startswith("bad"):
+            raise _http(400)
+        return _contact_hit(1)
+    client.enrich_contact.side_effect = enrich
+    _tool("cognism_enrich_contact")(items=[{"email": f"{i}@x.io"} for i in range(6)]
+                                    + [{"email": "bad@x.io"}])
+    assert platform.asked == [7]     # before any call: the whole batch
+    assert platform.traced == [6]    # after: only the items Cognism answered
+
+
+def test_item_error_is_the_guided_message(client):
+    def enrich(**kw):
+        if kw["email"] == "5xx@x.io":
+            raise _http(503)
+        if kw["email"] == "429@x.io":
+            raise _http(429)
+        return _contact_hit(1)
+    client.enrich_contact.side_effect = enrich
+    out = _tool("cognism_enrich_contact")(items=[
+        {"email": "5xx@x.io"}, {"email": "429@x.io"}, {"email": "ok@x.io"}])
+    errors = {f["index"]: f["error"] for f in out["failed"]}
+    assert errors[0].startswith("Cognism returned a server error (503)")
+    assert errors[1].startswith("Cognism rate limit reached (429)")
+
+
+def test_fatal_mid_enrich_keeps_what_was_answered(client, monkeypatch):
+    _sequential(monkeypatch)
+
+    def enrich(**kw):
+        if kw["email"] != "0@x.io":
+            raise _http(401)
+        return _contact_hit(0)
+    client.enrich_contact.side_effect = enrich
+    out = _tool("cognism_enrich_contact")(items=[{"email": f"{i}@x.io"} for i in range(5)])
+    assert out["redeem_ids"] == ["r0"]
+    assert out["error"].startswith("Cognism key invalid or revoked (401)")
+    assert out["failed"] == [{"index": 1, "error": out["error"]}]
+    assert out["not_attempted"] == [2, 3, 4]
+    assert client.enrich_contact.call_count == 2
+    assert out["next_step"].startswith("PARTIAL: 3 item(s)")
+
+
+def test_enrich_stops_before_the_item_that_could_not_finish(client, clock, monkeypatch):
+    _sequential(monkeypatch)
+
+    def enrich(**kw):
+        clock.t += 6.0  # 0 → 6 → 12: a 3rd request would end at 12 + 30 > 40
+        return _contact_hit(kw["email"][0])
+    client.enrich_contact.side_effect = enrich
+    out = _tool("cognism_enrich_contact")(items=[{"email": f"{i}@x.io"} for i in range(5)])
+    assert client.enrich_contact.call_count == 2
+    assert out["total"] == 5 and out["matched"] == 2
+    assert out["not_attempted"] == [2, 3, 4]
+    assert "error" not in out
 
 
 # --- redeem chunking --------------------------------------------------------------
@@ -201,27 +293,61 @@ def test_redeem_refused_before_any_call(client, kwargs, msg):
     client.redeem_contacts.assert_not_called()
 
 
-def test_redeem_meters_one_unit_per_upstream_call(client, monkeypatch):
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("k", True))
-    seen = []
-    monkeypatch.setattr("oto_mcp.session_org.note_call_trace",
-                        lambda units=1, **kw: seen.append(units))
-    client.redeem_contacts.side_effect = lambda *, ids=None, **k: {
-        "total": len(ids), "result": [{"id": i} for i in ids]}
-    _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(25)])
-    assert seen == [2]
+def test_redeem_meters_one_unit_per_contact_revealed(client, platform):
+    # 25 ids submitted, Cognism reveals 23 (two unknown in the 2nd request).
+    def redeem(*, ids=None, **k):
+        kept = [i for i in ids if i not in ("c23", "c24")]
+        return {"total": len(kept), "result": [{"id": i} for i in kept]}
+    client.redeem_contacts.side_effect = redeem
+    out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(25)])
+    assert platform.asked == [25]    # quota checked on every id, before any call
+    assert platform.traced == [23]   # debited per record revealed, not per request
+    assert out["calls"] == 2
 
 
-def test_redeem_stops_when_time_budget_spent(client, monkeypatch):
-    from oto_mcp.tools import cognism as C
-    monkeypatch.setattr(C, "_REDEEM_BUDGET_S", -1.0)  # spent after chunk 1
-    client.redeem_contacts.side_effect = lambda *, ids=None, **k: {
-        "total": len(ids), "result": [{"id": i} for i in ids]}
+def test_redeem_single_request_meters_per_contact(client, platform):
+    client.redeem_contacts.side_effect = _records(None)
+    _tool("cognism_redeem")(op="contact", redeem_ids=["r1", "r2", "r3"])
+    assert platform.asked == [3] and platform.traced == [3]
+
+
+def test_redeem_nothing_revealed_debits_nothing(client, platform):
+    client.redeem_contacts.return_value = {"total": 0, "result": []}
+    _tool("cognism_redeem")(op="contact", ids=["gone"])
+    assert platform.traced == [0]
+
+
+def test_redeem_stops_before_the_chunk_that_could_not_finish(client, clock):
+    # Each request takes 6 s: the 3rd would start at 12 s and could end at
+    # 12 + 30 > 40 — it is not sent, and `calls` counts the 2 that were.
+    client.redeem_contacts.side_effect = _records(None, step=6.0, clock=clock)
     out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(80)])
-    assert len(out["result"]) == 20
-    assert client.redeem_contacts.call_count == 1
-    assert out["not_attempted"]["ids"] == [f"c{i}" for i in range(20, 80)]
+    assert client.redeem_contacts.call_count == 2
+    assert out["calls"] == 2
+    assert len(out["result"]) == 40
+    assert out["not_attempted"]["ids"] == [f"c{i}" for i in range(40, 80)]
+    assert out["next_step"].startswith("PARTIAL: 40 id(s) never sent")
+
+
+def test_calls_counts_only_requests_sent_after_a_fatal_error(client):
+    calls = []
+
+    def redeem(*, ids=None, redeem_ids=None, merge_phones_and_locations=False):
+        calls.append(ids)
+        if len(calls) == 2:
+            raise _http(401)
+        return {"total": len(ids), "result": [{"id": i} for i in ids]}
+    client.redeem_contacts.side_effect = redeem
+    out = _tool("cognism_redeem")(op="contact", ids=[f"c{i}" for i in range(100)])
+    assert out["calls"] == 2
+    assert out["failed"][0]["error"].startswith("Cognism key invalid or revoked (401)")
+
+
+def test_client_timeout_copy_matches_oto_core():
+    from oto.tools.cognism.client import CognismClient
+    from oto_mcp.tools import cognism as C
+    assert C._CLIENT_TIMEOUT_S == CognismClient.TIMEOUT
+    assert C._CLIENT_TIMEOUT_S < C._DEADLINE_S < 45
 
 
 def test_trim_applies_to_results_shape(client):
