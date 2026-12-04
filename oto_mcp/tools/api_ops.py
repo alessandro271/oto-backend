@@ -117,23 +117,16 @@ def resolve_api(account: Optional[str] = None):
     caller's org but holds no key of theirs said as such: "not connected yet, click
     Connect" (per-member sign-in) or "set your key on its card" — not "not found",
     which reads as a missing connector. Same type (`CompteIntrouvable`), same account."""
-    from ..access import cascade
     try:
         return access.resolve_credential("api", want="byo", account=account)
-    except cascade.CompteIntrouvable as e:
+    except access.CompteIntrouvable as e:
         raise _sans_cle_de_l_app(e) from None
 
 
 def _sans_cle_de_l_app(e) -> McpError:
-    from ..access import cascade
-    from ..db import api_apps as apps_store
-    try:
-        sub = current_user_sub_from_token()
-        org = access.current_org(sub) if sub else None
-        app = apps_store.vivante(org, e.account) if org and e.account else None
-    # noqa: SILENT — the rewording is a courtesy; the original refusal stands without it
-    except Exception:  # noqa: BLE001
-        app = None
+    # The identity was resolved by the call that refused: read it outside any guard.
+    sub = current_user_sub_from_token()
+    app = _app_nommee(sub, e.account) if sub and e.account else None
     if app is None:
         return e
     conn = app.get("connection") or {}
@@ -147,8 +140,19 @@ def _sans_cle_de_l_app(e) -> McpError:
     if conn.get("protocol") == "mcp":
         texte += (" It is an MCP server: once connected, list its tools with "
                   "`api(op=\"mcp_tools\")`.")
-    return cascade.CompteIntrouvable(ErrorData(code=INVALID_PARAMS, message=texte),
-                                     e.account)
+    return access.CompteIntrouvable(ErrorData(code=INVALID_PARAMS, message=texte),
+                                    e.account)
+
+
+def _app_nommee(sub: str, account: str) -> Optional[dict]:
+    """The live app of the caller's org by that name, or None."""
+    from ..db import api_apps as apps_store
+    try:
+        org = access.current_org(sub)
+        return apps_store.vivante(org, account) if org else None
+    # noqa: SILENT — the rewording is a courtesy; the original refusal stands without it
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _resolved(account: Optional[str] = None):

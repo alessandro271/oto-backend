@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from oto_mcp.access import cascade
+from oto_mcp import access as cascade
 from oto_mcp.mcp_errors import McpError
 from oto_mcp.tools import api as api_tool
 from oto_mcp.tools import api_ops
