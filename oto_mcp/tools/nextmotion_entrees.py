@@ -68,10 +68,19 @@ _IN_EVENT = _EVENT_BASE + ("recurrence", "custom_recurrence_step",
 _NO_NOTIFY_APPOINTMENT = {"send_appointment_modified_email": False,
                           "send_appointment_modified_sms": False}
 _IN_APPOINTMENT = (("calendar_event", _APPOINTMENT_EVENT), "visit_type", "sub_visit_type",
-                   "room", "device", "status", "statuses", "custom_status")
-_IN_APPOINTMENT_REQUEST = ("doctor", "visit_type_opening_hour", "time_slot", "email",
-                           "first_name", "last_name", "birth_date", "phone_number",
-                           "gender")
+                   "room", "device", "status", "statuses")
+#: Cancelling an appointment, marking it absent or confirming it is done in Nextmotion
+#: (decision of 2026-12-04: blocked while it is not known whether Nextmotion then
+#: notifies the patient). These values of `status` / `statuses` are refused by name; a
+#: clinic's own status (`custom_status`, a free label) is not accepted, its meaning
+#: being unknown.
+STATUTS_REFUSES = frozenset({"canceled_last_minute", "absent", "suspended", "deleted",
+                             "confirmed", "waiting_for_confirmation"})
+#: The values a write accepts, an allowlist: a value Nextmotion adds tomorrow is refused
+#: until it is reviewed.
+STATUTS_ADMIS = frozenset({"none", "waiting_room", "with_provider", "seen_by_provider"})
+ETIQUETTES_ADMISES = STATUTS_ADMIS | {"treatment_room", "paid", "late", "package",
+                                      "new_patient", "internet_booking"}
 _IN_ABSENCE = (("calendar_event", _IN_EVENT),)
 _IN_OPENING_HOUR = (("calendar_event", _IN_EVENT), "slots_count", "are_slots_unique",
                     "requires_available_doctor_and_room", "visit_types", "sub_visit_types")

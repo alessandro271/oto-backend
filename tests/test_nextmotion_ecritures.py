@@ -83,18 +83,10 @@ _ECRITURES = [
                              "data": {"calendar_event": dict(EVENT, doctors=[X])}},
      "create_calendar_absence", (C,),
      {"body": {"calendar_event": dict(EVENT, doctors=[X])}}),
-    ("nextmotion_calendar", {"kind": "appointment_request", "op": "create",
-                             "data": {"visit_type_opening_hour": X, "time_slot": "t",
-                                      "email": "e", "first_name": "f", "last_name": "l",
-                                      "birth_date": "2000-01-01", "phone_number": "p"}},
-     "create_appointment_request", (),
-     {"body": {"visit_type_opening_hour": X, "time_slot": "t", "email": "e",
-               "first_name": "f", "last_name": "l", "birth_date": "2000-01-01",
-               "phone_number": "p"}}),
     ("nextmotion_appointment", {"op": "update", "appointment_id": X,
-                                "data": {"calendar_event": EVENT, "status": "confirmed"}},
+                                "data": {"calendar_event": EVENT, "status": "waiting_room"}},
      "update_appointment", (X,),
-     {"body": {"calendar_event": EVENT, "status": "confirmed",
+     {"body": {"calendar_event": EVENT, "status": "waiting_room",
                "send_appointment_modified_email": False,
                "send_appointment_modified_sms": False}}),
     ("nextmotion_practitioner", {"op": "create", "clinic_id": C,
@@ -742,6 +734,67 @@ def test_aucun_consentement_de_contact_n_entre(client, consentement, op, args):
                 consentement: valeur})
     for m in client.method_calls:
         assert not m[0].startswith(("create_", "update_")), m
+
+
+@pytest.mark.parametrize("statut", ["canceled_last_minute", "absent", "suspended",
+                                    "deleted", "confirmed", "waiting_for_confirmation"])
+@pytest.mark.parametrize("champ", ["status", "statuses"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_un_rendez_vous_ne_s_annule_pas_par_son_statut(client, statut, champ, dry_run):
+    """Décision du 04/12 : annuler, marquer absent ou confirmer se fait dans Nextmotion ;
+    refus nommé, rien n'est écrit."""
+    valeur = statut if champ == "status" else ["late", statut]
+    with pytest.raises(McpError, match=f"{statut}.*done in Nextmotion"):
+        _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=dry_run,
+                                        data={"calendar_event": EVENT, champ: valeur})
+    assert not client.method_calls
+
+
+def test_un_statut_propre_a_la_clinique_n_entre_pas(client):
+    with pytest.raises(McpError, match="custom_status"):
+        _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
+                                        data={"calendar_event": EVENT,
+                                              "custom_status": "Annulé"})
+    client.update_appointment.assert_not_called()
+
+
+@pytest.mark.parametrize("champ, valeur", [("status", "statut_de_demain"),
+                                           ("status", "paid"),
+                                           ("status+statuses", "paid"),
+                                           ("statuses", ["late", "etiquette_de_demain"])])
+def test_un_statut_hors_liste_blanche_est_refuse(client, champ, valeur):
+    """Liste blanche : une valeur ajoutée demain par Nextmotion ne passe pas sans revue,
+    et une étiquette n'est pas un statut principal."""
+    data = ({"status": valeur, "statuses": [valeur]} if champ == "status+statuses"
+            else {champ: valeur})
+    with pytest.raises(McpError, match="is not accepted"):
+        _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
+                                        data={"calendar_event": EVENT, **data})
+    client.update_appointment.assert_not_called()
+
+
+@pytest.mark.parametrize("statut", ["waiting_room", "with_provider", "seen_by_provider"])
+def test_les_autres_statuts_restent_modifiables(client, statut):
+    _tool("nextmotion_appointment")(op="update", appointment_id=X, dry_run=False,
+                                    data={"calendar_event": EVENT, "status": statut,
+                                          "statuses": ["late", "paid"]})
+    assert client.update_appointment.call_args.kwargs["body"]["status"] == statut
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_une_demande_de_rendez_vous_ne_se_cree_pas(client, dry_run):
+    """Décision du 04/12 : une demande créée depuis oto pourrait prévenir la personne ;
+    elle se traite dans Nextmotion. Refus nommé, rien n'est écrit."""
+    with pytest.raises(McpError, match="appointment_request"):
+        _tool("nextmotion_calendar")(kind="appointment_request", op="create",
+                                     dry_run=dry_run, data={
+                                         "visit_type_opening_hour": X, "time_slot": "t",
+                                         "email": "e", "first_name": "f",
+                                         "last_name": "l"})
+    assert not [m for m in client.method_calls if m[0].startswith("create_")]
+    import inspect
+    from oto_mcp.tools import nextmotion_agenda
+    assert "create_appointment_request" not in inspect.getsource(nextmotion_agenda)
 
 
 def test_un_objet_entier_n_est_admis_que_pour_son_type(client):

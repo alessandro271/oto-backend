@@ -7,8 +7,9 @@ Ce que ce fichier verrouille :
   patient (2026-10-01) le leur, `test_nextmotion_ecritures.py` ;
 - un argument requis manquant nommé, un argument non pertinent REFUSÉ — « fourni » se
   lit `is not None`, donc `dry_run=False` et `offset=0` comptent ;
-- `dry_run` vaut True par défaut sur reschedule/delete et n'atteint JAMAIS la méthode
-  mutante (toutes les autres écritures : `test_nextmotion_ecritures.py`) ;
+- un rendez-vous ne se déplace ni ne se supprime depuis oto (décision du 04/12) :
+  refus nommé, aucune méthode mutante atteinte (les autres écritures :
+  `test_nextmotion_ecritures.py`) ;
 - la projection en liste blanche : un rendez-vous, un devis, une facture ne rendent
   aucun champ de santé ni texte libre, même quand l'API les envoie ;
 - le filtre de période des factures : parcours de toutes les pages sans supposer un
@@ -115,9 +116,7 @@ def test_catalog_forwards_only_its_kinds_filter(client):
 @pytest.mark.parametrize("tool,kwargs,match", [
     ("nextmotion_practitioner", {}, "requires `clinic_id`"),
     ("nextmotion_practitioner", {"op": "get"}, "requires `doctor_id`"),
-    ("nextmotion_appointment", {"op": "delete"}, "requires `appointment_id`"),
-    ("nextmotion_appointment", {"op": "reschedule", "appointment_id": X},
-     "requires `visit_type_opening_hour_id`, `time_slot`"),
+    ("nextmotion_appointment", {"op": "get"}, "requires `appointment_id`"),
     ("nextmotion_catalog", {"kind": "treatment_type", "op": "get"}, "requires `item_id`"),
 ])
 def test_missing_required_argument_is_named(client, tool, kwargs, match):
@@ -132,10 +131,8 @@ def test_missing_required_argument_is_named(client, tool, kwargs, match):
     ("nextmotion_appointment", {"op": "get", "appointment_id": X, "dry_run": False},
      "`dry_run`"),
     ("nextmotion_practitioner", {"op": "get", "doctor_id": X, "offset": 0}, "`offset`"),
-    ("nextmotion_appointment", {"op": "delete", "appointment_id": X, "clinic_id": C},
+    ("nextmotion_appointment", {"op": "get", "appointment_id": X, "clinic_id": C},
      "`clinic_id`"),
-    ("nextmotion_appointment", {"op": "delete", "appointment_id": X, "time_slot": "t"},
-     "`time_slot`"),
     ("nextmotion_quote", {"op": "get", "quote_id": X, "patient_id": X}, "`patient_id`"),
     ("nextmotion_catalog", {"kind": "visit_type", "clinic_id": C, "search": "zzz"},
      "`search`"),
@@ -160,45 +157,23 @@ def test_unknown_op_is_refused(client):
         _tool("nextmotion_appointment")(op="cancel", appointment_id=X)
 
 
-# --- écritures : dry_run par défaut ------------------------------------------------
+# --- ni déplacement ni suppression -------------------------------------------------
 
-@pytest.mark.parametrize("op,extra,mutating", [
-    ("delete", {}, "delete_appointment"),
-    ("reschedule", {"visit_type_opening_hour_id": X, "time_slot": "2026-01-02T10:00:00Z"},
-     "reschedule_appointment"),
-])
-def test_writes_default_to_dry_run_and_never_reach_the_mutating_method(
-        client, op, extra, mutating):
-    client.get_appointment.return_value = {"data": {"id": X, "status": "confirmed"}}
-    out = _tool("nextmotion_appointment")(op=op, appointment_id=X, **extra)
-    assert out["dry_run"] is True and out["would"] == op
-    assert out["appointment"] == {"id": X, "status": "confirmed"}
-    getattr(client, mutating).assert_not_called()
+@pytest.mark.parametrize("op", ["reschedule", "delete"])
+@pytest.mark.parametrize("dry_run", [None, True, False])
+def test_un_rendez_vous_ne_se_deplace_ni_ne_se_supprime(client, op, dry_run):
+    """Décision du 04/12 : on ne sait pas si Nextmotion prévient le patient d'un
+    déplacement ou d'une suppression ; ces gestes se font dans Nextmotion."""
+    with pytest.raises(McpError, match="done in Nextmotion"):
+        _tool("nextmotion_appointment")(op=op, appointment_id=X, dry_run=dry_run)
+    assert not client.method_calls
 
 
-def test_dry_run_true_explicit_does_not_write_either(client):
-    client.get_appointment.return_value = {"data": {"id": X}}
-    _tool("nextmotion_appointment")(op="delete", appointment_id=X, dry_run=True)
-    client.delete_appointment.assert_not_called()
-
-
-def test_dry_run_false_writes(client):
-    _tool("nextmotion_appointment")(
-        op="reschedule", appointment_id=X, visit_type_opening_hour_id=C,
-        time_slot="2026-01-02T10:00:00Z", dry_run=False)
-    client.reschedule_appointment.assert_called_once_with(
-        X, visit_type_opening_hour_id=C, time_slot="2026-01-02T10:00:00Z")
-
-    out = _tool("nextmotion_appointment")(op="delete", appointment_id=X, dry_run=False)
-    client.delete_appointment.assert_called_once_with(X)
-    assert out == {"deleted": True, "appointment_id": X}
-
-
-def test_no_read_op_reaches_a_mutating_method(client):
-    for kwargs in ({"clinic_id": C}, {"op": "get", "appointment_id": X}):
-        _tool("nextmotion_appointment")(**kwargs)
-    client.delete_appointment.assert_not_called()
-    client.reschedule_appointment.assert_not_called()
+def test_aucune_methode_de_deplacement_ni_de_suppression_n_est_appelee():
+    import inspect
+    from oto_mcp.tools import nextmotion
+    src = inspect.getsource(nextmotion)
+    assert "reschedule_appointment" not in src and "delete_appointment(" not in src
 
 
 # --- projection des données de santé -----------------------------------------------
@@ -254,17 +229,6 @@ def test_appointment_withholds_health_data(client):
     assert row["calendar_event"]["doctors"] == [{"id": C, "prefixed_name": "Dr Test"}]
     assert row["visit_type"]["category"] == {"id": C, "name": "Cat"}
     assert out["has_more"] is False and "withheld" in out
-
-
-@pytest.mark.parametrize("op,extra", [
-    ("delete", {}),
-    ("reschedule", {"visit_type_opening_hour_id": C, "time_slot": "2026-01-02T10:00:00Z"}),
-])
-def test_appointment_dry_run_preview_is_projected_too(client, op, extra):
-    client.get_appointment.return_value = {"data": {"id": X, "patient": _patient()}}
-    out = _tool("nextmotion_appointment")(op=op, appointment_id=X, **extra)
-    _assert_clean(out)
-    assert out["appointment"]["patient"] == {"id": X}
 
 
 @pytest.mark.parametrize("tool,method,lines", [
