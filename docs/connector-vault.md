@@ -848,7 +848,17 @@ la ligne résolue garde ses secrets ; la connexion et la définition sont celles
 l'application. ⚠️ **Le secret ne suit jamais un changement d'hôte** : la clé garde dans le
 coffre l'adresse et le mode de sa pose ; si l'application a changé d'hôte (ou de mode)
 depuis, la clé REFUSE (`api_app_key_stale`) au lieu de partir vers un hôte pour lequel
-personne ne l'a posée, jusqu'à ce que son titulaire la repose. Application retirée :
+personne ne l'a posée, jusqu'à ce que son titulaire la repose. En `oauth2_user`, la
+destination comprend aussi le client (`oauth_client_id`) et le point de jeton ENTIER : le
+jeton de renouvellement d'un membre ne vaut que pour le client qui l'a obtenu, et un
+changement de client périme sa connexion de même (le membre se reconnecte) ; le secret
+client n'en est pas (le faire tourner ne périme rien). Le `PATCH` qui change la
+destination MARQUE chaque clé liée (`meta.health_ko`, raison : reposer la clé ou se
+reconnecter ; `stale_keys` les compte), et un appel refusé `api_app_key_stale` marque
+la sienne ; la repose ou la reconnexion réécrit `meta` et lève la marque. La vue du
+membre (`custom_api.apps.list/get`) dit l'état CONNU de la clé qui le sert, lu dans sa
+marque, sans appel réseau : `access_health` (`ok`, `rejected`, `no_quota` ; `null` sans
+clé) et `access_issue` (la raison). Application retirée :
 `api_app_removed`. La définition d'une application ne s'écrit que par un admin de l'org,
 quel que soit le palier de la clé qui la résout (`api_act op=set_definition`,
 `_require_admin`) ; les routes de définition d'une CARTE refusent une clé liée
@@ -897,7 +907,19 @@ client `client_credentials`. Le mode `oauth2_user` donne à chaque membre la sie
   appelle en `bearer` : oto-core ne connaît pas ce mode (`HOST_AUTH_MODES`, hors du
   tripwire `test_api_auth_modes.py`). Renouvellement sous verrou consultatif de la LIGNE,
   rotation écrite dans la même transaction, grant mort revérifié contre la ligne puis
-  MARQUÉ (`health_ko`), jamais purgé ; le jeton d'accès ne va jamais en base.
+  MARQUÉ (`health_ko`), jamais purgé ; le jeton d'accès ne va jamais en base. Un client
+  refusé au renouvellement (`invalid_client`) est traité comme un grant mort : marqué,
+  le membre invité à se reconnecter (et l'admin nommé si cela persiste) — sinon chaque
+  appel échouait de nouveau sans rien dire de ce qu'il fallait faire ;
+- **le refus du serveur de connexion** dit à la personne (échange du code, test d'une
+  connexion) et à l'agent (clôturé) : une ligne, les seuls caractères de RFC 6749 §5.2,
+  et toute valeur secrète que nous avons envoyée (code, verifier, jeton de
+  renouvellement, secret client, aussi en encodage pourcent) retirée — un serveur qui
+  recopie la requête ne la rend jamais. Tester une connexion
+  (`POST …/apps/{account}/test`) passe la même garde d'activation que « Connecter » ;
+- **au journal** : le début d'une connexion (app, org, personne, hôte de connexion), le
+  retour du serveur de connexion remis au front, la complétion, et la marque d'un refus
+  au renouvellement — jamais le code, le state, un jeton ni le texte d'une exception.
 
 Pas de clé d'équipe ni d'org dans ce mode côté produit : l'intérêt est l'identité de la
 personne. Un agent hébergé appelle sous l'identité de son propriétaire, donc avec SA clé.

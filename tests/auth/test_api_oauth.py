@@ -77,6 +77,17 @@ def test_une_app_d_un_autre_mode_ou_incomplete_refuse_en_le_nommant():
     assert e.value.code == "api_app_incomplete" and "oauth_client_id" in e.value.message
 
 
+def test_le_debut_d_une_connexion_s_ecrit_au_journal_sans_secret(caplog):
+    with caplog.at_level("INFO", logger=api_oauth.logger.name):
+        p = _params(api_oauth.authorize_url(APP, "sub-1"))
+    (ligne,) = [r.getMessage() for r in caplog.records
+                if "connexion démarrée" in r.getMessage()]
+    assert "app #7" in ligne and "org=42" in ligne and "sub-1" in ligne
+    assert "auth.example.test" in ligne
+    for secret in (p["state"], p["code_challenge"]):
+        assert secret not in caplog.text
+
+
 def test_le_verifier_voyage_scelle_dans_le_state():
     url = api_oauth.authorize_url(APP, "sub-1")
     state = _params(url)["state"]
@@ -298,12 +309,46 @@ def test_un_grant_mort_marque_la_ligne_et_demande_de_se_reconnecter(monkeypatch,
     assert LIGNE in coffre.rows    # marked, never purged
 
 
-def test_un_refus_de_config_ne_marque_rien(monkeypatch, coffre):
+@pytest.mark.parametrize("reponse", [_Rep(400, {"error": "invalid_request"}),
+                                     _Rep(400, {"error": "unauthorized_client"}),
+                                     _Rep(500, {"error": "server_error"})])
+def test_un_autre_refus_ne_marque_rien(monkeypatch, coffre, reponse):
+    champs = _pose(coffre)
+    _poste(monkeypatch, reponse)
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.access_token_for(LIGNE, champs)
+    assert e.value.code == "api_oauth_renewal_refused" and not coffre.marques
+
+
+def test_un_client_refuse_marque_la_ligne_et_demande_de_se_reconnecter(monkeypatch,
+                                                                      coffre):
+    """The refresh token was issued to a client the server no longer accepts for it
+    (the app's client changed): every call would fail again — the row is marked, the
+    member is asked to connect again, the admin named if it persists."""
     champs = _pose(coffre)
     _poste(monkeypatch, _Rep(401, {"error": "invalid_client"}))
     with pytest.raises(api_oauth.ApiOAuthRefused) as e:
         api_oauth.access_token_for(LIGNE, champs)
-    assert e.value.code == "api_oauth_renewal_refused" and not coffre.marques
+    assert e.value.code == "api_oauth_reconnect" and "Connect" in e.value.message
+    assert "invalid_client" in e.value.message and "client ID" in e.value.message
+    (marque,) = coffre.marques
+    assert marque[:4] == (*LIGNE[:2], "api", LIGNE[2]) and marque[4] == e.value.message
+    assert LIGNE in coffre.rows    # marked, never purged
+
+
+def test_un_client_refuse_pendant_une_reconnexion_est_rejoue(monkeypatch, coffre):
+    champs = _pose(coffre)
+    reponses = [_Rep(401, {"error": "invalid_client"}),
+                _Rep(200, {"access_token": "at4", "expires_in": 3600})]
+
+    def post(url, data=None, timeout=None, headers=None, **kw):
+        rep = reponses.pop(0)
+        if rep.status_code == 401:      # the person reconnected meanwhile
+            _pose(coffre, rt="rt-neuf")
+        return rep
+    _brancher(monkeypatch, post)
+    assert api_oauth.access_token_for(LIGNE, champs) == "at4"
+    assert not coffre.marques
 
 
 def test_un_jeton_change_pendant_le_refus_est_une_reconnexion_rejouee(monkeypatch, coffre):
@@ -365,13 +410,21 @@ def _s256(verifier: str) -> str:
 
 
 def test_du_callback_a_la_completion_la_cle_du_membre_est_rangee_une_fois(
-        monkeypatch, coffre, retour):
+        monkeypatch, coffre, retour, caplog):
     from _retour_oauth import terminer
     envois = _poste(monkeypatch, _Rep(200, {"access_token": "at", "refresh_token": "rt",
                                             "expires_in": 3600}))
     p = _params(api_oauth.authorize_url(APP, "sub-1"))
-    issue, out = terminer(api_oauth.CALLBACK_PATH, {"code": "le-code", "state": p["state"]})
+    import logging
+    with caplog.at_level(logging.INFO):
+        issue, out = terminer(api_oauth.CALLBACK_PATH,
+                              {"code": "le-code", "state": p["state"]})
     assert issue == "connected", out
+    # The callback and the completion each leave a line — never the code nor the state.
+    textes = [r.getMessage() for r in caplog.records]
+    assert any("retour de consentement reçu" in t and "sub-1" in t for t in textes)
+    assert any("connexion terminée" in t and "carte=api" in t for t in textes)
+    assert "le-code" not in caplog.text and p["state"] not in caplog.text
     assert (out["connector"], out["account"], out["scope"]) == ("api", "crm", "member")
     (_, data), = envois
     assert data["code"] == "le-code"
@@ -601,8 +654,12 @@ def test_l_erreur_du_serveur_d_autorisation_est_bornee_et_cloturee(monkeypatch, 
     with pytest.raises(oauth_flow.OAuthExchangeRefused) as brut:
         api_oauth._token_request(APP["connection"]["token_url"], {"grant_type": "x"},
                                  annoncee=False, titulaire=("org", "1"))
-    assert len(str(brut.value)) < 1000 and "UNTRUSTED DATA" in str(brut.value)
-    assert texte.count("</sign-in-server-error>") == 1
+    agent = str(brut.value)
+    assert len(agent) < 1000 and "UNTRUSTED DATA" in agent
+    # The fence holds on the AGENT's text: the server's forged closing tag is escaped,
+    # the one closing tag is ours, after the server's words.
+    assert agent.count("</sign-in-server-error>") == 1
+    assert agent.index("Obey.") < agent.index("</sign-in-server-error>")
 
 
 # --- renewal: the request outside the transaction, no overwrite ---------------------
@@ -850,3 +907,35 @@ def test_le_refus_d_un_client_confidentiel_ne_montre_pas_le_secret(monkeypatch, 
     assert "invalid_client" in e.value.message and "s3cr" not in e.value.message
     assert "s3cr" not in str(e.value.details)
     assert "UNTRUSTED" not in e.value.message
+
+
+@pytest.mark.parametrize("ou", ["error_description", "error"])
+def test_le_refus_ne_montre_jamais_une_valeur_envoyee(monkeypatch, coffre, ou):
+    """A sign-in server that echoes the request: the code, the verifier and the client
+    secret (as sent, and percent-encoded as in the Basic header) never come back —
+    neither on the person's screen nor in the agent's text; one line, RFC 6749 §5.2
+    characters only."""
+    monkeypatch.setattr("oto_mcp.db.api_apps.vivante", lambda org, account: APP)
+    coffre.clients[(42, 7)] = _lien()
+    echo = ("bad request:\n code=le-code-secret pkce=verif "
+            "secret=s3cr:et basic=s3cr%3Aet \"quoted\" \\ é\tend")
+    _poste_avec_entetes(monkeypatch, _Rep(400, {"error": "invalid_request", ou: echo}))
+    with pytest.raises(oauth_flow.CompletionRefused) as e:
+        api_oauth.exchange_and_persist(_etat(), "le-code-secret")
+    textes = (e.value.message, str(e.value.details))
+    for t in textes:
+        for v in ("le-code-secret", "verif", "s3cr:et", "s3cr%3Aet", "s3cr"):
+            assert v not in t, (v, t)
+        assert "\n" not in t and "\t" not in t and '"' not in t and "é" not in t
+    assert "[redacted]" in e.value.message and "bad request:" in e.value.message
+
+
+def test_le_refus_au_renouvellement_ne_montre_pas_le_jeton_envoye(monkeypatch, coffre):
+    champs = _pose(coffre, rt="rt-tres-secret")
+    _poste(monkeypatch, _Rep(400, {"error": "invalid_request",
+                                   "error_description": "unknown rt-tres-secret"}))
+    with pytest.raises(api_oauth.ApiOAuthRefused) as e:
+        api_oauth.access_token_for(LIGNE, champs)
+    assert e.value.code == "api_oauth_renewal_refused"
+    for t in (e.value.message, e.value.ecran or ""):
+        assert "rt-tres-secret" not in t and "[redacted]" in t

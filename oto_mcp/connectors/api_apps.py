@@ -24,7 +24,9 @@ et un outil sans clé d'org ne pouvait pas exister. L'application sépare les de
   ses secrets, la connexion de l'application, sa définition. Une clé liée dont
   l'application a été retirée, ou dont l'adresse ou le mode ont changé depuis la pose,
   REFUSE en le nommant (`api_app_removed`, `api_app_key_stale`) : son secret ne part
-  jamais vers un hôte pour lequel personne ne l'a posé.
+  jamais vers un hôte pour lequel personne ne l'a posé. En `oauth2_user`, la connexion
+  d'un membre vaut pour le client et le point de jeton de sa connexion : un autre client
+  la rend périmée de même, et le membre est invité à se reconnecter.
 
 Qui accède à une application = qui détient une clé qui se résout pour lui : sa clé
 personnelle, la clé de son équipe ACTIVE, la clé de l'org. Pas d'autre liste d'accès ici
@@ -34,12 +36,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from .. import credentials_store, custom_ops, custom_ops_definition, egress, group_store
 from ..db import api_apps as store
 from ..providers import api as api_card
+from . import health as connector_health
 
 logger = logging.getLogger(__name__)
 
@@ -352,12 +355,36 @@ def destination(conn: dict) -> tuple:
     """Tout ce qui décide OÙ partent les secrets d'une clé, pour une connexion donnée :
     l'origine de `base_url`, le mode, l'origine de `token_url` (oauth2 : le secret client
     y est posté) et les étapes de connexion (session, visitor : leurs hôtes reçoivent le
-    mot de passe ou les cookies). Deux connexions de même destination servent la même clé ;
-    sinon la clé posée pour l'une ne part pas vers l'autre."""
+    mot de passe ou les cookies). En `oauth2_user`, aussi le client (`oauth_client_id`)
+    et le point de jeton ENTIER : le jeton de renouvellement d'un membre a été émis pour
+    CE client par CE serveur, et ne vaut pas pour un autre — l'envoyer avec un autre
+    client échoue à chaque appel. Deux connexions de même destination servent la même
+    clé ; sinon la clé posée pour l'une ne part pas vers l'autre. Le secret client n'en
+    est pas : le faire tourner ne périme aucune connexion."""
     mode = (conn.get("auth_mode") or "").strip()
     return (_origine(conn.get("base_url", "")), mode,
             _origine(conn.get("token_url", "")) if mode in ("oauth2", OAUTH_USER) else "",
-            (conn.get("session") or "") if mode in ("session", "visitor") else "")
+            (conn.get("session") or "") if mode in ("session", "visitor") else "",
+            ((conn.get("oauth_client_id") or "").strip(),
+             _point_de_jeton(conn.get("token_url") or "")) if mode == OAUTH_USER else ())
+
+
+def inviter_a_reconnecter(account: str) -> str:
+    """Ce qu'un membre fait quand sa connexion `oauth2_user` ne sert plus."""
+    return (f"click « Connect » again on the Custom API app « {account} » "
+            "(your connectors page)")
+
+
+def raison_perimee(app: dict) -> str:
+    """Pourquoi une clé liée à `app` ne sert plus depuis que sa destination a changé —
+    la marque posée sur chacune (`health_reason`), lue par la liste du membre."""
+    conn = app.get("connection") or {}
+    if (conn.get("auth_mode") or "") == OAUTH_USER:
+        return ("The app's sign-in (client or sign-in server) changed since this "
+                f"connection was made: {inviter_a_reconnecter(app['account'])}.")
+    return (f"The app `{app['account']}` now sends its keys to "
+            f"{_origine(conn.get('base_url', ''))} (`{conn.get('auth_mode')}` mode): set "
+            "the key again on the app's card.")
 
 
 def servie(rc) -> CleServie:
@@ -375,6 +402,15 @@ def servie(rc) -> CleServie:
     fields = rc.fields
     conn = app["connection"] or {}
     if destination(fields) != destination(conn):
+        # The member's list reads this mark (`acces_par_app`). The change of the app
+        # marks every key it makes stale; this marks one made stale before that existed.
+        connector_health.mark_rejected(et, eid, CONNECTOR, account, raison_perimee(app))
+        if (conn.get("auth_mode") or "") == OAUTH_USER and \
+                (fields.get("auth_mode") or "") == OAUTH_USER:
+            raise AppRefused(409, "api_app_key_stale", (
+                f"the app `{account}` now signs its members in with another client or "
+                "sign-in server than the one this connection was made with: it is not "
+                f"used — {inviter_a_reconnecter(account)}."))
         raise AppRefused(409, "api_app_key_stale", (
             f"the app `{account}` now sends its keys to "
             f"{_origine(conn.get('base_url', ''))} (`{conn.get('auth_mode')}` mode), and "
@@ -526,15 +562,36 @@ def candidates(org_id: int, sub: Optional[str],
     return out
 
 
+#: L'état connu de la clé qui sert (`Acces.health`) : elle va bien, elle est marquée
+#: refusée (grant mort, client refusé, destination changée, sonde en échec — à reposer ou
+#: à reconnecter), ou son compte est à sec.
+SANTE_OK, SANTE_REJETEE, SANTE_A_SEC = "ok", "rejected", "no_quota"
+
+
 @dataclass(frozen=True)
 class Acces:
     """Ce qui servirait `sub` pour une application. `access` = le palier de SA clé liée
     qui la servirait (None = aucune). `masked_by` = le palier d'une clé du MÊME nom qui
     gagne la cascade sans être une clé de cette application (une carte non liée, ou la
     clé d'une application retirée) : c'est elle qui sert, pas l'application — `access`
-    est alors None, quoi que portent les paliers en dessous."""
+    est alors None, quoi que portent les paliers en dessous. `health` = l'état CONNU de
+    cette clé (`SANTE_*`, lu dans sa marque de santé, sans appel réseau ; None sans
+    clé), `issue` = la raison de la marque quand elle ne va pas."""
     access: Optional[str] = None
     masked_by: Optional[str] = None
+    health: Optional[str] = None
+    issue: Optional[str] = None
+
+
+def _sante(r: dict) -> tuple[str, Optional[str]]:
+    """`(health, issue)` d'une ligne de `store.cles_de` — même lecture que
+    `credentials_store.credential_health` : une marque sans motif reste une marque."""
+    if r.get("health_ko") != "true":
+        return SANTE_OK, None
+    why = r.get("health_reason") or "Rejected at the last check (reason not kept)."
+    if r.get("health_verdict") == credentials_store.NO_QUOTA_VERDICT:
+        return SANTE_A_SEC, why
+    return SANTE_REJETEE, why
 
 
 def acces_par_app(org_id: int, sub: Optional[str], group_id: Optional[int],
@@ -556,8 +613,11 @@ def acces_par_app(org_id: int, sub: Optional[str], group_id: Optional[int],
             out[int(a["id"])] = Acces()
             continue
         niveau = "member" if r["entity_type"] == credentials_store.MEMBER else r["entity_type"]
-        out[int(a["id"])] = (Acces(access=niveau) if r["app_id"] == int(a["id"])
-                             else Acces(masked_by=niveau))
+        if r["app_id"] == int(a["id"]):
+            sante, raison = _sante(r)
+            out[int(a["id"])] = Acces(access=niveau, health=sante, issue=raison)
+        else:
+            out[int(a["id"])] = Acces(masked_by=niveau)
     return out
 
 
@@ -573,6 +633,13 @@ def resume(app: dict, *, access: Optional[str], masked_by: Optional[str] = None)
             "description": d["description"], "logo_domain": d["logo_domain"],
             "actions_count": len(d["operations"]), "scope": "app", "access": access,
             "masked_by": masked_by, "operations": d["operations"]}
+
+
+def sante_d_acces(servi: Acces) -> dict:
+    """Ce qu'une vue d'application dit de l'état CONNU de la clé qui sert le membre :
+    `access_health` (`SANTE_*`, None sans clé) et `access_issue` (la raison de la
+    marque)."""
+    return {"access_health": servi.health, "access_issue": servi.issue}
 
 
 def equipe_active(sub: str, org_id: int) -> Optional[int]:
@@ -592,11 +659,13 @@ def equipe_active(sub: str, org_id: int) -> Optional[int]:
 
 
 def pour_membre(org_id: int, sub: Optional[str],
-                group_id: Optional[int] = None) -> list[dict]:
+                group_id: Optional[int] = None, *,
+                avec: Optional[Callable[[dict], dict]] = None) -> list[dict]:
     """Les applications de l'org vues par `sub` : chacune avec le palier de la clé qui
     le servirait (`access`, None = pas de clé pour lui) et, quand une clé du même nom
     qui n'est pas la sienne sert à sa place, son palier (`masked_by`). `group_id` = son
-    équipe ACTIVE, lue ici quand elle n'est pas donnée. Fail-open, journalisé : une liste
+    équipe ACTIVE, lue ici quand elle n'est pas donnée. `avec(app)` = des champs de plus
+    par application, tirés de l'application déjà lue. Fail-open, journalisé : une liste
     qui tombe ne doit pas emporter celle des connecteurs d'avant."""
     try:
         apps = store.lister(org_id)
@@ -605,8 +674,10 @@ def pour_membre(org_id: int, sub: Optional[str],
         if group_id is None and sub:
             group_id = equipe_active(sub, org_id)
         servies = acces_par_app(org_id, sub, group_id, apps)
-        return [resume(a, access=servies[int(a["id"])].access,
-                       masked_by=servies[int(a["id"])].masked_by) for a in apps]
+        return [{**resume(a, access=servies[int(a["id"])].access,
+                          masked_by=servies[int(a["id"])].masked_by),
+                 **sante_d_acces(servies[int(a["id"])]), **(avec(a) if avec else {})}
+                for a in apps]
     except Exception:
         logger.warning("api_apps : applications de l'org %s illisibles (omises)", org_id,
                        exc_info=True)
