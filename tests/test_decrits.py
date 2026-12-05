@@ -299,7 +299,7 @@ def test_a_tool_declared_by_hand_and_by_its_description_raises():
 @pytest.fixture
 def inscrit(monkeypatch):
     """`essai` inscribed as the registry would (`_decrit`), the caches of the index reset around."""
-    entree = type("Entree", (), {"name": "essai", "decrit": True})()
+    entree = type("Entree", (), {"name": "essai", "decrit": True, "fonctions_servies": ()})()
     monkeypatch.setattr(descriptions, "inscrits", lambda: (entree,))
     monkeypatch.setattr(descriptions, "charger", lambda nom: essai.description())
     descriptions.classes_des_outils.cache_clear()

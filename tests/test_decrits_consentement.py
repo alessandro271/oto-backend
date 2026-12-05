@@ -143,9 +143,10 @@ def test_a_key_connector_borrows_no_card(monkeypatch):
         _decrit("essai", help="h", href="https://example.test")
 
 
-def test_no_connector_of_the_registry_borrows_a_card_yet():
-    """This lot brings the mechanism only: no real consent is inscribed."""
-    assert [c.name for c in providers.REGISTRY.values() if c.google_service] == []
+def test_the_connectors_of_the_registry_that_borrow_a_card():
+    """The consents inscribed, each on the card it borrows (`tests/test_decrits_carte_drive.py`)."""
+    assert {c.name: c.google_service for c in providers.REGISTRY.values() if c.google_service} == {
+        "google_docs": "drive", "google_drive": "drive"}
 
 
 # --- what the reader refuses at mount -----------------------------------------------------------------------------

@@ -1765,7 +1765,7 @@ def _fusionner(table: dict, derivees: dict, nom: str) -> None:
 def _deriver_les_decrits() -> None:
     from ..connectors import descriptions
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         _fusionner(EFFETS, descriptions.effets(d), "EFFETS")
         _fusionner(LOTS, {k: Lot(cle, max_, avec) for k, (cle, max_, avec) in
                           descriptions.lots(d, LOT_MAX).items()}, "LOTS")

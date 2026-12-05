@@ -286,6 +286,10 @@ class Connector:
     # of the caller's Google account under THAT card (`credentials_for(service=…)`), its
     # scopes and nothing else. Empty for every other connector. Set by `_decrit` only.
     google_service: str = ""
+    # The functions of its description a described connector serves, named one by one
+    # (`connectors/descriptions.sous_ensemble`), when the others are served by a
+    # hand-written tool. Empty = every function. Set by `_decrit` only.
+    fonctions_servies: tuple[str, ...] = ()
     # No tool of the connector leaves its error MESSAGE in the call log nor in Sentry,
     # only its code (`lectures_sensibles.garde.erreur_tue`): an upstream answer quoted in
     # a message may name a person.
@@ -622,7 +626,7 @@ def _c(name, namespaces, *, availability="self_serve", auth_modes=(), keyed=Fals
        account_noun="",
        field_discriminator="", credential_of=None, hosted_channel=None,
        spends_keys_of=(), grant_quota_unit="", grant_quota_per="",
-       decrit=False, tool_note="", google_service="", erreurs_tues=False,
+       decrit=False, tool_note="", google_service="", fonctions_servies=(), erreurs_tues=False,
        sans_conservation=False, conserves=(), args_empreintes=()) -> Connector:
     """Factory for a registry entry — called by `providers/<name>.py`.
 
@@ -647,13 +651,14 @@ def _c(name, namespaces, *, availability="self_serve", auth_modes=(), keyed=Fals
         credential_of=credential_of, hosted_channel=hosted_channel,
         spends_keys_of=tuple(spends_keys_of), grant_quota_unit=grant_quota_unit,
         grant_quota_per=grant_quota_per, decrit=decrit, tool_note=tool_note,
-        google_service=google_service, erreurs_tues=erreurs_tues, sans_conservation=sans_conservation,
+        google_service=google_service, fonctions_servies=tuple(fonctions_servies),
+        erreurs_tues=erreurs_tues, sans_conservation=sans_conservation,
         conserves=frozenset(conserves), args_empreintes=frozenset(args_empreintes),
     )
 
 
 def _decrit(name, *, help, href, key_help=None, platform_key_open=None, default_quota=None,
-            tool_note="", google_service="") -> Connector:
+            tool_note="", google_service="", fonctions=(), label="") -> Connector:
     """Registry entry of a connector served by the GENERIC READER of its description
     (`tools/decrits.py`), which runs it by the library's engine: its label, namespace,
     modes and credential fields are READ in the description (`oto.connectors.descriptions`),
@@ -681,12 +686,19 @@ def _decrit(name, *, help, href, key_help=None, platform_key_open=None, default_
     A description with mode `platform` takes `platform_key_open` and `default_quota`:
     whether the shared key serves every org or only the granted ones, and its daily
     quota, are the registry's decision, never a default. Without the mode, neither.
-    `tool_note`: one sentence added to the read tool's description (`Connector.tool_note`)."""
+    `tool_note`: one sentence added to the read tool's description (`Connector.tool_note`).
+
+    `fonctions`: the functions of the description served, named one by one, when the
+    others are served by a hand-written tool (`Connector.fonctions_servies`); empty =
+    all. A name the description does not declare is refused here, and what the reader
+    refuses is judged on the subset alone. `label`: the catalog's label, when the
+    description's would double the card of another entry; empty = the description's."""
     from ..connectors import descriptions  # lazy: this module stays pure
 
-    description = descriptions.charger(name)
+    description = descriptions.sous_ensemble(descriptions.charger(name), fonctions)
     descriptions.verifier(description)
-    connecteur = description["connector"]
+    connecteur = {**description["connector"], "label": label or description["connector"]["label"]}
+    servies = {"fonctions_servies": tuple(fonctions)}
     modes = set(connecteur["modes"])
     plateforme = {"platform_key_open": platform_key_open, "default_quota": default_quota}
     if "platform" in modes and None in plateforme.values():
@@ -702,7 +714,7 @@ def _decrit(name, *, help, href, key_help=None, platform_key_open=None, default_
             raise ValueError(f"{name}: a consent (oauth2_user) has no key, no `key_help`")
         from .google import service  # lazy: `google` builds on this module
         return service(name, label=connecteur["label"], help=help, href=href, modules=(), decrit=True,
-                       tool_note=tool_note, google_service=google_service)
+                       tool_note=tool_note, google_service=google_service, **servies)
     if google_service:
         raise ValueError(f"{name}: only a consent (oauth2_user) borrows a Google service card")
     if key_help is None:
@@ -717,7 +729,7 @@ def _decrit(name, *, help, href, key_help=None, platform_key_open=None, default_
             label=connecteur["label"], help=help, href=href, decrit=True, tool_note=tool_note,
             credential_fields=tuple(CredentialField(c["name"], c["label"], secret=c.get("secret") is True,
                                                     help=key_help[c["name"]]) for c in champs),
-            **reglages,
+            **reglages, **servies,
         )
     secret = descriptions.secret_unique(description)
     champ = CredentialField(descriptions.champ_du_coffre(description), secret["label"], secret=True,
@@ -726,5 +738,5 @@ def _decrit(name, *, help, href, key_help=None, platform_key_open=None, default_
     return _c(
         name, [connecteur["namespace"]], auth_modes=modes, keyed=cle,
         secret_kind="api_key" if cle else "fields", label=connecteur["label"], help=help, href=href,
-        credential_fields=(champ,), decrit=True, tool_note=tool_note, **reglages,
+        credential_fields=(champ,), decrit=True, tool_note=tool_note, **reglages, **servies,
     )

@@ -291,8 +291,9 @@ class Servi:
 
 
 def _carte_du_consentement(nom: str, description: dict, service: str) -> str:
-    """The Google service card a consent borrows, checked: one of `auth/google.SERVICE_SCOPES`, whose scopes cover
-    every level the description declares (a level the card can never grant would refuse every call). `""` for any
+    """The Google service card a consent borrows, checked: one of `auth/google.SERVICE_SCOPES`, whose scopes (with the
+    identity scopes every consent asks for) cover every level the description declares, by the description's
+    `scope_implies` and oto 1's `SCOPE_IMPLIES` (a level the card can never grant would refuse every call). `""` for any
     other description, which borrows no card. `DescriptionNonServie` otherwise, at mount."""
     if not descriptions.consentement(description):
         if service:
@@ -303,8 +304,10 @@ def _carte_du_consentement(nom: str, description: dict, service: str) -> str:
         raise descriptions.DescriptionNonServie(
             f"{nom}: a consent (oauth2_user) borrows one of the Google service cards "
             f"({', '.join(google_oauth.SERVICES)}), not {service!r}")
-    jamais = descriptions.niveaux_non_couverts(description, google_oauth.SERVICE_SCOPES[service],
-                                               google_oauth.SCOPE_IMPLIES)
+    # Every consent of a card asks for the identity scopes too (`auth/google.scopes_for`): a level that names them
+    # (`openid`, `email`) is covered by any grant of the card.
+    jamais = descriptions.niveaux_non_couverts(
+        description, google_oauth.IDENTITY_SCOPES + google_oauth.SERVICE_SCOPES[service], google_oauth.SCOPE_IMPLIES)
     if jamais:
         raise descriptions.DescriptionNonServie(
             f"{nom}: the scopes of the card {service!r} never cover the access level(s) {', '.join(jamais)}")
@@ -416,4 +419,4 @@ def monter(mcp: FastMCP, nom: str, description: dict, note: str = "", service: s
 def register(mcp: FastMCP) -> None:
     """Mount every inscribed connector (`providers._model._decrit`)."""
     for c in descriptions.inscrits():
-        monter(mcp, c.name, descriptions.charger(c.name), c.tool_note, c.google_service)
+        monter(mcp, c.name, descriptions.servie(c), c.tool_note, c.google_service)

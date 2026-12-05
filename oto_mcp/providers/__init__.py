@@ -202,6 +202,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # `webmasters` at its `full` access level (instance-gated) for `search_console_act`.
     # The service-account connector `google_search_console` stays.
     "search_console",
+    # Described connectors that BORROW the `drive` card's consent (`_decrit`,
+    # `google_service="drive"`, 2026-12-05): no scope of their own.
+    "google_docs",
+    "google_drive",
     # --- open-data / no credential ------------------------------------------
     # Unrelated public sources → distinct connectors (formerly `fr_open`, which
     # merged them: an incoherent "open data" bag, activating one activated the other).

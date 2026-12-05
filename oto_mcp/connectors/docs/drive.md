@@ -6,7 +6,7 @@ from this card, click **connect**: Google asks you to authorize **Google Drive o
 
 ## usage — list, read, organize, share
 
-`drive_file(op=list|get|download|move|delete…)`, `drive_access` and `drive_act` — under the chosen account.
+`drive_file(op=list|get|download|move|delete…)`, `drive_access` and `drive_act` — under the chosen account. The **Google Docs** card (edit a Doc in place) and the **Google Drive comments** card (read and answer the comments of a file) use this same authorization: nothing more to connect.
 - "list the files modified this week in the `clients` folder"
 - "read this `.xlsx` from my Drive, `quotes` tab" — a spreadsheet comes back as CSV per sheet, bounded; `sheet` picks the tab, `max_rows` the bound
 - "put the .xlsx this service produces into my `suivi` folder as a Google Sheet" — `drive_file(op=upload, source={"kind": "api", "path": "/export.xlsx"}, parent_folder_id=…, convert=true)`: oto fetches the file itself, the formatting is kept

@@ -102,7 +102,7 @@ def _servis_decrits() -> dict[str, dict]:
     """`{ns: description}` des connecteurs servis par le lecteur générique."""
     out = {}
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         out[descriptions.espace(d)] = d
     return out
 
