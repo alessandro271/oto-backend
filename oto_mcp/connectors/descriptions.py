@@ -38,6 +38,9 @@ This module is PURE (no I/O, no `oto_mcp` import at module level): from a served
 - the ACCESS of a connector that opens by several (`connector.accesses`, since oto-core v1.243.0): oto 1 serves ONE
   of them, named in `ACCES_SERVIS`, and reads the description as that access sees it (`charger`); a connector with
   several accesses and none named here is refused at load, never served by a default one;
+- the FUNCTIONS served (`sous_ensemble`, since 05/12/2026): a registry entry may serve a subset of its description,
+  named one by one (`Connector.fonctions_servies`), when the rest is served by a hand-written tool; a name the
+  description does not declare is refused at mount, and what the reader refuses is judged on the subset alone;
 - what the reader CANNOT serve, refused at mount, never approximated.
 """
 from __future__ import annotations
@@ -99,6 +102,30 @@ def inscrits() -> tuple:
     """The registry entries served by the reader: those built by `_decrit` (they carry `decrit`)."""
     from .. import providers
     return tuple(c for c in providers.REGISTRY.values() if c.decrit)
+
+
+def sous_ensemble(description: dict, fonctions) -> dict:
+    """The description with only the functions named, in the order of the description; the description whole when
+    `fonctions` is empty. A name the description does not declare, or named twice, is `DescriptionNonServie`: a
+    subset is a list of what exists, never a wish. What the reader refuses is then judged on the subset alone."""
+    if not fonctions:
+        return description
+    nom = description["connector"]["name"]
+    declarees = [f["name"] for f in description["functions"]]
+    absentes = [n for n in fonctions if n not in declarees]
+    doubles = sorted({n for n in fonctions if list(fonctions).count(n) > 1})
+    if absentes or doubles:
+        raise DescriptionNonServie(
+            f"{nom}: the functions served are a subset of those it declares"
+            + (f"; not declared: {', '.join(absentes)}" if absentes else "")
+            + (f"; named twice: {', '.join(doubles)}" if doubles else ""))
+    return {**description, "functions": [f for f in description["functions"] if f["name"] in fonctions]}
+
+
+def servie(c) -> dict:
+    """The description a registry entry serves: its own (`charger`), less the functions it does not serve
+    (`Connector.fonctions_servies`, `sous_ensemble`). Every reader of an inscribed connector goes through here."""
+    return sous_ensemble(charger(c.name), c.fonctions_servies)
 
 
 # --- the pair and the effects --------------------------------------------------------------------------------------
@@ -354,11 +381,34 @@ def _refus_du_moteur(description: dict, f: dict) -> Optional[str]:
     return None
 
 
+@lru_cache(maxsize=1)
+def _motif_du_chemin():
+    """The pattern the library's schema sets on `call.path` (`oto.connectors.custom_api.schema`): read there, never
+    copied, so that the format stays the library's."""
+    import re
+
+    from oto.connectors.custom_api.schema import schema
+    return re.compile(schema()["$defs"]["function"]["properties"]["call"]["properties"]["path"]["pattern"])
+
+
+def _refus_du_chemin(f: dict) -> Optional[str]:
+    """A `call.path` the library's schema refuses: it must start with `/`, so that the address a call reaches is the
+    description's base followed by a path, never another host spelled in the path. The fabrique checks it; a
+    description that did not pass through it is refused here, at mount."""
+    chemin = (f.get("call") or {}).get("path")
+    if not isinstance(chemin, str) or not _motif_du_chemin().search(chemin):
+        return f"function {f['name']}: call.path {chemin!r} is not a path under the base address (starts with /)"
+    return None
+
+
 def _refus_de_la_fonction(description: dict, f: dict) -> list[str]:
     # `async` (a job whose cost its collect settles) has no place in oto 1 yet; `checks` and `expect` raise a refusal
     # without a status, which the error taxonomy does not classify yet. `scopes` (what an access level must grant) is
     # served since 13/11/2026: `niveaux_d_acces`.
     raisons = [f"function {f['name']}: {cle}" for cle in ("async", "checks", "expect") if cle in f]
+    chemin = _refus_du_chemin(f)
+    if chemin is not None:
+        raisons.append(chemin)
     moteur = _refus_du_moteur(description, f)
     if moteur is not None:
         raisons.append(moteur)
@@ -450,7 +500,7 @@ def classes_des_outils() -> dict[str, dict[str, str]]:
     """`{tool: {op: class}}` of every tool the reader serves (both sides, `LECTURE` included)."""
     out = {}
     for c in inscrits():
-        for outil, fonctions in outils(charger(c.name)).items():
+        for outil, fonctions in outils(servie(c)).items():
             out[outil] = {f["name"]: classe(f) for f in fonctions}
     return out
 
@@ -471,5 +521,5 @@ def personnels_des_outils() -> dict[str, frozenset]:
     """`{tool: personal argument names}` of every tool the reader serves."""
     out: dict[str, frozenset] = {}
     for c in inscrits():
-        out.update(personnels(charger(c.name)))
+        out.update(personnels(servie(c)))
     return out
