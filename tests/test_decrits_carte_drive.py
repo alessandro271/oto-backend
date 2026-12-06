@@ -1,6 +1,7 @@
-"""Two described connectors that borrow the consent of the `drive` card (05/12/2026): `google_docs`, the library's
-whole Google Docs description, and `google_drive`, two functions only of its Google Drive description (the comments),
-the files staying with the hand-written `drive_file` / `drive_act`.
+"""Three described connectors that borrow the consent of the `drive` card: `google_docs` (05/12/2026), the library's
+whole Google Docs description; `google_slides` (06/12/2026), its whole Google Slides description; and `google_drive`,
+two functions only of its Google Drive description (the comments), the files staying with the hand-written
+`drive_file` / `drive_act`.
 
 Each is mounted as the registry inscribes it (`descriptions.servie`): the account is chosen by the REAL resolution
 (`auth/google.credentials_for` over the in-memory vault of `_coffre_google`), and the engine signs with the token the
@@ -28,13 +29,17 @@ from oto_mcp.mcp_errors import McpError
 from oto_mcp.tools import decrits, effets
 from oto.connectors import engine
 
-pytestmark = pytest.mark.exige_pin_oto_core   # google_docs 1.0.x and the comments of google_drive 1.4.x
+pytestmark = pytest.mark.exige_pin_oto_core   # google_docs 1.0.x, google_slides 1.0.x, google_drive 1.4.x
 
 DRIVE = google_oauth.SERVICE_SCOPES["drive"]
 GMAIL = google_oauth.SERVICE_SCOPES["gmail"]
 DOCS = "https://www.googleapis.com/auth/documents"
 DOCS_LECTURE = "https://www.googleapis.com/auth/documents.readonly"
 DOC = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEf"
+SLIDES = "https://www.googleapis.com/auth/presentations"
+SLIDES_LECTURE = "https://www.googleapis.com/auth/presentations.readonly"
+DECK = "1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210ZyXwVu"
+EMPRUNTEURS = ("google_docs", "google_drive", "google_slides")
 
 
 def _scopes(*services) -> str:
@@ -91,6 +96,11 @@ def commentaires(vendeur, coffre, niveau):
     return _monter("google_drive")
 
 
+@pytest.fixture
+def presentations(vendeur, coffre, niveau):
+    return _monter("google_slides")
+
+
 def _appel(outil, **arguments):
     return asyncio.run(outil.run(arguments)).structured_content
 
@@ -105,35 +115,37 @@ def _envoyee(vendeur, i=0) -> dict:
     return essai.envoyee(vendeur.requests[i])
 
 
-# --- the registry: both borrow the drive card, no scope of their own -----------------------------------------------
+# --- the registry: all borrow the drive card, no scope of their own ------------------------------------------------
 
 
-def test_both_are_google_services_on_the_drive_card():
-    for nom in ("google_docs", "google_drive"):
+def test_all_are_google_services_on_the_drive_card():
+    for nom in EMPRUNTEURS:
         c = providers.REGISTRY[nom]
         assert (c.decrit, c.google_service, c.credential_of, c.secret_kind, c.modules) == (
             True, "drive", "google", "oauth", ()), nom
         assert c in descriptions.inscrits()
     assert providers.REGISTRY["google_docs"].fonctions_servies == ()
+    assert providers.REGISTRY["google_slides"].fonctions_servies == ()
     assert providers.REGISTRY["google_drive"].fonctions_servies == ("list_comments", "reply_comment")
 
 
 def test_no_label_doubles_another_card():
     labels = [c.label for c in providers.REGISTRY.values()]
-    for nom in ("google_docs", "google_drive"):
+    for nom in EMPRUNTEURS:
         assert labels.count(providers.REGISTRY[nom].label) == 1, nom
     assert providers.REGISTRY["google_drive"].label != providers.REGISTRY["drive"].label
 
 
-def test_no_scope_is_asked_for_docs():
-    """The card asks for what it asked before: the Docs scopes are neither a card's nor known to the vault, and the
-    borrowers have no consent of their own (`scopes_for` refuses them)."""
+def test_no_scope_is_asked_for_docs_or_slides():
+    """The card asks for what it asked before: the Docs and Slides scopes are neither a card's nor known to the vault,
+    and the borrowers have no consent of their own (`scopes_for` refuses them)."""
     assert google_oauth.SERVICE_SCOPES["drive"] == ("https://www.googleapis.com/auth/drive",)
-    assert DOCS not in google_oauth.KNOWN_SCOPES and DOCS_LECTURE not in google_oauth.KNOWN_SCOPES
+    for scope in (DOCS, DOCS_LECTURE, SLIDES, SLIDES_LECTURE):
+        assert scope not in google_oauth.KNOWN_SCOPES, scope
     assert "email" not in google_oauth.KNOWN_SCOPES
     app = google_oauth.OAuthApp("cid", "sec", "https://x/cb")
     assert google_oauth.scopes_for("drive", app) == [*google_oauth.IDENTITY_SCOPES, *DRIVE]
-    for nom in ("google_docs", "google_drive"):
+    for nom in EMPRUNTEURS:
         with pytest.raises(RuntimeError, match="not a known Google service"):
             google_oauth.scopes_for(nom, app)
 
@@ -152,8 +164,21 @@ def test_drive_covers_both_levels_of_docs_by_oto_1_s_table():
     assert google_oauth.services_granted(_scopes(DRIVE)) == ["drive"]
 
 
-def test_neither_mounts_on_a_card_that_does_not_cover_it():
-    for nom in ("google_docs", "google_drive"):
+def test_drive_covers_both_levels_of_slides_by_oto_1_s_table():
+    """`drive` → `presentations`, `presentations.readonly` (Google's reference of presentations.get and
+    batchUpdate): without that line, no level of Slides would be covered."""
+    d = _servie("google_slides")
+    card = google_oauth.IDENTITY_SCOPES + DRIVE
+    assert descriptions.niveaux_non_couverts(d, card, google_oauth.SCOPE_IMPLIES) == []
+    sans_slides = {**google_oauth.SCOPE_IMPLIES,
+                   DRIVE[0]: tuple(s for s in google_oauth.SCOPE_IMPLIES[DRIVE[0]] if "presentations" not in s)}
+    assert descriptions.niveaux_non_couverts(d, card, sans_slides) == ["read", "full"]
+    # Implying Slides scopes changes no service a grant covers.
+    assert google_oauth.services_granted(_scopes(DRIVE)) == ["drive"]
+
+
+def test_none_mounts_on_a_card_that_does_not_cover_it():
+    for nom in EMPRUNTEURS:
         with pytest.raises(descriptions.DescriptionNonServie, match="never cover the access level"):
             decrits.monter(FastMCP(nom), nom, _servie(nom), service="sheets")
 
@@ -196,6 +221,9 @@ def test_effects_batches_and_personal_arguments_follow_the_subset():
     personnels = descriptions.personnels_des_outils()
     assert personnels["google_drive_act"] == frozenset({"content"})
     assert {"text", "replaceText"} <= personnels["google_docs_act"]
+    assert effets.EFFETS["google_slides_act"] == {"envoyer": "replace_all_text insert_text add_slide duplicate_slide",
+                                                  "detruire": "delete_text delete_object"}
+    assert {"text", "replaceText"} <= personnels["google_slides_act"]
     assert descriptions.classe_d_un_appel("google_drive_act", "reply_comment") == "envoyer"
     with pytest.raises(ValueError, match="serves no op 'trash_file'"):
         descriptions.classe_d_un_appel("google_drive_act", "trash_file")
@@ -203,7 +231,7 @@ def test_effects_batches_and_personal_arguments_follow_the_subset():
 
 def test_the_levels_are_set_under_each_borrower_s_own_name():
     from oto_mcp.connectors import access_levels
-    for nom in ("google_docs", "google_drive"):
+    for nom in EMPRUNTEURS:
         decl = access_levels.declared(nom)
         assert decl is not None and decl.own_setting is True, nom
     assert set(access_levels.declared("google_drive").tools) == {"google_drive", "google_drive_act"}
@@ -266,6 +294,37 @@ def test_a_word_file_is_refused_by_name(docs, vendeur):
     assert "Word document" in str(refus.value) and refus.value.retryable is False
 
 
+# --- google_slides: the call ------------------------------------------------------------------------------------------
+
+
+def test_slides_reads_with_the_token_of_the_drive_account(presentations, vendeur):
+    vendeur.answers.append((200, {"presentationId": DECK, "title": "Review", "revisionId": "r1", "slides": []}))
+    assert _appel(presentations["google_slides"], op="get_presentation", presentation_id=DECK)["title"] == "Review"
+    envoyee = _envoyee(vendeur)
+    assert envoyee["url"] == f"https://slides.googleapis.com/v1/presentations/{DECK}"
+    assert envoyee["headers"]["authorization"] == "Bearer AT-a"
+    fields = dict(envoyee["query"])["fields"]
+    assert fields.startswith("presentationId,title,revisionId,slides(") and "contentUrl" not in fields
+
+
+def test_slides_writes_by_batch_update(presentations, vendeur):
+    requests = [{"replaceAllText": {"containsText": {"text": "{{client}}", "matchCase": True},
+                                    "replaceText": "Example", "pageObjectIds": ["p1"]}}]
+    vendeur.answers.append((200, {"presentationId": DECK, "replies": [{"replaceAllText": {"occurrencesChanged": 2}}]}))
+    _appel(presentations["google_slides_act"], op="replace_all_text", presentation_id=DECK, requests=requests)
+    envoyee = _envoyee(vendeur)
+    assert (envoyee["method"], envoyee["path"]) == ("POST", f"/v1/presentations/{DECK}:batchUpdate")
+    assert envoyee["body"] == {"requests": requests}
+
+
+def test_slides_at_the_read_level_refuses_a_write_before_anything_is_sent(presentations, niveau, vendeur):
+    niveau["niveau"] = "read"
+    with pytest.raises(decrits.RefusNomme) as refus:
+        _appel(presentations["google_slides_act"], op="delete_object", presentation_id=DECK,
+               requests=[{"deleteObject": {"objectId": "p1"}}])
+    assert refus.value.code == "access_level_denied" and vendeur.requests == []
+
+
 # --- google_drive: the comments ------------------------------------------------------------------------------------
 
 
@@ -311,7 +370,7 @@ def comptes(monkeypatch):
     return lignes
 
 
-@pytest.mark.parametrize("nom", ["google_docs", "google_drive"])
+@pytest.mark.parametrize("nom", EMPRUNTEURS)
 def test_linked_when_an_account_authorized_drive(comptes, nom):
     comptes.append({"email": "a@example.test", "scopes": _scopes(DRIVE), "set_at": "2026-12-01"})
     etat = connector_link.state(nom, "sub")
@@ -319,7 +378,7 @@ def test_linked_when_an_account_authorized_drive(comptes, nom):
     assert etat == connector_link.state("drive", "sub")
 
 
-@pytest.mark.parametrize("nom", ["google_docs", "google_drive"])
+@pytest.mark.parametrize("nom", EMPRUNTEURS)
 def test_not_linked_when_no_account_authorized_drive(comptes, nom):
     comptes.append({"email": "b@example.test", "scopes": _scopes(GMAIL), "set_at": "2026-12-01"})
     etat = connector_link.state(nom, "sub")
@@ -327,7 +386,7 @@ def test_not_linked_when_no_account_authorized_drive(comptes, nom):
     assert connector_link.state("gmail", "sub").linked is True
 
 
-@pytest.mark.parametrize("nom", ["google_docs", "google_drive"])
+@pytest.mark.parametrize("nom", EMPRUNTEURS)
 def test_connect_is_the_drive_card_s_consent(monkeypatch, nom):
     """The action asks Google for the drive card's consent (its scopes, the callback back to the card), never for a
     consent of the borrower."""
@@ -373,7 +432,7 @@ def test_a_path_argument_never_changes_the_host(docs, vendeur, valeur):
     assert envoyee["headers"]["authorization"] == "Bearer AT-a"
 
 
-@pytest.mark.parametrize("nom", ["google_docs", "google_drive"])
+@pytest.mark.parametrize("nom", EMPRUNTEURS)
 def test_the_identities_offered_are_the_accounts_that_authorized_drive(comptes, nom):
     """`oto_identity(connector=…)` offers the accounts its calls will take: those that authorized the drive card."""
     from oto_mcp.connectors import identities
@@ -386,5 +445,5 @@ def test_a_borrower_is_not_a_service_to_lend():
     """A loan of the drive card lends the borrowers: they are not services of the account."""
     from oto_mcp.connectors import services_accordes
     servis = services_accordes.services_du_porteur("google")
-    assert "google_docs" not in servis and "google_drive" not in servis
+    assert not set(EMPRUNTEURS) & set(servis)
     assert servis == sorted(google_oauth.SERVICES)

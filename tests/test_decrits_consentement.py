@@ -146,7 +146,7 @@ def test_a_key_connector_borrows_no_card(monkeypatch):
 def test_the_connectors_of_the_registry_that_borrow_a_card():
     """The consents inscribed, each on the card it borrows (`tests/test_decrits_carte_drive.py`)."""
     assert {c.name: c.google_service for c in providers.REGISTRY.values() if c.google_service} == {
-        "google_docs": "drive", "google_drive": "drive"}
+        "google_docs": "drive", "google_drive": "drive", "google_slides": "drive"}
 
 
 # --- what the reader refuses at mount -----------------------------------------------------------------------------
