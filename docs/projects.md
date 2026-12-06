@@ -335,7 +335,9 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > la ligne `project_files`. Identité et écriture du projet rejugées à chaque partie et à
 > la clôture. La page d'upload (`GET /api/upload/large/<token>`) découpe dans le
 > navigateur et envoie au stockage : elle exige une règle **CORS** du seau (PUT depuis
-> l'origine du backend). Le début du fichier refusé (415 `file_type`), la clôture qui
+> l'origine du backend) — sauf quand l'instance sert ses liens elle-même
+> (`OTO_MCP_FILES_BASE_URL`) : chaque partie part alors sur `PUT /api/files/part/<jeton>`,
+> relayée en flux au stockage à la longueur scellée (`docs/liens-de-fichiers.md`). Le début du fichier refusé (415 `file_type`), la clôture qui
 > consomme le jeton retire l'objet ; une lecture du stockage en échec ne touche à rien,
 > le même lien reprend. L'abandon (`DELETE`) libère la place, abandonne les parties et
 > retire un objet déjà clos. Un dépôt jamais rangé est abandonné par la boucle
@@ -426,8 +428,9 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > rend cette `source` sur chaque pièce, et TOUJOURS un lien vers l'original (dépôt
 > privé `upload_private`, comme le `raw_url` d'un PDF) — scans et images servis en
 > image compris, dans leur ligne de texte. ⚠️ Ce lien est une URL signée du stockage
-> objet, injoignable d'un bac à sable qui filtre sa sortie : c'est la `source` qui
-> transmet sans passer par l'agent.
+> objet, injoignable d'un bac à sable qui filtre sa sortie — sauf sur une instance qui sert
+> ses liens sous son propre domaine (`OTO_MCP_FILES_BASE_URL`, `docs/liens-de-fichiers.md`) :
+> c'est la `source` qui transmet sans passer par l'agent.
 
 > **Livraison d'un projet COMPLET vers l'org d'un client (otomata-private#52).**
 > `oto_resource` : share/unshare acceptent un principal **org** (`org_id`, sans exigence

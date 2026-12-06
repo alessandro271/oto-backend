@@ -50,6 +50,30 @@ def public_host() -> str:
     return hote
 
 
+def files_base_url() -> Optional[str]:
+    """La base sous laquelle CETTE instance sert elle-même les liens de fichiers signés
+    (`OTO_MCP_FILES_BASE_URL`, `liens_fichiers.py`), sans barre finale — ou `None` :
+    variable absente ou vide, chaque lien reste l'URL présignée du stockage objet.
+
+    Une valeur posée mais inutilisable (sans schéma http(s) ni hôte) LÈVE, au premier
+    lien fabriqué : se replier en silence sur l'hôte du stockage rendrait des liens
+    qu'un bac à sable filtré ne joint pas, sans que rien ne dise pourquoi."""
+    brut = (os.environ.get("OTO_MCP_FILES_BASE_URL") or "").strip()
+    if not brut:
+        return None
+    morceaux = urlparse(brut)
+    # Un ORIGINE seule : un chemin (`https://hôte/prefixe`) ferait des liens que la route
+    # (`/api/files/…`) ne sert pas sans réécriture au proxy, et que le journal ne
+    # masquerait plus (les segments secrets se comptent depuis la racine du chemin).
+    if (morceaux.scheme not in ("http", "https") or not morceaux.hostname
+            or morceaux.path.strip("/") or morceaux.params or morceaux.query
+            or morceaux.fragment):
+        raise RuntimeError(
+            f"OTO_MCP_FILES_BASE_URL n'est pas une origine ({brut!r}) : attendu "
+            "https://fichiers.exemple.tld, schéma compris, sans chemin.")
+    return brut.rstrip("/")
+
+
 def project_domain() -> str:
     """Domaine racine des endpoints de PROJET publiés — `<slug>.mcp.<D>` (annuaire, mode
     anonymous) et `<slug>.share.<D>` (partage navigable, mode secret). **PROD = `oto.cx`,

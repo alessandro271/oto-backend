@@ -420,7 +420,36 @@ def masquer_urls(texte: str) -> str:
     if not texte:
         return texte
     texte = _IDENTITE_D_URL_DANS_UN_TEXTE.sub(rf"\1{MASQUE_DE_REQUETE}@", texte)
+    texte = masquer_chemins(texte)
     return masquer_requetes(texte) if "?" in texte else texte
+
+
+# Une URL dans un texte libre, coupée en (schéma + autorité, chemin) ; même ancrage du
+# schéma que `_IDENTITE_D_URL_DANS_UN_TEXTE`, pour la même raison (coût linéaire).
+_CHEMIN_D_URL_DANS_UN_TEXTE = re.compile(
+    r"((?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://[^\s/?#\"'<>]+)(/[^\s?#\"'<>]*)")
+
+
+def masquer_chemins(texte: str) -> str:
+    """Chaque URL de `texte` dont le CHEMIN porte un paramètre de route secret — le lien
+    d'un fichier servi par l'instance (`/api/files/<jeton>`), celui d'un upload signé… —
+    ce segment devenu son masque, comme au journal d'accès (`chemin_pour_journal_acces`).
+    Une URL présignée du stockage porte son accès dans sa query, que `masquer_requetes`
+    masque ; un lien de l'instance le porte dans son chemin, et il ne doit pas s'écrire
+    plus en clair que l'URL qu'il remplace. Les routes viennent de la table servie
+    (`declare_routes`) : aucune liste de chemins ici."""
+    if not _SECRET_ROUTES or "://" not in texte:
+        return texte
+
+    def _masquer(m: re.Match) -> str:
+        segments = m.group(2).split("/")
+        secrets_a = _secret_indices(segments)
+        for i in secrets_a:
+            if i < len(segments) and segments[i]:
+                segments[i] = mask(segments[i])
+        return m.group(1) + "/".join(segments) if secrets_a else m.group(0)
+
+    return _CHEMIN_D_URL_DANS_UN_TEXTE.sub(_masquer, texte)
 
 
 def masquer_adresse(url: str) -> str:
