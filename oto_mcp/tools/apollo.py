@@ -1415,6 +1415,9 @@ def register(mcp: FastMCP) -> None:
     # workspace of the team that holds the key. 0 credit.
     # ------------------------------------------------------------------
 
+    # The nested records a task carries: a whole contact and account each time.
+    _TASK_NOISE = ("contact", "account", "person", "organization")
+
     def _task_run(fn):
         """`_contact_run`, with the 403 said for tasks: the same Master-key
         prerequisite, named for what the caller was doing."""
@@ -1449,6 +1452,7 @@ def register(mcp: FastMCP) -> None:
         per_page: int = 25,
         page: int = 1,
         dry_run: bool = False,
+        full: bool = False,
     ) -> dict:
         """TASKS on the contacts of YOUR Apollo workspace — a call to place, a
         manual email, a LinkedIn step, an action item — assigned to a user of the
@@ -1486,7 +1490,8 @@ def register(mcp: FastMCP) -> None:
           (`task_due_at`: latest due first; `task_priority`), `count_by_type=True`
           adds a count per task type, `per_page` (Apollo caps at 100), `page`.
           Apollo documents no filter by contact, type or status: read the pages and
-          filter on each task.
+          filter on each task. Each task comes without the nested contact and
+          account records (its `contact_id` stays); `full=True` returns them.
 
         `dry_run=True` on create / bulk_create validates and echoes the payload
         without creating anything.
@@ -1495,10 +1500,21 @@ def register(mcp: FastMCP) -> None:
             raise _bad(f'unknown op "{op}" — expected: create, bulk_create, search')
 
         if op == "search":
-            return _task_run(lambda: _client_byo().search_tasks(
+            found = _task_run(lambda: _client_byo().search_tasks(
                 sort_by_field=sort_by_field,
                 open_factor_names=["task_types"] if count_by_type else None,
                 per_page=per_page, page=page))
+            if full or not isinstance(found, dict):
+                return found
+            out = output_projection.project(
+                found, items_path="tasks", item_drop=_TASK_NOISE)
+            out["projection"] = {
+                "dropped": list(_TASK_NOISE),
+                "why": "the nested contact and account records weigh more than the task; "
+                       "`contact_id` and `account_id` stay",
+                "how_to_get_everything": "full=True",
+            }
+            return out
 
         missing = [n for n, v in (("user_id", user_id), ("due_at", due_at)) if not v]
         if op == "create" and not contact_id:

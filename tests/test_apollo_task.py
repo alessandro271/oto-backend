@@ -60,7 +60,10 @@ def _ok_client():
     c = MagicMock()
     c.create_task.return_value = {"task": {"id": "t1"}}
     c.bulk_create_tasks.return_value = {"success": True, "tasks": [{"id": "t1"}, {"id": "t2"}]}
-    c.search_tasks.return_value = {"tasks": [], "pagination": {"page": 1}}
+    c.search_tasks.return_value = {"tasks": [
+        {"id": "t1", "type": "call", "contact_id": "c1", "note": "Brief",
+         "contact": {"id": "c1", "huge": "x" * 500}, "account": {"id": "a1"}}],
+        "pagination": {"page": 1}}
     return c
 
 
@@ -93,7 +96,7 @@ def test_the_whole_docstring_reaches_the_model():
     desc = asyncio.run(m.get_tool("apollo_task")).description
     assert "Args:" not in desc and "Args by op:" in desc
     for must in ("DOES NOT DEDUPLICATE", "CONTACT ID", "MASTER", "apollo_email_accounts",
-                 "`create`:", "`bulk_create`:", "`search`:", "dry_run=True", "note"):
+                 "`create`:", "`bulk_create`:", "`search`:", "dry_run=True", "note", "full=True"):
         assert must in desc, f"absent de la description : {must}"
 
 
@@ -242,3 +245,14 @@ def test_other_upstream_errors_are_not_swallowed(monkeypatch):
     fn, _calls, _c, _u = _mount(monkeypatch, client)
     with pytest.raises(ApolloError, match="contact not found"):
         fn(op="create", user_id="u1", contact_id="c1", due_at=_DUE)
+
+
+def test_search_drops_the_nested_records_unless_full(monkeypatch):
+    fn, _calls, _c, _u = _mount(monkeypatch, _ok_client())
+    lean = fn(op="search")
+    [task] = lean["tasks"]
+    assert task["contact_id"] == "c1" and task["note"] == "Brief"
+    assert "contact" not in task and "account" not in task
+    assert "contact" in lean["projection"]["dropped"]
+    whole = fn(op="search", full=True)
+    assert whole["tasks"][0]["contact"]["id"] == "c1"
