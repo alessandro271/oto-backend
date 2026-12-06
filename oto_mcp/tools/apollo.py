@@ -1410,6 +1410,126 @@ def register(mcp: FastMCP) -> None:
                 else {"result": result, "field_validation": note})
 
     # ------------------------------------------------------------------
+    # Tasks — the team's to-dos on its contacts (a call to place, a manual
+    # email, a LinkedIn step). BYO only, like contacts: a task lives in the
+    # workspace of the team that holds the key. 0 credit.
+    # ------------------------------------------------------------------
+
+    def _task_run(fn):
+        """`_contact_run`, with the 403 said for tasks: the same Master-key
+        prerequisite, named for what the caller was doing."""
+        try:
+            return fn()
+        except ApolloError as e:
+            if e.status_code == 403:
+                raise _bad(
+                    f"{e} — the task endpoints require an Apollo **Master** key (or the "
+                    "task scopes). A standard Apollo key authenticates but returns 403 "
+                    "here. Regenerate it as Master in Apollo → Settings → Integrations "
+                    "→ API, then update it in oto.")
+            raise
+        except ValueError as e:
+            raise _bad(str(e))
+
+    @mcp.tool()
+    def apollo_task(
+        op: Literal["create", "bulk_create", "search"],
+        user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
+        contact_ids: Optional[list[str]] = None,
+        task_type: Literal["call", "outreach_manual_email", "linkedin_step_connect",
+                           "linkedin_step_message", "linkedin_step_view_profile",
+                           "linkedin_step_interact_post", "action_item"] = "call",
+        due_at: Optional[str] = None,
+        priority: Optional[Literal["high", "medium", "low"]] = None,
+        title: Optional[str] = None,
+        note: Optional[str] = None,
+        sort_by_field: Optional[Literal["task_due_at", "task_priority"]] = None,
+        count_by_type: bool = False,
+        per_page: int = 25,
+        page: int = 1,
+        dry_run: bool = False,
+    ) -> dict:
+        """TASKS on the contacts of YOUR Apollo workspace — a call to place, a
+        manual email, a LinkedIn step, an action item — assigned to a user of the
+        team. BYO key only, 0 Apollo credit.
+
+        A CALL task is what Apollo's dialer works through, and its `note` is shown
+        on the task while the call is placed: it is where a call brief written per
+        contact goes, so the person dialing reads it when someone picks up.
+
+        ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS. The same create twice makes two
+        tasks on the same contact. Before a run that may replay, read the open tasks
+        (op="search") and skip the contacts that already have one of that type.
+
+        ⚠️ `contact_id` IS A CONTACT ID of your workspace (apollo_contact
+        op="search", or `person.contact.id` of apollo_match_person), never a person
+        id from apollo_search_people.
+
+        ⚠️ `user_id` is the Apollo USER the task is assigned to — the person who
+        will work it. Read it on apollo_email_accounts (each mailbox carries its
+        `user_id`).
+
+        ⚠️ THE THREE ENDPOINTS NEED AN APOLLO **MASTER** API KEY (or the task
+        scopes) and answer 403 otherwise.
+
+        Args by op:
+        - `create`: one task on one contact — `user_id`, `contact_id`, `due_at`
+          (ISO 8601 with its offset, e.g. `2026-12-08T09:00:00-06:00`; GMT without
+          one) required; `task_type` (default `call`), `priority` (`high`,
+          `medium`, `low`), `title`, `note` (the brief shown on the task). A brief
+          written per contact = one `create` per contact.
+        - `bulk_create`: the SAME task on several contacts, one task each —
+          `user_id`, `contact_ids`, `due_at` required; `task_type`, `priority`,
+          `note` (the same for all; no title).
+        - `search`: one page of the team's tasks — `sort_by_field`
+          (`task_due_at`: latest due first; `task_priority`), `count_by_type=True`
+          adds a count per task type, `per_page` (Apollo caps at 100), `page`.
+          Apollo documents no filter by contact, type or status: read the pages and
+          filter on each task.
+
+        `dry_run=True` on create / bulk_create validates and echoes the payload
+        without creating anything.
+        """
+        if op not in ("create", "bulk_create", "search"):
+            raise _bad(f'unknown op "{op}" — expected: create, bulk_create, search')
+
+        if op == "search":
+            return _task_run(lambda: _client_byo().search_tasks(
+                sort_by_field=sort_by_field,
+                open_factor_names=["task_types"] if count_by_type else None,
+                per_page=per_page, page=page))
+
+        missing = [n for n, v in (("user_id", user_id), ("due_at", due_at)) if not v]
+        if op == "create" and not contact_id:
+            missing.append("contact_id")
+        if op == "bulk_create" and not contact_ids:
+            missing.append("contact_ids")
+        if missing:
+            raise _bad(f"op={op}: {', '.join(missing)} required. user_id is read on "
+                       "apollo_email_accounts; contact ids on apollo_contact(op=\"search\").")
+        if op == "bulk_create" and title:
+            raise _bad("op=bulk_create takes no title (Apollo's bulk endpoint has none): "
+                       "use op=\"create\" per contact for a titled task.")
+
+        if op == "create":
+            payload = {k: v for k, v in (
+                ("user_id", user_id), ("contact_id", contact_id), ("task_type", task_type),
+                ("due_at", due_at), ("priority", priority), ("title", title),
+                ("note", note)) if v is not None}
+            if dry_run:
+                return {"dry_run": True, "action": "create", "payload": payload}
+            return _task_run(lambda: _client_byo().create_task(**payload))
+
+        payload = {k: v for k, v in (
+            ("user_id", user_id), ("contact_ids", contact_ids), ("task_type", task_type),
+            ("due_at", due_at), ("priority", priority), ("note", note)) if v is not None}
+        if dry_run:
+            return {"dry_run": True, "action": "bulk_create",
+                    "tasks_to_create": len(contact_ids), "payload": payload}
+        return _task_run(lambda: _client_byo().bulk_create_tasks(**payload))
+
+    # ------------------------------------------------------------------
     # Email accounts & schedules — read prerequisite, 0 credit, but BYO
     # ONLY: the list returns the KEY OWNER's mailboxes/schedules
     # (HTML signature, deliverability score, daily thresholds...) — the platform

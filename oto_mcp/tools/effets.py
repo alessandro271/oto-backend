@@ -259,6 +259,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "apollo_sequence": {"lire": "search", "envoyer": "create activate", "detruire": "update deactivate archive"},
     # update_status: mark_as_finished / remove / stop takes people out of a sequence
     "apollo_sequence_contacts": {"lire": "activity", "envoyer": "add", "detruire": "update_status"},
+    # a task is a to-do for a user of the team: nothing leaves Apollo; a bulk op is
+    # classed detruire like every bulk_ op (one call, many records)
+    "apollo_task": {"lire": "search", "ecrire": "create", "detruire": "bulk_create"},
     "ashby_add_note": "ecrire",
     "ashby_application": "lire",
     "ashby_applications": "lire",
@@ -1363,6 +1366,7 @@ LOTS: dict[str, Lot] = {
     "apollo_bulk_match": Lot("people", max=10),
     "apollo_email:draft": Lot("recipients"),
     "apollo_sequence_contacts:add": Lot("contact_ids"),
+    "apollo_task:create": Lot("contact_ids"),
     "brevo_campaign:create": Lot("email_to"),
     "brevo_campaign:update": Lot("email_to"),
     "brevo_campaign:test": Lot("email_to"),

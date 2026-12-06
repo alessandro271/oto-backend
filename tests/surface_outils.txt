@@ -89,6 +89,7 @@ apollo_search_organizations	-	e819263103d0c487
 apollo_search_people	-	9958eeab79276065
 apollo_sequence	activate archive create deactivate search update	200f3ed9ea504337
 apollo_sequence_contacts	activity add update_status	19a42cdccb62048f
+apollo_task	bulk_create create search	7356ab7170106ca9
 ashby_add_note	-	40fc439d99594934
 ashby_application	-	c82a3f8650effd5e
 ashby_applications	-	0ac4a327a1205a34
