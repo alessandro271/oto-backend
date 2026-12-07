@@ -59,6 +59,18 @@ def test_many_fatal_error_before_any_answer_fails_the_call(client, monkeypatch):
         _tool()(op="id", redeem_ids=["x", "y"])
 
 
+def test_list_keeps_only_the_fields_asked_and_the_page_key(client):
+    client.opt_out_list.return_value = {"results": [{"email": "a@x.io", "createdAt": "t", "extra": 1}],
+                                        "pageKey": "n"}
+    out = _tool()(op="list", fields=["email"])
+    assert out == {"results": [{"email": "a@x.io"}], "pageKey": "n"}
+
+
+def test_fields_outside_the_list_is_refused(client):
+    with pytest.raises(McpError):
+        _tool()(op="email", email="a@x.io", fields=["email"])
+
+
 def test_list_paging(client):
     client.opt_out_list.return_value = {"results": [], "pageKey": "n"}
     assert _tool()(op="list", page_key="p", page_size=10)["pageKey"] == "n"

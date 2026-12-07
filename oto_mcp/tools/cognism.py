@@ -74,7 +74,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, session_org
+from .. import access, output_projection, session_org
 from ..connectors import verify as connector_verify
 
 logger = logging.getLogger(__name__)
@@ -831,6 +831,7 @@ def register(mcp: FastMCP) -> None:
         redeem_ids: Optional[list[str]] = None,
         page_size: int = 100,
         page_key: Optional[str] = None,
+        fields: Optional[list[str]] = None,
     ) -> dict:
         """Has a contact opted out of Cognism? Check BEFORE sequencing anyone
         found through Cognism (GDPR). FREE: no credits (Cognism Compliance API).
@@ -842,7 +843,9 @@ def register(mcp: FastMCP) -> None:
           not by the bare contact `id`). Prefer "email" when the email is known:
           it is the reliable check.
         - **"list"**: the full opt-out list, paged — `page_size` (default 100) and
-          the `page_key` returned by the previous page.
+          the `page_key` returned by the previous page; `fields` keeps only these
+          keys of each contact of the page (omitted = each contact as Cognism
+          sends it).
 
         `opted_out: false` means Cognism found no opt-out for THIS exact value
         (its 404) — not a proof of consent.
@@ -854,7 +857,12 @@ def register(mcp: FastMCP) -> None:
         if op not in ("email", "id", "list"):
             raise _bad("op must be 'email', 'id' or 'list'")
         if op == "list":
-            return _run(lambda c: c.opt_out_list(page_size=page_size, page_key=page_key))
+            page = _run(lambda c: c.opt_out_list(page_size=page_size, page_key=page_key))
+            if fields is None:
+                return page
+            return output_projection.project(page, items_path="results", fields=fields)
+        if fields is not None:
+            raise _bad("`fields` only applies to cognism_opt_out(op='list').")
         one, many = (email, emails) if op == "email" else (redeem_id, redeem_ids)
         names = ("email", "emails") if op == "email" else ("redeem_id", "redeem_ids")
         if (one is None) == (many is None):
