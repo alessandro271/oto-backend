@@ -8,7 +8,8 @@ qui lance un agent. Capacité `me.app` : outil MCP `oto_apps`, REST `POST /api/m
 ## Ce qu'est une app
 
 - **Un manifeste** (JSONB) : les tableaux et champs qu'elle lit, les valeurs qu'elle
-  peut poser sur un champ (`set`), les colonnes qu'un formulaire peut remplir (`add`),
+  peut poser sur un champ (`set` : la liste de ses valeurs, ou `"text"` pour un texte
+  libre — email, téléphone, poste…), les colonnes qu'un formulaire peut remplir (`add`),
   les agents qu'elle lit — ou lance, avec `run: true` (et `input: true` pour leur
   passer un texte) —, `files: true` pour déposer des fichiers dans l'app.
 - **Du HTML**, exécuté par le front dans un cadre isolé (origine opaque, sans réseau,
@@ -280,6 +281,9 @@ entrée remise à un agent. Le manifeste, auteur ∩ lecteur et le journal reste
 
 - `write_cell` : un champ déclaré (`set`), à une valeur déclarée, avec la `_revision`
   montrée (sinon 400 `revision_required`) ; l'auteur doit pouvoir ÉCRIRE le tableau.
+  Un champ déclaré `"text"` prend toute chaîne d'au plus `MAX_TEXTE_LIBRE` (2 000)
+  caractères (sinon 400 `value_too_long`), le vide efface ; le format déclaré du champ
+  (email, url…) reste jugé par l'écriture. Même jeton, même résumé (la valeur entière).
 - `add_row` : colonnes déclarées (`add`) seules.
 - `start_agent` : un agent déclaré `run: true`, dans l'org du PROJET de l'app, au nom
   du lecteur par `run_now` (accès en écriture du lecteur, abonnement, modèle, clé) ;
