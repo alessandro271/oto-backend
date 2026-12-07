@@ -167,6 +167,7 @@ cognism_enrich_account	-	b7873f1127fdb867
 cognism_enrich_contact	-	8a9a0892d976cc0b
 cognism_entitlement	account contact	0836884a07dcae6a
 cognism_filter_values	-	8a197fb8821e5d1f
+cognism_opt_out	email id list	94cf123d9e30343a
 cognism_redeem	account contact	349c98b8bbd992b1
 cognism_search	account contact	b78d5ef6baaa3556
 compliance	check_mutual_termination screen_asset_freeze	5025aba9fe01a8f3

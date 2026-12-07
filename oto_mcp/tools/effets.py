@@ -346,6 +346,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "cognism_enrich_contact": "lire",
     "cognism_entitlement": {"lire": "contact account"},
     "cognism_filter_values": "lire",
+    "cognism_opt_out": {"lire": "email id list"},
     "cognism_redeem": {"lire": "contact account"},
     "cognism_search": {"lire": "contact account"},
     # A note stays in the conversation, unseen by the contact; segments are added or removed
