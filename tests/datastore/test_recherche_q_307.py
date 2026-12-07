@@ -256,7 +256,7 @@ def test_la_portee_inconnue_est_refusee_par_le_store(tableau):
             appel()
 
 
-#: Les deux GIN d'expression retirés (révision `20261201_2100_valeurs_sans_expr`).
+#: Les deux GIN d'expression retirés (révision `20261207_1120_valeurs_sans_expr`).
 INDEX_EXPRESSION_RETIRES = ("idx_datastore_rows_valeurs_fts", "idx_datastore_rows_valeurs_trgm")
 
 # ── les index servent la requête (vrai PostgreSQL) ─────────────────────────────

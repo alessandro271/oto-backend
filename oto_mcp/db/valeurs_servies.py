@@ -2,7 +2,7 @@
 
 **Pourquoi (16/10/2026).** La recherche `q_scope=values` passait par deux GIN
 d'EXPRESSION sur `datastore_valeurs_texte_v1(data)` (retirés depuis, révision
-`20261201_2100_valeurs_sans_expr`). Trouver
+`20261207_1120_valeurs_sans_expr`). Trouver
 les candidats ne coûte rien (< 1 ms), mais l'index trigramme exige de REVÉRIFIER chaque
 candidat, ce qui recalcule la fonction ligne à ligne ; le classement (`ts_rank_cd`) la
 recalcule une deuxième fois, le `COUNT` du total une troisième. Le coût suivait donc le
@@ -40,7 +40,7 @@ qu'une ligne est vide, la requête la cherche par l'ancien prédicat, recalculé
 seule ligne ; remplie, par ses colonnes. Pas d'instant de bascule à ne pas rater.
 
 **L'index des lignes vides** (`INDEX_A_REMPLIR`, `(ns_id) WHERE valeurs_texte IS NULL`,
-révision `20261201_2100_valeurs_sans_expr`) : la branche « ligne vide » du prédicat
+révision `20261207_1120_valeurs_sans_expr`) : la branche « ligne vide » du prédicat
 (`valeurs_texte IS NULL AND …`) doit avoir SON index, sans quoi le planificateur ne peut
 plus réunir les branches (`BitmapOr`) et filtre le tableau entier ligne à ligne. Les GIN
 d'expression sur `datastore_valeurs_texte_v1(data)` la servaient jusque-là, au prix
@@ -122,7 +122,7 @@ INDEX_TRIGRAMME = IndexConcurrent(nom="idx_datastore_rows_valeurs_texte_trgm", t
 INDEX = (INDEX_VECTEUR, INDEX_TRIGRAMME)
 
 #: La révision qui pose l'index des lignes vides et retire les deux GIN d'expression.
-REVISION_A_REMPLIR = "20261201_2100_valeurs_sans_expr"
+REVISION_A_REMPLIR = "20261207_1120_valeurs_sans_expr"
 #: Les lignes encore vides (cf. l'en-tête) : la branche « ligne vide » du prédicat a son
 #: index, sans quoi aucune recherche `values` ne passe plus par les GIN des colonnes.
 #: Vide une fois le rattrapage fait : quelques pages.

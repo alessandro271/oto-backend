@@ -215,7 +215,7 @@ ROW_VALUES_TEXT_SQL = (
 # ⚠️ **Le corps est FIGÉ, le nom est VERSIONNÉ.** Le texte MATÉRIALISÉ de chaque ligne
 # en dépend (`db/valeurs_servies.py`, colonnes `valeurs_texte`/`valeurs_vec` remplies
 # par déclencheur), comme en dépendaient deux index d'expression jusqu'à leur retrait
-# (révision `20261201_2100_valeurs_sans_expr`). Changer le corps sous le même nom
+# (révision `20261207_1120_valeurs_sans_expr`). Changer le corps sous le même nom
 # laisserait les lignes déjà remplies décrire l'ANCIENNE règle — PostgreSQL ne le
 # détecte pas, et une ligne serait trouvée ou non selon qu'elle a été réécrite depuis.
 # Changer la règle, c'est donc une `_v2` et le recalcul de toutes les lignes. C'est

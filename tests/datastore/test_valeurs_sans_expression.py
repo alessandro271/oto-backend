@@ -1,4 +1,4 @@
-"""La révision `20261201_2100_valeurs_sans_expr` : l'index des lignes vides d'abord, puis
+"""La révision `20261207_1120_valeurs_sans_expr` : l'index des lignes vides d'abord, puis
 le retrait des deux GIN d'expression de la recherche `values`.
 
 ```
@@ -17,7 +17,7 @@ import pytest
 
 RACINE = Path(__file__).resolve().parent.parent.parent
 _PRECEDENTE = "20261129_1200_lectures_sensibles"
-_REVISION = "20261201_2100_valeurs_sans_expr"
+_REVISION = "20261207_1120_valeurs_sans_expr"
 _RETIRES = ("idx_datastore_rows_valeurs_fts", "idx_datastore_rows_valeurs_trgm")
 
 

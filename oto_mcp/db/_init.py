@@ -823,7 +823,7 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # seulement si elle MANQUE (son corps est figé — `db/paths.py`). Le déclencheur
     # des colonnes matérialisées l'appelle (`valeurs_servies.poser`, plus bas). Ses deux
     # GIN d'expression ne sont plus posés : les colonnes et leurs index les remplacent
-    # (révision `20261201_2100_valeurs_sans_expr`, qui les retire d'une base servie).
+    # (révision `20261207_1120_valeurs_sans_expr`, qui les retire d'une base servie).
     if not index_concurrent.scalaire_de(conn)(_paths.SQL_FONCTION_VALEURS_PRESENTE):
         conn.execute(_paths.DDL_FONCTION_VALEURS_TEXTE)
     # Les pages de travail à part des sources brutes (`docs.kind`) : leurs index

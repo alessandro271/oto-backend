@@ -24,7 +24,7 @@ Cette révision :
 **Posé CONCURRENTLY**, seuil de 10 000 lignes : au-delà (la base servie), l'étape 1 lève
 `ConstructionManuelleRequise` AVANT tout retrait, et le geste est manuel
 (docs/migrations-versionnees.md §5.1) :
-`oto-mcp maintenance index-concurrents 20261201_2100_valeurs_sans_expr`, puis
+`oto-mcp maintenance index-concurrents 20261207_1120_valeurs_sans_expr`, puis
 `oto-mcp migrer upgrade head`, qui constate l'index et retire les deux GIN. Un index
 INVALIDE lève `IndexInvalide`, rien n'est retiré.
 
@@ -46,8 +46,8 @@ erreur et continue).
 un geste manuel (leur `CREATE INDEX CONCURRENTLY` se lit dans le tag qui les déclarait,
 `db/search.py::INDEX_VALEURS`), pas un retour arrière automatique.
 
-Révision : 20261201_2100_valeurs_sans_expr
-Précédente : 20261129_1200_lectures_sensibles
+Révision : 20261207_1120_valeurs_sans_expr
+Précédente : 20261204_1600_lignes_par_run
 """
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ from alembic import op
 from oto_mcp.db import index_concurrent, valeurs_servies
 
 revision = valeurs_servies.REVISION_A_REMPLIR
-down_revision = "20261129_1200_lectures_sensibles"
+down_revision = "20261204_1600_lignes_par_run"
 branch_labels = None
 depends_on = None
 
@@ -78,6 +78,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     raise RuntimeError(
-        "20261201_2100_valeurs_sans_expr : irréversible. Les deux GIN d'expression "
+        "20261207_1120_valeurs_sans_expr : irréversible. Les deux GIN d'expression "
         f"({', '.join(RETIRES)}) se reconstruisent à la main, CONCURRENTLY, depuis leur "
         "déclaration dans un tag antérieur (db/search.py::INDEX_VALEURS).")

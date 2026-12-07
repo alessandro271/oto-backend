@@ -2367,7 +2367,7 @@ parallèle : 5,6 s → 53 ms).
   le réécrit (renommage, retrait de colonne) passe par le déclencheur.
 - Le prix : une écriture calcule le texte une fois (le déclencheur). Les deux GIN
   d'expression sur `datastore_valeurs_texte_v1(data)`, qui le recalculaient en plus à
-  chaque écriture, sont retirés par la révision `20261201_2100_valeurs_sans_expr` (qui
+  chaque écriture, sont retirés par la révision `20261207_1120_valeurs_sans_expr` (qui
   pose d'abord l'index des lignes vides) — à jouer **après le tag**, préproduction
   comprise : l'ancien code cherchait encore les lignes vides par eux.
 

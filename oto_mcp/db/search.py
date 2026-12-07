@@ -323,7 +323,7 @@ def index_ddl() -> list[str]:
 #   Sans ces colonnes (index pas encore construits sur une base servie), le prédicat
 #   recalcule la fonction et filtre le tableau ligne à ligne : ses deux GIN d'expression
 #   (`idx_datastore_rows_valeurs_fts`/`_trgm`) ont été retirés par la révision
-#   `20261201_2100_valeurs_sans_expr`, une fois toutes les lignes remplies ;
+#   `20261207_1120_valeurs_sans_expr`, une fois toutes les lignes remplies ;
 # - `all` = `data::text`. ⚠️ Ses GIN existent (`index_ddl`, pour `oto_search`) mais le
 #   planificateur ne les prend PAS sous `ns_id = …` : il juge `data::text` gratuit et
 #   filtre ligne à ligne, en recalculant `to_tsvector` — 1,3 s sur les mêmes 5 000
