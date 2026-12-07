@@ -349,14 +349,78 @@ _REGLAGES: tuple[Variable, ...] = (
              "`hôte:port` de la FERME de recettes (`functions/distant.py`, agent "
              "`ferme_recettes/agent.py`) : seul le processus du bac à sable part sur cette "
              "box privée, le serveur garde le pont et les gardes des appels d'outils. Vide = "
-             "le bac à sable tourne ici (le défaut). Ferme pleine, injoignable ou d'une autre "
-             "empreinte : 429 `sandbox_busy` avec `Retry-After`, avant tout départ.",
-             ("oto_mcp/functions/distant.py:64",)),
+             "le bac à sable tourne ici (le défaut). Posée, elle exige le secret et les trois "
+             "fichiers TLS (lien en TLS mutuel), sinon refus de démarrer. Ferme pleine : 429 "
+             "`sandbox_busy` avec `Retry-After` ; injoignable, secret ou certificat refusé, "
+             "empreinte durablement différente : 503 `sandbox_unavailable`.",
+             ("oto_mcp/functions/distant.py:104",)),
     Variable("OTO_FUNCTIONS_FERME_SECRET", Classe.REGLAGE, "",
              "Le secret partagé avec l'agent de la ferme de recettes "
-             "(`FERME_RECETTES_SECRET` chez lui), présenté à chaque exécution et comparé en "
-             "temps constant. Exigé quand `OTO_FUNCTIONS_FERME` est posée.",
-             ("oto_mcp/functions/distant.py:79",)),
+             "(`FERME_RECETTES_SECRET` chez lui), au moins 32 caractères, présenté à chaque "
+             "exécution (dans le lien TLS) et comparé en temps constant. Exigé quand "
+             "`OTO_FUNCTIONS_FERME` est posée : sinon refus de démarrer.",
+             ("oto_mcp/functions/distant.py:119",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CA", Classe.REGLAGE, "",
+             "Chemin de l'autorité (PEM) qui signe le certificat de la ferme de recettes : "
+             "le serveur n'accepte que lui, au nom de l'hôte de `OTO_FUNCTIONS_FERME`. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:154",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CERT", Classe.REGLAGE, "",
+             "Chemin du certificat CLIENT (PEM) que le serveur présente à la ferme de "
+             "recettes (TLS mutuel). Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:155",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_KEY", Classe.REGLAGE, "",
+             "Chemin de la clé privée (PEM) du certificat client vers la ferme de recettes. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:156",)),
+    Variable("OTO_FUNCTIONS_FERME_ATTENTE_S", Classe.REGLAGE, "20",
+             "Secondes qu'une exécution attend une place SUR la ferme de recettes (l'agent "
+             "n'attend pas plus) ; comptées, avec la connexion, dans la borne de dernier "
+             "recours des recettes-code et dans l'échéance de leur place. Pas un nombre ≥ 0 : "
+             "refus de démarrer.",
+             ("oto_mcp/functions/distant.py:129",)),
+    # L'AGENT de la ferme de recettes (`ferme_recettes/agent.py`, sur sa propre box) :
+    # ses réglages vivent dans l'EnvironmentFile de son unité, jamais sur le serveur.
+    Variable("FERME_RECETTES_HOTE", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes (sa box, pas le serveur) : l'adresse PRIVÉE "
+             "d'écoute, jamais toutes les interfaces. Exigée : absente, l'agent refuse de "
+             "démarrer.",
+             ("ferme_recettes/agent.py:83",)),
+    Variable("FERME_RECETTES_PORT", Classe.REGLAGE, "8790",
+             "Agent de la ferme de recettes : le port d'écoute (TLS).",
+             ("ferme_recettes/agent.py:95",)),
+    Variable("FERME_RECETTES_SECRET", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : le secret partagé avec le serveur "
+             "(`OTO_FUNCTIONS_FERME_SECRET`), 32 caractères au moins, comparé en temps "
+             "constant. Exigé : absent ou court, l'agent refuse de démarrer.",
+             ("ferme_recettes/agent.py:79",)),
+    Variable("FERME_RECETTES_TLS_CERT", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : son certificat (PEM), au nom (ou à l'IP) que "
+             "le serveur déclare dans `OTO_FUNCTIONS_FERME`. Exigé (TLS mutuel).",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_KEY", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : la clé privée (PEM) de son certificat. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_CA", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : l'autorité (PEM) dont un client doit présenter "
+             "un certificat signé — sans lui, la poignée de main échoue. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_PLACES", Classe.REGLAGE, "2",
+             "Agent de la ferme de recettes : processus du bac à sable simultanés sur la box "
+             "(environ 200 Mo mesurés chacun, 1 Go au plus).",
+             ("ferme_recettes/agent.py:97",)),
+    Variable("FERME_RECETTES_ATTENTE_S", Classe.REGLAGE, "20",
+             "Agent de la ferme de recettes : attente d'une place avant le refus `busy` "
+             "(bornée aussi par ce que le serveur annonce attendre).",
+             ("ferme_recettes/agent.py:98",)),
+    Variable("FERME_RECETTES_DUREE_MAX_S", Classe.REGLAGE, "900",
+             "Agent de la ferme de recettes : durée maximale d'un processus (sa location de "
+             "place) ; au-delà, il est tué.",
+             ("ferme_recettes/agent.py:99",)),
+    Variable("FERME_RECETTES_CONNEXIONS", Classe.REGLAGE, "32",
+             "Agent de la ferme de recettes : connexions ouvertes à la fois (en attente "
+             "comprises) ; au-delà, fermées aussitôt.",
+             ("ferme_recettes/agent.py:103",)),
     Variable("OTO_ABONNEMENT_OUVERT_A_TOUS", Classe.REGLAGE, "",
              "Agents sur l'abonnement Claude de la personne : ouverts à TOUT compte "
              "de l'instance (`1`, `true`, `yes`, `on`). Absente, vide ou un non = "

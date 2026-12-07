@@ -130,7 +130,8 @@ def duree_max_s(budget: Budget) -> float:
     délai, la grâce laissée au code pour rendre son reçu (`fin_dure`), celle laissée à la
     fin pour ce qui vole encore, puis l'arrêt du processus. Toute attente de la boucle
     est bornée par `fin_dure` (`_avant`) : rien d'autre ne la prolonge."""
-    return budget.delai_s + 2 * GRACE_S + places.MARGE_ARRET_S
+    return (budget.delai_s + 2 * GRACE_S + places.MARGE_ARRET_S
+            + distant.attente_ouverture_s())
 
 
 async def _avant(fin_dure: float, attente, delai_s: float):
@@ -156,10 +157,14 @@ async def _executer_avec_pont(*, sources: dict, entrypoint: str, appeler: Appele
         for dependance in requirements:
             if dependance not in executor.contract.DEPENDANCES:
                 raise ValueError(f"dépendance hors liste blanche : {dependance}")
-        ouverture = await distant.ouvrir(
-            script="pont", requirements=sorted(set(requirements)),
-            duree_max_s=budget.delai_s + GRACE_S, empreinte=executor.empreinte(),
-            limite=executor.MAX_REPONSE)
+        try:
+            ouverture = await distant.ouvrir(
+                script="pont", requirements=sorted(set(requirements)),
+                duree_max_s=budget.delai_s + GRACE_S, empreinte=executor.empreinte(),
+                limite=executor.MAX_REPONSE)
+        except distant.FermeIndisponible as e:
+            # Une configuration, pas une saturation : 503 `sandbox_unavailable`.
+            raise executor.BacASableAbsent(str(e)) from None
         tache = {"pyodide": ouverture.pyodide, "wheels": ouverture.wheels,
                  "nonce": nonce, "harness": harnais, "job": job}
         proc, arreter = ouverture.proc, (lambda: None)

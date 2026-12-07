@@ -8,7 +8,13 @@ production** : ni base, ni coffre, ni clé de connecteur — seulement le secret
 avec le serveur qui l'appelle.
 
 Protocole : `oto_mcp/functions/distant.py`. Côté serveur : `OTO_FUNCTIONS_FERME`
-(`hôte:port`) et `OTO_FUNCTIONS_FERME_SECRET` ; non posée, le bac à sable reste local.
+(`hôte:port`), `OTO_FUNCTIONS_FERME_SECRET` et `OTO_FUNCTIONS_FERME_TLS_CA` / `_CERT` /
+`_KEY` ; non posée, le bac à sable reste local.
+
+**Le lien est en TLS 1.3 à authentification mutuelle**, jamais en clair : une autorité
+dédiée signe le certificat de l'agent (au nom ou à l'IP que le serveur déclare dans
+`OTO_FUNCTIONS_FERME`) et le certificat client du serveur. Sans ses fichiers TLS,
+l'agent refuse de démarrer ; le serveur aussi.
 
 ## Ce que la box porte
 
@@ -27,8 +33,11 @@ Protocole : `oto_mcp/functions/distant.py`. Côté serveur : `OTO_FUNCTIONS_FERM
 | `FERME_RECETTES_HOTE` | adresse PRIVÉE d'écoute (jamais toutes les interfaces) | — (exigée) |
 | `FERME_RECETTES_PORT` | port | 8790 |
 | `FERME_RECETTES_SECRET` | secret partagé (≥ 32 caractères), comparé en temps constant | — (exigé) |
+| `FERME_RECETTES_TLS_CERT` / `_KEY` | certificat de l'agent et sa clé (PEM) | — (exigés) |
+| `FERME_RECETTES_TLS_CA` | autorité des certificats clients admis (PEM) | — (exigée) |
+| `FERME_RECETTES_CONNEXIONS` | connexions ouvertes à la fois, au-delà fermées | 32 |
 | `FERME_RECETTES_PLACES` | processus simultanés | 2 |
-| `FERME_RECETTES_ATTENTE_S` | attente d'une place avant le refus `busy` | 20 |
+| `FERME_RECETTES_ATTENTE_S` | attente d'une place avant le refus `busy` (bornée aussi par ce que le serveur annonce) | 20 |
 | `FERME_RECETTES_DUREE_MAX_S` | durée maximale d'un processus (sa location de place) | 900 |
 | `OTO_FUNCTIONS_SANDBOX_DIR` | répertoire du bac à sable | — |
 | `OTO_FUNCTIONS_ISOLATION` | `systemd` \| `bwrap` \| `direct` (dev seulement) | `systemd` |

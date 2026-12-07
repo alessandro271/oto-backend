@@ -10,12 +10,20 @@ Les appels d'outils du code ne sont PAS servis ici : ils remontent au serveur, q
 juge (budget, outils permis, écritures) — l'agent ne fait que transporter des lignes.
 
 **Ce qu'il garantit** :
-- un appelant qui ne présente pas le secret partagé (`FERME_RECETTES_SECRET`, comparé
-  en temps constant) n'obtient rien ;
+- le lien est en TLS 1.3 à authentification MUTUELLE (revue #2020) : l'agent présente
+  son certificat (`FERME_RECETTES_TLS_CERT` / `_KEY`) et n'accepte qu'un client dont le
+  certificat est signé par l'autorité déclarée (`FERME_RECETTES_TLS_CA`) ; sans ces
+  fichiers, il refuse de démarrer — jamais de TCP clair ;
+- un appelant qui ne présente pas, EN PLUS, le secret partagé (`FERME_RECETTES_SECRET`,
+  comparé en temps constant) n'obtient rien ; l'en-tête qui le porte est lu avec une
+  limite de `MAX_ENTETE` octets, avant toute autre chose ;
+- au plus `FERME_RECETTES_CONNEXIONS` connexions ouvertes à la fois (au-delà : fermée
+  aussitôt) ;
 - une empreinte de bac à sable différente de la sienne (`executor.empreinte()`) est
   refusée : le serveur et la box doivent lancer le même bac à sable ;
 - au plus `FERME_RECETTES_PLACES` processus à la fois ; au-delà, la demande attend son
-  tour (FIFO) au plus `FERME_RECETTES_ATTENTE_S`, puis un refus `busy` avec
+  tour (FIFO) au plus `FERME_RECETTES_ATTENTE_S` (ou moins si le serveur annonce
+  qu'il n'attendra pas plus, `attente_max_s`), puis un refus `busy` avec
   `retry_after` = quand la première place doit se libérer ;
 - chaque processus est tué quand la connexion se coupe, et au plus tard à sa durée
   demandée bornée par `FERME_RECETTES_DUREE_MAX_S` (sa « location » de place).
@@ -32,6 +40,7 @@ import logging
 import math
 import os
 import signal
+import ssl
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -45,7 +54,8 @@ logger = logging.getLogger("ferme_recettes")
 SCRIPTS = {"aller": executor._SCRIPT, "pont": pont._SCRIPT}
 #: Ce que l'arrêt d'un processus laisse au-delà de sa durée.
 MARGE_S = 5.0
-#: La plus longue ligne d'en-tête acceptée (le secret, l'empreinte, quelques noms).
+#: La plus longue ligne d'en-tête acceptée (le secret, l'empreinte, quelques noms) : la
+#: limite du lecteur de chaque connexion, donc AVANT la vérification du secret.
 MAX_ENTETE = 16 * 1024
 _BLOC = 64 * 1024
 
@@ -58,22 +68,55 @@ class Reglages:
     places: int = 2
     attente_s: float = 20.0
     duree_max_s: float = 900.0
+    #: Les fichiers TLS : certificat et clé de l'agent, autorité des clients admis.
+    tls_cert: str = ""
+    tls_key: str = ""
+    tls_ca: str = ""
+    connexions: int = 32
 
     @classmethod
     def depuis_env(cls) -> "Reglages":
         secret = os.environ.get("FERME_RECETTES_SECRET") or ""
-        if len(secret) < 32:
+        if len(secret) < distant.SECRET_MIN:
             raise SystemExit("FERME_RECETTES_SECRET absent ou trop court (32 caractères "
                              "au moins) : l'agent refuse de démarrer.")
         hote = os.environ.get("FERME_RECETTES_HOTE") or ""
         if not hote:
             raise SystemExit("FERME_RECETTES_HOTE absent : l'agent écoute sur l'adresse "
                              "PRIVÉE de la box, déclarée, jamais sur toutes.")
-        return cls(hote=hote, port=int(os.environ.get("FERME_RECETTES_PORT") or 8790),
-                   secret=secret,
-                   places=int(os.environ.get("FERME_RECETTES_PLACES") or 2),
-                   attente_s=float(os.environ.get("FERME_RECETTES_ATTENTE_S") or 20),
-                   duree_max_s=float(os.environ.get("FERME_RECETTES_DUREE_MAX_S") or 900))
+        tls = {nom: os.environ.get(nom) or "" for nom in (
+            "FERME_RECETTES_TLS_CERT", "FERME_RECETTES_TLS_KEY", "FERME_RECETTES_TLS_CA")}
+        manquants = [nom for nom, chemin in tls.items() if not chemin]
+        if manquants:
+            raise SystemExit(f"{', '.join(manquants)} absent(s) : le lien est en TLS "
+                             "mutuel, l'agent refuse de démarrer en clair.")
+        try:
+            reglages = cls(
+                hote=hote, port=int(os.environ.get("FERME_RECETTES_PORT") or 8790),
+                secret=secret,
+                places=int(os.environ.get("FERME_RECETTES_PLACES") or 2),
+                attente_s=float(os.environ.get("FERME_RECETTES_ATTENTE_S") or 20),
+                duree_max_s=float(os.environ.get("FERME_RECETTES_DUREE_MAX_S") or 900),
+                tls_cert=tls["FERME_RECETTES_TLS_CERT"],
+                tls_key=tls["FERME_RECETTES_TLS_KEY"],
+                tls_ca=tls["FERME_RECETTES_TLS_CA"],
+                connexions=int(os.environ.get("FERME_RECETTES_CONNEXIONS") or 32))
+        except ValueError as e:
+            raise SystemExit(f"réglage FERME_RECETTES_* illisible : {e}") from None
+        reglages.contexte_tls()   # des certificats illisibles refusent de démarrer ICI
+        return reglages
+
+    def contexte_tls(self) -> ssl.SSLContext:
+        """TLS 1.3, certificat de l'agent présenté, certificat CLIENT exigé et vérifié
+        contre l'autorité déclarée."""
+        try:
+            ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=self.tls_ca)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.load_cert_chain(self.tls_cert, self.tls_key)
+        except (OSError, ssl.SSLError) as e:
+            raise SystemExit(f"certificats TLS de l'agent illisibles : {e}") from None
+        return ctx
 
 
 @dataclass
@@ -136,6 +179,7 @@ class Agent:
         self.places = Places(reglages.places)
         self.empreinte = executor.empreinte()
         self.en_cours = 0
+        self.connexions = 0
 
     async def _repondre(self, writer: asyncio.StreamWriter, objet: dict) -> None:
         writer.write((json.dumps(objet) + "\n").encode())
@@ -144,10 +188,19 @@ class Agent:
     async def servir(self, reader: asyncio.StreamReader,
                      writer: asyncio.StreamWriter) -> None:
         pair = writer.get_extra_info("peername")
+        if self.connexions >= self.r.connexions:
+            logger.warning("refus : %d connexions ouvertes (de %s)", self.connexions, pair)
+            writer.close()
+            return
+        self.connexions += 1
         try:
             try:
+                # Le lecteur est limité à `MAX_ENTETE` (`principal`) : une ligne plus
+                # longue lève ici, avant la vérification du secret.
                 brut = await asyncio.wait_for(reader.readline(), 10)
-                entete = json.loads(brut[:MAX_ENTETE] or b"{}")
+                entete = json.loads(brut or b"{}")
+                if not isinstance(entete, dict):
+                    return
             except (asyncio.TimeoutError, ValueError, ConnectionError):
                 return
             if not distant.secrets_egaux(str(entete.get("secret") or ""), self.r.secret):
@@ -183,7 +236,16 @@ class Agent:
                                               "message": "sandbox unavailable on the farm",
                                               "retry_after": 60})
                 return
-            jeton = await self.places.prendre(duree + MARGE_S, self.r.attente_s)
+            # Pas plus longtemps que le serveur n'attendra notre réponse.
+            try:
+                attente = min(self.r.attente_s,
+                              float(entete.get("attente_max_s", self.r.attente_s)))
+            except (TypeError, ValueError):
+                attente = self.r.attente_s
+            jeton = await self._prendre_tant_qu_il_est_la(reader, duree + MARGE_S,
+                                                          max(0.0, attente))
+            if jeton is False:
+                return
             if jeton is None:
                 await self._repondre(writer, {
                     "ok": False, "code": "busy", "retry_after": self.places.retry_after(),
@@ -196,10 +258,37 @@ class Agent:
         except Exception:  # noqa: BLE001 — une connexion qui casse n'arrête pas l'agent
             logger.exception("exécution interrompue (de %s)", pair)
         finally:
+            self.connexions -= 1
             try:
                 writer.close()
             except (OSError, RuntimeError):
                 pass
+
+    async def _prendre_tant_qu_il_est_la(self, reader: asyncio.StreamReader,
+                                         duree_s: float, attente_s: float):
+        """Attend une place, tant que le serveur est là : il n'écrit rien avant notre
+        réponse, donc une lecture qui aboutit (fin de connexion, ou octets hors
+        protocole) veut dire qu'il est parti — sa demande sort de la file sur-le-champ,
+        et une place qui lui aurait été donnée est rendue. Rend le jeton, None (pas de
+        place dans l'attente), ou False (parti)."""
+        prise = asyncio.ensure_future(self.places.prendre(duree_s, attente_s))
+        parti = asyncio.ensure_future(reader.read(1))
+        try:
+            fait, _ = await asyncio.wait({prise, parti},
+                                         return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in (prise, parti):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(prise, parti, return_exceptions=True)
+        if prise in fait and not prise.cancelled() and prise.exception() is None:
+            jeton = prise.result()
+            if parti in fait:
+                if jeton is not None:
+                    self.places.rendre(jeton)
+                return False
+            return jeton
+        return False
 
     async def _executer(self, reader, writer, racine, script, roues, duree) -> None:
         lance = executor.lancement(racine, script, duree)
@@ -288,7 +377,7 @@ async def principal(reglages: Optional[Reglages] = None) -> None:
     agent = Agent(reglages)
     executor.repertoire()   # un bac à sable incomplet refuse de démarrer ICI
     serveur = await asyncio.start_server(agent.servir, reglages.hote, reglages.port,
-                                         limit=executor.MAX_REPONSE)
+                                         limit=MAX_ENTETE, ssl=reglages.contexte_tls())
     logger.info("ferme de recettes : %s:%s, %d places, empreinte %s", reglages.hote,
                 reglages.port, reglages.places, agent.empreinte)
     arret = asyncio.Event()

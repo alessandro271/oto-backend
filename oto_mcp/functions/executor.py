@@ -71,9 +71,14 @@ def empreinte() -> str:
     le même bac à sable ne s'entendent pas sur le protocole."""
     h = hashlib.sha256(PYODIDE.encode())
     for nom in ("deno.lock", "sandbox.ts", "sandbox_pont.ts", "harness.pyodide",
-                "harness_pont.pyodide"):
+                "harness_pont.pyodide", "distant.py", _AGENT_FERME):
         h.update(b"\0" + nom.encode() + b"\0" + (_ICI / nom).read_bytes())
     return h.hexdigest()[:32]
+
+
+#: L'agent de la ferme, à côté de ce paquet (le dépôt entier est déployé des deux
+#: côtés) : son protocole fait partie de l'empreinte, comme celui de `distant.py`.
+_AGENT_FERME = "../../ferme_recettes/agent.py"
 
 
 class BacASableAbsent(RuntimeError):
@@ -231,13 +236,18 @@ def _executer_sur_la_ferme(*, sources: dict, entrypoint: str, requirements: list
                 "job": {"sources": sources, "entrypoint": entrypoint, "mode": mode,
                         "input": entree if entree is not None else {}}}
 
-    with places.place(sub, DELAI_S + places.MARGE_ARRET_S, org_id=org_id):
+    # L'échéance de la place compte aussi l'ouverture sur la ferme (connexion, attente
+    # d'une place chez elle) : ce qu'un refus annonce reste vrai.
+    with places.place(sub, DELAI_S + places.MARGE_ARRET_S + distant.attente_ouverture_s(),
+                      org_id=org_id):
         debut = time.monotonic()
         try:
             code, sortie, erreurs = distant.jouer_aller(
                 requirements=sorted(set(requirements)), tache=tache, duree_max_s=DELAI_S,
                 empreinte=empreinte(), limite_sortie=MAX_REPONSE,
                 queue_erreurs=QUEUE_ERREURS)
+        except distant.FermeIndisponible as e:
+            raise BacASableAbsent(str(e)) from None
         except TimeoutError:
             raise ExecutionEchouee(f"délai dépassé ({DELAI_S} s)") from None
         except OverflowError:
