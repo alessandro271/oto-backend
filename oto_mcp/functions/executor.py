@@ -162,8 +162,9 @@ def executer(*, sources: dict, entrypoint: str, requirements: list[str], mode: s
     Rend la sortie du harnais — `{ok, result, warnings, files}` ou `{ok, error}` en
     `run`, `{ok, tests}` en `test` — plus `journal` (ce que le code a imprimé) et
     `duree_ms`. Lève `ExecutionEchouee` si le bac à sable n'a rien rendu d'exploitable,
-    `BacASableOccupe` si `sub` dans l'org `org_id` (la part par compte est par personne
-    ET par org) ou le processus n'a plus de place (`places.py`).
+    `BacASableOccupe` si `sub` (sa part, toutes orgs confondues ; `org_id` ne sert
+    qu'à l'ordre de la file) ou le processus n'a plus de place (`places.py`). Appelé
+    sous une place déjà prise dans la boucle (`oto_function`), il la garde.
     """
     if mode not in ("run", "test"):
         raise ValueError(f"mode inconnu : {mode}")

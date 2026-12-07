@@ -118,7 +118,7 @@ async def executer_avec_pont(*, sources: dict, entrypoint: str, appeler: Appeler
     comprise, et au plus `duree_max_s(budget)` : ce que le refus d'un autre annonce."""
     # L'attente d'une place est un futur asyncio (`places.place_async`) : la boucle n'est
     # jamais bloquée pendant qu'une recette attend son tour.
-    # La part par compte est par personne ET par org (`places.compte`).
+    # La part se compte par personne ; `org_id` ne sert qu'à l'ordre de la file.
     async with places.place_async(sub, duree_max_s(budget), org_id=org_id):
         return await _executer_avec_pont(sources=sources, entrypoint=entrypoint,
                                          appeler=appeler, budget=budget,

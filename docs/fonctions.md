@@ -108,16 +108,20 @@ Chaque exécution est bornée (1 Go, un cœur, 64 tâches, sa durée) ; leur NOM
 
 - au plus `OTO_FUNCTIONS_MAX_SIMULTANEES` exécutions simultanées dans le processus
   (défaut **4** : 4 × 1 Go au pire, sous les ~6 Go que la box laisse libres) ;
-- au plus le plafond **moins une réserve** par compte — un compte = une personne DANS une
-  org, la clé `(sub, org_id)` (28/11/2026 : une personne membre de plusieurs orgs n'est pas
-  bornée d'une org à l'autre ; sans org, `(sub, None)`) — `OTO_FUNCTIONS_RESERVE`,
-  défaut 1, au moins une place par compte : un compte prend les places libres, mais en
-  laisse toujours une à un autre (28/11/2026 ; c'était **une** par compte).
+- au plus le plafond **moins une réserve** par PERSONNE, toutes orgs confondues
+  (`OTO_FUNCTIONS_RESERVE`, défaut 1, au moins une place) : une personne prend les places
+  libres, mais en laisse toujours une à une autre (28/11/2026 ; c'était **une** par
+  compte). La clé `(sub, org_id)` ne sert qu'à l'ordre de la file (revue #2019).
 
-**Une demande attend son tour** (28/11/2026), au plus `OTO_FUNCTIONS_ATTENTE_MAX_S`
-(défaut **25 s**, l'attente de la file des places de la ferme) ; la place libérée va au
-compte qui en tient le **moins**, puis au plus ancien arrivé, et un nouvel arrivant ne
-passe jamais devant qui attend. Pourquoi : mesuré en prod sur 17 h, 187 refus sur 200
+**Une demande peut attendre son tour** (28/11/2026), au plus `OTO_FUNCTIONS_ATTENTE_MAX_S`
+— **défaut 0 = refus immédiat**, le comportement servi d'avant : l'attente s'allume
+instance par instance (revue #2019) ; la place libérée va au compte `(sub, org)` qui en
+tient le **moins**, puis au plus ancien arrivé, et un nouvel arrivant ne passe jamais
+devant qui attend. La file est **bornée** : au plus la part (`par_compte()`) en attente
+par personne, et 2 × le plafond au total ; au-delà, 429 sur-le-champ. On attend dans la
+**boucle** (`places.place_async`), jamais dans un fil du pool partagé : `oto_function`
+prend sa place avant `run_in_threadpool`, et le fil la retrouve (variable de contexte)
+sans en prendre une seconde. Pourquoi : mesuré en prod sur 17 h, 187 refus sur 200
 venaient de la limite d'UNE par compte et 12 seulement du plafond du serveur — un agent
 hébergé tourne sous l'identité de son propriétaire, et une org dont une personne possède
 les agents n'avait qu'une place, même box vide. L'ancienne règle refusait toute attente
@@ -129,8 +133,9 @@ l'en-tête `Retry-After` (secondes) et `details.retry_after_seconds` en REST,
 mort du processus, quoi qu'il arrive (exception, délai, annulation) ; un demandeur qui
 renonce (délai, client parti, tâche annulée) sort de la file et rend la place qui lui
 aurait été attribuée entre-temps. Une seule file pour deux sortes d'appelants :
-l'aller simple attend dans un fil (`places.place`, un `threading.Event`), le pont dans la
-boucle (`places.place_async`, un futur asyncio — la boucle n'est jamais bloquée). Un
+l'aller simple (`oto_function`) comme le pont attendent dans la boucle
+(`places.place_async`, un futur asyncio — la boucle n'est jamais bloquée) ;
+`places.place` (un `threading.Event`) reste pour un appelant sans place tenue. Un
 `threading.Lock` et non un sémaphore asyncio : le verrou ne couvre qu'un compte ou une
 attribution, jamais une attente. La borne de dernier recours d'une recette-code
 (`recipe_timeout`) ajoute l'attente maximale à `max_seconds`.

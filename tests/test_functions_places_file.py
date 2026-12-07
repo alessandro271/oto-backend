@@ -50,7 +50,10 @@ def _attendre(condition, delai: float = 5.0) -> None:
 
 
 def test_les_defauts():
-    assert places.attente_max_s() == places.ATTENTE_MAX_DEFAUT == 25.0
+    # Revue #2019 : l'attente est un réglage ÉTEINT par défaut (refus immédiat, le
+    # comportement servi d'avant), allumé instance par instance.
+    assert places.attente_max_s() == places.ATTENTE_MAX_DEFAUT == 0.0
+    assert places.file_max() == 2 * places.plafond()
     assert places.reserve() == places.RESERVE_DEFAUT == 1
     assert places.par_compte() == places.plafond() - 1
 
@@ -155,7 +158,7 @@ def test_un_compte_a_sa_limite_passe_son_tour(monkeypatch):
     mais a ne peut pas la prendre — elle reste à b, qui arrive après."""
     _regler(monkeypatch, plafond=3, reserve=1, attente=0.2)
     with places.place("a"), places.place("a"):
-        with pytest.raises(places.BacASableOccupe, match="per-person-per-org limit"):
+        with pytest.raises(places.BacASableOccupe, match="per-person limit"):
             with places.place("a"):
                 pytest.fail("a a pris la place réservée aux autres")
         with places.place("b"):
@@ -305,19 +308,20 @@ def test_la_borne_de_dernier_recours_des_recettes_couvre_l_attente(monkeypatch):
     assert cap_recettes._borne_s(corps) == 10 + pont.GRACE_S + cap_recettes._MARGE_S
 
 
-# ── Le compte = une personne DANS une org, `(sub, org_id)` (décision du 28/11/2026) ─────
+# ── La part = une PERSONNE, toutes orgs confondues ; (sub, org) = l'ordre (revue #2019) ──
 
 
-def test_une_personne_a_sa_limite_dans_l_org_a_prend_une_place_dans_l_org_b(monkeypatch):
-    """Une personne membre de deux orgs n'est pas bornée d'une org à l'autre."""
+def test_la_part_d_une_personne_compte_toutes_ses_orgs(monkeypatch):
+    """Une personne membre de deux orgs n'additionne pas une part par org."""
     _regler(monkeypatch, plafond=4, reserve=1, attente=0)
-    with places.place("u", org_id=1), places.place("u", org_id=1), places.place("u", org_id=1):
-        # Sa part dans l'org 1 est pleine (3 = 4 − 1) …
-        with pytest.raises(places.BacASableOccupe, match="this person"):
-            with places.place("u", org_id=1):
-                pass
-        # … mais l'org 2 est un autre compte : la dernière place lui revient.
-        with places.place("u", org_id=2):
+    with places.place("u", org_id=1), places.place("u", org_id=1), places.place("u", org_id=2):
+        # Sa part (3 = 4 − 1) est pleine, quelle que soit l'org de la demande…
+        for org in (1, 2, None):
+            with pytest.raises(places.BacASableOccupe, match="per-person limit, all orgs"):
+                with places.place("u", org_id=org):
+                    pass
+        # … et la dernière place reste à une autre personne.
+        with places.place("v", org_id=1):
             assert places.en_cours() == 4
 
 
@@ -328,15 +332,16 @@ def test_deux_personnes_d_une_meme_org_ont_chacune_leur_part(monkeypatch):
             assert places.en_cours() == 3
 
 
-def test_sans_org_est_un_compte_a_part(monkeypatch):
+def test_sans_org_compte_dans_la_part_de_la_personne(monkeypatch):
     _regler(monkeypatch, plafond=2, reserve=1, attente=0)
     with places.place("u", org_id=5):
-        with places.place("u"):  # org None : (u, None), distinct de (u, 5)
-            assert places.en_cours() == 2
+        with pytest.raises(places.BacASableOccupe, match="this person"):
+            with places.place("u"):
+                pass
     assert places.compte("u", "5") == ("u", 5)
 
 
-def test_la_part_equitable_compte_par_personne_et_par_org(monkeypatch):
+def test_l_ordre_de_la_file_compte_par_personne_et_par_org(monkeypatch):
     """La place libérée va au compte (sub, org) qui en tient le moins : la même personne
     dans une AUTRE org passe devant elle-même dans l'org où elle en tient déjà."""
     _regler(monkeypatch, plafond=2, reserve=0, attente=5)
@@ -370,3 +375,148 @@ def test_la_part_equitable_compte_par_personne_et_par_org(monkeypatch):
     for t in (*occupants, d1, d2):
         t.join(5)
     assert servis == ["org2", "org1"]
+
+
+# ── La file est bornée (revue #2019, point 1) ──────────────────────────────────
+
+
+def test_sans_attente_la_demande_ne_reste_pas_en_file(monkeypatch):
+    _regler(monkeypatch, plafond=1, attente=0)
+    with places.place("a"):
+        debut = time.monotonic()
+        with pytest.raises(places.BacASableOccupe):
+            with places.place("b"):
+                pass
+        assert time.monotonic() - debut < 0.5
+        assert places.en_attente() == 0
+
+
+def test_une_personne_n_attend_pas_au_dela_de_sa_part(monkeypatch):
+    """Au plus `par_compte()` demandes en attente par personne : la suivante est refusée
+    sur-le-champ, sans attendre son délai."""
+    _regler(monkeypatch, plafond=2, reserve=1, attente=5)   # part = 1
+    with places.place("x"), places.place("y"):
+        async def scenario():
+            premiere = asyncio.ensure_future(_entrer_async("u"))
+            while places.en_attente() == 0:
+                await asyncio.sleep(0.005)
+            debut = time.monotonic()
+            with pytest.raises(places.BacASableOccupe) as e:
+                async with places.place_async("u", org_id=9):
+                    pytest.fail("u a dépassé sa part de file")
+            assert time.monotonic() - debut < 0.5, "le refus a attendu son délai"
+            assert "waiting line is full" in str(e.value)
+            assert places.en_attente() == 1
+            premiere.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await premiere
+
+        asyncio.run(scenario())
+
+
+def test_la_file_entiere_est_bornee_a_deux_fois_le_plafond(monkeypatch):
+    _regler(monkeypatch, plafond=1, reserve=0, attente=5)
+    with places.place("occupant"):
+        async def scenario():
+            taches = [asyncio.ensure_future(_entrer_async(f"p{i}")) for i in range(2)]
+            while places.en_attente() < 2:
+                await asyncio.sleep(0.005)
+            with pytest.raises(places.BacASableOccupe) as e:
+                async with places.place_async("p-de-trop"):
+                    pytest.fail("la file a dépassé sa borne")
+            assert "waiting line is full" in str(e.value)
+            # Le refus ne dit pas combien d'autres attendent (revue #2019, point 4).
+            assert "2 more" not in str(e.value) and "waiting" not in str(e.value).split("full")[1]
+            for t in taches:
+                t.cancel()
+            await asyncio.gather(*taches, return_exceptions=True)
+
+        asyncio.run(scenario())
+
+
+async def _entrer_async(sub: str) -> None:
+    async with places.place_async(sub):
+        await asyncio.sleep(10)
+
+
+def test_le_refus_du_plafond_ne_dit_pas_combien_attendent(monkeypatch):
+    _regler(monkeypatch, plafond=1, attente=0.1)
+    with places.place("a"):
+        with pytest.raises(places.BacASableOccupe) as e:
+            with places.place("b"):
+                pass
+    assert "waiting" not in str(e.value) and "more are" not in str(e.value)
+
+
+def test_un_reveil_impossible_rend_la_place_au_suivant(monkeypatch):
+    """`call_soon_threadsafe` qui lève (boucle fermée) : la place attribuée est rendue
+    sur-le-champ et va au demandeur suivant (revue #2019, point 4)."""
+    _regler(monkeypatch, plafond=1, attente=5)
+
+    class _BoucleFermee:
+        def call_soon_threadsafe(self, *a):
+            raise RuntimeError("Event loop is closed")
+
+    morte = places._Demande(places.compte("mort"), next(places._rangs), None,
+                            futur=object(), boucle=_BoucleFermee())
+    vivante = places._Demande(places.compte("vif"), next(places._rangs), None,
+                              evenement=threading.Event())
+    with places.place("a"):
+        with places._verrou:
+            places._file.extend([morte, vivante])
+    # La place rendue par a va d'abord à `morte` (plus ancienne) ; son réveil lève, la
+    # place repart aussitôt à `vivante`.
+    assert vivante.evenement.is_set() and morte.jeton is None
+    assert places.en_cours() == 1
+    places._rendre(vivante)
+
+
+# ── Une place prise dans la boucle, retrouvée dans le fil (revue #2019, point 1) ──
+
+
+def test_le_fil_garde_la_place_prise_dans_la_boucle(monkeypatch):
+    """`oto_function` prend sa place dans la boucle avant `run_in_threadpool` ; le fil la
+    retrouve (variable de contexte recopiée) et n'en prend pas une seconde."""
+    from starlette.concurrency import run_in_threadpool
+    _regler(monkeypatch, plafond=1, attente=0)
+
+    def dans_le_fil():
+        with places.place("u", org_id=3):
+            return places.en_cours()
+
+    async def scenario():
+        async with places.place_async("u", org_id=3, pour_le_fil=True):
+            return await run_in_threadpool(dans_le_fil)
+
+    assert asyncio.run(scenario()) == 1
+
+
+def test_oto_function_attend_sa_place_hors_du_pool(monkeypatch):
+    """Pendant l'attente d'une place, aucun fil du pool n'est occupé : `_dispatch` ne
+    part qu'une fois la place obtenue."""
+    from oto_mcp.capabilities import functions as cap
+    from oto_mcp.capabilities._types import ResolvedCtx
+    _regler(monkeypatch, plafond=1, attente=5)
+    monkeypatch.setattr(cap, "_fonction", lambda ctx, inp: {"id": 1})
+    dans_le_pool: list[int] = []
+
+    def _dispatch(ctx, inp):
+        dans_le_pool.append(places.en_cours())
+        return {"ok": True}
+
+    monkeypatch.setattr(cap, "_dispatch", _dispatch)
+    tenue = places.place("autre")
+    tenue.__enter__()
+
+    async def scenario():
+        tache = asyncio.ensure_future(cap._function(
+            ResolvedCtx(sub="u"), cap.FunctionInput(op="run", slug="f")))
+        while places.en_attente() == 0:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        assert dans_le_pool == [], "le travail est entré dans le pool avant sa place"
+        await asyncio.to_thread(tenue.__exit__, None, None, None)
+        return await asyncio.wait_for(tache, 5)
+
+    assert asyncio.run(scenario()) == {"ok": True}
+    assert dans_le_pool == [1]

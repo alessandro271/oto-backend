@@ -6,14 +6,14 @@ bornait leur NOMBRE. Tout compte qui lit une fonction peut la lancer, tout membr
 le compte des exécutions en cours :
 
 - au plus `OTO_FUNCTIONS_MAX_SIMULTANEES` (défaut `MAX_DEFAUT`) dans le processus ;
-- au plus `par_compte()` par compte = le plafond MOINS une réserve
-  (`OTO_FUNCTIONS_RESERVE`, défaut `RESERVE_DEFAUT` = 1, au moins une place par compte) :
-  un compte prend les places LIBRES, mais en laisse toujours une à un autre.
+- au plus `par_compte()` par PERSONNE = le plafond MOINS une réserve
+  (`OTO_FUNCTIONS_RESERVE`, défaut `RESERVE_DEFAUT` = 1, au moins une place) : une
+  personne prend les places LIBRES, mais en laisse toujours une à une autre.
 
-**Un « compte », c'est une personne DANS une org : la clé `(sub, org_id)`** (décision de
-Julien, 28/11/2026). Une personne membre de plusieurs orgs n'est pas bornée d'une org à
-l'autre : ses exécutions dans l'org A ne prennent rien de sa part dans l'org B. `org_id`
-None (contexte personnel, sans org) est une clé à part entière, `(sub, None)`.
+**La part se compte par PERSONNE, toutes orgs confondues** (revue #2019, 29/11/2026) :
+une personne membre de plusieurs orgs n'additionne pas une part par org. La clé
+`(sub, org_id)` (`compte()`) ne sert plus qu'à l'ORDRE de la file : la place qui se libère
+va au `(sub, org)` qui en tient le moins. `sub` None est une personne à part entière.
 
 **Places partagées, part équitable, attente bornée (28/11/2026).** Jusque-là : UNE place
 par compte, et un refus IMMÉDIAT au-delà. Mesuré en prod du 27/11 13:41 au 28/11 06:25 UTC
@@ -22,27 +22,30 @@ plafond du serveur — et 149 des 200 venaient d'agents hébergés, qui tournent
 l'identité de leur propriétaire : une org dont une personne possède les agents n'avait
 qu'une place, même box vide. Désormais :
 
-- **un compte prend les places libres**, jusqu'à `par_compte()` ;
-- **quand plusieurs attendent, la place qui se libère va au compte qui en tient le
-  MOINS, puis au plus ancien arrivé** (la part équitable de la prise des jobs du runner,
-  `claim_next_job`) — un compte qui empile ne passe pas devant celui qui attend sa
-  première ;
-- **une demande ATTEND une place**, au plus `OTO_FUNCTIONS_ATTENTE_MAX_S` (défaut
-  `ATTENTE_MAX_DEFAUT` = 25 s, la file des places de la ferme Claude) ; au-delà, le refus
-  d'avant, `BacASableOccupe` (429 `sandbox_busy` + `Retry-After`).
+- **une personne prend les places libres**, jusqu'à `par_compte()` ;
+- **quand plusieurs attendent, la place qui se libère va au compte `(sub, org)` qui en
+  tient le MOINS, puis au plus ancien arrivé** (la part équitable de la prise des jobs du
+  runner, `claim_next_job`) — un compte qui empile ne passe pas devant celui qui attend
+  sa première ;
+- **une demande PEUT attendre une place**, au plus `OTO_FUNCTIONS_ATTENTE_MAX_S`. ⚠️ Le
+  défaut est **0 = refus immédiat**, le comportement servi d'avant (revue #2019 : un
+  changement de comportement servi passe par un réglage éteint par défaut, allumé
+  instance par instance). La réserve seule garde le gain mesuré.
+- **la file est BORNÉE** : au plus `par_compte()` demandes en attente par personne, et
+  `FACTEUR_FILE` × le plafond au total ; au-delà, refus immédiat (429 `sandbox_busy`).
 
-⚠️ L'ancienne version refusait d'attendre : « une requête qui attend une place tient sa
-connexion, et la file deviendrait la nouvelle charge ». L'attente est donc BORNÉE (25 s :
-la connexion tenue est courte, et c'est le temps que la ferme tient déjà en production
-sans incident), réglable, et `0` rend exactement l'ancien comportement (refus immédiat).
 Une demande arrivée APRÈS d'autres qui attendent prend son tour : elle n'entre jamais
 directement devant elles.
 
-**Deux sortes d'appelants, une seule file.** L'aller simple (`executor.executer`) joue dans
-un FIL (`run_in_threadpool`) : il attend sur un `threading.Event` — `place()`. Le pont des
-recettes-code (`pont.executer_avec_pont`) joue dans la BOUCLE : il attend sur un futur
-asyncio réveillé par `call_soon_threadsafe` — `place_async()` ; la boucle n'est jamais
-bloquée. Les deux files n'en font qu'une : l'attribution (`_attribuer`) voit tous les
+**On attend dans la BOUCLE, jamais dans un fil du pool** (revue #2019) : des attentes
+nombreuses dans `run_in_threadpool` occuperaient le pool dont dépend tout le code
+synchrone du serveur. `place_async()` attend sur un futur asyncio réveillé par
+`call_soon_threadsafe` ; un client parti pendant l'attente annule la tâche, et la
+demande sort de la file. L'aller simple (`oto_function`) prend donc sa place dans la
+boucle AVANT `run_in_threadpool` ; dans le fil, `executor.executer` la retrouve
+(`_reservee`, une variable de contexte que le pool recopie) et n'en prend pas une seconde.
+`place()` (l'attente sur un `threading.Event`) reste pour un appelant sans place tenue.
+Les deux files n'en font qu'une : l'attribution (`_attribuer`) voit tous les
 demandeurs, sous le même verrou.
 
 **Annulation.** Un demandeur qui renonce (délai, client parti, tâche annulée) sort de la
@@ -70,6 +73,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import itertools
 import logging
@@ -92,8 +96,11 @@ MAX_DEFAUT = 4
 #: Les places qu'un compte laisse toujours aux autres : il en tient au plus
 #: `plafond() - RESERVE`, et au moins une.
 RESERVE_DEFAUT = 1
-#: Ce qu'une demande attend une place avant le refus — la file des places de la ferme.
-ATTENTE_MAX_DEFAUT = 25.0
+#: Ce qu'une demande attend une place avant le refus : 0 = refus immédiat, le
+#: comportement servi d'avant ; l'attente s'allume instance par instance (revue #2019).
+ATTENTE_MAX_DEFAUT = 0.0
+#: La file tient au plus ce multiple du plafond en attente, toutes personnes confondues.
+FACTEUR_FILE = 2
 #: Ce que le refus conseille d'attendre quand aucune place tenue n'a de borne connue
 #: (ou qu'elle l'a dépassée) : sinon, `Retry-After` dit quand une place se libère.
 ATTENTE_S = 10
@@ -147,8 +154,8 @@ def par_compte() -> int:
 
 @functools.cache
 def attente_max_s() -> float:
-    """L'attente d'une place avant le refus, lue une fois (`cache_clear()`). `0` = refus
-    immédiat, le comportement d'avant le 28/11/2026."""
+    """L'attente d'une place avant le refus, lue une fois (`cache_clear()`). `0` (le
+    défaut) = refus immédiat."""
     brut = os.environ.get("OTO_FUNCTIONS_ATTENTE_MAX_S")
     if brut is None or brut.strip() == "":
         return ATTENTE_MAX_DEFAUT
@@ -161,6 +168,11 @@ def attente_max_s() -> float:
     return valeur
 
 
+def file_max() -> int:
+    """Les demandes qui peuvent attendre en même temps, toutes personnes confondues."""
+    return FACTEUR_FILE * plafond()
+
+
 def verifier_configuration() -> None:
     """Au démarrage (`server.main`) : un réglage illisible refuse de démarrer ICI."""
     plafond()
@@ -168,12 +180,13 @@ def verifier_configuration() -> None:
     attente_max_s()
 
 
-#: Ce que la part par compte compte : une personne dans une org, `(sub, org_id)`.
+#: L'ordre de la file : une personne dans une org, `(sub, org_id)`. La PART, elle, se
+#: compte par personne (`Compte[0]`).
 Compte = tuple[Optional[str], Optional[int]]
 
 
 def compte(sub: Optional[str], org_id: Optional[int] = None) -> Compte:
-    """La clé d'un compte : la personne ET l'org de l'exécution (cf. docstring)."""
+    """La clé d'ordre d'un demandeur : la personne ET l'org de l'exécution."""
     return (sub, None if org_id is None else int(org_id))
 
 
@@ -202,12 +215,21 @@ class _Demande:
 
 
 _verrou = threading.Lock()
+#: La part : les places tenues par personne (`sub`), toutes orgs confondues.
+_par_personne: dict[Optional[str], int] = {}
+#: L'ordre : les places tenues par `(sub, org)`.
 _par_compte: dict[Compte, int] = {}
 _tenues: dict[int, _Tenue] = {}
 _file: list[_Demande] = []
 _jetons = itertools.count(1)
 _rangs = itertools.count(1)
 _total = 0
+#: La place prise dans la boucle POUR le fil qui suit (`place_async(pour_le_fil=True)`,
+#: avant `run_in_threadpool`, qui recopie le contexte) : le premier `place()` de ce fil
+#: pour la même personne la reprend au lieu d'en prendre une seconde. Rien d'autre ne la
+#: pose : deux `place()` imbriqués hors de ce cas restent deux places.
+_reservee: contextvars.ContextVar[Optional[_Demande]] = contextvars.ContextVar(
+    "oto_place_reservee", default=None)
 
 
 def en_cours() -> int:
@@ -244,6 +266,7 @@ def _tenir(cle: Compte, duree_max_s: Optional[float], maintenant: float) -> int:
     """Compte une place pour le compte `cle`. Sous `_verrou`."""
     global _total
     _par_compte[cle] = _par_compte.get(cle, 0) + 1
+    _par_personne[cle[0]] = _par_personne.get(cle[0], 0) + 1
     _total += 1
     jeton = next(_jetons)
     _tenues[jeton] = _Tenue(cle, maintenant, None if duree_max_s is None
@@ -254,22 +277,25 @@ def _tenir(cle: Compte, duree_max_s: Optional[float], maintenant: float) -> int:
 def _liberer(cle: Compte, jeton: Optional[int]) -> None:
     """Décompte une place. Sous `_verrou`."""
     global _total
-    reste = _par_compte.get(cle, 0) - 1
-    if reste > 0:
-        _par_compte[cle] = reste
-    else:
-        _par_compte.pop(cle, None)
+    for table, k in ((_par_compte, cle), (_par_personne, cle[0])):
+        reste = table.get(k, 0) - 1
+        if reste > 0:
+            table[k] = reste
+        else:
+            table.pop(k, None)
     _total -= 1
     _tenues.pop(jeton, None)
 
 
 def _attribuer(maintenant: float) -> None:
-    """Donne les places libres aux demandeurs : à chaque place, celui dont le compte en
-    tient le MOINS, puis le plus ancien ; un compte à `par_compte()` passe son tour.
-    Sous `_verrou`, sans E/S : un réveil de futur passe par `call_soon_threadsafe`."""
+    """Donne les places libres aux demandeurs : à chaque place, celui dont le compte
+    `(sub, org)` en tient le MOINS, puis le plus ancien ; une PERSONNE à `par_compte()`
+    passe son tour. Sous `_verrou`, sans E/S : un réveil de futur passe par
+    `call_soon_threadsafe` — s'il lève (boucle fermée), la place est rendue sur-le-champ
+    et va au suivant : le demandeur, sans réveil, finit en refus à son délai."""
     maximum, par_un = plafond(), par_compte()
     while _total < maximum and _file:
-        eligibles = [d for d in _file if _par_compte.get(d.compte, 0) < par_un]
+        eligibles = [d for d in _file if _par_personne.get(d.compte[0], 0) < par_un]
         if not eligibles:
             return
         elu = min(eligibles, key=lambda d: (_par_compte.get(d.compte, 0), d.rang))
@@ -278,7 +304,11 @@ def _attribuer(maintenant: float) -> None:
         if elu.evenement is not None:
             elu.evenement.set()
         elif elu.futur is not None and elu.boucle is not None:
-            elu.boucle.call_soon_threadsafe(_resoudre, elu.futur)
+            try:
+                elu.boucle.call_soon_threadsafe(_resoudre, elu.futur)
+            except RuntimeError:
+                _liberer(elu.compte, elu.jeton)
+                elu.jeton = None
 
 
 def _resoudre(futur: asyncio.Future) -> None:
@@ -286,40 +316,57 @@ def _resoudre(futur: asyncio.Future) -> None:
         futur.set_result(None)
 
 
-def _refus(cle: Compte) -> BacASableOccupe:
-    """Le refus servi au compte `cle` après son attente : lequel des deux plafonds le retient, et
-    quand une place se libère au plus tard. Prend le verrou."""
+def _refus(cle: Compte, file_pleine: bool = False) -> BacASableOccupe:
+    """Le refus servi au compte `cle` après son attente (ou sur-le-champ, `file_pleine`) :
+    lequel des plafonds le retient, et quand une place se libère au plus tard. Ne dit
+    jamais combien d'autres attendent. Prend le verrou."""
     maximum, par_un = plafond(), par_compte()
     with _verrou:
         maintenant = time.monotonic()
-        if _par_compte.get(cle, 0) >= par_un:
-            siennes = [t for t in _tenues.values() if t.compte == cle]
+        if _par_personne.get(cle[0], 0) >= par_un:
+            siennes = [t for t in _tenues.values() if t.compte[0] == cle[0]]
             attente, depassees = _attente(siennes, maintenant)
             depuis = (f" (the first started {max(0, int(maintenant - min(t.debut for t in siennes)))} s ago)"
                       if siennes else "")
             refus = BacASableOccupe(
                 f"sandbox_busy: this person already has {par_un} execution(s) running "
-                f"in the sandbox in this org{depuis} — the per-person-per-org limit, which leaves "
+                f"in the sandbox{depuis} — the per-person limit, all orgs together, which leaves "
                 f"{maximum - par_un} place(s) to others; retry in {attente} s, once one "
                 "has finished.", retry_after=attente)
         else:
             attente, depassees = _attente(list(_tenues.values()), maintenant)
+            file = " and its waiting line is full" if file_pleine else ""
             refus = BacASableOccupe(
                 f"sandbox_busy: the sandbox is running its maximum of {maximum} "
-                f"simultaneous executions and {len(_file)} more are waiting — the "
-                f"server-wide limit, shared by all accounts; retry in {attente} s, when "
-                "the first of them is due to end.", retry_after=attente)
+                f"simultaneous executions{file} — the server-wide limit, shared by all "
+                f"accounts; retry in {attente} s, when the first of them is due to end.",
+                retry_after=attente)
     _signaler(depassees, maintenant)
     return refus
 
 
-def _entrer(demande: _Demande) -> bool:
-    """Met `demande` dans la file et attribue. True = une place lui est revenue tout de
-    suite. Prend le verrou."""
+#: Ce que rend `_entrer`.
+_SERVIE, _ATTEND, _REFUSEE, _FILE_PLEINE = "servie", "attend", "refusee", "file_pleine"
+
+
+def _entrer(demande: _Demande, delai: float) -> str:
+    """Met `demande` dans la file et attribue. `_SERVIE` = une place lui est revenue tout
+    de suite ; `_ATTEND` = elle attend son tour ; sinon elle est DÉJÀ ressortie de la
+    file : `_REFUSEE` (aucune attente permise) ou `_FILE_PLEINE` (au-delà de
+    `par_compte()` demandes en attente pour cette personne, ou de `file_max()` au total).
+    Prend le verrou."""
     with _verrou:
         _file.append(demande)
         _attribuer(time.monotonic())
-        return demande.jeton is not None
+        if demande.jeton is not None:
+            return _SERVIE
+        siennes = sum(1 for d in _file if d.compte[0] == demande.compte[0])
+        issue = (_REFUSEE if delai <= 0 else
+                 _FILE_PLEINE if siennes > par_compte() or len(_file) > file_max() else
+                 _ATTEND)
+        if issue != _ATTEND:
+            _file.remove(demande)
+        return issue
 
 
 def _renoncer(demande: _Demande) -> None:
@@ -343,6 +390,12 @@ def _rendre(demande: _Demande) -> None:
         _attribuer(time.monotonic())
 
 
+def _reservee_pour(cle: Compte) -> bool:
+    """La boucle a-t-elle réservé une place, servie, pour ce fil et cette personne ?"""
+    r = _reservee.get()
+    return r is not None and r.jeton is not None and r.compte[0] == cle[0]
+
+
 def _delai(attente_s: Optional[float]) -> float:
     return attente_max_s() if attente_s is None else max(0.0, attente_s)
 
@@ -354,11 +407,25 @@ def place(sub: Optional[str], duree_max_s: Optional[float] = None,
     tour au plus `attente_s` (défaut `attente_max_s()`), puis `BacASableOccupe` sans rien
     avoir pris. La place est rendue en sortant, quoi qu'il arrive. `duree_max_s` : le
     temps au bout duquel elle est rendue au plus tard — ce que le `Retry-After` d'un refus
-    annonce. ⚠️ Jamais depuis la boucle : elle attendrait bloquée — `place_async`."""
+    annonce. Si la boucle a réservé une place pour CE fil et la même personne
+    (`place_async(pour_le_fil=True)` avant `run_in_threadpool`), elle la reprend (une
+    fois) et n'en prend pas une seconde. ⚠️ Jamais d'attente depuis la boucle ni dans
+    le pool partagé : `place_async` d'abord."""
     cle = compte(sub, org_id)
+    if _reservee_pour(cle):
+        consommee = _reservee.set(None)
+        try:
+            yield
+        finally:
+            _reservee.reset(consommee)
+        return
     demande = _Demande(cle, next(_rangs), duree_max_s, evenement=threading.Event())
-    if not _entrer(demande):
-        servie = demande.evenement.wait(_delai(attente_s))
+    delai = _delai(attente_s)
+    issue = _entrer(demande, delai)
+    if issue in (_REFUSEE, _FILE_PLEINE):
+        raise _refus(cle, file_pleine=issue == _FILE_PLEINE)
+    if issue == _ATTEND:
+        servie = demande.evenement.wait(delai)
         if not servie:
             _renoncer(demande)
             # Une place a pu arriver entre la fin de l'attente et le renoncement : rendue
@@ -373,17 +440,24 @@ def place(sub: Optional[str], duree_max_s: Optional[float] = None,
 @contextlib.asynccontextmanager
 async def place_async(sub: Optional[str], duree_max_s: Optional[float] = None,
                       attente_s: Optional[float] = None,
-                      org_id: Optional[int] = None) -> AsyncIterator[None]:
+                      org_id: Optional[int] = None,
+                      pour_le_fil: bool = False) -> AsyncIterator[None]:
     """`place` depuis la BOUCLE (le pont des recettes-code) : l'attente est un futur
     asyncio, la boucle n'est jamais bloquée. Annulée pendant l'attente (client parti,
-    tâche annulée), la demande sort de la file et rend ce qu'elle aurait reçu."""
+    tâche annulée), la demande sort de la file et rend ce qu'elle aurait reçu.
+    `pour_le_fil` : la place est prise pour le `run_in_threadpool` qui suit, dont le
+    premier `place()` la reprend (`_reservee`)."""
     boucle = asyncio.get_running_loop()
     cle = compte(sub, org_id)
     demande = _Demande(cle, next(_rangs), duree_max_s, futur=boucle.create_future(),
                        boucle=boucle)
-    if not _entrer(demande):
+    delai = _delai(attente_s)
+    issue = _entrer(demande, delai)
+    if issue in (_REFUSEE, _FILE_PLEINE):
+        raise _refus(cle, file_pleine=issue == _FILE_PLEINE)
+    if issue == _ATTEND:
         try:
-            await asyncio.wait_for(asyncio.shield(demande.futur), _delai(attente_s))
+            await asyncio.wait_for(asyncio.shield(demande.futur), delai)
         except asyncio.TimeoutError:
             _renoncer(demande)
             raise _refus(cle) from None
@@ -391,7 +465,10 @@ async def place_async(sub: Optional[str], duree_max_s: Optional[float] = None,
             # Annulation (ou toute autre sortie) pendant l'attente : rien ne fuit.
             _renoncer(demande)
             raise
+    jeton_ctx = _reservee.set(demande) if pour_le_fil else None
     try:
         yield
     finally:
+        if jeton_ctx is not None:
+            _reservee.reset(jeton_ctx)
         _rendre(demande)
