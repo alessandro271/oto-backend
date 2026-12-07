@@ -17,7 +17,13 @@ deletion, no DSN, no pay-cycle change (those are not even in the client):
 - `add_hours` → `ActivitesEtHeures/SalarieAjouterHeures`: hours of one type for the month,
   ADDED to the existing value (`ajouter=True`) or REPLACING it (`ajouter=False`);
 - `set_entries_confirmed` → `ElementsVariables/SalariesConfirmerSaisies`: confirms the
-  month's entered hours and/or bonuses for the whole dossier.
+  month's entered hours, bonuses, or both, for the whole dossier — both booleans are
+  required, one may be false.
+
+⚠️ **Reserved to a person's interactive session** (`session_humaine.hors_session`):
+replacing hours (`add_hours` with `ajouter=False`) and `set_entries_confirmed` are refused
+(`silae_human_session_only`) from a hosted agent, a recipe, a function, the in-app agent
+or an API key — never from a scheduled routine. Their `dry_run` stays open to all.
 
 ⚠️ **Three gates, none of them ours to bypass**:
 - Silae's own: these functions are reserved to the "Usage interne RH" contract (model 1B)
@@ -38,9 +44,31 @@ from __future__ import annotations
 from typing import Any, Literal, Optional
 
 from fastmcp import FastMCP
+from mcp.types import INVALID_PARAMS, ErrorData
 
+from .. import session_humaine
+from ..mcp_errors import McpError
 from .lecture import ACTE
 from .silae import _bad, _client, check_op, need, only, run
+
+#: The refusal of an entry reserved to a person's interactive session.
+HUMAN_SESSION_ONLY = "silae_human_session_only"
+
+
+def _person_in_session(op: str, what: str) -> None:
+    """Replacing a month's hours and confirming a month's entries leave from a PERSON'S
+    interactive session only, never from a scheduled routine (a hosted agent, a recipe,
+    a function, an API key): what they overwrite or lock is not given back by a rerun.
+    `dry_run` stays open to every caller — it is the simulation shown to the person who
+    validates before the real call."""
+    hors = session_humaine.hors_session()
+    if hors is not None:
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message=(f"Refusal `{HUMAN_SESSION_ONLY}`: op='{op}' {what}; it is sent from a "
+                     f"person's own interactive session, not from {hors}. Prepare it with "
+                     "dry_run=true and let the person who validates send it."),
+            data={"code": HUMAN_SESSION_ONLY, "retryable": False, "op": op}))
 
 _OPS = ("add_variable_element", "add_bonus", "add_hours", "set_entries_confirmed")
 
@@ -97,8 +125,14 @@ def register(mcp: FastMCP) -> None:
         - "add_hours" (`matricule_salarie`, `code`, `nombre`, `ajouter`): hours of type
           `code` for the month. `ajouter=True` ADDS to the existing value, `False`
           REPLACES it — always say which.
-        - "set_entries_confirmed" (`confirmer_heures`, `confirmer_primes`): confirms the
-          month's entered hours and/or bonuses for the whole dossier.
+        - "set_entries_confirmed" (`confirmer_heures`, `confirmer_primes`, BOTH required,
+          true or false each, at least one true): confirms the month's entered hours,
+          bonuses, or both, for the whole dossier.
+
+        Replacing hours (`ajouter=False`) and "set_entries_confirmed" are sent only from
+        a person's own interactive session — never from a hosted agent, a recipe, a
+        function or an API key (refusal `silae_human_session_only`). Their `dry_run`
+        works from anywhere: show it to the person who validates, who sends it.
 
         Silae refuses an entry on a payslip already computed (delete it first, in Silae),
         and these functions need the "Usage interne RH" contract (1B). The org's access
@@ -119,8 +153,8 @@ def register(mcp: FastMCP) -> None:
             intitule_court: add_bonus — short label (≤ 10).
             nombre: add_hours — the number of hours.
             ajouter: add_hours — True adds to the month's value, False replaces it.
-            confirmer_heures: set_entries_confirmed — confirm the hours.
-            confirmer_primes: set_entries_confirmed — confirm the bonuses.
+            confirmer_heures: set_entries_confirmed — confirm the hours (required).
+            confirmer_primes: set_entries_confirmed — confirm the bonuses (required).
             dry_run: Check everything and return the call it would make, without
                 calling Silae.
         """
@@ -168,6 +202,10 @@ def register(mcp: FastMCP) -> None:
                         if v is not None:
                             kwargs[k] = v
 
+        if op == "set_entries_confirmed" and not dry_run:
+            _person_in_session(op, "confirms the month's entries for the whole dossier")
+        if op == "add_hours" and ajouter is False and not dry_run:
+            _person_in_session(op, "with ajouter=false REPLACES the month's hours")
         if dry_run:
             return {"dry_run": True, "op": op, "would_call": method,
                     "numero_dossier": numero_dossier,

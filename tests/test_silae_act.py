@@ -192,3 +192,118 @@ def test_read_is_the_default_level_and_covers_no_entry():
             continue
         for scopes in (decl.values() if isinstance(decl, dict) else [decl]):
             assert set(scopes) <= lu, tool
+
+
+# --- a person's interactive session only (replacing hours, confirming a month) -----
+
+_REPLACE = dict(op="add_hours", code="HS25", nombre=4.5, ajouter=False, **_EMP)
+_CONFIRM = dict(op="set_entries_confirmed", numero_dossier="001", periode="2026-05",
+                confirmer_heures=True, confirmer_primes=True)
+
+
+@pytest.fixture(params=["delegation", "job", "api_key", "rest_api_key", "relayed"])
+def hors_session(request, monkeypatch):
+    """Each way a call is not a person in their interactive session: a hosted agent's
+    delegation token, the job a token carries, a person's API key (MCP and REST), and a
+    call relayed by a recipe, a function, a cascade or the in-app agent."""
+    from oto_mcp import session_humaine, verrou_org
+    from oto_mcp.auth import hooks
+
+    cas = request.param
+    if cas == "delegation":
+        monkeypatch.setattr(hooks, "current_token_axes", lambda: {"token_kind": "delegation"})
+    elif cas == "job":
+        monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: object())
+    elif cas == "api_key":
+        monkeypatch.setattr(hooks, "current_token_axes", lambda: {"token_kind": "user"})
+    elif cas == "rest_api_key":
+        jeton = hooks.poser_porteur_rest({"token_kind": "user"})
+        request.addfinalizer(lambda: hooks.retirer_porteur_rest(jeton))
+    else:
+        cm = session_humaine.relaye(False)
+        cm.__enter__()
+        request.addfinalizer(lambda: cm.__exit__(None, None, None))
+    return cas
+
+
+@pytest.mark.parametrize("call,method", [(_REPLACE, "ajouter_heures"),
+                                         (_CONFIRM, "confirmer_saisies")])
+def test_replacing_hours_and_confirming_refused_outside_a_person_session(
+        client, hors_session, call, method):
+    with pytest.raises(McpError) as e:
+        _act(**call)
+    assert e.value.error.data["code"] == "silae_human_session_only"
+    getattr(client, method).assert_not_called()
+
+
+@pytest.mark.parametrize("call", [_REPLACE, _CONFIRM])
+def test_their_dry_run_stays_open_to_every_caller(client, hors_session, call):
+    out = _act(**call, dry_run=True)
+    assert out["dry_run"] is True
+    for m in _WRITES:
+        getattr(client, m).assert_not_called()
+
+
+def test_the_other_entries_still_go_from_an_agent(client, hors_session):
+    _act(op="add_hours", code="HS25", nombre=1.0, ajouter=True, **_EMP)
+    _act(op="add_bonus", code="PR01", montant=1.0, **_EMP)
+    _act(op="add_variable_element", code="EV12", montant=1.0, **_EMP)
+    client.ajouter_heures.assert_called_once()
+    client.ajouter_prime.assert_called_once()
+    client.ajouter_element_variable.assert_called_once()
+
+
+def test_a_person_in_session_replaces_and_confirms(client):
+    _act(**_REPLACE)
+    _act(**_CONFIRM)
+    client.ajouter_heures.assert_called_once()
+    client.confirmer_saisies.assert_called_once()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_executer_cible_marks_a_relayed_call(monkeypatch, direct):
+    """The real `meta.executer_cible` (what recipes, functions, cascades and the in-app
+    agent call through, and `oto_call` with `direct=True`): its target sees whether the
+    call is relayed."""
+    from types import SimpleNamespace
+
+    from oto_mcp import access, call_axes, outils_du_travail, run_org, session_humaine
+    from oto_mcp.connectors import access_level_gate, activation_gate
+    from oto_mcp.connectors import health as connector_health
+    from oto_mcp.tools import meta
+
+    vu = {}
+
+    class _Cible:
+        name = "silae_act"
+        parameters: dict = {}
+
+        async def run(self, args):
+            vu["hors"] = session_humaine.hors_session()
+            return SimpleNamespace(content=[], structured_content={"ok": True})
+
+    async def rien(*a, **k):
+        return None
+
+    async def aucun(*a, **k):
+        return []
+    monkeypatch.setattr(call_axes, "axes_for_call", lambda name: [])
+    monkeypatch.setattr(run_org, "pin_for_call", aucun)
+    monkeypatch.setattr(outils_du_travail, "exiger", rien)
+    monkeypatch.setattr(activation_gate, "require_active", rien)
+    monkeypatch.setattr(access_level_gate, "require_covered", rien)
+    monkeypatch.setattr(meta.budget, "ouvrir_appel", lambda *a, **k: None)
+    monkeypatch.setattr(access, "current_org", lambda sub: 1)
+    monkeypatch.setattr(access, "regler_appel", lambda *a, **k: None)
+    monkeypatch.setattr(access, "regler_echec", lambda *a, **k: None)
+    monkeypatch.setattr(meta, "_trace_target_call", rien)
+    monkeypatch.setattr(connector_health, "suivre_appel", rien)
+    monkeypatch.setattr(meta.redaction, "redact_result", lambda service, result: result)
+    try:
+        asyncio.run(meta.executer_cible(_Cible(), "sub", "silae_act", "silae_act",
+                                        {"op": "add_hours"}, direct=direct))
+    except Exception:  # noqa: SILENT — only what the target saw matters here
+        pass
+    assert "hors" in vu
+    assert (vu["hors"] is None) is direct
+    assert session_humaine.hors_session() is None
