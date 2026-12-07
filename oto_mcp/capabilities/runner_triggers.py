@@ -2140,14 +2140,6 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # le changer.
         _modele.exige_un_modele(famille)
         champs["model"] = inp.model
-    if inp.effort is not None:
-        try:
-            # Jugé contre le modèle POSÉ par cette retouche, sinon contre le catalogue :
-            # un effort que le modèle stocké n'admet pas ne part simplement pas.
-            champs["effort"] = runner_models.valider_effort(inp.effort, inp.model or None) or None
-        except ValueError as e:
-            raise AuthzDenied(400, "invalid_effort", str(e))
-
     # ⚠️ Le déclencheur se lit PARESSEUSEMENT, et seulement là où son GENRE ou son
     # état décident : l'ordre des refus est un contrat (« aucun runner » avant
     # « inconnu » sur un rallumage nu — voir plus bas), et un banc le tient en
@@ -2165,6 +2157,19 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                 _acces_agent.exiger(ctx, lu["t"], _acces_agent.ECRIRE)
                 lu["juge"] = True
         return lu["t"]
+
+    if inp.effort is not None:
+        # Jugé contre le modèle que l'agent UTILISERA : celui que pose cette retouche,
+        # sinon celui qu'il porte (lu seulement quand un effort est posé). Un effort que ce
+        # modèle n'admet pas est refusé ici, là où il se corrige — pas écarté sans bruit
+        # à chaque run. L'écart au travail (`runner_models.charge`) reste pour le modèle
+        # changé APRÈS coup. Agent inconnu : le 404 vient plus bas, le juge retombe sur
+        # le catalogue.
+        modele_vise = inp.model if inp.model is not None else (_actuel() or {}).get("model")
+        try:
+            champs["effort"] = runner_models.valider_effort(inp.effort, modele_vise or None) or None
+        except ValueError as e:
+            raise AuthzDenied(400, "invalid_effort", str(e))
 
     def _est_webhook() -> bool:
         return ((_actuel() or {}).get("kind") or "schedule") == "webhook"
@@ -3122,6 +3127,10 @@ CAPABILITIES += [
             DeclaredError(400, "invalid_model",
                           "`model` hors du catalogue servi (`runner.models` sur "
                           "`list`/`get`)"),
+            DeclaredError(400, "invalid_effort",
+                          "`effort` que le modèle de l'agent n'admet pas (celui que pose "
+                          "la retouche, sinon celui qu'il porte) : le refus nomme les "
+                          "valeurs admises"),
             DeclaredError(400, "model_required",
                           "aucun `model` déclaré : `create`, `update enabled=true` et "
                           "`update model=\"\"` sont refusés — un agent hébergé tourne "

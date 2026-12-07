@@ -35,6 +35,11 @@ DDL_COLONNE_OUTILS_PLATEFORME = (
 COLONNE_HOOK_SOURCES = "hook_sources"
 DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                             f"{COLONNE_HOOK_SOURCES} JSONB")
+# L'effort de raisonnement que l'agent DÉCLARE (`runner_models.efforts_admis`), qui
+# l'emporte sur celui du catalogue : posée par la révision `20261207_1410_effort_agents`
+# ET par le démarrage, sous garde de catalogue — même DDL. NULL = celui du catalogue.
+COLONNE_EFFORT = "effort"
+DDL_COLONNE_EFFORT = f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 # La date du dernier CHANGEMENT d'un agent — allumé, éteint, horaire, réglage, adresse,
 # propriétaire (docs/runner-et-automatisations.md §Dater un changement) : posée par la
 # révision `20261023_1033_trigger_updated_at` ET par le démarrage, sous garde de

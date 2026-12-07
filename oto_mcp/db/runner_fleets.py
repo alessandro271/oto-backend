@@ -46,6 +46,11 @@ _COLS = ("id, org_id, sub, label, procedure, project_id, tools, input, max_steps
 # un numéro qui ne résout plus, comme `payload->>'trigger_id'` sur ses travaux.
 COLONNE_TRIGGER_ID = "trigger_id"
 DDL_COLONNE_TRIGGER_ID = f"ALTER TABLE runner_fleets ADD COLUMN IF NOT EXISTS {COLONNE_TRIGGER_ID} BIGINT"
+# L'effort de raisonnement DÉCLARÉ par le passage, figé comme le modèle : posée par la
+# révision `20261207_1410_effort_agents` ET par le démarrage, sous garde de catalogue —
+# même DDL. NULL = celui du catalogue.
+COLONNE_EFFORT = "effort"
+DDL_COLONNE_EFFORT = f"ALTER TABLE runner_fleets ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 
 # Ce qu'un passage a le droit de changer une fois déclaré. La CIBLE n'en est pas :
 # rediriger un passage en vol vers un autre tableau est exactement le geste que la

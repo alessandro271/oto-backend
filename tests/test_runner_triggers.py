@@ -248,6 +248,50 @@ def test_update_du_dossier(monkeypatch, sent, stored):
     assert vu == {"folder": stored}
 
 
+# ── l'effort de raisonnement se juge contre le modèle que l'agent UTILISERA ──────
+
+def _retouche_d_effort(monkeypatch, modele_stocke):
+    monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {
+        "id": i, "sub": "alexis", "model": modele_stocke, "enabled": False})
+    vu = {}
+    monkeypatch.setattr(RT.db, "update_trigger",
+                        lambda i, o, champs, **k: vu.update(champs) or {"id": i, **champs})
+    return vu
+
+
+def test_retouche_sans_model_juge_l_effort_contre_le_modele_stocke(monkeypatch):
+    """`none` est admis par un modèle du catalogue, pas par Claude : sans `model` dans
+    la retouche, l'effort se juge contre celui de l'agent — refusé ici, pas écarté sans
+    bruit à chaque run."""
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), op="update", trigger_id=3, effort="none")
+    assert (e.value.status, e.value.code) == (400, "invalid_effort")
+    assert "low" in str(e.value) and vu == {}
+
+
+def test_retouche_sans_model_accepte_un_effort_admis_par_le_modele_stocke(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    _appel(_ctx(), op="update", trigger_id=3, effort="high")
+    assert vu == {"effort": "high"}
+
+
+def test_retouche_qui_pose_un_model_juge_l_effort_contre_lui(monkeypatch):
+    """Le modèle posé par la retouche prime sur le stocké : `none` passe vers un modèle
+    ouvert, même si l'agent tournait jusqu'ici sur Claude."""
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    monkeypatch.setattr(RT._modele, "famille_declaree", lambda m: "openrouter")
+    monkeypatch.setattr(RT._modele, "exige_modele_permis", lambda *a: None)
+    _appel(_ctx(), op="update", trigger_id=3, model="deepseek/deepseek-v4-pro", effort="none")
+    assert vu["effort"] == "none" and vu["model"] == "deepseek/deepseek-v4-pro"
+
+
+def test_retouche_effort_vide_revient_au_catalogue_sans_juger(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-haiku-4-5")
+    _appel(_ctx(), op="update", trigger_id=3, effort="")
+    assert vu == {"effort": None}
+
+
 def test_dossier_absent_nest_pas_touche(monkeypatch):
     monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {"id": i, "sub": "alexis"})
     vu = {}

@@ -1116,8 +1116,10 @@ pour ce modèle** (`efforts_admis`) :
 | `mistral-large-2512`, abonnements `sub:*` | aucun |
 
 - **Refusé à l'écriture** (`400 invalid_effort`) en nommant les valeurs admises ; `""` sur
-  `update` revient au catalogue. Une retouche qui ne nomme pas le modèle juge contre
-  l'ensemble du catalogue.
+  `update` revient au catalogue. Il se juge contre le modèle que l'agent UTILISERA : celui
+  que pose la retouche, sinon celui qu'il porte (lu seulement quand un effort est posé) —
+  `effort=none` sur un agent Claude est refusé là où il se corrige, pas écarté sans bruit à
+  chaque run. Refus déclaré dans le contrat d'`oto_trigger` et d'`oto_fleet`.
 - **Jamais refusé au travail** : un effort que le modèle de l'agent n'admet plus (modèle
   changé depuis) ne part pas, le catalogue reprend — plutôt qu'un 400 chez le fournisseur.
 - **Un effort qui raisonne emporte un plafond** (`PLAFOND_AVEC_EFFORT`, 16 000) quand le
@@ -1125,6 +1127,9 @@ pour ce modèle** (`efforts_admis`) :
   plafond » tient aussi pour l'effort de l'agent.
 - **Le repli d'un abonnement sur une clé** (`db.claim_fallback_job`) repose l'effort du modèle d'ARRIVÉE,
   celui du catalogue : l'effort déclaré ne voyage pas d'un modèle à l'autre.
+- **Stockage** : `runner_triggers.effort` et `runner_fleets.effort` (`TEXT`, NULL = le
+  catalogue), posées par la révision `20261207_1410_effort_agents` et par le démarrage sous
+  garde de catalogue (même DDL, ordre indifférent).
 
 ### La génération Claude 5.5 passe devant, et les agents la rejoignent (11/11/2026)
 
