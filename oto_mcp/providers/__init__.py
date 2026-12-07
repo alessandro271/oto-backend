@@ -140,6 +140,10 @@ _DECLARATIONS: tuple[str, ...] = (
     "threecx",
     # --- gocardless: keyed BYO self-serve ------------------------------------
     "gocardless",
+    # Neighbour of `gocardless` by trade (payments collected for a merchant), read only,
+    # by the merchant's own key at the org tier, one named account per merchant account;
+    # served by the generic reader of its description.
+    "alma",
     # --- yousign: BYO self-serve (key + environment), really writes (sends invitations)
     "yousign",
     # `planity` stays HERE, in the spot it held when it was federated: this
@@ -198,6 +202,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # `webmasters` at its `full` access level (instance-gated) for `search_console_act`.
     # The service-account connector `google_search_console` stays.
     "search_console",
+    # Described connectors that BORROW the `drive` card's consent (`_decrit`,
+    # `google_service="drive"`, 2026-12-05): no scope of their own.
+    "google_docs",
+    "google_drive",
     # --- open-data / no credential ------------------------------------------
     # Unrelated public sources → distinct connectors (formerly `fr_open`, which
     # merged them: an incoherent "open data" bag, activating one activated the other).
@@ -218,6 +226,9 @@ _DECLARATIONS: tuple[str, ...] = (
     # French open data again: the BODACC as a whole, searched by period, family,
     # department — not by SIREN, which `sirene` (`fr_events`) already serves.
     "bodacc",
+    # Registered trademarks (INPI: French, EU and international marks), served by the
+    # FOD service — searched by name, not by company. Its own card: INPI's quota is shared.
+    "ip",
     # --- third-party API connectors (oto-core clients already written, wired 2026-06-19) ---
     "hubspot",
     "brevo",

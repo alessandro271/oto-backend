@@ -23,7 +23,7 @@ def client(monkeypatch):
     monkeypatch.setattr("oto.tools.cognism.client.CognismClient",
                         lambda api_key=None: inst)
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
-                        lambda provider, account=None: ("k", False))
+                        lambda provider, account=None, units=1: ("k", False))
     return inst
 
 
@@ -39,8 +39,24 @@ def test_many_ids_receipt(client):
         (_ for _ in ()).throw(RuntimeError("boom")) if v == "z" else {"opted_out": False})
     out = _tool()(op="id", redeem_ids=["x", "y", "z"])
     assert out["opted_out"] == ["x"] and out["not_opted_out"] == ["y"]
-    assert out["failed"] == [{"value": "z", "error": "boom"}]
+    assert out["failed"] == [{"value": "z", "error": "Cognism could not process the request (boom)."}]
     assert out["total"] == 3
+
+
+def test_many_partial_receipt_names_what_was_never_checked(client, monkeypatch):
+    monkeypatch.setattr("oto_mcp.tools.cognism._run_batch",
+                        lambda items, fn: ([(0, True, {"opted_out": False})], [1, 2], None))
+    out = _tool()(op="email", emails=["a@x.io", "b@x.io", "c@x.io"])
+    assert out["not_opted_out"] == ["a@x.io"]
+    assert out["not_attempted"] == ["b@x.io", "c@x.io"]
+    assert out["next_step"].startswith("PARTIAL: 2 value(s) never checked")
+
+
+def test_many_fatal_error_before_any_answer_fails_the_call(client, monkeypatch):
+    monkeypatch.setattr("oto_mcp.tools.cognism._run_batch",
+                        lambda items, fn: ([], [0, 1], RuntimeError("quota exhausted")))
+    with pytest.raises(McpError):
+        _tool()(op="id", redeem_ids=["x", "y"])
 
 
 def test_list_paging(client):

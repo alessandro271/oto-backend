@@ -367,6 +367,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "culture_spectacle_stats": "lire",
     # granting shares (Google notifies by default), `remove` revokes: judged on email/remove
     "drive_access": "detruire",
+    # replaces a file's content in place (new revision); dry_run=True, the default, only previews
+    "drive_act": {"detruire": "replace_content"},
     "drive_file": {"lire": "list metadata download export", "ecrire": "upload create_folder update", "detruire": "delete"},
     "dropcontact_credits": "lire",
     "dropcontact_enrich": "ecrire",
@@ -1763,7 +1765,7 @@ def _fusionner(table: dict, derivees: dict, nom: str) -> None:
 def _deriver_les_decrits() -> None:
     from ..connectors import descriptions
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         _fusionner(EFFETS, descriptions.effets(d), "EFFETS")
         _fusionner(LOTS, {k: Lot(cle, max_, avec) for k, (cle, max_, avec) in
                           descriptions.lots(d, LOT_MAX).items()}, "LOTS")
