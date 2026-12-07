@@ -273,12 +273,11 @@ def _propres(paires, base: str, contient: Optional[str]) -> dict:
 
 
 def extract_links(html_str: str, base: str, contient: Optional[str] = None) -> dict:
+    """The page's anchors. A parser failure is not swallowed: it reaches the caller
+    (the read fails visibly) instead of returning a partial list as if complete."""
     p = _LinkExtractor()
-    try:
-        p.feed(html_str)
-    # noqa: SILENT — the links found before the parser gave up are still returned
-    except Exception:  # noqa: BLE001 — monstrous HTML doesn't break the read
-        pass
+    p.feed(html_str)
+    p.close()
     return _propres(p.liens, base, contient)
 
 
