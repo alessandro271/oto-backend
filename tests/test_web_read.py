@@ -620,3 +620,13 @@ def test_le_navigateur_lit_le_dom_quand_on_veut_les_liens(monkeypatch):
     assert vu["as_html"] is True
     assert "<a" not in out["content"] and "Nos clients" in out["content"]
     assert len(out["links"]) == 3
+
+
+def test_une_panne_de_l_analyseur_de_liens_remonte(monkeypatch):
+    """Revue du 25/11 : l'analyseur qui casse ne rend plus une liste partielle
+    présentée comme complète — l'erreur remonte."""
+    def _casse(self, data):
+        raise RuntimeError("analyseur cassé")
+    monkeypatch.setattr(W._LinkExtractor, "feed", _casse)
+    with pytest.raises(RuntimeError):
+        W.extract_links(_HTML_LIENS, "https://www.acme.fr/fr/clients")
