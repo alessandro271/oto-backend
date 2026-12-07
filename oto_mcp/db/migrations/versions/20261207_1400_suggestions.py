@@ -18,8 +18,8 @@ qu'elle porte.
 Retour arrière : retire les quatre colonnes des deux tables (les suggestions deviennent
 des commentaires ordinaires ; leur texte proposé et leur issue se perdent).
 
-Révision : 20261126_1200_suggestions
-Précédente : 20261125_1710_doc_cell_comments
+Révision : 20261207_1400_suggestions
+Précédente : 20261207_1200_doc_cell_comments
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from alembic import op
 
 from oto_mcp.db.suggestions_commentaires import COLONNES, DDL_PAGES, DDL_PROCEDURES, TABLES
 
-revision = "20261126_1200_suggestions"
-down_revision = "20261125_1710_doc_cell_comments"
+revision = "20261207_1400_suggestions"
+down_revision = "20261207_1200_doc_cell_comments"
 branch_labels = None
 depends_on = None
 

@@ -13,7 +13,7 @@ la suggestion acceptée. Une suggestion en attente ne bloque, n'exige et ne vér
 aucune écriture de procédure ou de page ne la lit.
 
 Les colonnes sont posées sur `procedure_comments` et `doc_comments` par la révision
-`20261126_1200_suggestions` ET par le démarrage, sous garde de catalogue —
+`20261207_1400_suggestions` ET par le démarrage, sous garde de catalogue —
 même DDL, ordre indifférent.
 """
 from __future__ import annotations
