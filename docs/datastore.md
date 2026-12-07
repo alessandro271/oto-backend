@@ -4047,4 +4047,4 @@ ni l'un ni l'autre. Chaque commentaire servi porte `column` (`null` = la ligne).
   l'`agent_access` de leur colonne. Sur `data_row_comments`, les commentaires d'une
   colonne masquée (`"none"`) sont exclus en SQL (la pagination reste juste) ; sur
   `data_row_comment`, une colonne masquée est refusée `400 unknown_column`.
-- Révision `20261125_1710_doc_cell_comments` (le démarrage pose les mêmes ordres).
+- Révision `20261207_1200_doc_cell_comments` (le démarrage pose les mêmes ordres).

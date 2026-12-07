@@ -202,6 +202,7 @@ AUTO_REFERENCES: dict[str, str] = {
     "grants": "revoquer",
     "connector_instances": "detacher",
     "procedure_comments": "cascade",
+    "doc_comments": "cascade",
     # La bibliothèque publique se nomme par sa VUE, comme dans le classement de l'export
     # (#526) : `par_table_physique` la résout en sa table.
     "guide_library": "set_null",

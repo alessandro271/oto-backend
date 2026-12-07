@@ -19,7 +19,7 @@ from ._conn import _connect
 _COLONNES = "id, row_id, column_key, auteur_sub, body, created_at"
 
 # ── La cible élargie, sur une base d'avant (démarrage ET révision
-# `20261125_1710_doc_cell_comments`, mêmes ordres : ordre indifférent) ──────────────
+# `20261207_1200_doc_cell_comments`, mêmes ordres : ordre indifférent) ──────────────
 COLONNE_CIBLE = "column_key"
 DDL_COLONNE_CIBLE = ("ALTER TABLE datastore_row_comments "
                      "ADD COLUMN IF NOT EXISTS column_key TEXT")
