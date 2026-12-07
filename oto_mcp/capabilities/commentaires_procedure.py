@@ -32,6 +32,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .. import db, org_store, ownership, roles
+from ..texte_tiers import citation, commentaire
 from . import _suggestions
 from ._authz import SUB_ONLY
 from ._procedure_du_travail import procedure_du_travail
@@ -236,8 +237,10 @@ def _peut_ecrire(sub: Optional[str], instr: dict, gouverne: bool) -> bool:
 def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict, *,
            ecrit: bool = False, canal: Optional[str] = None) -> dict:
     if c.get("deleted_at") is not None:
-        return {"id": c["id"], "reply_to": None, "quote": c.get("quote"),
-                "quote_prefix": c.get("quote_prefix"), "version": c.get("version"),
+        return {"id": c["id"], "reply_to": None,
+                "quote": citation(c.get("quote"), canal=canal),
+                "quote_prefix": citation(c.get("quote_prefix"), canal=canal),
+                "version": c.get("version"),
                 "author": None, "author_email": None, "body": "", "at": c["created_at"],
                 "mine": False, "can_delete": False, "deleted": True,
                 **_suggestions.champs(c, ecrit=False, emails=emails, canal=canal)}
@@ -247,12 +250,12 @@ def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict, *,
         **_suggestions.champs(c, ecrit=ecrit, emails=emails, canal=canal),
         "id": c["id"],
         "reply_to": c.get("parent_id"),
-        "quote": c.get("quote"),
-        "quote_prefix": c.get("quote_prefix"),
+        "quote": citation(c.get("quote"), canal=canal),
+        "quote_prefix": citation(c.get("quote_prefix"), canal=canal),
         "version": c.get("version"),
         "author": auteur,
         "author_email": emails.get(auteur),
-        "body": c["body"],
+        "body": commentaire(c["body"], canal=canal),
         "at": c["created_at"],
         "mine": a_moi,
         "can_delete": a_moi or gouverne,

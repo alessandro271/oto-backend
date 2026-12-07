@@ -72,6 +72,10 @@ Les pages de mémoire (docs) ont les mêmes commentaires, à l'identique :
 - **REST seule** : aucun outil agent (un agent lit et écrit la page par `oto_doc`).
   Sous un jeton de délégation, refusés comme ceux d'une procédure
   (`403 comments_outside_job`). Le lien public d'une page n'en sert aucun.
+- **Adresses** : `author_email` et `resolved_by_email` ne vont qu'aux lecteurs du
+  PROJET (`acces_a_la_page == PAR_LE_PROJET`) ; qui n'a reçu que la page partagée lit
+  les fils et leurs comptes (`author`, `resolved_by`), pas les adresses de l'équipe
+  (nulles sur la lecture, l'écho d'écriture et l'écho de résolution).
 
 Tests : `tests/test_commentaires_doc.py`.
 
@@ -107,3 +111,20 @@ propose un changement sans écrire la procédure ou la page, et qui peut l'écri
   balise `suggested-text`) ; la face REST le rend tel quel.
 
 Tests : `tests/test_suggestions_commentaires.py`, `tests/test_migration_20261207_suggestions.py`.
+
+## Face agent : tout texte saisi part enclos
+
+Un commentaire est écrit par une personne, pas par l'agent qui le relit : une consigne
+glissée dedans est une donnée. Sur la face agent (`ctx.channel == "mcp"`, posé par
+l'adaptateur MCP au seuil), **tout** texte saisi part enclos par `texte_tiers` : le corps
+(`body`, balise `comment-text`), le passage cité (`quote` et `quote_prefix`, balise
+`quoted-text`) et la suggestion (`suggested-text`) — commentaires de procédure, de page,
+de ligne, de cellule et de colonne : fil, écho d'écriture, écho de résolution, et
+l'aperçu du dernier dans les comptes d'un tableau. La face REST les rend tels quels
+(l'écran les affiche). Le texte ne peut pas refermer son enclos (`neutraliser`).
+Écrit une fois : `texte_tiers.commentaire` / `texte_tiers.citation`. Les sorties sans
+outil agent aujourd'hui (pages, colonnes, comptes) passent par le même chemin : un outil
+ajouté demain n'a rien à y penser.
+
+Tests : `tests/test_commentaires_face_agent.py` (une sortie par test, plus un appel
+d'outil par l'adaptateur MCP réel).

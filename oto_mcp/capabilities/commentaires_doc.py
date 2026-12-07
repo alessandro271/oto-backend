@@ -27,6 +27,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .. import db, ownership
+from ..texte_tiers import citation, commentaire
 from . import _suggestions
 from ._authz import SUB_ONLY
 from ._procedure_du_travail import procedure_du_travail
@@ -150,13 +151,23 @@ def _hors_travail() -> None:
             "people who read or edit the page."))
 
 
-def _page(ctx: ResolvedCtx, inp: _Page) -> tuple[dict, bool]:
-    """La page visée, sous l'accès de LECTURE de l'appelant ; rend `(page, gouverne)`."""
+def _page(ctx: ResolvedCtx, inp: _Page) -> tuple[dict, bool, str]:
+    """La page visée, sous l'accès de LECTURE de l'appelant ; rend `(page, gouverne,
+    acces)`, `acces` disant par où il la lit (`docs_common.acces_a_la_page`)."""
     _hors_travail()
     row = db.get_doc_by_id(int(inp.doc_id))
-    if row is None or ctx.sub is None or docs_common.acces_a_la_page(ctx.sub, row) is None:
+    acces = (docs_common.acces_a_la_page(ctx.sub, row)
+             if row is not None and ctx.sub is not None else None)
+    if acces is None:
         raise AuthzDenied(404, "doc_not_found", f"No page #{inp.doc_id} readable from here.")
-    return row, ownership.can_govern(ctx.sub, docs_common.DOC_RTYPE, str(row["id"]))
+    return row, ownership.can_govern(ctx.sub, docs_common.DOC_RTYPE, str(row["id"])), acces
+
+
+def _emails(acces: str, subs: list) -> dict:
+    """Les adresses des commentateurs (auteurs, résolveurs), pour un LECTEUR DU PROJET
+    seulement : qui n'a reçu que la page partagée lit les commentaires sans apprendre
+    les adresses de l'équipe (`author_email` et `resolved_by_email` nuls)."""
+    return db.emails_by_subs(subs) if acces == docs_common.PAR_LE_PROJET else {}
 
 
 def _peut_ecrire(sub: Optional[str], row: dict) -> bool:
@@ -168,8 +179,9 @@ def _peut_ecrire(sub: Optional[str], row: dict) -> bool:
 def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict, *,
            ecrit: bool = False, canal: Optional[str] = None) -> dict:
     if c.get("deleted_at") is not None:
-        return {"id": c["id"], "reply_to": None, "quote": c.get("quote"),
-                "quote_prefix": c.get("quote_prefix"), "version": None,
+        return {"id": c["id"], "reply_to": None,
+                "quote": citation(c.get("quote"), canal=canal),
+                "quote_prefix": citation(c.get("quote_prefix"), canal=canal), "version": None,
                 "author": None, "author_email": None, "body": "", "at": c["created_at"],
                 "mine": False, "can_delete": False, "deleted": True,
                 **_suggestions.champs(c, ecrit=False, emails=emails, canal=canal)}
@@ -179,12 +191,12 @@ def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict, *,
         **_suggestions.champs(c, ecrit=ecrit, emails=emails, canal=canal),
         "id": c["id"],
         "reply_to": c.get("parent_id"),
-        "quote": c.get("quote"),
-        "quote_prefix": c.get("quote_prefix"),
+        "quote": citation(c.get("quote"), canal=canal),
+        "quote_prefix": citation(c.get("quote_prefix"), canal=canal),
         "version": None,
         "author": auteur,
         "author_email": emails.get(auteur),
-        "body": c["body"],
+        "body": commentaire(c["body"], canal=canal),
         "at": c["created_at"],
         "mine": a_moi,
         "can_delete": a_moi or gouverne,
@@ -193,13 +205,13 @@ def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict, *,
 
 
 def _doc_comments(ctx: ResolvedCtx, inp: DocCommentsInput) -> dict:
-    page_, gouverne = _page(ctx, inp)
+    page_, gouverne, acces = _page(ctx, inp)
     ident = int(page_["id"])
     limit = max(1, min(LIMITE_MAX, inp.limit))
     lus = db.doc_commentaires.lister(ident, avant_id=inp.before_id, limit=limit)
     suite = lus[limit - 1]["id"] if len(lus) > limit else None
     page = list(reversed(lus[:limit]))
-    emails = db.emails_by_subs(_suggestions.subs(page))
+    emails = _emails(acces, _suggestions.subs(page))
     total = (sum(1 for c in lus if c.get("deleted_at") is None)
              if inp.before_id is None and len(lus) <= limit
              else db.doc_commentaires.compter(ident))
@@ -216,7 +228,7 @@ def _doc_comments(ctx: ResolvedCtx, inp: DocCommentsInput) -> dict:
 
 
 def _doc_comment(ctx: ResolvedCtx, inp: DocCommentInput) -> dict:
-    page_, gouverne = _page(ctx, inp)
+    page_, gouverne, acces = _page(ctx, inp)
     if inp.reply_to is not None:
         racine = db.doc_commentaires.lire(int(page_["id"]), inp.reply_to, servi=True)
         if racine is None or racine.get("parent_id") is not None:
@@ -226,12 +238,12 @@ def _doc_comment(ctx: ResolvedCtx, inp: DocCommentInput) -> dict:
     c = db.doc_commentaires.ajouter(
         int(page_["id"]), auteur_sub=ctx.sub, body=inp.body, parent_id=inp.reply_to,
         quote=inp.quote, quote_prefix=inp.quote_prefix, suggestion=inp.suggestion)
-    return _servi(c, ctx.sub, gouverne, db.emails_by_subs([ctx.sub]),
+    return _servi(c, ctx.sub, gouverne, _emails(acces, [ctx.sub]),
                   ecrit=_peut_ecrire(ctx.sub, page_), canal=ctx.channel)
 
 
 def _delete_doc_comment(ctx: ResolvedCtx, inp: DeleteDocCommentInput) -> dict:
-    page_, gouverne = _page(ctx, inp)
+    page_, gouverne, _ = _page(ctx, inp)
     c = db.doc_commentaires.lire(int(page_["id"]), inp.comment_id)
     if c is None:
         raise AuthzDenied(404, "comment_not_found")
@@ -244,7 +256,7 @@ def _delete_doc_comment(ctx: ResolvedCtx, inp: DeleteDocCommentInput) -> dict:
 def _resolve_doc_suggestion(ctx: ResolvedCtx, inp: ResolveDocSuggestionInput) -> dict:
     """Accepte ou refuse une suggestion. N'écrit PAS la page : l'application remplace le
     passage et l'enregistre d'abord, puis l'accepte."""
-    page_, gouverne = _page(ctx, inp)
+    page_, gouverne, acces = _page(ctx, inp)
     ident = int(page_["id"])
     c = db.doc_commentaires.lire(ident, inp.comment_id)
     if c is None:
@@ -258,7 +270,7 @@ def _resolve_doc_suggestion(ctx: ResolvedCtx, inp: ResolveDocSuggestionInput) ->
         raise AuthzDenied(409, "suggestion_not_pending", (
             "This comment is not a pending suggestion (already resolved, or a plain "
             "comment)."))
-    return _servi(fait, ctx.sub, gouverne, db.emails_by_subs(_suggestions.subs([fait])),
+    return _servi(fait, ctx.sub, gouverne, _emails(acces, _suggestions.subs([fait])),
                   ecrit=True, canal=ctx.channel)
 
 
