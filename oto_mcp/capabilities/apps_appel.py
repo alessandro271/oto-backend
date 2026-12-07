@@ -71,7 +71,7 @@ Auteur inconnu ou qui a perdu l'accès : refus nommé, rien n'est servi.
 **Sauf quand l'app PRÊTE l'accès d'une personne nommée** (`_preteur`, `oto_apps
 op=act_as`) : un lecteur SANS accès propre à un tableau déclaré le lit — et, avec Use,
 l'écrit aux valeurs déclarées — avec les droits de cette personne, bornés au manifeste.
-Elle s'est nommée elle-même, le prêt est figé sur le manifeste qu'elle a vu, l'org de
+Elle s'est nommée elle-même, le prêt vaut pour le code qu'elle a approuvé, l'org de
 l'app le permet, le tableau déclare sa liste de champs, et elle pourrait le partager
 elle-même. Le store agit alors en son nom, l'org de l'appel épinglée sur celle de l'app
 (`_sous`) ; le journal des révisions garde le lecteur. Les agents ne se prêtent jamais.
@@ -374,10 +374,10 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
 
     - **une personne NOMMÉE** (`apps.acts_as`), qui s'est nommée elle-même — on ne prête
       que ses propres droits —, jamais le dernier à avoir écrit l'app ;
-    - **FIGÉE sur le manifeste** qu'elle a prêté (`acts_as_current`, l'empreinte que
-      PostgreSQL compare à celle du manifeste vivant, `db/apps.py`) : réécrit par
-      quelqu'un d'autre, l'app ne prête plus rien jusqu'à un nouveau prêt ; jamais sur
-      un aperçu de brouillon ;
+    - **pour le code qu'elle a APPROUVÉ** (`acts_as_current`, `db/apps.py`) : toute
+      écriture de l'app par quelqu'un d'autre (HTML, titre, vignette, manifeste)
+      suspend le prêt jusqu'à ce qu'elle prête à nouveau ; jamais sur un aperçu de
+      brouillon ;
     - **l'org de l'app le permet** (`prets_permis`), la personne en est membre et GÈRE
       toujours l'app (`can_govern`) : c'est elle qui décide à qui l'app s'ouvre ;
     - **des champs BORNÉS** : le tableau est déclaré avec sa liste de champs — un
@@ -394,8 +394,8 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
     if not qui:
         return None, "nobody lends their access to this app"
     if not app.get("acts_as_current"):
-        return None, ("its manifest changed since its access was lent, and must be lent "
-                      "again")
+        return None, ("someone else changed the app since its access was lent: the "
+                      "person who lent it must approve this version and lend it again")
     org = org_de_l_app(app)
     if not prets_permis(org):
         return None, "the app's organization doesn't let apps lend access"
@@ -1178,8 +1178,8 @@ CAPABILITIES += [
             DeclaredError(403, "app_author_not_lending",
                           "le lecteur n'a pas d'accès propre au tableau, et l'app ne "
                           "prête pas celui d'une personne nommée (`op=act_as`) — le "
-                          "message dit pourquoi : personne de nommé, manifeste changé "
-                          "depuis le prêt, org qui ne le permet pas, tableau sans liste "
+                          "message dit pourquoi : personne de nommé, app modifiée par "
+                          "quelqu'un d'autre depuis le prêt, org qui ne le permet pas, tableau sans liste "
                           "de champs, prêteur qui ne peut pas partager le tableau"),
             DeclaredError(403, "app_view_only",
                           "un geste (write_cell, add_row, start_agent) par qui ne tient "

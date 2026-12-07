@@ -45,16 +45,30 @@ _CARTE = ("id, owner_type, owner_id, context_org_id, title, thumbnail, created_b
 # brouillon : de quoi dire au lecteur quelle version il ouvre. Jamais le brouillon
 # lui-même (`db/app_versions.py`), réservé à ses éditeurs.
 _VERSION = "drafts_enabled, published_at, version_note"
-# Qui l'app PRÊTE, depuis quand, et si le prêt vaut pour le manifeste VIVANT (`docs/apps.md`
-# § Une app qui prête l'accès de quelqu'un). L'empreinte est calculée par PostgreSQL
-# (`md5(manifest::text)` : le texte d'un jsonb est canonique — clés ordonnées, espaces
-# normalisés), au prêt comme à la lecture : une liste dit l'état d'un prêt sans lire les
-# manifestes.
-_PRET_COURANT = "(acts_as IS NOT NULL AND acts_as_manifest = md5(manifest::text))"
-_PRET = f"acts_as, acts_as_at, {_PRET_COURANT} AS acts_as_current"
+# Qui l'app PRÊTE, depuis quand, et si le prêt vaut pour le code VIVANT (`docs/apps.md`
+# § Une app qui prête l'accès de quelqu'un). Le prêt vaut pour le code que la personne
+# nommée a APPROUVÉ : `acts_as_manifest` est l'empreinte du manifeste qu'elle a prêté,
+# remise à NULL (prêt SUSPENDU) dès qu'une autre personne écrit l'app — HTML, titre,
+# vignette ou manifeste (`ecrire_sous_verrou`). L'empreinte est calculée par PostgreSQL
+# (le texte d'un jsonb est canonique — clés ordonnées, espaces normalisés), au prêt comme
+# à la lecture : une liste dit l'état d'un prêt sans lire ni manifeste ni HTML.
+
+
+def _empreinte(expr: str) -> str:
+    """L'empreinte SQL du manifeste `expr` (un jsonb) : sha256 de son texte en UTF-8, en
+    hexadécimal. Le seul endroit où elle s'écrit."""
+    return f"encode(sha256(convert_to(({expr})::text, 'UTF8')), 'hex')"
+
+
+def _pret(prefixe: str = "") -> str:
+    p = prefixe
+    return (f"{p}acts_as, {p}acts_as_at, ({p}acts_as IS NOT NULL AND "
+            f"{p}acts_as_manifest = {_empreinte(p + 'manifest')}) AS acts_as_current")
+
+
+_PRET = _pret()
 # Le même, pour les listes (`a.` devant chaque colonne).
-_PRET_A = ("a.acts_as, a.acts_as_at, (a.acts_as IS NOT NULL AND "
-           "a.acts_as_manifest = md5(a.manifest::text)) AS acts_as_current")
+_PRET_A = _pret("a.")
 _TOUT = _CARTE + ", manifest, html, " + _VERSION + ", " + _PRET
 # Les révisions ORDINAIRES gardées par app ; les versions publiées, à part.
 MAX_REVISIONS = 50
@@ -346,18 +360,26 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = Non
     if manifest is not None:
         sets.append("manifest = %s")
         params.append(Jsonb(manifest))
-        # Le prêt est FIGÉ sur le manifeste que sa personne a vu : réécrit par elle, il la
-        # suit ; par quelqu'un d'autre, l'app ne prête plus rien tant qu'elle ne l'a pas
-        # prêté à nouveau (`apps_appel._preteur`, `op=act_as`).
-        if prior.get("acts_as") and prior["acts_as"] == by:
-            sets.append("acts_as_manifest = md5((%s)::jsonb::text)")
-            params.append(Jsonb(manifest))
     if html is not None:
         sets.append("html = %s")
         params.append(html)
     if thumbnail is not ...:
         sets.append("thumbnail = %s")
         params.append(Jsonb(thumbnail) if thumbnail is not None else None)
+    if prior.get("acts_as"):
+        if prior["acts_as"] != by:
+            # Le prêt vaut pour le code que la personne nommée a approuvé : toute écriture
+            # par quelqu'un d'autre le SUSPEND, jusqu'à ce qu'elle prête à nouveau, sur la
+            # version qu'elle a lue (`op=act_as`, `expected_rev`).
+            sets.append("acts_as_manifest = NULL")
+        elif manifest is not None:
+            # Réécrit par elle, le prêt la suit — s'il valait encore : sa propre écriture
+            # n'approuve pas ce qu'une autre personne a changé avant elle (comparé à
+            # l'ANCIEN manifeste, dans le même UPDATE).
+            sets.append(f"acts_as_manifest = CASE WHEN acts_as_manifest = "
+                        f"{_empreinte('manifest')} THEN {_empreinte('%s::jsonb')} "
+                        "ELSE acts_as_manifest END")
+            params.append(Jsonb(manifest))
     if published:
         sets += ["published_at = NOW()", "version_note = %s"]
         params.append(note)
@@ -412,7 +434,7 @@ def set_acts_as(app_id: int, sub: Optional[str],
         return with_rev(conn.execute(
             "UPDATE apps SET acts_as = %s, "
             "acts_as_manifest = CASE WHEN %s::text IS NULL THEN NULL "
-            "ELSE md5(manifest::text) END, "
+            f"ELSE {_empreinte('manifest')} END, "
             "acts_as_at = CASE WHEN %s::text IS NULL THEN NULL ELSE NOW() END "
             f"WHERE id = %s RETURNING {_TOUT}",
             (sub, sub, sub, app_id)).fetchone())

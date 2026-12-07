@@ -214,16 +214,24 @@ en montre.
   `apps.acts_as` = l'appelant — on ne prête que ses propres droits, jamais « le dernier
   à avoir écrit l'app ». Il faut GOUVERNER l'app (propriétaire, gérant, admin), être
   membre de son org, et que l'org le permette (403 `act_as_off` sinon). `enabled=false`
-  retire le prêt (qui gouverne l'app, ou la personne nommée).
-- **Figé sur le manifeste** : `acts_as_manifest` = l'empreinte du manifeste vivant au
-  moment du prêt, `md5(manifest::text)` calculée par PostgreSQL (le texte d'un jsonb
-  est canonique) et comparée par lui (`acts_as_current`) : une liste dit l'état d'un
-  prêt sans lire un manifeste. Réécrit par la personne nommée, il la
-  suit (`ecrire_sous_verrou`, le seul point d'écriture de l'état vivant : update,
-  restore, publication d'un brouillon) ; par quelqu'un d'autre, l'app ne prête plus
-  rien jusqu'à un nouveau prêt — l'écriture le dit dans ses `warnings`. Un patch du
-  HTML ne change pas le manifeste : il ne fige rien (le HTML ne sort jamais du
-  manifeste, côté serveur). Un aperçu de brouillon ne prête jamais.
+  retire le prêt (qui gouverne l'app, ou la personne nommée). Un agent hébergé agit
+  comme son propriétaire : l'autorisation se juge sur l'identité, pas sur le canal.
+- **Pour le code que la personne nommée a approuvé** : prêter se fait sur la version
+  qu'elle a LUE (`expected_rev`, qui couvre titre, manifeste, HTML et vignette).
+  `acts_as_manifest` = l'empreinte du manifeste vivant à cet instant,
+  `encode(sha256(convert_to(manifest::text, 'UTF8')), 'hex')` calculée par PostgreSQL
+  (le texte d'un jsonb est canonique) et comparée par lui (`acts_as_current`) : une
+  liste dit l'état d'un prêt sans lire ni manifeste ni HTML. **Toute écriture de l'état
+  vivant par quelqu'un d'autre** — HTML (un patch compris), titre, vignette, manifeste,
+  restauration, publication d'un brouillon — remet l'empreinte à NULL
+  (`ecrire_sous_verrou`, le seul point d'écriture de l'état vivant) : le prêt est
+  SUSPENDU, l'écriture le dit dans ses `warnings`, jusqu'à ce que la personne approuve
+  la nouvelle version en prêtant à nouveau (`op=act_as enabled=true` contre la rev
+  qu'elle a lue). Écrite par elle, l'empreinte la suit — si le prêt valait encore : sa
+  propre écriture n'approuve pas ce qu'un autre a changé avant elle. Un brouillon
+  écrit par un autre ne change rien tant qu'il n'est pas publié ; publié par la personne
+  nommée, il est le sien (elle publie contre la rev du brouillon qu'elle a lu). Un
+  aperçu de brouillon ne prête jamais.
 - **Un réglage d'org, éteint par défaut** : `orgs.apps_act_as` (`oto_org_settings
   domain=apps_act_as`, REST `/api/orgs/{id}/apps-act-as`) — le choix d'un admin, sinon
   le défaut de l'instance `OTO_APPS_ACT_AS_DEFAULT` (éteint s'il n'est pas déclaré).
@@ -256,7 +264,7 @@ repartager l'app (un gérant, le partage par défaut de l'org, un transfert à l
 choisit à qui ils s'ouvrent. C'est pourquoi le prêt tombe quand elle ne gère plus l'app,
 et pourquoi l'écran le dit à qui prête.
 
-**Déploiement** : colonnes nullables (`20261124_1000_app_act_as`, fragment `PRET`),
+**Déploiement** : colonnes nullables (`20261207_1505_app_act_as`, fragment `PRET`),
 ordre indifférent avec le code. Personne ne gagne d'accès au tag : il faut une org qui
 le permet ET une personne qui prête. Gardé par `tests/test_apps_pret_db.py` (de bout en
 bout, lecteur d'une autre org, chaque garde retirée tour à tour) et

@@ -134,7 +134,8 @@ class AppCard(BaseModel):
     # absent d'une liste. Faux = View : le front désactive les gestes.
     can_use: Optional[bool] = None
     # À qui peut la modifier : la personne dont l'app PRÊTE l'accès (`op=act_as`) —
-    # `{sub, email, current}`, `current` faux = son manifeste a changé depuis le prêt.
+    # `{sub, email, current}`, `current` faux = prêt suspendu : quelqu'un d'autre a
+    # modifié l'app depuis que cette personne l'a approuvée.
     # Absent = rien de prêté, ou un lecteur. Le détail par tableau : `op=get` (`acts_as`).
     lends: Optional[dict] = None
     title: str
@@ -363,15 +364,17 @@ def _pret_vu(row: dict) -> Optional[dict]:
 
 
 def _avertir_pret(avant: dict, apres: Optional[dict]) -> list[str]:
-    """Une écriture du manifeste par quelqu'un d'autre que la personne qui prête FIGE le
-    prêt (`db.apps.ecrire_sous_verrou`) : l'app ne prête plus rien. Dit à qui écrit."""
+    """Le prêt vaut pour le code que la personne nommée a approuvé : une écriture de l'app
+    par quelqu'un d'autre le SUSPEND (`db.apps.ecrire_sous_verrou`), jusqu'à ce qu'elle
+    prête à nouveau. Dit à qui écrit."""
     if not apres or not avant.get("acts_as"):
         return []
     if avant.get("acts_as_current") and not apres.get("acts_as_current"):
         qui = db.emails_by_subs([avant["acts_as"]]).get(avant["acts_as"]) or "its lender"
-        return [f"This app no longer lends {qui}'s access: its manifest changed. People "
+        return [f"This app no longer lends {qui}'s access: someone else changed it. People "
                 "without their own access to its tables can't read them until "
-                f"{qui} lends it again (oto_apps op=act_as enabled=true)."]
+                f"{qui} approves this version and lends it again (oto_apps op=act_as "
+                "enabled=true)."]
     return []
 
 
@@ -388,11 +391,11 @@ def _preter(ctx: ResolvedCtx, row: dict, enabled: Optional[bool],
     elle est partagée (`enabled=true`), ou ne prête plus rien (`false`). On ne prête que
     ses propres droits : la personne nommée est toujours l'appelant. Prêter appartient à
     qui GOUVERNE l'app (propriétaire, gérant, admin) et à une org qui le permet, sur la
-    version qu'il a lue (`expected_rev`) ; cesser de prêter, à qui la gouverne et à la
-    personne nommée elle-même. **Jamais un agent hébergé** : sous un jeton de délégation
-    (`verrou_org.travail_de_la_requete`), prêter est refusé — c'est un geste de la
-    personne, comme publier ; cesser de prêter reste permis."""
-    from .. import roles, verrou_org
+    version qu'il a lue (`expected_rev`) : elle approuve ce code-là, et une écriture par
+    quelqu'un d'autre suspend le prêt jusqu'à un nouveau. Cesser de prêter, à qui la
+    gouverne et à la personne nommée elle-même. Un agent hébergé agit comme son
+    propriétaire : l'autorisation se juge sur l'identité, pas sur le canal."""
+    from .. import roles
     from . import apps_appel
     _require(enabled is not None, "missing_enabled",
              "`enabled` is required: true lends your access, false stops lending.")
@@ -403,8 +406,6 @@ def _preter(ctx: ResolvedCtx, row: dict, enabled: Optional[bool],
                  "Only who manages this app, or the person it lends, stops the lending.", 403)
         out = db.apps.set_acts_as(int(row["id"]), None)
         return {"app": _view(sub, out)} if _can(sub, row["id"], "read") else {"ok": True}
-    _require(verrou_org.travail_de_la_requete() is None, "act_as_from_agent",
-             "A hosted agent can't lend anyone's access: the person does it themselves.", 403)
     org = org_de_l_app(row)
     _require(gouverne, "forbidden",
              "Only who manages this app (its owner, a manager) lends their access to it.", 403)
@@ -684,7 +685,8 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         # Le HTML est calculé sur la révision LUE : sans `expected_rev`, on écrit contre
         # elle, sinon une écriture concurrente serait écrasée sans un mot.
         changed = _update(sub, row, inp.expected_rev or row["rev"], html=html)
-        return {"rev": changed["rev"], "replaced": n, "target": "live", **extra}
+        return {"rev": changed["rev"], "replaced": n, "target": "live",
+                **_avec(extra, _avertir_pret(row, changed))}
 
     # update
     _content(inp, creating=False)
@@ -736,8 +738,10 @@ def _update_brouillon(ctx: ResolvedCtx, row: dict, inp: AppInput,
     V.ecrire(ctx, row, expected_rev=inp.expected_rev, manifest=manifest, html=inp.html,
              auteur_ou_refus=_devenir_auteur_ou_refus)
     if carte:
+        avant = row
         row = _update(ctx.sub, row, None, title=inp.title.strip() if inp.title else None,
                       thumbnail=thumb)
+        extra = _avec(extra, _avertir_pret(avant, row))
     return {"app": _view(ctx.sub, row), "target": "draft",
             "draft": V.resume(db.app_versions.draft(row["id"])), **extra}
 
@@ -830,9 +834,9 @@ def description_app(liens: bool) -> str:
             "and `expected_rev` from get to lend) "
             "makes it show what it declares with YOUR access to anyone it's shared with: "
             "tables declared with a `fields` list that you could share yourself, writes "
-            "bounded by the manifest, never agents (a run stays the viewer's). Frozen on "
-            "today's manifest — someone else changing it stops the lending until you lend "
-            "again — and only where the org allows it (oto_org_settings "
+            "bounded by the manifest, never agents (a run stays the viewer's). It lends for "
+            "the version you approved — anyone else changing the app suspends it until you "
+            "lend again — and only where the org allows it (oto_org_settings "
             "domain=apps_act_as). op=get shows editors `acts_as`, table by table.\n"
             "create, update, patch, restore, publish and validate also return `warnings`: "
             "oto.rows / oto.aggregate calls that sort, filter, group or measure on a "

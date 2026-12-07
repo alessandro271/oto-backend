@@ -170,8 +170,8 @@ PRET = """
 -- auteur ∩ lecteur, comme avant). Posé par `oto_apps op=act_as`, par la personne
 -- elle-même : on ne prête que ses propres droits.
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as TEXT;
--- L'empreinte du manifeste que cette personne a vu en prêtant : un manifeste réécrit par
--- quelqu'un d'autre ne prête plus rien tant qu'elle ne l'a pas prêté à nouveau (figé).
+-- L'empreinte (sha256) du manifeste que cette personne a approuvé en prêtant ; NULL dès
+-- qu'une autre personne écrit l'app : le prêt est suspendu jusqu'à un nouveau prêt.
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_manifest TEXT;
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_at TIMESTAMPTZ;
 -- Le réglage de l'ORG de l'app : ses apps peuvent-elles prêter. NULL = le défaut de

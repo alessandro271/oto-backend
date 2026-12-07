@@ -205,7 +205,7 @@ def test_defaut_de_l_instance_quand_l_org_n_a_rien_choisi(monde, monkeypatch):
     assert _refus_de_lecture(monde).code == "app_author_not_lending"
 
 
-def test_manifeste_reecrit_par_un_autre_fige_le_pret(monde):
+def test_manifeste_reecrit_par_un_autre_suspend_le_pret(monde):
     """Un éditeur qui n'est pas le prêteur change le manifeste : l'app ne prête plus,
     l'écriture le dit ; le prêteur prête à nouveau, c'est servi."""
     from oto_mcp import db
@@ -220,9 +220,72 @@ def test_manifeste_reecrit_par_un_autre_fige_le_pret(monde):
     out = _app_op(m, m["membre"], m["org"], op="update", manifest=autre)
     assert any("no longer lends" in w for w in out.get("warnings", []))
     e = _refus_de_lecture(m)
-    assert e.code == "app_author_not_lending" and "manifest changed" in e.message
+    assert e.code == "app_author_not_lending" and "someone else changed" in e.message
     _preter(m)
     assert "secret" in _lire(m)["rows"][0]
+
+
+def _editeur(m):
+    """`membre` reçoit l'app en Edit, et le tableau en lecture (sans quoi l'écriture ne
+    passerait pas : elle ferait de lui l'auteur d'une app qu'il ne lit pas)."""
+    from oto_mcp import db
+    db.grant_resource("app", str(m["app"]), "user", m["membre"], role="editor",
+                      granted_by=m["auteur"])
+    db.grant_resource("datastore_namespace", str(m["ns_id"]), "user", m["membre"],
+                      role="viewer", granted_by=m["auteur"])
+
+
+def test_le_pret_vaut_pour_le_code_approuve(monde):
+    """Le prêt vaut pour le code que la personne nommée a approuvé : un autre éditeur
+    patche le HTML seul (le manifeste ne bouge pas) → suspendu, l'écriture le dit ; le
+    prêteur change ensuite le titre → toujours suspendu (sa propre écriture n'approuve
+    pas le code d'un autre) ; il prête à nouveau la version lue → servi."""
+    m = monde
+    _app_op(m, m["auteur"], m["org"], op="update", html="<p>avant</p>")
+    _preter(m)
+    _editeur(m)
+    rev = _app_op(m, m["membre"], m["org"], op="get")["app"]["rev"]
+    out = _app_op(m, m["membre"], m["org"], op="patch", expected_rev=rev,
+                  edits=[{"find": "avant", "replace": "après"}])
+    assert any("no longer lends" in w for w in out.get("warnings", []))
+    e = _refus_de_lecture(m)
+    assert e.code == "app_author_not_lending" and "someone else changed" in e.message
+    out = _app_op(m, m["auteur"], m["org"], op="update", title="Renamed")
+    assert out["app"]["lends"]["current"] is False
+    assert _refus_de_lecture(m).code == "app_author_not_lending"
+    out = _preter(m)
+    assert out["app"]["acts_as"]["current"] is True
+    assert [r["name"] for r in _lire(m)["rows"]] == ["Acme"]
+
+
+@pytest.mark.parametrize("carte", [{"title": "Autre titre"},
+                                   {"thumbnail": {"emoji": "x"}}])
+def test_toute_modification_par_un_autre_suspend_le_pret(monde, carte):
+    m = monde
+    _preter(m)
+    _editeur(m)
+    _app_op(m, m["membre"], m["org"], op="update", **carte)
+    assert _refus_de_lecture(m).code == "app_author_not_lending"
+
+
+def test_le_preteur_qui_publie_le_brouillon_d_un_autre_l_approuve(monde):
+    """Un autre écrit un brouillon : le prêt vaut toujours (l'état vivant n'a pas
+    bougé). Le prêteur publie ce brouillon contre SA rev (qu'il a lue) : il l'approuve,
+    le prêt vaut pour la version publiée. Publié par l'autre, il serait suspendu."""
+    m = monde
+    _app_op(m, m["auteur"], m["org"], op="set_drafts", enabled=True)
+    _preter(m)
+    _editeur(m)
+    _app_op(m, m["membre"], m["org"], op="update", html="<p>brouillon</p>")
+    assert [r["name"] for r in _lire(m)["rows"]] == ["Acme"]
+    brouillon = _app_op(m, m["auteur"], m["org"], op="get", draft=True)["app"]["rev"]
+    out = _app_op(m, m["auteur"], m["org"], op="publish", expected_rev=brouillon)
+    assert out["app"]["lends"]["current"] is True
+    assert [r["name"] for r in _lire(m)["rows"]] == ["Acme"]
+    _app_op(m, m["membre"], m["org"], op="update", html="<p>deux</p>")
+    brouillon = _app_op(m, m["membre"], m["org"], op="get", draft=True)["app"]["rev"]
+    _app_op(m, m["membre"], m["org"], op="publish", expected_rev=brouillon)
+    assert _refus_de_lecture(m).code == "app_author_not_lending"
 
 
 def test_le_preteur_qui_reecrit_son_manifeste_garde_le_pret(monde):
@@ -265,7 +328,8 @@ def test_preteur_qui_ne_peut_pas_partager_le_tableau(monde):
 
 def test_preteur_sorti_de_l_org_ne_prete_plus(monde):
     """Le prêteur n'est pas l'auteur : un autre admin renomme l'app (il en devient
-    l'auteur, le manifeste ne bouge pas, le prêt tient), puis le prêteur quitte l'org."""
+    l'auteur ; le prêt est suspendu, le prêteur approuve cette version), puis le prêteur
+    quitte l'org."""
     from oto_mcp import db, org_store
     m = monde
     _preter(m)
@@ -273,6 +337,8 @@ def test_preteur_sorti_de_l_org_ne_prete_plus(monde):
     db.grant_resource("app", str(m["app"]), "user", m["membre"], role="editor",
                       granted_by=m["auteur"])
     _app_op(m, m["membre"], m["org"], op="update", title="Renamed")
+    assert _refus_de_lecture(m).code == "app_author_not_lending"
+    _preter(m)
     assert [r["name"] for r in _lire(m)["rows"]] == ["Acme"]
     org_store.remove_org_member(m["org"], m["auteur"])
     e = _refus_de_lecture(m)
@@ -323,13 +389,13 @@ def test_preter_une_version_qu_on_n_a_pas_lue(monde):
     assert e.value.code == "missing_expected_rev"
 
 
-def test_un_agent_heberge_ne_prete_pas(monde, monkeypatch):
+def test_un_agent_heberge_prete_comme_son_proprietaire(monde, monkeypatch):
+    """Un agent hébergé est un client MCP qui agit comme son propriétaire : le prêt se
+    juge sur l'identité, pas sur le canal."""
     from oto_mcp import verrou_org
-    from oto_mcp.capabilities._types import AuthzDenied
     monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: object())
-    with pytest.raises(AuthzDenied) as e:
-        _preter(monde)
-    assert (e.value.status, e.value.code) == (403, "act_as_from_agent")
+    assert _preter(monde)["app"]["acts_as"]["sub"] == monde["auteur"]
+    assert [r["name"] for r in _lire(monde)["rows"]] == ["Acme"]
 
 
 def test_preteur_qui_ne_gere_plus_l_app_ne_prete_plus_et_peut_toujours_l_arreter(monde):

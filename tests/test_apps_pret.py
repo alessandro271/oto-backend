@@ -1,5 +1,5 @@
 """Le jugement du prêt (`apps_appel._preteur`), sans base : ce qu'un aperçu de
-brouillon, une app sans personne nommée ou un manifeste réécrit prêtent — rien —, et la
+brouillon, une app sans personne nommée ou un prêt suspendu prêtent — rien —, et la
 console d'org qui le règle. Le chemin entier, contre un PostgreSQL réel :
 `test_apps_pret_db.py`."""
 import pytest
@@ -28,9 +28,9 @@ def test_sans_personne_nommee_rien_n_est_prete():
     assert qui is None and "nobody" in raison
 
 
-def test_un_manifeste_qui_n_est_pas_celui_du_pret_ne_prete_pas():
+def test_un_pret_suspendu_ne_prete_pas():
     qui, raison = C._preteur(_app(acts_as_current=False), "12", T, "read")
-    assert qui is None and "manifest changed" in raison
+    assert qui is None and "someone else changed the app" in raison
 
 
 def test_la_console_regle_le_pret(monkeypatch):
