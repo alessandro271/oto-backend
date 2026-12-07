@@ -862,7 +862,7 @@ CAPABILITIES += [
                           "`create` avec un `model` hors catalogue, un `provider` "
                           "qui le contredit, ou un `provider` sans `model`"),
             DeclaredError(400, "invalid_effort",
-                          "`create` avec un `effort` que le `model` du passage n'admet "
+                          "`create` avec un `effort` que le `model` de l'automatisation n'admet "
                           "pas : le refus nomme les valeurs admises"),
             DeclaredError(400, "no_runner_armed",
                           "`launch` dans une org où rien n'exécute les automatisations "
