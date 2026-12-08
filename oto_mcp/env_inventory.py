@@ -948,15 +948,21 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_FERME_URL", Classe.REQUISE, None,
-             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
-             "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
-             "échoue en 502 nommé ; rien d'autre n'en dépend.",
-             ("oto_mcp/ferme.py:45",)),
-    Variable("OTO_FERME_TOKEN", Classe.REQUISE, None,
+    Variable("OTO_FERME_URL", Classe.REGLAGE, "",
+             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc). "
+             "Absente : l'instance ne propose PAS l'abonnement personnel — `/api/me` rend "
+             "`claude_subscription: false`, et se connecter, prêter ou ouvrir son "
+             "abonnement, effacer son sandbox ou poser un agent sur un modèle `sub:` "
+             "refusent d'emblée en `subscription_not_offered`, sans appel réseau. "
+             "Posée, le jeton `OTO_FERME_TOKEN` est tiré avec elle ; une ferme posée mais "
+             "injoignable rend un 502 `farm_unavailable`.",
+             ("oto_mcp/ferme.py:56",)),
+    Variable("OTO_FERME_TOKEN", Classe.REGLAGE, "",
              "Le jeton de l'agent de la ferme (1Password « Ferme de Claude — jeton de "
-             "l agent »). Même sort que OTO_FERME_URL.",
-             ("oto_mcp/ferme.py:45",)),
+             "l agent »). Va avec OTO_FERME_URL : les deux ou aucune, l'une sans l'autre "
+             "lève. Secret conditionnel : le lanceur le tire dès que OTO_FERME_URL est "
+             "posée (`env_secrets.REQUIS_SI`), sans déclaration.",
+             ("oto_mcp/ferme.py:56",)),
     Variable("OTO_RUNNER_MENAGE_S", Classe.REGLAGE, "30",
              "Intervalle (s) du ménage de la file quand elle est vide ; dès qu'un travail "
              "est en vue, il passe à chaque sondage.",
