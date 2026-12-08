@@ -238,7 +238,7 @@ def _pipecorn_args(i: dict) -> dict:
     """Pipecorn's people database, the company by its LinkedIn page, the roles asked as its
     title filter (else every seniority). Its search is free: under `qualify`, the pool's
     size; otherwise twice `limit`, within what the shared key extracts at most."""
-    from ..tools.pipecorn_people import SHARED_LIMIT_MAX
+    from ..tools.pipecorn_searches import SHARED_LIMIT_MAX
     args = {"op": "people", "company_linkedin_url": i["company_linkedin_url"],
             "limit": SHARED_LIMIT_MAX if i.get("_pool") else min(SHARED_LIMIT_MAX, i["limit"] * 2)}
     if i.get("roles"):

@@ -1,6 +1,7 @@
 """Pipecorn tool — waterfall contact enrichment (mobile phone, work email), asynchronous;
 a person's profile, a company's firmographics, technologies and job postings,
-synchronous; people searches in its database, no credit (`tools/pipecorn_people.py`);
+synchronous; people and company searches in its databases, no credit
+(`tools/pipecorn_searches.py`);
 and the account's balance.
 
 Wraps `oto.tools.pipecorn.PipecornClient`. The key comes from the cascade (own key >
@@ -60,7 +61,7 @@ that key.
 The other ops are NOT in the perimeter (`quand`): no synchronous answer says what it
 cost, so nothing could settle a hold. **The shared key** (not the caller's own) serves the
 contact lookup, in that budget, and what the instance opens (`tools/pipecorn_shared.py`):
-the company lookup, its credits traced on its call, and the people searches. The rest
+the company lookup, its credits traced on its call, and the searches. The rest
 asks for the customer's own key, refused BEFORE anything is sent. Client calls are
 written out (`client.submit_enrichment(…)`) for the version-skew probe.
 """
@@ -77,8 +78,8 @@ from ..access import credits_releve
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 from ..waterfall.ordre import _OWN_KEY
-from . import pipecorn_people as people, pipecorn_shared as shared
-from .pipecorn_shared import upstream_message as _upstream_message
+from . import pipecorn_searches as people, pipecorn_shared as shared
+from .pipecorn_shared import upstream_message as _upstream_message, verify as _verify
 from .lecture import LECTURE
 
 _NAME = "pipecorn"
@@ -136,35 +137,6 @@ def _releve(enrichment_id: str) -> tuple[str, dict]:
     return "pipecorn.get_enrichment", {"enrichment_id": enrichment_id}
 
 
-def _verify(fields: dict, config: dict | None = None) -> dict:  # noqa: ARG001
-    """"Test the connection" probe: the balance (`GET /credits`), free — it also says
-    whether enrichment credits are left. An unreadable answer or balance is an outage,
-    never a refused key nor a healthy account. Returns that balance (`{"quota": …}`):
-    it used to be read then thrown away, so the platform key showed `balance: null`."""
-    from oto.tools.common.credentials import MissingCredential
-    from oto.tools.common.errors import UpstreamHTTPError
-    from oto.tools.pipecorn import PipecornClient, PipecornUnreadable
-
-    try:
-        balance = PipecornClient(api_key=fields.get("key")).probe()
-    except MissingCredential as e:
-        raise connector_verify.NonAutorise(str(e))
-    except UpstreamHTTPError as e:
-        if e.status_code in (401, 403):
-            raise connector_verify.NonAutorise(f"Pipecorn HTTP {e.status_code}: {e.body}")
-        raise RuntimeError(f"Pipecorn HTTP {e.status_code}: {e.body}")
-    except PipecornUnreadable as e:
-        raise RuntimeError(f"Pipecorn: unreadable answer to the balance read — {e}")
-    left = connector_verify.nombre_lu(
-        ((balance if isinstance(balance, dict) else {}).get("credits") or {}).get("enrichment"))
-    if left is None:
-        raise RuntimeError("Pipecorn answered without a readable enrichment balance: "
-                           f"{str(balance)[:200]}")
-    if left <= 0:
-        raise connector_verify.QuotaEpuise("Pipecorn: no enrichment credits left.")
-    return {"quota": {"restant": left, "unite": "credits"}}
-
-
 def register(mcp: FastMCP) -> None:
     from oto.tools.common.errors import UpstreamHTTPError
     from oto.tools.pipecorn import (PipecornClient, PipecornUnreadable, credits_spent,
@@ -183,7 +155,7 @@ def register(mcp: FastMCP) -> None:
         BEFORE anything is sent, naming what the shared key serves: a synchronous lookup
         on any key that is not the caller's own (outside the units budget), the balance
         and the account on the platform key."""
-        usage = op in ("enrich", "people", "people_preview") or \
+        usage = op in ("enrich", "people", "people_preview", "companies", "companies_preview") or \
             (op == "company" and shared.served(_NAME, op))
         rc = access.resolve_credential(_NAME, check_usage=usage)
         if ((op in LOOKUPS or op in people.TAKES) and rc.mode not in _OWN_KEY
@@ -193,7 +165,7 @@ def register(mcp: FastMCP) -> None:
             from .. import links
             sub = current_user_sub_from_token()
             why = ("the balance is the key owner's" if op in ("credits", "account") else
-                   "this instance does not open people searches on its shared key"
+                   "this instance does not open these searches on its shared key"
                    if op in people.TAKES else
                    "a synchronous lookup is not in this instance's credit budget yet, so "
                    "the shared key does not serve it")
@@ -279,7 +251,8 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(name="pipecorn", annotations=LECTURE)
     def pipecorn(
         op: Literal["enrich", "result", "person", "company", "stack", "jobs", "people",
-                    "people_result", "people_preview", "credits", "account"] = "enrich",
+                    "people_result", "people_preview", "companies", "companies_result",
+                    "companies_preview", "credits", "account"] = "enrich",
         find: Optional[list[Literal["phone", "email", "personal_email"]]] = None,
         linkedin_url: Optional[str] = None,
         firstname: Optional[str] = None,
@@ -311,6 +284,15 @@ def register(mcp: FastMCP) -> None:
         page: Optional[int] = None,
         per_page: Optional[int] = None,
         full: bool = False,
+        list_id: Optional[str] = None,
+        included_industries: Optional[list[str]] = None,
+        excluded_industries: Optional[list[str]] = None,
+        company_size: Optional[list[str]] = None,
+        min_headcount: Optional[int] = None,
+        max_headcount: Optional[int] = None,
+        min_year_founded: Optional[int] = None,
+        max_year_founded: Optional[int] = None,
+        naf_codes: Optional[list[str]] = None,
     ) -> dict:
         """Pipecorn — a person's mobile phone or work email (asynchronous: submit, then
         read the result); a person's profile; a company's firmographics, technologies
@@ -363,6 +345,15 @@ def register(mcp: FastMCP) -> None:
           any email or phone.
         op="people_preview" — how many match (`total_count`) and 25 of them, at once,
           free: the same filters, `included_companies` (numeric LinkedIn ids), `keyword`.
+        op="companies" — the companies matching filters, from Pipecorn's companies
+          database, NO credit: `keyword`, `included_industries` / `excluded_industries`,
+          `included_locations` / `excluded_locations`, `company_size` ("51-200"…),
+          `min_headcount` / `max_headcount`, `min_year_founded` / `max_year_founded`,
+          `naf_codes` (French NAF, "62.01Z") — one at least. `limit`: default 100, at
+          most 250 on a shared key. Answers `list_id`; read with op="companies_result"
+          (`done: false` while it imports; then `companies` [{name, website, domain,
+          linkedin_url, industry, location, employees…}], whole). op="companies_preview":
+          the count and 25 of them, at once, free.
         op="credits" — the balance: `credits.enrichment` is what lookups spend.
         op="account" — the plan and the email behind the key.
 
@@ -391,7 +382,12 @@ def register(mcp: FastMCP) -> None:
                  "excluded_locations": excluded_locations,
                  "included_companies": included_companies, "keyword": keyword,
                  "search_id": search_id, "page": page, "per_page": per_page,
-                 "full": full or None}
+                 "full": full or None, "list_id": list_id,
+                 "included_industries": included_industries,
+                 "excluded_industries": excluded_industries, "company_size": company_size,
+                 "min_headcount": min_headcount, "max_headcount": max_headcount,
+                 "min_year_founded": min_year_founded, "max_year_founded": max_year_founded,
+                 "naf_codes": naf_codes}
         company = {"domain", "company_name", "company_linkedin_url", "timeout_s"}
         takes = {"enrich": {"find", "linkedin_url", "firstname", "lastname", "domain",
                             "company_name", "phone_type", "phone_country_codes"},

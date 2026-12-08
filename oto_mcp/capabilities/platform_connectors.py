@@ -646,7 +646,7 @@ CAPABILITIES += [
             "`tool:op` or `tool` (default `forager_person:phone_numbers`, read at each "
             "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`); on "
             "`pipecorn`, what it serves beyond the contact lookup (`pipecorn:company`, "
-            "`pipecorn:people`; default nothing more). "
+            "`pipecorn:people`, `pipecorn:companies`; default nothing more). "
             "A secret of the instance's OAuth application (`client_secret`, "
             "`app_secret`, `signing_secret`…) is stored in the vault, encrypted, "
             "platform-wide only, and listed as set without its value. "

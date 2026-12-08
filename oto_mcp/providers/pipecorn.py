@@ -12,11 +12,11 @@ from ._model import CredentialField, _c
 # cascade of providers behind ONE asynchronous lookup (submitted, then read back) — plus
 # synchronous reads of its database: a person's profile, a company's firmographics, its
 # technologies and its open job postings (served without any email or phone) — and the
-# people searches in its people database (the people at one company, a preview), which
-# spend no credit.
+# searches in its databases (the people at one company, the companies matching filters,
+# their previews), which spend no credit.
 # The client lives in the connector library (`oto.tools.pipecorn.PipecornClient`),
 # the tool in `tools/pipecorn.py` (one read tool, `pipecorn`: a lookup changes nothing
-# at Pipecorn, it spends credits; its people searches run in `tools/pipecorn_people.py`).
+# at Pipecorn, it spends credits; its people searches run in `tools/pipecorn_searches.py`).
 # A third party's personal email is refused.
 #
 # ONE key in the `X-API-KEY` header (`keyed=True`, vault field `key`).
@@ -26,8 +26,8 @@ from ._model import CredentialField, _c
 # reaches it, and none is set up by default — the connector starts closed). Granted, it
 # would serve the contact lookup (a phone, a work email), its worst case reserved on the
 # units budget (`access/credits.py`) and settled at the read, and what the instance opens
-# on it (`platform.ops`, `tools/pipecorn_shared.py`: the company lookup, the people
-# searches); the other lookups and the balance stay on the customer's own key. What a
+# on it (`platform.ops`, `tools/pipecorn_shared.py`: the company lookup, the people and
+# company searches); the other lookups and the balance stay on the customer's own key. What a
 # lookup found and spent is traced.
 CONNECTOR = _c(
     "pipecorn", ["pipecorn"], auth_modes={"byo_user", "byo_org", "platform"},

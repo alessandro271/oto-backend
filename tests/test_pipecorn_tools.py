@@ -626,13 +626,15 @@ def test_seule_la_recherche_de_contact_est_au_perimetre_du_budget():
     quand = credits.perimetre()["pipecorn"].quand
     assert quand({"op": "enrich"}) and quand({}) and quand({"op": "result"})
     assert not any(quand({"op": op}) for op in ("person", "company", "stack", "jobs", "people",
-                                                 "people_result", "people_preview", "credits"))
+                                                 "people_result", "people_preview", "companies",
+                                                 "companies_result", "companies_preview", "credits"))
 
 
 @pytest.mark.parametrize("value, ok", [
     ("pipecorn:company", True), ("pipecorn:people", True), ("pipecorn:people, pipecorn:company", True),
     ("", True), ("pipecorn", False), ("pipecorn:jobs", False), ("pipecorn:credits", False),
-    ("forager_person", False), ("pipecorn:people_result", False), ("pipecorn_people", False)])
+    ("forager_person", False), ("pipecorn:people_result", False), ("pipecorn_people", False),
+    ("pipecorn:companies", True), ("pipecorn:companies_preview", False)])
 def test_le_reglage_platform_ops_refuse_ce_qu_il_ne_sait_pas_ouvrir(value, ok):
     from oto_mcp.tools import pipecorn_shared
     if ok:

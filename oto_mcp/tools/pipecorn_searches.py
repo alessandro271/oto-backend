@@ -1,24 +1,33 @@
-"""The people searches of the `pipecorn` tool — the people at ONE company, and a free preview by filters —
-in Pipecorn's own people DATABASE (never a LinkedIn session: the client always sends `live: false`).
+"""The searches of the `pipecorn` tool, in Pipecorn's own DATABASES (never a LinkedIn session:
+the client always sends `live: false`): the people at ONE company and a free people preview;
+the companies matching filters and a free company preview.
 
-Three ops of `pipecorn` (the connector serves its read/act pair only, `tests/test_convention_act.py`),
-run here: `people` creates a search and answers at once with its `search_id`; `people_result` reads it back
-(free, exempt from Pipecorn's rate limit), `done: false` while it runs; `people_preview` answers at once —
-how many people match, and 25 of them. `waterfall_people` submits and reads a search for you
-(`waterfall/gens.py`).
+Three ops of `pipecorn` (the connector serves its read/act pair only,
+`tests/test_convention_act.py`), run here: `people` creates a search and answers at once
+with its `search_id`; `people_result` reads it back (free, exempt from Pipecorn's rate
+limit), `done: false` while it runs; `people_preview` answers at once — how many people
+match, and 25 of them. `waterfall_people` submits and reads a search for you
+(`waterfall/gens.py`). The company ops mirror them: `companies` starts an import of the
+companies matching filters and answers its `list_id`; `companies_result` reads it (`GET
+/lists/{id}`, free), the companies whole; `companies_preview` answers at once — how many
+match, and 25 of them. Pipecorn requires a webhook for an import: the address is generated
+on the instance's own host, and only acknowledges (`pipecorn_receiver.py`) — the result is
+read back here.
 
-**No credit.** A search draws on the plan's extraction limits, not on the enrichment balance; the preview
-draws on nothing; a read is free. Every call traces `provider_credits` = 0 — measured, never absent: the
-billing lens bills a `pipecorn` call on it. A lead carries `email`, `email_status` and `phone`: never served
-(`without_contacts`) — a contact is the contact lookup's, priced as such.
+**No credit.** A people search draws on the plan's extraction limits, a company import on
+its import limits, not on the enrichment balance; the previews draw on nothing; a read is
+free. Every call traces `provider_credits` = 0 — measured, never absent: the billing lens
+bills a `pipecorn` call on it. A lead carries `email`, `email_status` and `phone`: never
+served (`without_contacts`) — a contact is the contact lookup's, priced as such.
 
-**The shared key** (any key that is not the caller's own) serves them only where the instance opens them
-(`pipecorn:people` in `platform.ops`, `tools/pipecorn_shared.py`). There, a search and a preview resolve
-WITH the usage checks — the per-org fairness on the shared key (`access/platform_rate.py`), the daily
-quota, the spend blocks — and a search extracts at most `SHARED_LIMIT_MAX` people: one org's bulk
-extraction must not exhaust the plan every other org draws on. A search traces `units` 1 there, a preview
-and a read 0. A search is read back with the key that created it.
-"""
+**The shared key** (any key that is not the caller's own) serves them only where the
+instance opens them (`pipecorn:people`, `pipecorn:companies` in `platform.ops`,
+`tools/pipecorn_shared.py`). There, a search and a preview resolve WITH the usage checks —
+the per-org fairness on the shared key (`access/platform_rate.py`), the daily quota, the
+spend blocks — and a search extracts at most `SHARED_LIMIT_MAX` people, an import
+`SHARED_COMPANIES_MAX` companies: one org's bulk extraction must not exhaust the plan every
+other org draws on. A search traces `units` 1 there, a preview and a read 0. A search is
+read back with the key that created it."""
 from __future__ import annotations
 
 from mcp.types import ErrorData, INVALID_PARAMS
@@ -29,16 +38,27 @@ from ..mcp_errors import McpError
 #: The ops, and the arguments each takes (beyond `op`).
 FILTERS = ("job_titles", "excluded_job_titles", "seniority_levels", "functions",
            "included_locations", "excluded_locations")
+COMPANY_FILTERS = ("keyword", "included_industries", "excluded_industries", "included_locations",
+                   "excluded_locations", "company_size", "min_headcount", "max_headcount",
+                   "min_year_founded", "max_year_founded", "naf_codes")
 TAKES = {"people": {*FILTERS, "company_linkedin_url", "company_linkedin_id", "limit"},
          "people_result": {"search_id", "page", "per_page", "full"},
-         "people_preview": {*FILTERS, "included_companies", "keyword"}}
+         "people_preview": {*FILTERS, "included_companies", "keyword"},
+         "companies": {*COMPANY_FILTERS, "limit"},
+         "companies_result": {"list_id", "full"},
+         "companies_preview": set(COMPANY_FILTERS)}
 #: How many people one search extracts by default, and at most on a shared key (the client's own bound,
 #: 2500, applies on the caller's own key).
 DEFAULT_LIMIT = 25
 SHARED_LIMIT_MAX = 100
+#: The same for a company import (Pipecorn's own bound is 1000).
+DEFAULT_COMPANIES = 100
+SHARED_COMPANIES_MAX = 250
 #: A search that will not finish: Pipecorn's error statuses (`GET /searches/{id}`).
 _FAILED = frozenset({"rate_limited", "unauthorized", "forbidden", "not_found",
                      "internal_server_error", "error"})
+#: An import that will not finish (`GET /lists/{id}`), and one still running.
+_LIST_FAILED = frozenset({"ERROR", "NOT_ENOUGH_CREDITS", "FORBIDDEN", "LIMIT_REACHED", "UNAUTHORIZED"})
 
 
 def _bad(msg: str) -> McpError:
@@ -58,6 +78,17 @@ def _person(item: dict) -> dict:
     return {k: v for k, v in out.items() if v not in (None, "", [], {})}
 
 
+def _company(item: dict) -> dict:
+    """One company as a list reads it."""
+    out = {"name": item.get("company_name"),
+           "website": item.get("company_website") or item.get("website"),
+           "domain": item.get("domain"), "linkedin_url": item.get("linkedin_url"),
+           "industry": item.get("industry"), "location": item.get("location"),
+           "employees": item.get("employee_count"), "employees_band": item.get("employee_range"),
+           "year_founded": item.get("year_founded")}
+    return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+
+
 def _trace(rc, *, units: int, quantity: int) -> None:
     # `units` is the shared key's quota axis: noted on the platform key only.
     if rc.is_platform:
@@ -73,12 +104,16 @@ def check(op: str, given: dict) -> None:
                    "`company_linkedin_id` — not a domain. Nothing was done.")
     if op == "people_result" and not given.get("search_id"):
         raise _bad("op='people_result' needs the `search_id` op='people' returned.")
+    if op == "companies_result" and not given.get("list_id"):
+        raise _bad("op='companies_result' needs the `list_id` op='companies' returned.")
 
 
 def run(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
     """One people op, on a resolved key. `call(fn)` sends through the tool's own translation of
     Pipecorn's refusals; `own_key`: the caller's own key (no extraction bound but the client's)."""
     from oto.tools.pipecorn import without_contacts
+    if op.startswith("companies"):
+        return _companies(op, client, rc, given, call, own_key)
     filters = {k: given.get(k) for k in FILTERS}
 
     if op == "people_result":
@@ -139,4 +174,60 @@ def run(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
     return {"found": True, "search_id": search_id, "status": "ongoing", "pipecorn_credits": 0,
             "expected_count": message.get("expected_profiles_count"),
             "next_step": f"Call pipecorn(op='people_result', search_id='{search_id}') in a few seconds; "
+                         "reads are free."}
+
+
+def _companies(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
+    """One company op, on a resolved key — `run`'s twin."""
+    from oto.tools.pipecorn import without_contacts
+
+    from .. import pipecorn_receiver
+    filters = {k: given.get(k) for k in COMPANY_FILTERS}
+
+    if op == "companies_result":
+        list_id = given["list_id"]
+        answer = call(lambda: client.get_list(list_id))
+        status = answer.get("status") if isinstance(answer, dict) else None
+        if status in _LIST_FAILED:
+            _trace(rc, units=0, quantity=0)
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=f"Refusal `pipecorn_import_failed`: Pipecorn stopped import {list_id} ({status}); "
+                        "nothing more will come.",
+                data={"code": "pipecorn_import_failed", "retryable": False, "status": status}))
+        if status != "FINISHED":
+            _trace(rc, units=0, quantity=0)
+            return {"done": False, "list_id": list_id, "status": status or "ONGOING",
+                    "next_step": "Still importing: read it again in a few seconds."}
+        found = [c for c in (answer.get("companies") or []) if isinstance(c, dict)]
+        _trace(rc, units=0, quantity=len(found))
+        companies = without_contacts(found) if given.get("full") else [_company(c) for c in found]
+        return {"done": True, "list_id": list_id, "companies": companies, "count": len(companies),
+                "not_found": answer.get("companies_not_found") or [], "pipecorn_credits": 0}
+
+    if op == "companies_preview":
+        answer = call(lambda: client.preview_companies(**filters))
+        preview = [c for c in (answer.get("preview") or []) if isinstance(c, dict)]
+        _trace(rc, units=0, quantity=len(preview))
+        return {"total_count": answer.get("total_count"), "count": len(preview),
+                "companies": [_company(c) for c in preview], "pipecorn_credits": 0}
+
+    wanted = DEFAULT_COMPANIES if given.get("limit") is None else given["limit"]
+    if not own_key and wanted > SHARED_COMPANIES_MAX:
+        raise _bad(f"On the shared key a company search imports at most {SHARED_COMPANIES_MAX} companies "
+                   f"(`limit`); got {wanted}. Narrow it, or use your own Pipecorn key. Nothing was done.")
+    answer = call(lambda: client.search_companies(
+        webhook_url=pipecorn_receiver.url_de_reception(), name="Company search", limit=wanted, **filters))
+    _trace(rc, units=1, quantity=0)
+    list_id = answer.get("id") if isinstance(answer, dict) else None
+    if not list_id:
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message="Refusal `pipecorn_import_not_created`: Pipecorn answered without an import id — "
+                    f"{str(answer)[:300]}. Do not start it again blindly.",
+            data={"code": "pipecorn_import_not_created", "retryable": False}))
+    return {"found": True, "list_id": list_id, "status": "ONGOING", "total": answer.get("total"),
+            "preview": [_company(c) for c in (answer.get("preview") or []) if isinstance(c, dict)][:5],
+            "pipecorn_credits": 0,
+            "next_step": f"Call pipecorn(op='companies_result', list_id='{list_id}') in a few seconds; "
                          "reads are free."}

@@ -1,4 +1,4 @@
-"""Les recherches de personnes de `pipecorn` (`tools/pipecorn_people.py`), dans la base de Pipecorn.
+"""Les recherches de personnes de `pipecorn` (`tools/pipecorn_searches.py`), dans la base de Pipecorn.
 
 Ce fichier verrouille ce qui est propre à ces ops :
 - trois ops de l'outil `pipecorn` (le connecteur ne sert que sa paire) : `people` crée,
@@ -33,6 +33,12 @@ LEAD = {"lead": {"first_name": "Jane", "last_name": "Doe", "title": "Head of Sal
                  "email": "jane@acme.example", "email_status": "valid", "phone": ["+33600000000"],
                  "positions": [{"title": "Head of Sales", "work_email": "j@acme.example"}]},
         "company": {"name": "Acme", "website": "acme.com", "linkedin_url": PAGE}}
+LISTE = "7b2e4f6a-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+LISTE_FINIE = {"id": LISTE, "status": "FINISHED", "companies_not_found": ["tailspin"],
+               "companies": [{"company_name": "Acme", "company_website": "https://acme.example",
+                              "linkedin_url": "https://www.linkedin.com/company/acme/",
+                              "employee_count": 248, "industry": "Software",
+                              "phone": "+33100000000"}]}
 FINIE = {"search": {"uuid": SEARCH, "status": "finished", "results_ready": True},
          "leads": [LEAD], "pagination": {"page": 1, "per_page": 100, "total_count": 1, "has_more": False}}
 
@@ -75,6 +81,12 @@ def client():
         cls.return_value.get_search.return_value = FINIE
         cls.return_value.preview_people.return_value = {
             "total_count": 1234, "preview": [{"full_name": "Ada Lovelace", "current_title": "VP Sales"}]}
+        cls.return_value.search_companies.return_value = {
+            "message": "Account search started successfully.", "id": LISTE, "total": 342,
+            "preview": [{"company_name": "Acme", "domain": "acme.example", "employee_count": 248}]}
+        cls.return_value.get_list.return_value = LISTE_FINIE
+        cls.return_value.preview_companies.return_value = {
+            "total_count": 342, "preview": [{"company_name": "Acme", "employee_range": "201-500"}]}
         yield cls
 
 
@@ -115,7 +127,7 @@ def test_une_recherche_cree_et_rend_son_id(key, trace, client):
 
 
 def test_une_recherche_sans_limite_prend_le_defaut(key, trace, client):
-    from oto_mcp.tools.pipecorn_people import DEFAULT_LIMIT
+    from oto_mcp.tools.pipecorn_searches import DEFAULT_LIMIT
     _fn()(company_linkedin_url=PAGE, seniority_levels=["300"])
     assert client.return_value.search_people_at_company.call_args.kwargs["limit"] == DEFAULT_LIMIT
 
@@ -205,12 +217,12 @@ def test_ouverte_par_l_instance_elle_passe_sous_les_controles_d_usage(key, trace
 def test_ouvrir_la_societe_n_ouvre_pas_les_personnes(key, trace, client, ouvert):
     ouvert.add(("pipecorn", "company"))
     key["mode"] = "platform"
-    with pytest.raises(McpError, match="does not open people searches"):
+    with pytest.raises(McpError, match="does not open these searches"):
         _fn()(company_linkedin_url=PAGE, job_titles=["cfo"])
 
 
 def test_sur_la_cle_partagee_une_recherche_est_bornee(key, trace, client, ouvert):
-    from oto_mcp.tools.pipecorn_people import SHARED_LIMIT_MAX
+    from oto_mcp.tools.pipecorn_searches import SHARED_LIMIT_MAX
     ouvert.add(("pipecorn", "people"))
     key["mode"] = "platform"
     with pytest.raises(McpError, match=f"at most {SHARED_LIMIT_MAX} people"):
@@ -230,7 +242,7 @@ def test_une_reponse_sans_id_qui_n_est_pas_une_societe_inconnue_est_un_refus_nom
 
 
 def test_l_epingle_d_oto_core_porte_les_trois_methodes():
-    """Les appels du client vivent dans `tools/pipecorn_people.py`, que la sonde version-skew ne lit
+    """Les appels du client vivent dans `tools/pipecorn_searches.py`, que la sonde version-skew ne lit
     pas (pas de `_client()`) : la vraie classe, pas un mock, doit les porter — sinon une épingle
     d'oto-core en retard passerait ce fichier au vert et lèverait en production."""
     import inspect
@@ -240,3 +252,129 @@ def test_l_epingle_d_oto_core_porte_les_trois_methodes():
                            ("preview_people", {"included_companies", "keyword", "job_titles"})):
         assert callable(getattr(PipecornClient, method, None)), method
         assert params <= set(inspect.signature(getattr(PipecornClient, method)).parameters), method
+
+
+
+# --- les recherches de sociétés ----------------------------------------------------------------
+
+def _societes(**kwargs):
+    kwargs["op"] = {"search": "companies", "result": "companies_result",
+                    "preview": "companies_preview"}[kwargs.get("op", "search")]
+    return _tools()["pipecorn"].fn(**kwargs)
+
+
+def test_une_recherche_de_societes_part_avec_une_adresse_de_reception_a_nous(key, trace, client,
+                                                                              monkeypatch):
+    """Pipecorn EXIGE une `webhook_url` : l'adresse est générée sur l'hôte de l'instance, jamais
+    fournie par l'appelant ; l'import se relit par son `list_id`."""
+    monkeypatch.setenv("OTO_MCP_PUBLIC_URL", "https://mcp.acme.test")
+    out = _societes(keyword="saas", company_size=["51-200"], naf_codes=["62.01Z"])
+    assert out["found"] is True and out["list_id"] == LISTE and out["total"] == 342
+    assert out["pipecorn_credits"] == 0
+    kwargs = client.return_value.search_companies.call_args.kwargs
+    assert kwargs["webhook_url"].startswith("https://mcp.acme.test/api/receivers/pipecorn/accounts/")
+    assert kwargs["limit"] == 100 and kwargs["naf_codes"] == ["62.01Z"]
+    assert trace == {"quantity": 0, "provider_credits": 0}
+
+
+def test_la_releve_rend_les_societes_sans_aucun_contact(key, trace, client):
+    out = _societes(op="result", list_id=LISTE)
+    assert out["done"] is True and out["count"] == 1 and out["not_found"] == ["tailspin"]
+    assert out["companies"] == [{"name": "Acme", "website": "https://acme.example",
+                                 "linkedin_url": "https://www.linkedin.com/company/acme/",
+                                 "industry": "Software", "employees": 248}]
+    assert "phone" not in _societes(op="result", list_id=LISTE, full=True)["companies"][0]
+    assert trace == {"quantity": 1, "provider_credits": 0}
+
+
+@pytest.mark.parametrize("status, done", [("ONGOING", False), ("SCHEDULED", False)])
+def test_un_import_en_cours_n_est_pas_fini(key, trace, client, status, done):
+    client.return_value.get_list.return_value = {"id": LISTE, "status": status}
+    assert _societes(op="result", list_id=LISTE)["done"] is done
+
+
+def test_un_import_echoue_est_un_refus_nomme(key, trace, client):
+    client.return_value.get_list.return_value = {"id": LISTE, "status": "LIMIT_REACHED"}
+    with pytest.raises(McpError, match="pipecorn_import_failed"):
+        _societes(op="result", list_id=LISTE)
+
+
+def test_l_apercu_de_societes_rend_le_compte(key, trace, client):
+    out = _societes(op="preview", included_locations=["country:fr"])
+    assert out["total_count"] == 342 and out["companies"] == [{"name": "Acme",
+                                                               "employees_band": "201-500"}]
+
+
+def test_la_releve_sans_list_id_est_refusee_avant_toute_cle(key, trace, client):
+    with pytest.raises(McpError, match="needs the `list_id`"):
+        _societes(op="result")
+    assert "check_usage" not in key
+
+
+@pytest.mark.parametrize("op, args, check_usage, units", [
+    ("search", {"keyword": "saas"}, True, 1), ("result", {"list_id": LISTE}, False, 0),
+    ("preview", {"keyword": "saas"}, True, 0)])
+def test_societes_ouvertes_par_l_instance_sous_les_controles_d_usage(key, trace, client, ouvert,
+                                                                      monkeypatch, op, args,
+                                                                      check_usage, units):
+    monkeypatch.setenv("OTO_MCP_PUBLIC_URL", "https://mcp.acme.test")
+    ouvert.add(("pipecorn", "companies"))
+    key["mode"] = "platform"
+    _societes(op=op, **args)
+    assert key["check_usage"] is check_usage
+    assert trace["units"] == units and trace["provider_credits"] == 0
+
+
+def test_ouvrir_les_personnes_n_ouvre_pas_les_societes(key, trace, client, ouvert):
+    ouvert.add(("pipecorn", "people"))
+    key["mode"] = "platform"
+    with pytest.raises(McpError, match="does not open these searches"):
+        _societes(keyword="saas")
+    client.return_value.search_companies.assert_not_called()
+
+
+def test_sur_la_cle_partagee_un_import_est_borne(key, trace, client, ouvert, monkeypatch):
+    from oto_mcp.tools.pipecorn_searches import SHARED_COMPANIES_MAX
+    monkeypatch.setenv("OTO_MCP_PUBLIC_URL", "https://mcp.acme.test")
+    ouvert.add(("pipecorn", "companies"))
+    key["mode"] = "platform"
+    with pytest.raises(McpError, match=f"at most {SHARED_COMPANIES_MAX} companies"):
+        _societes(keyword="saas", limit=SHARED_COMPANIES_MAX + 1)
+    client.return_value.search_companies.assert_not_called()
+
+
+def test_l_epingle_d_oto_core_porte_les_methodes_de_societes():
+    import inspect
+    from oto.tools.pipecorn import PipecornClient
+    for method, params in (("search_companies", {"webhook_url", "name", "naf_codes", "limit"}),
+                           ("get_list", {"list_id"}),
+                           ("preview_companies", {"keyword", "company_size", "naf_codes"})):
+        assert callable(getattr(PipecornClient, method, None)), method
+        assert params <= set(inspect.signature(getattr(PipecornClient, method)).parameters), method
+
+
+# --- le receveur ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def http():
+    from starlette.applications import Starlette
+    from starlette.responses import Response
+    from starlette.testclient import TestClient
+
+    from oto_mcp.api import receveurs
+    return TestClient(Starlette(routes=receveurs.make_routes(lambda r: Response(status_code=204))))
+
+
+def test_le_receveur_accuse_reception_sans_rien_garder(http, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_PUBLIC_URL", "https://mcp.acme.test")
+    from oto_mcp import pipecorn_receiver
+    url = pipecorn_receiver.url_de_reception()
+    assert url.startswith("https://mcp.acme.test/api/receivers/pipecorn/accounts/")
+    assert url != pipecorn_receiver.url_de_reception()       # une adresse par import
+    r = http.post(url.split("mcp.acme.test", 1)[1], json={"companies": [{"company_name": "Acme"}]})
+    assert r.status_code == 200 and r.json() == {"received": True}
+
+
+def test_le_receveur_refuse_un_jeton_mal_forme(http):
+    r = http.post("/api/receivers/pipecorn/accounts/pas-un-jeton", json={})
+    assert r.status_code == 404
