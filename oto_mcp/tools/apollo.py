@@ -1417,19 +1417,30 @@ def register(mcp: FastMCP) -> None:
 
     # The nested records a task carries: a whole contact and account each time.
     _TASK_NOISE = ("contact", "account", "person", "organization")
+    #: Contacts one `bulk_create` may carry. The tool cannot delete a task, so a wrong
+    #: bulk call is undone by hand in Apollo: the ceiling bounds that cleanup, and
+    #: matches the platform's default batch (`effets.LOT_MAX`).
+    _TASK_BULK_MAX = 50
+    #: Apollo caps a page at 100 tasks and shows at most 500 pages (422 beyond).
+    _TASK_PER_PAGE_MAX = 100
+    _TASK_PAGE_MAX = 500
 
     def _task_run(fn):
-        """`_contact_run`, with the 403 said for tasks: the same Master-key
-        prerequisite, named for what the caller was doing."""
+        """`_contact_run`, with the 403 said for tasks. Apollo answers 403 for two
+        different reasons — a key that is not Master (nor carries the task scopes),
+        or a plan that does not open the endpoint — and only its own message tells
+        which: it is kept first, and both ways out are named."""
         try:
             return fn()
         except ApolloError as e:
             if e.status_code == 403:
                 raise _bad(
-                    f"{e} — the task endpoints require an Apollo **Master** key (or the "
-                    "task scopes). A standard Apollo key authenticates but returns 403 "
-                    "here. Regenerate it as Master in Apollo → Settings → Integrations "
-                    "→ API, then update it in oto.")
+                    f"{e} — Apollo refused the task endpoint (403). Two causes, Apollo's "
+                    "message above says which: (1) the key is not a **Master** key (nor "
+                    "carries the task scopes): regenerate it as Master in Apollo → "
+                    "Settings → Integrations → API, then update it in oto; (2) the "
+                    "Apollo plan does not include this endpoint: that is settled with "
+                    "Apollo, a new key changes nothing.")
             raise
         except ValueError as e:
             raise _bad(str(e))
@@ -1475,7 +1486,8 @@ def register(mcp: FastMCP) -> None:
         `user_id`).
 
         ⚠️ THE THREE ENDPOINTS NEED AN APOLLO **MASTER** API KEY (or the task
-        scopes) and answer 403 otherwise.
+        scopes) and answer 403 otherwise — or when the Apollo plan does not include
+        them; Apollo's message says which.
 
         Args by op:
         - `create`: one task on one contact — `user_id`, `contact_id`, `due_at`
@@ -1484,11 +1496,12 @@ def register(mcp: FastMCP) -> None:
           `medium`, `low`), `title`, `note` (the brief shown on the task). A brief
           written per contact = one `create` per contact.
         - `bulk_create`: the SAME task on several contacts, one task each —
-          `user_id`, `contact_ids`, `due_at` required; `task_type`, `priority`,
-          `note` (the same for all; no title).
+          `user_id`, `contact_ids` (at most 50 per call), `due_at` required;
+          `task_type`, `priority`, `note` (the same for all; no title). This tool
+          cannot delete a task: check the list before sending it.
         - `search`: one page of the team's tasks — `sort_by_field`
           (`task_due_at`: latest due first; `task_priority`), `count_by_type=True`
-          adds a count per task type, `per_page` (Apollo caps at 100), `page`.
+          adds a count per task type, `per_page` (1 to 100), `page` (1 to 500).
           Apollo documents no filter by contact, type or status: read the pages and
           filter on each task. Each task comes without the nested contact and
           account records (its `contact_id` stays); `full=True` returns them.
@@ -1500,6 +1513,12 @@ def register(mcp: FastMCP) -> None:
             raise _bad(f'unknown op "{op}" — expected: create, bulk_create, search')
 
         if op == "search":
+            if not 1 <= per_page <= _TASK_PER_PAGE_MAX:
+                raise _bad(f"op=search: per_page must be between 1 and {_TASK_PER_PAGE_MAX} "
+                           f"(got {per_page}); Apollo refuses more.")
+            if not 1 <= page <= _TASK_PAGE_MAX:
+                raise _bad(f"op=search: page must be between 1 and {_TASK_PAGE_MAX} "
+                           f"(got {page}); Apollo shows no page beyond.")
             found = _task_run(lambda: _client_byo().search_tasks(
                 sort_by_field=sort_by_field,
                 open_factor_names=["task_types"] if count_by_type else None,
@@ -1527,6 +1546,17 @@ def register(mcp: FastMCP) -> None:
         if op == "bulk_create" and title:
             raise _bad("op=bulk_create takes no title (Apollo's bulk endpoint has none): "
                        "use op=\"create\" per contact for a titled task.")
+        # An argument of the OTHER op is refused rather than dropped: a caller who
+        # passed both meant one of them, and creating on the other would be a guess.
+        if op == "create" and contact_ids:
+            raise _bad("op=create takes one `contact_id`, not `contact_ids`: one task per "
+                       "call. Several contacts with the same task = op=\"bulk_create\".")
+        if op == "bulk_create" and contact_id:
+            raise _bad("op=bulk_create takes `contact_ids` (a list), not `contact_id`.")
+        if op == "bulk_create" and len(contact_ids) > _TASK_BULK_MAX:
+            raise _bad(f"op=bulk_create: {len(contact_ids)} contacts, at most "
+                       f"{_TASK_BULK_MAX} per call. Apollo cannot be asked to undo a "
+                       "task from here: split the list and send it in several calls.")
 
         if op == "create":
             payload = {k: v for k, v in (

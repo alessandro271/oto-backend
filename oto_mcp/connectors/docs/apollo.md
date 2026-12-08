@@ -114,7 +114,10 @@ minutes later. the immediate response only carries a `request_id`.
   `apollo_email_accounts`
 - ⚠️ Apollo does NOT deduplicate tasks: read the open ones (`op=search`) before a run
   that may replay. The search has no contact filter: filter each page yourself
-- ⚠️ Master key required, like contacts; 0 credit; `dry_run` on the creates
+- ⚠️ Master key required, like contacts (a 403 can also mean the Apollo plan lacks the
+  endpoint: Apollo's message says which); 0 credit; `dry_run` on the creates
+- `bulk_create` takes at most 50 contacts per call, and no tool deletes a task: check
+  the list first
 
 ## usage — sequences (automated email campaigns)
 

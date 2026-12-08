@@ -10,7 +10,11 @@ email manuel, une étape LinkedIn). Ce que ces tests figent :
 4. **Les refus avant tout appel** : op inconnue, arguments requis absents (en
    nommant où les lire), titre sur un `bulk_create` (l'endpoint n'en a pas).
 5. **`dry_run` n'appelle aucune méthode d'écriture.**
-6. **Le 403 nomme la clé Master** ; une autre erreur amont remonte intacte.
+6. **Le 403 nomme ses deux causes** (clé non Master, forfait) après le message
+   d'Apollo ; une autre erreur amont remonte intacte.
+7. **Les bornes avant tout appel** : 50 contacts au plus par `bulk_create` (l'outil ne
+   sait pas supprimer une tâche), `per_page` 1-100 et `page` 1-500 sur `search`, et
+   l'argument de contact de l'AUTRE op refusé plutôt qu'ignoré.
 
 Mock la CLASSE client (jamais `requests`) — cf. `tests/test_apollo_contact.py`.
 """
@@ -203,6 +207,46 @@ def test_a_title_on_bulk_create_is_refused(monkeypatch):
     client.bulk_create_tasks.assert_not_called()
 
 
+def test_bulk_create_is_capped_at_fifty_contacts_before_any_call(monkeypatch):
+    """L'outil ne sait pas supprimer une tâche : un lot trop gros se défait à la main."""
+    fn, calls, client, _u = _mount(monkeypatch, _ok_client())
+    with pytest.raises(McpError, match="at most 50"):
+        fn(op="bulk_create", user_id="u1", contact_ids=[f"c{i}" for i in range(51)],
+           due_at=_DUE)
+    assert calls == []
+    client.bulk_create_tasks.assert_not_called()
+    fn(op="bulk_create", user_id="u1", contact_ids=[f"c{i}" for i in range(50)], due_at=_DUE)
+    client.bulk_create_tasks.assert_called_once()
+
+
+@pytest.mark.parametrize("kwargs, needle", [
+    ({"op": "create", "user_id": "u1", "contact_id": "c1", "contact_ids": ["c2"],
+      "due_at": _DUE}, "not `contact_ids`"),
+    ({"op": "bulk_create", "user_id": "u1", "contact_id": "c1", "contact_ids": ["c2"],
+      "due_at": _DUE}, "not `contact_id`"),
+])
+def test_the_other_ops_contact_argument_is_refused_not_dropped(monkeypatch, kwargs, needle):
+    fn, calls, client, _u = _mount(monkeypatch, _ok_client())
+    with pytest.raises(McpError, match=needle):
+        fn(**kwargs)
+    assert calls == []
+    client.create_task.assert_not_called()
+    client.bulk_create_tasks.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs, needle", [
+    ({"per_page": 0}, "per_page"), ({"per_page": 101}, "per_page"),
+    ({"page": 0}, "page"), ({"page": 501}, "page"),
+])
+def test_search_paging_is_bounded_before_any_call(monkeypatch, kwargs, needle):
+    """Apollo répond 422 au-delà : l'outil le dit avant d'appeler."""
+    fn, calls, client, _u = _mount(monkeypatch, _ok_client())
+    with pytest.raises(McpError, match=needle):
+        fn(op="search", **kwargs)
+    assert calls == []
+    client.search_tasks.assert_not_called()
+
+
 def test_a_value_the_client_refuses_comes_back_as_a_tool_error(monkeypatch):
     client = _ok_client()
     client.create_task.side_effect = ValueError("due_at required")
@@ -234,8 +278,13 @@ def test_403_names_the_master_key_prerequisite(monkeypatch):
     client = _ok_client()
     client.search_tasks.side_effect = ApolloError("Apollo 403 on tasks/search", status_code=403)
     fn, _calls, _c, _u = _mount(monkeypatch, client)
-    with pytest.raises(McpError, match="Master"):
+    with pytest.raises(McpError) as e:
         fn(op="search")
+    message = e.value.error.message
+    # Apollo's own message first (it says which cause), then both ways out: a 403 of
+    # plan is not cured by regenerating the key.
+    assert message.startswith("Apollo 403 on tasks/search")
+    assert "Master" in message and "plan" in message
 
 
 def test_other_upstream_errors_are_not_swallowed(monkeypatch):
