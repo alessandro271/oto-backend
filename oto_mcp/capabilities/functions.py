@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import db, media_store, ownership
 from ..db import functions as db_functions
-from ..functions import contract, executor
+from ..functions import contract, executor, places
 from . import _bac_occupe, _code_humain
 from ._authz import BY_OP, ORG_MEMBER_OPT, SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -174,7 +174,7 @@ def _executer(ctx: ResolvedCtx, version: dict, mode: str,
     try:
         return executor.executer(sources=version["sources"], entrypoint=version["entrypoint"],
                                  requirements=version["requirements"] or [], mode=mode,
-                                 sub=ctx.sub, entree=entree)
+                                 sub=ctx.sub, entree=entree, org_id=ctx.org_id)
     except executor.BacASableOccupe as e:
         raise _bac_occupe.refus(e) from None
     except executor.BacASableAbsent as e:
@@ -358,10 +358,27 @@ def _dispatch(ctx: ResolvedCtx, inp: FunctionInput) -> dict:
 _OPS_HUMAINES = ("test", "publish", "refuse")
 
 
+#: Les ops qui exécutent dans le bac à sable : leur place se prend dans la BOUCLE.
+_OPS_QUI_EXECUTENT = ("run", "test", "publish")
+
+
 async def _function(ctx: ResolvedCtx, inp: FunctionInput) -> dict:
     if inp.op in _OPS_HUMAINES:
         _code_humain.exiger_une_personne(inp.op)
-    return await run_in_threadpool(_dispatch, ctx, inp)
+    if inp.op not in _OPS_QUI_EXECUTENT:
+        return await run_in_threadpool(_dispatch, ctx, inp)
+    # La fiche et ses droits d'abord (un refus nommé ne prend aucune place), puis la place
+    # attendue dans la BOUCLE, jamais dans un fil du pool partagé (revue #2019) :
+    # `executor.executer` la retrouve dans le fil (`places._reservee`) sans en prendre une
+    # seconde. Un client parti pendant l'attente annule la tâche : la demande sort de la
+    # file, rien n'est lancé.
+    await run_in_threadpool(_fonction, ctx, inp)
+    try:
+        async with places.place_async(ctx.sub, executor.DELAI_S + places.MARGE_ARRET_S,
+                                      org_id=ctx.org_id, pour_le_fil=True):
+            return await run_in_threadpool(_dispatch, ctx, inp)
+    except places.BacASableOccupe as e:
+        raise _bac_occupe.refus(e) from None
 
 
 _FICHIER_REFUSE = DeclaredError(
