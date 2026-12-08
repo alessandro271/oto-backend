@@ -379,7 +379,8 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
       suspend le prêt jusqu'à ce qu'elle prête à nouveau ; jamais sur un aperçu de
       brouillon ;
     - **l'org de l'app le permet** (`prets_permis`), la personne en est membre et GÈRE
-      toujours l'app (`can_govern`) : c'est elle qui décide à qui l'app s'ouvre ;
+      toujours l'app (`can_govern`) ; un autre gérant peut élargir l'audience de l'app
+      sans suspendre le prêt, qu'elle retire par `op=act_as enabled=false` ;
     - **des champs BORNÉS** : le tableau est déclaré avec sa liste de champs — un
       tableau déclaré sans liste (tout lire, la recherche plein texte) ne se prête pas ;
     - **la personne pourrait partager CE tableau** (`can_govern`) et en a le droit
@@ -402,8 +403,10 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
     if not roles.is_org_member(qui, int(org)):
         return None, "the person who lent their access is no longer in the app's organization"
     if not ownership.can_govern(qui, APP_RTYPE, str(app["id"])):
-        # Sans elle, ceux qui gèrent l'app après elle choisiraient à qui ses droits
-        # s'ouvrent : la personne nommée doit toujours décider qui voit l'app.
+        # Le prêt suit l'audience de l'app : tant qu'elle la gère, un autre gérant peut
+        # la repartager (une autre org comprise) sans suspendre le prêt — seule une
+        # écriture de l'état vivant le suspend. Elle le retire par `op=act_as
+        # enabled=false`. Qu'elle ne gère plus l'app, et le prêt tombe.
         return None, "the person who lent their access no longer manages this app"
     if not isinstance(t.get("fields"), list):
         return None, "the table is declared without a list of fields"

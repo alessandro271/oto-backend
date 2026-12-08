@@ -259,10 +259,14 @@ pas de l'annuler par les routes de tableau, qui le refuseraient au lecteur.
 jugement même de l'appel, tableau par tableau ; chaque carte d'`op=list` porte `lends`
 = `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien.
 
-**Qui décide de qui voit** : la personne nommée prête SES droits, mais quiconque peut
-repartager l'app (un gérant, le partage par défaut de l'org, un transfert à l'org)
-choisit à qui ils s'ouvrent. C'est pourquoi le prêt tombe quand elle ne gère plus l'app,
-et pourquoi l'écran le dit à qui prête.
+**Qui décide de qui voit** : la personne nommée prête SES droits, et le prêt suit
+l'audience de l'app. Quiconque peut repartager l'app (un autre gérant, le partage par
+défaut de l'org, un transfert à l'org) élargit cette audience, une autre org comprise,
+**sans suspendre le prêt** : il sert aussi les lecteurs ajoutés après lui. Seule une
+écriture de l'état vivant par un autre le suspend (ci-dessus). La personne nommée le
+retire par `op=act_as enabled=false` ; le prêt tombe aussi quand elle ne gère plus
+l'app. L'écran le dit à qui prête. Gardé par
+`test_un_repartage_par_un_autre_gerant_ne_suspend_pas_le_pret`.
 
 **Déploiement** : colonnes nullables (`20261207_1505_app_act_as`, fragment `PRET`),
 ordre indifférent avec le code. Personne ne gagne d'accès au tag : il faut une org qui

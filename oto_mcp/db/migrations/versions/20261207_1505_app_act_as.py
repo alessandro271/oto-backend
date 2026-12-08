@@ -22,7 +22,7 @@ Retour arrière : retire les colonnes (les apps qui prêtaient reviennent à aut
 lecteur).
 
 Révision : 20261207_1505_app_act_as
-Précédente : 20261204_1600_lignes_par_run
+Précédente : 20261207_1200_doc_cell_comments
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from alembic import op
 from oto_mcp.db.schema.apps import PRET
 
 revision = "20261207_1505_app_act_as"
-down_revision = "20261204_1600_lignes_par_run"
+down_revision = "20261207_1200_doc_cell_comments"
 branch_labels = None
 depends_on = None
 

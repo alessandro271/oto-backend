@@ -366,7 +366,7 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = Non
     if thumbnail is not ...:
         sets.append("thumbnail = %s")
         params.append(Jsonb(thumbnail) if thumbnail is not None else None)
-    if prior.get("acts_as"):
+    if prior["acts_as"]:
         if prior["acts_as"] != by:
             # Le prêt vaut pour le code que la personne nommée a approuvé : toute écriture
             # par quelqu'un d'autre le SUSPEND, jusqu'à ce qu'elle prête à nouveau, sur la

@@ -413,6 +413,36 @@ def test_preteur_qui_ne_gere_plus_l_app_ne_prete_plus_et_peut_toujours_l_arreter
     assert db.apps.get(m["app"])["acts_as"] is None
 
 
+def test_un_repartage_par_un_autre_gerant_ne_suspend_pas_le_pret(monde):
+    """Le prêt suit l'audience de l'app : un AUTRE gérant la partage ensuite à
+    quelqu'un d'une troisième org — le prêt reste actif et sert aussi ce nouveau
+    lecteur. Seule une écriture de l'état vivant le suspend ; pour couper l'audience
+    élargie, la personne nommée retire son prêt (`op=act_as enabled=false`)."""
+    from oto_mcp import db, org_store
+    from oto_mcp.capabilities import resources as R
+    from oto_mcp.capabilities._types import ResolvedCtx
+    from oto_mcp.capabilities.resources_v2 import ResourceInputV2
+    m = monde
+    _preter(m)
+    db.grant_resource("app", str(m["app"]), "user", m["membre"], role="manager",
+                      granted_by=m["auteur"])
+    nouveau = f"nouveau_{uuid.uuid4().hex[:8]}"
+    db.upsert_user(nouveau, email=f"{nouveau}@example.test")
+    tierce = org_store.create_org(f"t_{nouveau}", created_by=nouveau)
+    org_store.add_org_member(tierce, nouveau, "org_admin")
+    R._resources(ResolvedCtx(sub=m["membre"], org_id=m["org"]),
+                 ResourceInputV2(op="share", resource_type="app", resource_id=str(m["app"]),
+                                 audience="person", role="contributor",
+                                 email=f"{nouveau}@example.test"))
+    pret = _app_op(m, m["auteur"], m["org"], op="get")["app"]["acts_as"]
+    assert (pret["sub"], pret["current"]) == (m["auteur"], True)
+    assert [r["name"] for r in _lire(m, sub=nouveau, org=tierce)["rows"]] == ["Acme"]
+    assert [r["name"] for r in _lire(m)["rows"]] == ["Acme"]
+    # La personne nommée garde la main : son retrait coupe le prêt pour tous.
+    assert _preter(m, enabled=False)["app"].get("acts_as") is None
+    assert _refus_de_lecture(m, sub=nouveau, org=tierce).code == "app_author_not_lending"
+
+
 def test_un_lot_melange_le_prete_et_l_accessible(monde):
     """Un écran s'ouvre par un lot : la lecture d'un tableau prêté et celle d'un tableau
     que le lecteur lit lui-même, chacune servie sous son nom."""
