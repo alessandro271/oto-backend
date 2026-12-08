@@ -181,10 +181,45 @@ def test_network_ops_route_to_the_right_client_method(client, op, kwargs, method
     ("decline_invitation", {"invitation_id": "i1", "shared_secret": "s1"},
      "handle_invitation"),
     ("cancel_invitation", {"invitation_id": "i1"}, "cancel_invitation"),
+    ("invite_to_follow_page", {"company_id": "12345", "provider_id": "ACoAA1"},
+     "invite_to_follow_company"),
 ])
 def test_invite_ops_route_to_the_right_client_method(client, op, kwargs, method):
     _tool("linkedin_unipile_act")(op=op, **kwargs)
     getattr(client, method).assert_called_once()
+
+
+def test_invite_to_follow_page_passes_the_ids_and_counts_as_an_invitation(client, monkeypatch):
+    """La page et le membre partent tels quels au client ; l'invitation passe sous la
+    limite d'invitations du propriétaire du compte, comme `invite`."""
+    from oto_mcp.tools import unipile as U
+    vues = []
+    monkeypatch.setattr(U, "_within_limits",
+                        lambda c, action, fn: (vues.append(action), fn())[1])
+    _tool("linkedin_unipile_act")(op="invite_to_follow_page", company_id=" 12345 ",
+                                  provider_id="ACoAAB1x2y3")
+    client.invite_to_follow_company.assert_called_once_with("12345", "ACoAAB1x2y3")
+    assert vues == ["invitation"]
+
+
+@pytest.mark.parametrize("kwargs,says", [
+    ({"company_id": "otomata", "provider_id": "ACoAA1"}, "numeric id"),
+    ({"company_id": "https://www.linkedin.com/company/x", "provider_id": "ACoAA1"},
+     "numeric id"),
+    ({"company_id": "12345", "provider_id": "marie-dupont"}, "provider id"),
+    ({"provider_id": "ACoAA1"}, "company_id"),
+    ({"company_id": "12345"}, "provider_id"),
+])
+def test_invite_to_follow_page_refuses_before_reaching_linkedin(monkeypatch, kwargs, says):
+    """Un identifiant mal formé est refusé AVANT que le client soit construit : rien ne
+    part vers LinkedIn."""
+    from oto_mcp.tools import unipile as U
+
+    def _jamais(*a, **k):
+        raise AssertionError("client built for a refused call")
+    monkeypatch.setattr(U, "unipile_client", _jamais)
+    with pytest.raises(McpError, match=says):
+        _tool("linkedin_unipile_act")(op="invite_to_follow_page", **kwargs)
 
 
 def test_network_relations_projection(client):
@@ -324,6 +359,7 @@ def test_unknown_op_is_refused_with_the_allowed_list(client, tool):
     ("linkedin_unipile_act", "comment_post", "post_id"),
     ("linkedin_unipile_act", "update", "chat_id"),
     ("linkedin_unipile_act", "invite", "provider_id"),
+    ("linkedin_unipile_act", "invite_to_follow_page", "company_id"),
     ("linkedin_unipile_account", "select", "contract_id"),
     ("linkedin_unipile_job", "applicant", "applicant_id"),
 ])

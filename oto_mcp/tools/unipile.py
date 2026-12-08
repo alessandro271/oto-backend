@@ -20,6 +20,7 @@ local browser's session isolation (issue #5) — at the price of a paid SaaS.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -1864,7 +1865,8 @@ def register(mcp: FastMCP) -> None:
     def linkedin_unipile_act(
         op: Literal["send", "update", "react_message", "publish_post", "comment_post",
                     "react_post", "invite", "accept_invitation", "decline_invitation",
-                    "cancel_invitation", "endorse", "update_member"] = "send",
+                    "cancel_invitation", "invite_to_follow_page", "endorse",
+                    "update_member"] = "send",
         text: Optional[str] = None,
         chat_id: Optional[str] = None,
         recipient_id: Optional[str] = None,
@@ -1883,6 +1885,7 @@ def register(mcp: FastMCP) -> None:
         hiring_project_id: Optional[str] = None,
         stage: Optional[str] = None,
         list_id: Optional[str] = None,
+        company_id: Optional[str] = None,
     ) -> dict:
         """⚠️ ACTS on LinkedIn from the person's own account — the other members see it,
         at once, with no draft: a message, a post, a comment, a reaction, an invitation,
@@ -1920,6 +1923,13 @@ def register(mcp: FastMCP) -> None:
           listing's items carry no `shared_secret`, and LinkedIn no longer asks for one.
         - **"cancel_invitation"**: withdraws a SENT invitation (`invitation_id` of a
           `direction="sent"` item).
+        - **"invite_to_follow_page"**: invites ONE member to follow a LinkedIn company
+          page. `company_id` = the page's numeric `id` (from
+          `linkedin_unipile_profile(op="company")`); `provider_id` = the member's
+          provider id (`ACoA…`), not a slug. The connected account must be an admin
+          of the page and the member one of its 1st-degree connections; LinkedIn
+          caps these with the page's monthly invitation credits. Counted against
+          the account's invitation limits, like `invite`.
 
         `op` — a member (`identifier` = public slug or URN):
         - **"endorse"**: endorses a skill (`skill_endorsement_id` = `endorsement_id` of
@@ -1942,8 +1952,9 @@ def register(mcp: FastMCP) -> None:
             value: op="update" — value of the thread action; op="react_post" — the
                 reaction type (default LIKE).
             post_id: comment_post / react_post — the post's social_id.
-            provider_id: op="invite" — recipient's LinkedIn provider id.
             message: op="invite" — accompanying note (≤300 characters).
+            provider_id: op="invite" / "invite_to_follow_page" — the member's
+                LinkedIn provider id.
             invitation_id: accept_invitation / decline_invitation / cancel_invitation.
             shared_secret: accept_invitation / decline_invitation — no longer used
                 (the invitation's `id` is enough); accepted and ignored so older
@@ -1954,6 +1965,7 @@ def register(mcp: FastMCP) -> None:
             hiring_project_id: op="update_member" — recruiter pipeline actions.
             stage: op="update_member" — recruiter pipeline stage.
             list_id: op="update_member" — target Sales Navigator list (saveLead).
+            company_id: op="invite_to_follow_page" — the page's numeric id.
         """
         # Every refusal below comes BEFORE the client is built: an incomplete act never
         # reaches LinkedIn.
@@ -2021,6 +2033,21 @@ def register(mcp: FastMCP) -> None:
             iid = _need(invitation_id, "invitation_id", op)
             return unipile_client().cancel_invitation(iid)
 
+        if op == "invite_to_follow_page":
+            cid = str(_need(company_id, "company_id", op)).strip()
+            pid = str(_need(provider_id, "provider_id", op)).strip()
+            if not cid.isdigit():
+                raise _bad("op='invite_to_follow_page': `company_id` is the page's "
+                           "numeric id — the `id` of linkedin_unipile_profile("
+                           "op=\"company\"), not its slug or address")
+            if not re.fullmatch(r"ACo[A-Za-z0-9_-]+", pid):
+                raise _bad("op='invite_to_follow_page': `provider_id` is the "
+                           "member's provider id (ACoA…), not a slug")
+            from .. import unipile_limites
+            client = unipile_client()
+            return _within_limits(client, unipile_limites.INVITATION,
+                                  lambda: client.invite_to_follow_company(cid, pid))
+
         if op == "endorse":
             ident = _need(identifier, "identifier", op)
             skill = _need(skill_endorsement_id, "skill_endorsement_id", op)
@@ -2035,8 +2062,8 @@ def register(mcp: FastMCP) -> None:
 
         raise _bad("op must be 'send', 'update', 'react_message', 'publish_post', "
                    "'comment_post', 'react_post', 'invite', 'accept_invitation', "
-                   "'decline_invitation', 'cancel_invitation', 'endorse' or "
-                   "'update_member'")
+                   "'decline_invitation', 'cancel_invitation', "
+                   "'invite_to_follow_page', 'endorse' or 'update_member'")
 
     # ---- posts -----------------------------------------------------------
 
