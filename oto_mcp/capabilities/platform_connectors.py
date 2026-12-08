@@ -613,8 +613,8 @@ def _connector_setting(ctx: ResolvedCtx, inp: ConnectorSettingInput) -> dict:
                               f"`{CLE_REGLAGE}` can only be set on a MODEL "
                               f"provider (connector of type credential) — "
                               f"`{inp.connector}` is not one.")
-    from ..tools import elevenlabs as _elevenlabs, forager as _forager
-    _ops = {"forager": _forager, "elevenlabs": _elevenlabs}.get(inp.connector)
+    from ..tools import elevenlabs as _elevenlabs, forager as _forager, pipecorn_shared as _pipecorn
+    _ops = {"forager": _forager, "elevenlabs": _elevenlabs, "pipecorn": _pipecorn}.get(inp.connector)
     if _ops is not None and inp.key == _ops.PLATFORM_OPS_KEY:
         # An instance choice — what OUR key serves —, never an org's; and a list the
         # tool would not understand is refused here, not read as "less" at call time.
@@ -644,7 +644,9 @@ CAPABILITIES += [
             "accounts one entity may hold for that connector; `platform.ops` on "
             "`forager`, platform-wide: what the shared key serves, comma-separated "
             "`tool:op` or `tool` (default `forager_person:phone_numbers`, read at each "
-            "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`). "
+            "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`); on "
+            "`pipecorn`, what it serves beyond the contact lookup (`pipecorn:company`, "
+            "`pipecorn:people`; default nothing more). "
             "A secret of the instance's OAuth application (`client_secret`, "
             "`app_secret`, `signing_secret`…) is stored in the vault, encrypted, "
             "platform-wide only, and listed as set without its value. "
