@@ -466,8 +466,12 @@ schéma VIVANT (une clé déclarée après le manifeste compte), sans regarder l
 clé libre ou prise, le même refus. Ajouter SANS la clé reste permis (la ligne naît sans
 clé, non rapprochable) ; un partenaire ne peut plus enregistrer une ligne par une clé
 qu'il tape. À l'écriture du manifeste, un rôle à `rows` qui ajoute ou pose la clé est
-refusé. Et pour tout lecteur d'app, le 409 `business_key_exists` d'un ajout — qui nomme
-la ligne en place (`id`, `details`) — devient 409 `row_conflict`, sans rien d'elle.
+refusé. Et le 409 `business_key_exists` d'un ajout — qui nomme la ligne en place (`id`,
+`details`) — devient 409 `row_conflict`, sans rien d'elle, pour un lecteur qui ne lirait
+pas cette ligne par l'app : son rôle, son périmètre ou ses champs (la colonne clé) la lui
+cachent (`apps_appel._ligne_en_place_lisible`, jugé comme `_lire`). Qui la lit par l'app
+— l'auteur, un lecteur sans rôle ni périmètre qui la borne — garde `business_key_exists`
+avec la ligne nommée : son app peut la désigner pour la modifier.
 
 ### Journal des lectures (`app_reads`)
 

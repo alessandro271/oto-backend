@@ -692,12 +692,45 @@ def _cle_hors_perimetre(app: dict, ns: str, champs: set) -> None:
                  "scope. Leave it out.")
 
 
-def _ajout_neutre(e: AuthzDenied) -> AuthzDenied:
-    """Le 409 `business_key_exists` d'un ajout NOMME la ligne en place (`id`, `details`) :
-    servi tel quel à un lecteur d'app, il livrerait l'identifiant d'une ligne que son
-    rôle, son périmètre ou ses champs ne lui montrent pas. Ramené à un refus sans rien
-    de la ligne."""
-    if e.code != "business_key_exists":
+def _ligne_en_place_lisible(ctx: ResolvedCtx, app: dict, alias: Optional[str],
+                            details: Any) -> bool:
+    """La ligne que nomme le 409 `business_key_exists` d'un ajout, ce lecteur la
+    lirait-il par CETTE app — jugé comme `_lire` le jugerait : le tableau déclaré en
+    lecture pour lui (`_table`, sous ses droits, l'accès par l'app ou le prêt), la
+    colonne clé parmi les champs que son rôle lui ouvre (`lisible`), la ligne dans son
+    périmètre (mêmes clauses + `_id`, comme `_dans_le_perimetre`). Tout doute — refus
+    nommé, détails sans ligne — rend False : le refus reste neutre."""
+    from .datastore import rows as R
+
+    d = details if isinstance(details, dict) else {}
+    row_id, cle = d.get("id"), d.get("key")
+    if not row_id or not isinstance(cle, str) or not cle:
+        return False
+    try:
+        ns, t, preteur = _table(app, alias, ctx.sub)
+        if not lisible(t, cle):
+            return False
+        p = _perimetre(app, ns)
+        clauses = [] if p is None else p[0]
+        with _sous(ctx, app, preteur) as qui:
+            trouve = R._list_rows(qui, R.ListRowsInput(
+                datastore=ns, limit=1, fields=["_id"],
+                filters=json.dumps(clauses + [{"field": "_id", "op": "eq",
+                                               "value": str(row_id)}])))
+    except AuthzDenied:
+        return False
+    return bool(trouve.get("rows"))
+
+
+def _ajout_neutre(ctx: ResolvedCtx, app: dict, alias: Optional[str],
+                  e: AuthzDenied) -> AuthzDenied:
+    """Le 409 `business_key_exists` d'un ajout NOMME la ligne en place (`id`, `details`).
+    Servi tel quel à qui la lit par l'app (l'auteur, un lecteur sans rôle ni périmètre
+    qui la borne) : il ne livre rien qu'il ne voie déjà, et son app peut désigner la
+    ligne pour la modifier. Servi à qui ne la lirait pas — son rôle, son périmètre ou
+    ses champs la lui cachent —, il livrerait l'identifiant d'une ligne qu'il ne voit
+    pas : ramené à un 409 `row_conflict`, sans rien de la ligne."""
+    if e.code != "business_key_exists" or _ligne_en_place_lisible(ctx, app, alias, e.details):
         return e
     return AuthzDenied(409, "row_conflict",
                        "This row can't be added: it collides with an existing row.")
@@ -768,11 +801,16 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         values = {**values, **imposes}
 
         def faire(_consent_id: int) -> dict:
+            refus = None
             with _sous(ctx, app, preteur) as qui:
                 try:
                     row = R._append_row(qui, R.AppendRowInput(datastore=ns, row=values))
                 except AuthzDenied as e:
-                    raise _ajout_neutre(e) from None
+                    refus = e
+            if refus is not None:
+                # Jugé HORS du contexte de l'écriture : la ligne en place se cherche sous
+                # les droits de LECTURE du lecteur, qui peuvent différer (prêt, accès par l'app).
+                raise _ajout_neutre(ctx, app, inp.table, refus) from None
             return {"row": _projeter(t, row), "through_app": preteur is not None}
         return faire, _resume(
             app, inp.action, {"table": inp.table, "table_id": ns}, {"row": values},
