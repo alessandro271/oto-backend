@@ -39,8 +39,6 @@ partagés) ne sont pas des liens signés : leur hôte se règle déjà par
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
@@ -92,7 +90,7 @@ def _cle() -> bytes:
     """La sous-clé des liens de fichiers, dérivée du secret partagé : un jeton d'une
     autre famille (state OAuth, upload, relais) ne se vérifie jamais avec elle, même s'il
     en imitait le `typ`. Secret absent : `UploadError(no_state_secret)`, sans repli."""
-    return hmac.new(upload_tokens._secret(), _USAGE_DE_LA_CLE, hashlib.sha256).digest()
+    return upload_tokens.sous_cle(_USAGE_DE_LA_CLE)
 
 
 def lien(famille: Famille, params: dict, *, expiry: int) -> str:

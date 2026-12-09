@@ -86,6 +86,13 @@ def _secret() -> bytes:
     return v.encode()
 
 
+def sous_cle(usage: bytes) -> bytes:
+    """Une clé propre à un USAGE, dérivée du secret (`HMAC(secret, usage)`) : un jeton
+    signé d'elle ne se vérifie jamais avec le secret lui-même, ni avec la sous-clé d'un
+    autre usage. Secret absent : `UploadError(no_state_secret)`, sans repli."""
+    return hmac.new(_secret(), usage, hashlib.sha256).digest()
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
