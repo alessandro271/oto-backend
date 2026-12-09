@@ -1,5 +1,5 @@
 """L'effort de raisonnement qu'un agent ou un passage DÉCLARE (docs/runner-et-automatisations.md
-§Effort de raisonnement).
+§L'agent peut DÉCLARER son effort).
 
 Deux colonnes NEUVES, nullables, sans défaut — les DDL sont
 `db/runner_triggers.py::DDL_COLONNE_EFFORT` et `db/runner_fleets.py::DDL_COLONNE_EFFORT`,
@@ -16,8 +16,8 @@ net, qu'on rejoue.
 Retour arrière : retire les deux colonnes. Les efforts déclarés se perdent : chaque agent
 revient à celui du catalogue.
 
-Révision : 20261207_1410_effort_agents
-Précédente : 20261204_1600_lignes_par_run
+Révision : 20261209_0735_effort_agents
+Précédente : 20261207_1505_app_act_as
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ from alembic import op
 
 from oto_mcp.db import runner_fleets, runner_triggers
 
-revision = "20261207_1410_effort_agents"
-down_revision = "20261204_1600_lignes_par_run"
+revision = "20261209_0735_effort_agents"
+down_revision = "20261207_1505_app_act_as"
 branch_labels = None
 depends_on = None
 

@@ -47,7 +47,7 @@ _COLS = ("id, org_id, sub, label, procedure, project_id, tools, input, max_steps
 COLONNE_TRIGGER_ID = "trigger_id"
 DDL_COLONNE_TRIGGER_ID = f"ALTER TABLE runner_fleets ADD COLUMN IF NOT EXISTS {COLONNE_TRIGGER_ID} BIGINT"
 # L'effort de raisonnement DÉCLARÉ par le passage, figé comme le modèle : posée par la
-# révision `20261207_1410_effort_agents` ET par le démarrage, sous garde de catalogue —
+# révision `20261209_0735_effort_agents` ET par le démarrage, sous garde de catalogue —
 # même DDL. NULL = celui du catalogue.
 COLONNE_EFFORT = "effort"
 DDL_COLONNE_EFFORT = f"ALTER TABLE runner_fleets ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"

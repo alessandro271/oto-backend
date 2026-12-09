@@ -191,6 +191,8 @@ class Fleet(BaseModel):
     row_filter: Optional[dict] = None
     provider: Optional[str] = None
     model: Optional[str] = None
+    #: L'effort que la campagne DÉCLARE ; `null` = celui du catalogue.
+    effort: Optional[str] = None
     #: DÉCLARÉ : le plafond de travaux en cours de la campagne (#907, oto#245) —
     #: jamais le nombre d'exécutants, que sert `RunnerArme.workers` (constaté).
     workers: Optional[int] = Field(None, description=(

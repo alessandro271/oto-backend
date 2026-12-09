@@ -6,6 +6,8 @@ modèle a changé) ne part pas avec le travail : le catalogue reprend.
 """
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from oto_mcp import runner_models as rm
@@ -37,10 +39,33 @@ def test_un_effort_inadmissible_ne_part_pas():
     assert "effort" not in rm.charge("claude-sonnet-5-5", "none")      # none : pas chez Claude
 
 
-def test_un_effort_de_raisonnement_emporte_un_plafond_hors_anthropic():
-    c = rm.charge("deepseek/deepseek-v4-pro", "high")
-    assert c["effort"] == "high" and c["max_output_tokens"] >= 8000
+def test_un_effort_inadmissible_laisse_une_trace(caplog):
+    with caplog.at_level(logging.WARNING, logger=rm.__name__):
+        assert "effort" not in rm.charge("mistral-large-2512", "low")
+    assert any("'low'" in r.getMessage()
+               and "mistral-large-2512" in r.getMessage() for r in caplog.records)
+
+
+def test_un_effort_admis_ne_laisse_aucune_trace(caplog):
+    with caplog.at_level(logging.WARNING, logger=rm.__name__):
+        rm.charge("claude-sonnet-5-5", "high")
+    assert not caplog.records
+
+
+def test_l_effort_de_l_agent_garde_le_plafond_du_catalogue():
+    """L'effort déclaré ne touche pas au plafond de complétion : celui du catalogue part,
+    ou aucun."""
+    assert (rm.charge("deepseek/deepseek-v4-pro", "high")["max_output_tokens"]
+            == rm.charge("deepseek/deepseek-v4-pro")["max_output_tokens"])
     assert "max_output_tokens" not in rm.charge("claude-sonnet-5-5", "high")
+
+
+def test_tout_modele_hors_anthropic_qui_admet_un_effort_declare_son_plafond():
+    """Ce qui rend inutile un plafond ajouté par l'effort : la règle « un modèle qui
+    raisonne déclare son plafond » couvre déjà chaque modèle où l'agent peut en poser un."""
+    sans = [m.id for m in rm.MODELES
+            if m.family != "anthropic" and rm.efforts_admis(m.id) and not m.max_output_tokens]
+    assert not sans
 
 
 @pytest.mark.parametrize("effort,model", [(None, "claude-sonnet-5-5"), ("", "claude-sonnet-5-5"),

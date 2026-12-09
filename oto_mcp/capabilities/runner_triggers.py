@@ -2170,6 +2170,20 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             champs["effort"] = runner_models.valider_effort(inp.effort, modele_vise or None) or None
         except ValueError as e:
             raise AuthzDenied(400, "invalid_effort", str(e))
+    elif inp.model is not None:
+        # Le cas symétrique : la retouche change de modèle sans poser d'effort. L'effort que
+        # l'agent PORTE est jugé contre le nouveau modèle, ici, là où il se corrige (dans la
+        # même retouche) — sinon il resterait en base, affiché par `get` et écarté à chaque
+        # run. Agent inconnu : rien à juger, le 404 vient plus bas.
+        porte = (_actuel() or {}).get("effort")
+        admis = runner_models.efforts_admis(inp.model)
+        if porte and porte not in admis:
+            raise AuthzDenied(
+                400, "invalid_effort",
+                f"l'agent porte l'effort `{porte}`, que `{inp.model}` n'admet pas : repasse "
+                "`effort=\"\"` (celui du catalogue)"
+                + (f" ou l'une de ces valeurs : {', '.join(admis)}" if admis else "")
+                + " dans la même retouche.")
 
     def _est_webhook() -> bool:
         return ((_actuel() or {}).get("kind") or "schedule") == "webhook"
@@ -3129,8 +3143,9 @@ CAPABILITIES += [
                           "`list`/`get`)"),
             DeclaredError(400, "invalid_effort",
                           "`effort` que le modèle de l'agent n'admet pas (celui que pose "
-                          "la retouche, sinon celui qu'il porte) : le refus nomme les "
-                          "valeurs admises"),
+                          "la retouche, sinon celui qu'il porte), ou `model` changé sans "
+                          "`effort` quand l'agent porte un effort que le nouveau modèle "
+                          "n'admet pas : le refus nomme les valeurs admises"),
             DeclaredError(400, "model_required",
                           "aucun `model` déclaré : `create`, `update enabled=true` et "
                           "`update model=\"\"` sont refusés — un agent hébergé tourne "

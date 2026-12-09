@@ -1,4 +1,4 @@
-"""La révision `20261207_1410_effort_agents` pose `runner_triggers.effort` et
+"""La révision `20261209_0735_effort_agents` pose `runner_triggers.effort` et
 `runner_fleets.effort`.
 
 L'effort de raisonnement qu'un agent ou un passage déclare. Deux colonnes NEUVES, nullables
@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261204_1600_lignes_par_run"
-_REVISION = "20261207_1410_effort_agents"
+_PRECEDENTE = "20261207_1505_app_act_as"
+_REVISION = "20261209_0735_effort_agents"
 _TABLES = ("runner_fleets", "runner_triggers")
 
 
