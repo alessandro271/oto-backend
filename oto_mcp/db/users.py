@@ -679,6 +679,9 @@ _SUB_COLUMNS = [
     ("apps", "created_by"), ("apps", "updated_by"), ("app_revisions", "edited_by"),
     # l'auteur du brouillon d'une app : il borne son aperçu, il suit la personne.
     ("apps", "draft_by"),
+    # la personne dont l'app PRÊTE l'accès (`op=act_as`) : ses droits, ils la suivent —
+    # laissée, l'app ne prêterait plus rien (l'ancien compte n'est membre de rien).
+    ("apps", "acts_as"),
     # à qui un consentement de geste d'app a été donné — c'est aussi le journal des
     # gestes d'app : il suit la personne. Un consentement non brûlé ne vaut que deux
     # minutes ; repointé, il ne gêne rien (aucune unicité sur `sub`).
@@ -691,6 +694,8 @@ _SUB_COLUMNS = [
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit
     #   de retirer le sien se lisent par elle), hors PK, indexée, UPDATE nu.
     ("datastore_row_comments", "auteur_sub"),
+    # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
+    ("doc_comments", "auteur_sub"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.

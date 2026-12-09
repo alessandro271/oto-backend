@@ -167,6 +167,7 @@ cognism_enrich_account	-	b7873f1127fdb867
 cognism_enrich_contact	-	8a9a0892d976cc0b
 cognism_entitlement	account contact	0836884a07dcae6a
 cognism_filter_values	-	8a197fb8821e5d1f
+cognism_opt_out	email id list	94cf123d9e30343a
 cognism_redeem	account contact	349c98b8bbd992b1
 cognism_search	account contact	b78d5ef6baaa3556
 compliance	check_mutual_termination screen_asset_freeze	5025aba9fe01a8f3
@@ -196,8 +197,8 @@ data_patch_schema	-	cb244f7dd97f2849
 data_release	-	c42b3c4f79a17b43
 data_rename_datastore	-	4ed65d83f9291ae4
 data_review_app	-	ac8f71aa556b94d9
-data_row_comment	-	168d546a6d0423bd
-data_row_comments	-	3e3ab72f89690a32
+data_row_comment	-	cbdc964f07e458cb
+data_row_comments	-	cce92849c99689e0
 data_row_history	-	0825bbf68ab909c6
 data_rows	-	2a6a1188e9026069
 data_set_schema	-	c73fd901556af0aa
@@ -474,7 +475,7 @@ linkedin_aiark_person	export mobile reverse	9adfa3fdba15ff01
 linkedin_aiark_search	companies people	c74775d2b65b1130
 linkedin_unipile	attendees contacts list read	c8bc5859a80c9c16
 linkedin_unipile_account	contracts inmail_balance limits select status	709d30bcaab7a0a1
-linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite publish_post react_message react_post send update update_member	be16f1f2a0971556
+linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite publish_post react_message react_post send update update_member	186b84892a2e2589
 linkedin_unipile_facets	-	388aab50d10d9796
 linkedin_unipile_job	applicant applicants posting postings projects	919926efcfcfd869
 linkedin_unipile_network	invitations relations	78a95706ef3b4b7e
@@ -624,7 +625,7 @@ oto_admin_tenant	admin_add admin_remove admins disable enable get key_clear keys
 oto_admin_unipile_seat	list release	c3f70025b607665d
 oto_admin_user	get list set_role	fe90c33537874b74
 oto_admin_vault_health	-	fd3168d48576c83d
-oto_apps	archive create delete_draft file get list patch publish put_file read_file restore revision revisions set_drafts unarchive unfile update validate	16fb9d488cb7df0c
+oto_apps	act_as archive create delete_draft file get list patch publish put_file read_file restore revision revisions set_drafts unarchive unfile update validate	ea485c41b1212bf6
 oto_call	-	6b4ca33383bb0eba
 oto_clear_group	-	fd3168d48576c83d
 oto_clear_org	-	fd3168d48576c83d
@@ -654,7 +655,7 @@ oto_node_edit	create delete move update	e8856bdb2454bfca
 oto_node_rows	-	047893f7d081bd5b
 oto_org	accept_invite archive create invite list_invites list_loans reject_invite update	5c434083bbbc6421
 oto_org_monitoring	adoption agents_en_echec call calls connectors export gaps run runs signals summary tool_quality	52f8af9af69f2165
-oto_org_settings	get preview set	c1dde528b1cb0895
+oto_org_settings	get preview set	510ab71e277d8b1b
 oto_procedure	archive create delete describe fork get library_get library_list list publish rename set share_get share_publish share_readers share_set share_unpublish unarchive unpublish	95e5d9b6e91cef3a
 oto_procedure_comment	-	147f9e0286ed060e
 oto_procedure_comments	-	f9d839e28803009d
@@ -978,18 +979,18 @@ urba_zonage	-	53239cafb65230b5
 waalaxy_campaign	list	6215948d0e47063e
 waalaxy_prospect	add	81e9828aeb14d98f
 waalaxy_prospect_list	list	6215948d0e47063e
-waterfall_company	-	1fcf4a56842c95d6
-waterfall_company_act	update_rows	1188d9200be89e92
-waterfall_email	-	2f5865a1895be61d
-waterfall_email_act	update_rows	dffc0fc077b7bcbc
-waterfall_people	-	47e896d4db2ae010
-waterfall_people_act	update_rows	9bd5984393db780c
-waterfall_person	-	8db9f705f533f51b
-waterfall_person_act	update_rows	ff610c47bdf03e5f
-waterfall_phone	-	2f5865a1895be61d
-waterfall_phone_act	update_rows	43779b8f947b0266
-waterfall_tech	-	7d286fa48bc28748
-waterfall_tech_act	update_rows	4d97297bcf84a013
+waterfall_company	-	aae4f1bf234ba2ac
+waterfall_company_act	update_rows	2890e5dada766e40
+waterfall_email	-	c8e0d569e59c8e78
+waterfall_email_act	update_rows	e297636c9867049c
+waterfall_people	-	2f43b349c95084ab
+waterfall_people_act	update_rows	6ec8fdec12fe9f91
+waterfall_person	-	21ca8d378a0dbe2f
+waterfall_person_act	update_rows	a433c54c5c501724
+waterfall_phone	-	c8e0d569e59c8e78
+waterfall_phone_act	update_rows	ba100856d041de4b
+waterfall_tech	-	ce3d78573e5122c2
+waterfall_tech_act	update_rows	d90536386a041e6e
 web_image	-	4095dc190e35842e
 web_read	-	9e2d3f2be32caac2
 webflow_cms	collection collections create delete item items site update	510a38cfa8c2c12b

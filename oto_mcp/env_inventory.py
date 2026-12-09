@@ -325,12 +325,26 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/functions/isolement.py:135",)),
     Variable("OTO_FUNCTIONS_MAX_SIMULTANEES", Classe.REGLAGE, "4",
              "Exécutions SIMULTANÉES du bac à sable (fonctions et recettes-code) dans le "
-             "processus (`functions/places.py`), en plus d'une seule par compte. Au-delà : "
-             "429 `sandbox_busy` avec `Retry-After`, rien n'est lancé. Défaut 4 : 4 × 1 Go "
-             "(`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. PAR PROCESSUS : "
-             "pendant une bascule bleu/vert, les deux couleurs tournent et le plafond "
-             "effectif double. Pas un entier ≥ 1 : refus de démarrer.",
-             ("oto_mcp/functions/places.py:81",)),
+             "processus (`functions/places.py`). Une personne en tient au plus ce plafond moins "
+             "`OTO_FUNCTIONS_RESERVE` ; au-delà, la demande attend son tour "
+             "(`OTO_FUNCTIONS_ATTENTE_MAX_S`), ou 429 `sandbox_busy` avec `Retry-After`. "
+             "Défaut 4 : 4 × 1 Go (`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. "
+             "PAR PROCESSUS : pendant une bascule bleu/vert, les deux couleurs tournent et le "
+             "plafond effectif double. Pas un entier ≥ 1 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:139",)),
+    Variable("OTO_FUNCTIONS_RESERVE", Classe.REGLAGE, "1",
+             "Places du bac à sable qu'une personne laisse toujours aux autres "
+             "(`functions/places.py`) : il en tient au plus `OTO_FUNCTIONS_MAX_SIMULTANEES` "
+             "moins cette réserve (toutes orgs confondues), et au moins une. 0 = une personne peut prendre tout le "
+             "processus. Pas un entier ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:146",)),
+    Variable("OTO_FUNCTIONS_ATTENTE_MAX_S", Classe.REGLAGE, "0",
+             "Secondes qu'une demande d'exécution du bac à sable attend une place avant le "
+             "refus 429 `sandbox_busy` (`functions/places.py`) ; la place libérée va au compte "
+             "qui en tient le moins, puis au plus ancien ; file bornée (la part par personne, 2 × "
+             "le plafond au total). Défaut 0 = refus immédiat (le comportement servi), "
+             "l'attente s'allume instance par instance. Pas un nombre ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:159",)),
     Variable("OTO_ABONNEMENT_OUVERT_A_TOUS", Classe.REGLAGE, "",
              "Agents sur l'abonnement Claude de la personne : ouverts à TOUT compte "
              "de l'instance (`1`, `true`, `yes`, `on`). Absente, vide ou un non = "
@@ -345,6 +359,14 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = l'hôte ne le gère pas. Toute autre valeur lève "
              "au démarrage.",
              ("oto_mcp/capabilities/apps.py:505",)),
+    Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
+             "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
+             "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "
+             "partagées (`oto_apps op=act_as`, `docs/apps.md` § Une app qui prête l'accès "
+             "de quelqu'un) : `1`, `true`, `yes`, `on`. Absente, vide ou toute autre "
+             "valeur = éteint. Le choix d'un admin d'org (`oto_org_settings "
+             "domain=apps_act_as`) passe devant. Lu à chaque appel.",
+             ("oto_mcp/capabilities/orgs/apps_act_as.py:53",)),
     Variable("OTO_RUNS_BLOQUES_COMPTES", Classe.REGLAGE, "",
              "Un travail `done` dont l'agent a conclu son run `blocked` ou `failed` "
              "(`run_finish`) compte comme un travail MORT pour le médecin des agents, "
@@ -934,15 +956,21 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_FERME_URL", Classe.REQUISE, None,
-             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
-             "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
-             "échoue en 502 nommé ; rien d'autre n'en dépend.",
-             ("oto_mcp/ferme.py:45",)),
-    Variable("OTO_FERME_TOKEN", Classe.REQUISE, None,
+    Variable("OTO_FERME_URL", Classe.REGLAGE, "",
+             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc). "
+             "Absente : l'instance ne propose PAS l'abonnement personnel — `/api/me` rend "
+             "`claude_subscription: false`, et se connecter, prêter ou ouvrir son "
+             "abonnement, effacer son sandbox ou poser un agent sur un modèle `sub:` "
+             "refusent d'emblée en `subscription_not_offered`, sans appel réseau. "
+             "Posée, le jeton `OTO_FERME_TOKEN` est tiré avec elle ; une ferme posée mais "
+             "injoignable rend un 502 `farm_unavailable`.",
+             ("oto_mcp/ferme.py:56",)),
+    Variable("OTO_FERME_TOKEN", Classe.REGLAGE, "",
              "Le jeton de l'agent de la ferme (1Password « Ferme de Claude — jeton de "
-             "l agent »). Même sort que OTO_FERME_URL.",
-             ("oto_mcp/ferme.py:45",)),
+             "l agent »). Va avec OTO_FERME_URL : les deux ou aucune, l'une sans l'autre "
+             "lève. Secret conditionnel : le lanceur le tire dès que OTO_FERME_URL est "
+             "posée (`env_secrets.REQUIS_SI`), sans déclaration.",
+             ("oto_mcp/ferme.py:56",)),
     Variable("OTO_RUNNER_MENAGE_S", Classe.REGLAGE, "30",
              "Intervalle (s) du ménage de la file quand elle est vide ; dès qu'un travail "
              "est en vue, il passe à chaque sondage.",

@@ -46,6 +46,8 @@ batch paths stop starting requests once one could no longer finish before the
 REST invoke timeout, and answer a partial receipt (done / `not_attempted`).
 Platform metering: one unit per item enriched, one per record revealed, and
 one per id of a redeem request possibly billed without an answer (`maybe_spent`).
+`cognism_opt_out` covers the Compliance API (free): with it, every request of
+Cognism's public API collection has a tool.
 
 Three tools stay STANDALONE:
 - `cognism_enrich_contact` / `cognism_enrich_account`: DISJOINT variants —
@@ -72,7 +74,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, session_org
+from .. import access, output_projection, session_org
 from ..connectors import verify as connector_verify
 
 logger = logging.getLogger(__name__)
@@ -316,6 +318,14 @@ def _run_batch(items: list, fn) -> tuple[list, list, Optional[Exception]]:
         else:
             outcomes.append((i, True, fut.result()))
     return outcomes, not_attempted, fatal
+
+
+def _check_values(values, name: str) -> list:
+    if not isinstance(values, list) or not values:
+        raise _bad(f"`{name}` must be a non-empty list.")
+    if len(values) > _BULK_MAX_ITEMS:
+        raise _bad(f"`{name}`: {len(values)} values — max {_BULK_MAX_ITEMS} per call.")
+    return values
 
 
 def _enrich_receipt(target: str, total: int, outcomes: list, not_attempted: list,
@@ -811,6 +821,84 @@ def register(mcp: FastMCP) -> None:
         if target == "contact":
             return _run(lambda c: c.contact_entitlement())
         return _run(lambda c: c.account_entitlement())
+
+    @mcp.tool()
+    def cognism_opt_out(
+        op: Literal["email", "id", "list"],
+        email: Optional[str] = None,
+        emails: Optional[list[str]] = None,
+        redeem_id: Optional[str] = None,
+        redeem_ids: Optional[list[str]] = None,
+        page_size: int = 100,
+        page_key: Optional[str] = None,
+        fields: Optional[list[str]] = None,
+    ) -> dict:
+        """Has a contact opted out of Cognism? Check BEFORE sequencing anyone
+        found through Cognism (GDPR). FREE: no credits (Cognism Compliance API).
+
+        `op`:
+        - **"email"**: one `email`, or up to 50 `emails`.
+        - **"id"**: one `redeem_id`, or up to 50 `redeem_ids` — the `redeemId`
+          from a search, enrich or redeem (Cognism looks up opt-outs by redeemId,
+          not by the bare contact `id`). Prefer "email" when the email is known:
+          it is the reliable check.
+        - **"list"**: the full opt-out list, paged — `page_size` (default 100) and
+          the `page_key` returned by the previous page; `fields` keeps only these
+          keys of each contact of the page (omitted = each contact as Cognism
+          sends it).
+
+        `opted_out: false` means Cognism found no opt-out for THIS exact value
+        (its 404) — not a proof of consent.
+
+        Returns, for one value: `{"opted_out": bool, "record"?}`. For several:
+        `{total, opted_out: [values], not_opted_out: [values], failed: [{value,
+        error}]}`. For "list": Cognism's page as is.
+        """
+        if op not in ("email", "id", "list"):
+            raise _bad("op must be 'email', 'id' or 'list'")
+        if op == "list":
+            page = _run(lambda c: c.opt_out_list(page_size=page_size, page_key=page_key))
+            if fields is None:
+                return page
+            return output_projection.project(page, items_path="results", fields=fields)
+        if fields is not None:
+            raise _bad("`fields` only applies to cognism_opt_out(op='list').")
+        one, many = (email, emails) if op == "email" else (redeem_id, redeem_ids)
+        names = ("email", "emails") if op == "email" else ("redeem_id", "redeem_ids")
+        if (one is None) == (many is None):
+            raise _bad(f"cognism_opt_out(op='{op}') needs exactly one of "
+                       f"`{names[0]}` or `{names[1]}`.")
+        method = "opt_out_by_email" if op == "email" else "opt_out_by_id"
+        if one is not None:
+            return _run(lambda c: getattr(c, method)(one))
+        values = _check_values(many, names[1])
+
+        def _all(c):
+            outcomes, not_attempted, fatal = _run_batch(values, lambda v: getattr(c, method)(v))
+            if fatal is not None and not any(ok for _, ok, _ in outcomes):
+                raise fatal  # nothing answered: the call fails as a solo one would
+            receipt = {"total": len(values), "opted_out": [], "not_opted_out": [], "failed": []}
+            for i, ok, val in outcomes:
+                if not ok:
+                    receipt["failed"].append({"value": values[i], "error": val})
+                elif val.get("opted_out"):
+                    receipt["opted_out"].append(values[i])
+                else:
+                    receipt["not_opted_out"].append(values[i])
+            if fatal is not None:
+                receipt["error"] = _error_message(fatal)
+            if not_attempted:
+                receipt["not_attempted"] = [values[i] for i in not_attempted]
+                why = ("the error above stopped the batch" if fatal is not None else
+                       "Cognism was too slow to answer them in time")
+                receipt["next_step"] = (f"PARTIAL: {len(not_attempted)} value(s) never checked ({why}) — "
+                                        "they are in `not_attempted`: check only those again, and treat "
+                                        "them as not cleared until then.")
+            return receipt
+
+        # One unit per value sent (answered or failed), as before the batch receipt.
+        return _run(_all, units=lambda r: len(r["opted_out"]) + len(r["not_opted_out"]) + len(r["failed"]),
+                    need=len(values))
 
     @mcp.tool()
     def cognism_filter_values(
