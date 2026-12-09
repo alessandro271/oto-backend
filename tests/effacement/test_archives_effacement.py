@@ -1,7 +1,9 @@
 """Les archives froides du journal, réécrites sans l'org effacée (`effacement.archives`).
 
-Un seau en mémoire porte deux mois archivés, au format de `deploy/archive_tool_calls.py`
-(CSV gzip, en-tête, `NULL` = champ vide). Le registre `journal_archives` est le vrai.
+Un seau en mémoire porte les mois archivés, au format de `deploy/archive_tool_calls.py`
+(CSV gzip, en-tête, `NULL` = champ vide) : sans gestion de versions (`Seau`), ou avec
+(`FauxS3Versionne`, où une suppression sans versionId ne pose qu'un marqueur). Le
+registre `journal_archives` est le vrai.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 from psycopg.rows import dict_row  # noqa: E402
 
+from _seau_versionne import FauxS3Versionne  # noqa: E402
 from oto_mcp.effacement import archives  # noqa: E402
 
 ORG, PARTANT = 42, "compte-qui-part"
@@ -24,8 +27,13 @@ class _Absent(Exception):
 
 
 class Seau:
+    """Un seau dont la gestion de versions n'a jamais été activée."""
+
     def __init__(self):
         self.objets: dict[str, bytes] = {}
+
+    def get_bucket_versioning(self, Bucket):  # noqa: N803
+        return {}
 
     def get_object(self, Bucket, Key):  # noqa: N803
         return {"Body": io.BytesIO(self.objets[Key])}
@@ -228,3 +236,107 @@ def test_l_origine_laissee_par_un_effacement_anterieur_bloque_sans_etre_retiree(
                           depuis_mois="2026-01")
     assert origine in seau.objets
     assert "journal/tool_calls/2026-08.effacement-9.effacement-11.csv.gz" in seau.objets
+
+
+# ── Seau versionné : retirer, c'est supprimer chaque version et chaque marqueur ──────
+
+def _versionne_avec(conn, lignes: list[list[str]]) -> tuple[FauxS3Versionne, str]:
+    seau = FauxS3Versionne("Enabled")
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    seau.poser(origine, _archive(lignes))
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, %s)", (origine, len(lignes)))
+    return seau, origine
+
+
+def _lignes_de(seau: FauxS3Versionne, cle: str) -> list[str]:
+    with gzip.open(io.BytesIO(seau.versions[cle][-1][1]), "rt", newline="") as f:
+        return [r[0] for r in list(csv.reader(f))[1:]]
+
+
+def test_seau_versionne_l_origine_part_avec_toutes_ses_versions(conn):
+    seau, origine = _versionne_avec(conn, [["1", "t", "x", str(ORG), "t", "{}"],
+                                           ["2", "t", "voisin", "7", "t", "{}"]])
+    out = archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                            depuis_mois="2026-01")
+    assert out["mois_reecrits"] == 1
+    neuve = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    # Ni version ni marqueur : la clé d'origine n'existe plus du tout.
+    assert sorted(seau.versions) == [neuve]
+    assert _lignes_de(seau, neuve) == ["2"]
+
+
+def test_seau_versionne_une_suppression_de_version_coupee_se_rejoue(conn):
+    seau, origine = _versionne_avec(conn, [["1", "t", "x", str(ORG), "t", "{}"],
+                                           ["2", "t", "voisin", "7", "t", "{}"]])
+    seau.refus["DeleteObjectVersion"] = 1
+    recu: dict = {}
+    with pytest.raises(Exception, match="AccessDenied"):
+        _passage(conn, seau, recu, id_effacement=9, org_id=ORG)
+    assert origine in seau.versions and recu == {}
+    _passage(conn, seau, recu, id_effacement=9, org_id=ORG)
+    assert origine not in seau.versions and "archives" in recu
+
+
+def test_seau_versionne_un_marqueur_seul_ne_vaut_pas_suppression(conn):
+    """L'ancien geste (`delete_object` sans versionId) n'a posé qu'un marqueur : la clé ne
+    se lit plus, ses versions si. Le passage suivant les retire, marqueur compris."""
+    seau, origine = _versionne_avec(conn, [["1", "t", "x", str(ORG), "t", "{}"],
+                                           ["2", "t", "voisin", "7", "t", "{}"]])
+    neuve = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    seau.poser(neuve, _archive([["2", "t", "voisin", "7", "t", "{}"]]))
+    conn.execute("UPDATE journal_archives SET cle = %s, lignes = 1", (neuve,))
+    seau.delete_object(Bucket="seau", Key=origine)          # un marqueur, données gardées
+    assert len(seau.versions[origine]) == 2
+    archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                      depuis_mois="2026-01")
+    assert sorted(seau.versions) == [neuve]
+
+
+def test_seau_versionne_une_version_qui_reste_leve_nommee(conn):
+    """La suppression d'une version rend sans erreur mais la version reste : l'étape
+    n'est pas faite."""
+    class Sourd(FauxS3Versionne):
+        def delete_object(self, Bucket, Key, VersionId=None):  # noqa: N803
+            if VersionId is None:
+                super().delete_object(Bucket, Key)
+
+    seau = Sourd("Enabled")
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    seau.poser(origine, _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                  ["2", "t", "voisin", "7", "t", "{}"]]))
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 2)", (origine,))
+    with pytest.raises(archives.ArchiveNonReecrite, match="version ou marqueur"):
+        archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                          depuis_mois="2026-01")
+
+
+# ── La sonde : les droits de suppression éprouvés avant tout geste irréversible ─────
+
+@pytest.mark.parametrize("statut", ["Enabled", "Suspended", None])
+def test_la_sonde_ne_laisse_rien(statut):
+    seau = FauxS3Versionne(statut)
+    out = archives.sonder(seau, "seau", 9)
+    assert out == {"versionnement": statut, "seau_versionne": statut is not None}
+    assert seau.versions == {}
+
+
+@pytest.mark.parametrize("statut,droit", [("Enabled", "DeleteObject"),
+                                          ("Enabled", "DeleteObjectVersion"),
+                                          (None, "DeleteObject")])
+def test_la_sonde_nomme_le_droit_refuse(statut, droit):
+    seau = FauxS3Versionne(statut)
+    seau.refus[droit] = 1
+    with pytest.raises(archives.DroitManquant, match=f"droit {droit} manquant"):
+        archives.sonder(seau, "seau", 9)
+
+
+def test_la_sonde_vise_le_prefixe_des_archives():
+    import importlib.util
+    import pathlib
+    chemin = pathlib.Path(__file__).resolve().parents[2] / "deploy" / "archive_tool_calls.py"
+    spec = importlib.util.spec_from_file_location("archive_tool_calls_effacement", chemin)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert (archives.PREFIXE, archives.LOCK_KEY) == (mod.S3_PREFIX, mod.LOCK_KEY)

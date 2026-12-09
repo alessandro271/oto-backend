@@ -102,11 +102,17 @@ travail liste ce qu'il ferait et n'écrit rien. Dans l'ordre, chaque étape not�
 0. **périmètre revu** : un partant qui a rejoint une autre org pendant le délai de grâce
    devient restant et garde son compte (la liste ne fait que rétrécir) ; les refus sur
    les comptes (opérateur, admin de tenant) se rejouent ;
+   **sonde** (`archives.sonder`) : un objet témoin déposé sous le préfixe des archives,
+   supprimé, puis, sur un seau versionné, ses versions et marqueurs par leur versionId ;
+   un refus lève `DroitManquant`, qui nomme le droit en cause (`DeleteObject`,
+   `DeleteObjectVersion`…), AVANT la purge de la base ;
    **répétition** : la purge entière jouée puis ANNULÉE dans une seule transaction
    (journal sauté) — une clé étrangère qu'une ligne restante pose sur une ligne effacée
    lève ici, nommée, AVANT tout geste irréversible hors base ;
 1. **objets** du stockage que l'org désigne (clés de fichiers, pièces jointes de l'agent
-   intégré, avatar d'un partant, logo) — `media_store.supprimer_objet`, qui LÈVE ;
+   intégré, avatar d'un partant, logo) — retirés pour de bon (`retrait_seau` : sur un
+   seau versionné, chaque version et chaque marqueur par son versionId), puis contrôlés :
+   un refus ou un reste LÈVE, le reçu ne compte que ce qui n'est plus nulle part ;
 2. **Unipile** : un siège sur la clé plateforme que plus aucune org ne sert est rendu
    (supprimé chez Unipile — on le paierait, la session y survivrait) ; servi ailleurs, il
    est seulement délié ; sur la clé propre de l'org, il est à elle ;
@@ -128,9 +134,12 @@ travail liste ce qu'il ferait et n'écrit rien. Dans l'ordre, chaque étape not�
    la création de l'org est relu en flux et redéposé SANS ses lignes, sous une clé neuve
    (une archive n'est jamais écrasée), recompté, repointé dans `journal_archives`, puis
    l'ancien objet retiré — sous le verrou consultatif de l'archivage. Une suppression
-   coupée se rejoue au passage suivant ; l'étape n'est notée que si aucun objet d'origine
-   (la chaîne entière, quand plusieurs effacements ont touché le mois) ne reste dans le
-   seau, sinon elle lève en le nommant ;
+   coupée se rejoue au passage suivant ; un objet retiré l'est pour de bon (versions et
+   marqueurs compris sur un seau versionné) ; l'étape n'est notée que s'il ne reste rien
+   d'aucun objet d'origine (la chaîne entière, quand plusieurs effacements ont touché le
+   mois : ni objet, ni version, ni marqueur), sinon elle lève en le nommant. Une origine
+   laissée par un effacement ANTÉRIEUR n'est pas retirée d'office : elle arrête
+   l'effacement en cours, nommée ;
 7. **done**.
 
 Les objets du stockage sont ceux des colonnes de clé, des colonnes d'URL, ET de toute URL
