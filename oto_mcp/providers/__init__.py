@@ -206,6 +206,7 @@ _DECLARATIONS: tuple[str, ...] = (
     # `google_service="drive"`, 2026-12-05): no scope of their own.
     "google_docs",
     "google_drive",
+    "google_slides",
     # --- open-data / no credential ------------------------------------------
     # Unrelated public sources → distinct connectors (formerly `fr_open`, which
     # merged them: an incoherent "open data" bag, activating one activated the other).

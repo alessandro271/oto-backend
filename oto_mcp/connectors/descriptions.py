@@ -73,6 +73,7 @@ HOTES_GOOGLE = frozenset({
     "gmail.googleapis.com",
     "sheets.googleapis.com",
     "docs.googleapis.com",
+    "slides.googleapis.com",
     "searchconsole.googleapis.com",
 })
 #: Where a consent's `authorize_url` and `token_url` may point: Google's own OAuth hosts.
