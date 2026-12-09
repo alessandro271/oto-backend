@@ -30,7 +30,8 @@ from ._authz import (
     SUB_ONLY,
 )
 from ..db import org_subscription_pool
-from ._types import AuthzDenied, Capability, ResolvedCtx
+from . import _acces_agent
+from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx
 from .registry import CAPABILITIES
 
 
@@ -118,8 +119,8 @@ class OrgSettingsInput(BaseModel):
     # time_saved (set) : minutes par type de résultat — {"record": 2, …} ; une
     # valeur null rend le défaut à ce type, `{}` les rend tous.
     minutes: Optional[dict[str, Optional[float]]] = None
-    # partage_par_defaut (set) : par type d'objet neuf — {"agent": "aucun"|"lecture"} —
-    # et la porte des préréglages personnels — {"preset_agent": "permis"|"refuse"}.
+    # partage_par_defaut (set) : par type d'objet neuf —
+    # {"app": "aucun"|"lecture"|"ecriture"}.
     partage: Optional[dict[str, str]] = None
     # apify_charge_cap (set) : le plafond par lancement Apify de l'org, en dollars.
     usd: Optional[float] = None
@@ -173,19 +174,16 @@ def _temps_gagne(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
             "research_cap_per_run": time_saved.RESEARCH_CAP_PER_RUN}
 
 
-def _partage_par_defaut(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
+def _partage_par_defaut(inp: OrgSettingsInput) -> dict:
     """Ce qu'un objet NEUF de l'org reçoit d'office (`orgs/partage_par_defaut.py`)."""
-    from .. import db, roles
-    ppd = orgs_partage_par_defaut
+    # Le module nommé tel quel, sans alias local : le relevé des refus atteignables
+    # (`tests/_refus_atteignables.py`) suit `module.fonction`, pas une variable.
     if inp.op == "get":
-        rep = ppd.servi(inp.org_id, ppd.lire(inp.org_id))
-    elif inp.op == "set":
-        rep = ppd.servi(inp.org_id, ppd.poser(inp.org_id, inp.partage))
-    else:
-        raise AuthzDenied(400, "unsupported_op", "preview n'existe que pour field_filters.")
-    if roles.is_org_admin(ctx.sub, inp.org_id):
-        rep["preset_agent_shared"] = db.membres_en_preset_partage(inp.org_id)
-    return rep
+        return orgs_partage_par_defaut.servi(inp.org_id, orgs_partage_par_defaut.lire(inp.org_id))
+    if inp.op == "set":
+        return orgs_partage_par_defaut.servi(
+            inp.org_id, orgs_partage_par_defaut.poser(inp.org_id, inp.partage))
+    raise AuthzDenied(400, "unsupported_op", "preview n'existe que pour field_filters.")
 
 
 def _slack(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
@@ -265,7 +263,7 @@ def _org_settings(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
     if inp.domain == "models":
         return _modeles_eteints(ctx, inp)
     if inp.domain == "partage_par_defaut":
-        return _partage_par_defaut(ctx, inp)
+        return _partage_par_defaut(inp)
     if inp.domain == "model_subscriptions":
         return _plafond_abonnements(ctx, inp)
     if inp.domain == "email":
@@ -445,6 +443,12 @@ CAPABILITIES += [
         key="org.settings.console", handler=_org_settings, Input=OrgSettingsInput,
         authz=BY_OP({"get": ORG_MEMBER_OF("org_id"), "set": ORG_ADMIN_OF("org_id"),
                      "preview": ORG_MEMBER_OF("org_id")}),
+        # Le seul refus publié : la clé d'agent retirée du partage par défaut, pour qu'un
+        # client qui la pose encore sache qu'elle n'existe plus (01/12/2026).
+        errors=(
+            DeclaredError(410, _acces_agent.PARTAGE_D_OFFICE_RETIRE,
+                          _acces_agent.PARTAGE_D_OFFICE_RETIRE_DECLARE),
+        ),
         description=(
             "Org settings, by domain. domain=email (per-connector senders + quiet hours: "
             "set takes `connector` scaleway|resend, `senders` [{email,name?,reply_to?}], "
@@ -477,13 +481,11 @@ CAPABILITIES += [
             "each kind's default and applied minutes; set takes "
             "`minutes` {kind: 0..240 | null} — null restores that kind's default, `{}` all) "
             "| partage_par_defaut (what a NEW object of the org is shared with by "
-            "default, per type: set takes `partage` {agent: aucun|lecture}; default "
-            "`aucun` = born private; `lecture` = the whole org may see new agents, not "
-            "edit them; their creator may still keep one private. `ecriture` is refused "
-            "for agents: a scheduled run runs as its owner; `preset_agent` permis|refuse "
-            "allows or refuses members' personal presets (`oto_trigger op=default_sharing`), "
-            "future agents only; an org admin's get also lists in `preset_agent_shared` "
-            "the members whose new agents are born shared) | apify_charge_cap (the "
+            "default, per type: set takes `partage` {app: aucun|lecture|ecriture}; "
+            "default `aucun` = born private; `lecture` = the whole org may open new apps; "
+            "`ecriture` = it may also edit them. Agents have no default: always born "
+            "private, their owner shares them by name; an `agent` key is refused, "
+            "`agent_default_sharing_removed`) | apify_charge_cap (the "
             "org's ceiling per Apify run, $25 by default: set takes `usd`; at most the "
             "platform maximum without an Apify key of the org's own, at most the "
             "platform's safety bound with one; get also returns the bound and the "

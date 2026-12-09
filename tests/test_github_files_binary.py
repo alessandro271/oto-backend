@@ -1,8 +1,10 @@
-"""`github_files op='write'` with an IMAGE: `source_url` fetched server-side, or `content_base64`.
+"""`github_files op='write'`: `content_base64`, `max_bytes` and `require_square`.
 
-The fetch goes through `file_source.resolve(kind='url')` under a mock transport; the egress
-guard's resolution is replaced at its seam (`egress.resolved_addresses`), the GitHub client by
-a fake that records its calls. Every refusal asserts the fake recorded NOTHING: no commit.
+`source_url` itself (fetch, egress guard, 5 MB, 30 s) is covered with the other GitHub
+tests (`test_github_leexi_productlane.py`). Here the network is simulated at
+`requests.Session.request` only, the egress resolution at its seam
+(`egress.resolved_addresses`): the real guard, the real GitHub client and its base64
+encoding run. Every refusal asserts NO request left for GitHub: no commit.
 
 The images below are REAL files (written by an image library, its size read back by it), not
 bytes built from the same reading of the spec as the parser under test.
@@ -11,14 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import ipaddress
-from unittest.mock import patch
 
-import httpx
 import pytest
+import requests
 
 from oto_mcp import egress, file_content
-from oto_mcp import file_source as fs
 from oto_mcp.mcp_errors import McpError
 
 PNG_7x5 = base64.b64decode(
@@ -40,17 +39,6 @@ WEBP_LOSSLESS_7x5 = base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvBgABAAdQjyLXo/
 WEBP_EXTENDED_6x9 = base64.b64decode(
     "UklGRkgAAABXRUJQVlA4WAoAAAAQAAAABQAACAAAQUxQSAoAAAABB1CyiAhERP8DVlA4IBgAAAAwAQCdASoGAAkAAsBMJaQAA3AA/vfggAA=")
 
-PUBLIC = {"93.184.216.34"}
-
-
-def _resolve(hote, port):
-    """A literal address resolves to itself; `internal.test` to a private one; the rest public."""
-    try:
-        return {str(ipaddress.ip_address(hote.strip("[]")))}
-    except ValueError:
-        return {"10.0.0.5"} if hote == "internal.test" else PUBLIC
-
-
 @pytest.mark.parametrize("data,fmt,dims", [
     (PNG_7x5, "png", (7, 5)),
     (PNG_4x4, "png", (4, 4)),
@@ -69,41 +57,41 @@ def test_no_size_for_what_is_not_an_image():
     assert file_content.image_dimensions(PNG_7x5[:20]) is None
 
 
-class _FakeGitHub:
-    def __init__(self):
-        self.calls = []
-
-    def create_or_update_file(self, *a, **kw):
-        self.calls.append((a, kw))
-        return {"content": {"path": a[2], "sha": "blob1", "html_url": "https://github.example/f"},
-                "commit": {"sha": "commit1"}}
+def _reponse(status=200, contenu=b"", headers=None, url=""):
+    r = requests.Response()
+    r.status_code, r._content, r._content_consumed = status, contenu, True
+    r.headers.update(headers or {})
+    r.url = url
+    return r
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch):
+def reseau(monkeypatch):
+    """`https://cdn.example.com/…` serves `reseau.fichier`; the GitHub API records the PUT."""
     monkeypatch.setattr("oto_mcp.access.resolve_credential_fields",
                         lambda provider, account=None: {"token": "t", "base_url": ""})
-    monkeypatch.setattr(egress, "resolved_addresses", _resolve)
-    monkeypatch.setattr(fs.url_perimeter, "perimeter_of_call", lambda: None)
+    monkeypatch.setattr(egress, "resolved_addresses", lambda hote, port: {"93.184.216.34"})
+
+    class _Reseau:
+        fichier = PNG_4x4
+        appels = []
+
+    def _request(self, method, url, **kw):
+        _Reseau.appels.append((method, url, kw))
+        if url.startswith("https://cdn.example.com/"):
+            return _reponse(200, _Reseau.fichier, {"Content-Type": "image/png"}, url)
+        if method == "PUT" and "/contents/" in url:
+            return _reponse(201, b'{"content": {"path": "p", "sha": "blob1"}, '
+                                 b'"commit": {"sha": "c1"}}',
+                            {"Content-Type": "application/json"}, url)
+        pytest.fail(f"unexpected request: {method} {url}")
+
+    monkeypatch.setattr(requests.Session, "request", _request)
+    return _Reseau
 
 
-@pytest.fixture
-def github():
-    fake = _FakeGitHub()
-    with patch("oto.tools.github.client.GitHubClient", return_value=fake):
-        yield fake
-
-
-def _serve(monkeypatch, routes: dict):
-    def handler(request):
-        rep = routes[str(request.url)]
-        return rep if isinstance(rep, httpx.Response) else httpx.Response(200, content=rep)
-    vrai = httpx.Client
-
-    class Client(vrai):
-        def __init__(self, **kw):
-            super().__init__(transport=httpx.MockTransport(handler), **kw)
-    monkeypatch.setattr(httpx, "Client", Client)
+def _puts(reseau):
+    return [kw["json"] for m, _u, kw in reseau.appels if m == "PUT"]
 
 
 def _write(**kw):
@@ -118,124 +106,91 @@ def _write(**kw):
     return getattr(res, "structured_content", None) or res
 
 
-def test_a_png_from_a_url_is_committed_as_bytes(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": httpx.Response(
-        200, content=PNG_4x4, headers={"content-type": "image/png"})})
-    out = _write(path="public/logos/x.png", source_url="https://logos.example/x.png",
-                 require_square=True)
-    (a, kw), = github.calls
-    assert a[2] == "public/logos/x.png" and a[4] == PNG_4x4 and isinstance(a[4], bytes)
-    assert kw == {"sha": None, "branch": "feat/logos"}
-    assert out == {"path": "public/logos/x.png", "sha": "blob1", "commit_sha": "commit1",
-                   "html_url": "https://github.example/f", "branch": "feat/logos",
-                   "bytes": len(PNG_4x4), "type": "png", "width": 4, "height": 4}
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
 
 
-def test_overwriting_passes_the_sha(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": PNG_4x4})
-    _write(path="x.png", source_url="https://logos.example/x.png", sha="old")
-    assert github.calls[0][1]["sha"] == "old"
+def test_content_base64_is_committed_as_is(reseau):
+    out = _write(path="docs/a.pdf", content_base64=_b64(b"%PDF-1.4 not an image"))
+    (corps,) = _puts(reseau)
+    assert base64.b64decode(corps["content"]) == b"%PDF-1.4 not an image"
+    assert corps["branch"] == "feat/logos"
+    assert out["source"] == {"bytes": len(b"%PDF-1.4 not an image")}
+    assert out["commit"] == {"sha": "c1"}
 
 
-def test_a_redirect_to_a_public_cdn_is_followed(monkeypatch, github):
-    _serve(monkeypatch, {
-        "https://img.example/a": httpx.Response(302, headers={"location": "https://cdn.example/a.webp"}),
-        "https://cdn.example/a.webp": WEBP_LOSSY_7x5})
-    out = _write(path="hero.webp", source_url="https://img.example/a")
-    assert out["type"] == "webp" and (out["width"], out["height"]) == (7, 5)
-
-
-def test_html_served_as_png_is_refused(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": httpx.Response(
-        200, content=b"<!doctype html><title>Not found</title>",
-        headers={"content-type": "image/png"})})
-    with pytest.raises(McpError, match="not a png, jpeg or webp"):
-        _write(path="x.png", source_url="https://logos.example/x.png")
-    assert github.calls == []
-
-
-def test_svg_is_refused(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.svg": b'<svg xmlns="http://www.w3.org/2000/svg"/>'})
-    with pytest.raises(McpError, match="not a png, jpeg or webp"):
-        _write(path="x.svg", source_url="https://logos.example/x.svg")
-    assert github.calls == []
-
-
-def test_too_big_is_refused(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": PNG_7x5})
-    with pytest.raises(McpError, match="not fetched"):
-        _write(path="x.png", source_url="https://logos.example/x.png", max_bytes=50)
-    assert github.calls == []
-
-
-def test_more_than_two_megabytes_is_refused_whatever_max_bytes(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": PNG_7x5 + b"\0" * (2 * 1024 * 1024)})
-    with pytest.raises(McpError, match="not fetched"):
-        _write(path="x.png", source_url="https://logos.example/x.png", max_bytes=10 ** 9)
-    assert github.calls == []
-
-
-@pytest.mark.parametrize("url", ["https://internal.test/logo.png", "https://127.0.0.1/logo.png",
-                                 "https://169.254.169.254/latest"])
-def test_a_private_address_is_refused_before_any_request(monkeypatch, github, url):
-    def _jamais(request):
-        raise AssertionError("no request may leave")
-    vrai = httpx.Client
-    monkeypatch.setattr(httpx, "Client",
-                        lambda **kw: vrai(transport=httpx.MockTransport(_jamais), **kw))
-    with pytest.raises(McpError, match="not fetched"):
-        _write(path="x.png", source_url=url)
-    assert github.calls == []
-
-
-def test_a_redirect_to_a_private_address_is_refused(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": httpx.Response(
-        302, headers={"location": "https://internal.test/x.png"})})
-    with pytest.raises(McpError, match="not fetched"):
-        _write(path="x.png", source_url="https://logos.example/x.png")
-    assert github.calls == []
-
-
-def test_http_is_refused(github):
-    with pytest.raises(McpError, match="https://"):
-        _write(path="x.png", source_url="http://logos.example/x.png")
-    assert github.calls == []
-
-
-def test_non_square_is_refused_when_required(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x.png": PNG_7x5})
-    with pytest.raises(McpError, match="7x5"):
-        _write(path="x.png", source_url="https://logos.example/x.png", require_square=True)
-    assert github.calls == []
-
-
-def test_an_extension_that_lies_is_refused(monkeypatch, github):
-    _serve(monkeypatch, {"https://logos.example/x": JPEG_7x5_PROGRESSIVE})
-    with pytest.raises(McpError, match="matching extension"):
-        _write(path="x.png", source_url="https://logos.example/x")
-    assert github.calls == []
-
-
-def test_content_base64_is_decoded_and_checked(github):
-    out = _write(path="x.jpg", content_base64=base64.b64encode(JPEG_7x5_PROGRESSIVE).decode())
-    assert github.calls[0][0][4] == JPEG_7x5_PROGRESSIVE
-    assert out["type"] == "jpeg" and out["width"] == 7
-    with pytest.raises(McpError, match="not a png"):
-        _write(path="x.png", content_base64=base64.b64encode(b"<html></html>").decode())
-    with pytest.raises(McpError, match="base64"):
+def test_invalid_base64_is_refused(reseau):
+    with pytest.raises(McpError, match="not valid base64"):
         _write(path="x.png", content_base64="%%%not base64%%%")
-    assert len(github.calls) == 1
+    assert reseau.appels == []
 
 
-@pytest.mark.parametrize("kw", [{}, {"content": "x", "source_url": "https://logos.example/x.png"},
-                                {"content_base64": "AA==", "source_url": "https://a.example/x"}])
-def test_exactly_one_content_source(github, kw):
-    with pytest.raises(McpError, match="exactly one"):
+def test_require_square_adds_the_image_to_the_source(reseau):
+    out = _write(path="public/logos/x.png", source_url="https://cdn.example.com/x.png",
+                 require_square=True)
+    (corps,) = _puts(reseau)
+    assert base64.b64decode(corps["content"]) == PNG_4x4
+    assert out["source"] == {"bytes": len(PNG_4x4), "content_type": "image/png",
+                             "type": "png", "width": 4, "height": 4}
+
+
+def test_without_require_square_any_bytes_are_committed(reseau):
+    reseau.fichier = PNG_7x5
+    _write(path="hero.png", source_url="https://cdn.example.com/hero.png")
+    assert len(_puts(reseau)) == 1
+
+
+def test_non_square_is_refused_when_required(reseau):
+    reseau.fichier = PNG_7x5
+    with pytest.raises(McpError, match="7x5"):
+        _write(path="x.png", source_url="https://cdn.example.com/x.png", require_square=True)
+    assert _puts(reseau) == []
+
+
+@pytest.mark.parametrize("contenu", [b"<!doctype html><title>Not found</title>",
+                                     b'<svg xmlns="http://www.w3.org/2000/svg"/>'])
+def test_require_square_refuses_what_is_not_an_image(reseau, contenu):
+    reseau.fichier = contenu
+    with pytest.raises(McpError, match="not a png, jpeg or webp"):
+        _write(path="x.png", source_url="https://cdn.example.com/x.png", require_square=True)
+    assert _puts(reseau) == []
+
+
+def test_require_square_refuses_an_extension_that_lies(reseau):
+    with pytest.raises(McpError, match="matching extension"):
+        _write(path="x.jpg", content_base64=_b64(PNG_4x4), require_square=True)
+    assert reseau.appels == []
+
+
+def test_max_bytes_lowers_the_cap(reseau):
+    with pytest.raises(McpError, match="over the cap of 50 "):
+        _write(path="x.png", source_url="https://cdn.example.com/x.png", max_bytes=50)
+    with pytest.raises(McpError, match="more than 50 bytes"):
+        _write(path="x.png", content_base64=_b64(PNG_7x5), max_bytes=50)
+    assert _puts(reseau) == []
+    _write(path="x.png", content_base64=_b64(PNG_4x4), max_bytes=len(PNG_4x4))
+    assert len(_puts(reseau)) == 1
+
+
+def test_max_bytes_cannot_raise_the_ceiling(reseau):
+    from oto_mcp.tools import github as G
+    trop = b"\0" * (G.SOURCE_URL_MAX_BYTES + 1)
+    with pytest.raises(McpError, match=f"over the cap of {G.SOURCE_URL_MAX_BYTES} "):
+        _write(path="x.bin", content_base64=_b64(trop), max_bytes=10 ** 9)
+    assert reseau.appels == []
+
+
+@pytest.mark.parametrize("max_bytes", [0, -1])
+def test_max_bytes_must_be_positive(reseau, max_bytes):
+    with pytest.raises(McpError, match="positive integer"):
+        _write(path="x.png", content_base64=_b64(PNG_4x4), max_bytes=max_bytes)
+    assert reseau.appels == []
+
+
+@pytest.mark.parametrize("kw", [{}, {"content": "x", "content_base64": "AA=="},
+                                {"content_base64": "AA==",
+                                 "source_url": "https://cdn.example.com/x"}])
+def test_exactly_one_content_source(reseau, kw):
+    with pytest.raises(McpError, match="exactly one of `content`"):
         _write(path="x.png", **kw)
-    assert github.calls == []
-
-
-def test_text_writes_are_unchanged(github):
-    _write(path="a.txt", content="hello")
-    (a, kw), = github.calls
-    assert a[4] == "hello"
+    assert reseau.appels == []

@@ -18,7 +18,7 @@ seule instance servie : `main` n'est que le tronc (CI seule), un tag `vX.Y.Z` es
 
 ## Stack & environnement
 
-Python `>=3.10` · `fastmcp[apps]>=3.4.2,<3.5` (plancher ET plafond : monter de version est un acte) · `psycopg[binary]`
+Python `>=3.12` · `fastmcp[apps]>=3.4.2,<3.5` (plancher ET plafond : monter de version est un acte) · `psycopg[binary]`
 + `psycopg-pool` · JWT Logto ES384 · `oto-core[anonymize]` **pinné sur un tag git** (`pyproject.toml`).
 ⚠️ **Ce qui s'installe, c'est `uv.lock`** (versionné) : la CI fait `uv sync --frozen`, tout changement du manifeste
 — pin oto-core compris — se fait avec `uv lock` dans le même commit (`uv lock --check` en CI), et `GET /api/version` dit
@@ -60,7 +60,10 @@ le PRM porte l'`issuer` (`LOGTO_ENDPOINT` + `/oidc`), jamais un autre domaine du
 et la métadonnée RFC 8414 divergeraient sinon ; « openid » sans `resource` = jeton opaque, 401 (`docs/auth-logto.md`) · ⚠️ **un env-liste s'ÉTEND, ne se
 remplace jamais** (`MCP_AUDIENCE_ALT`, `OTO_MCP_CORS_ORIGINS`, `MAILER_FROM_DOMAINS`, SPF, redirect URIs), chaque env
 ayant la sienne (`docs/auth-logto.md`, `docs/tenants.md`).
-Paliers `member < admin < super_admin` ; clé résolue à chaque appel par le **walker unique** `access.walk_cascade`
+Paliers `member < admin < super_admin` · ⚠️ **sous `OTO_ADMIN_MFA=enforce` (réglage d'instance, non posé = `off`),
+`admin`/`super_admin` ne s'exercent qu'en session Logto avec un second facteur enrôlé** : jeton `oto_`, compte sans TOTP
+ni clé d'accès, Logto injoignable ⇒ `member`, au seam `role_effectif` (`garde_admin.py`, `docs/auth-logto.md`
+§Administration de la plateforme) ; clé résolue à chaque appel par le **walker unique** `access.walk_cascade`
 (`perso > cross-org > équipe active > org > tenant > plateforme`), jamais recopié ; un credential qui se **pose** est
 **multi-compte** · ⚠️ compte nommé introuvable ⇒ « introuvable », **jamais un repli plateforme silencieux**
 (`docs/roles-and-resolution.md`, `docs/connector-vault.md`) · ⚠️ `connector_settings` est en clair et **refuse toute clé
@@ -168,21 +171,18 @@ base n'a pas bougé, CONSERVE et signale une base éditée — défauts servis p
   `OTO_ACTIVATION_ENVOI` · trois étapes lues dans le journal (`connect`, `first-process`, `recurring`), une fois chacune,
   48 h entre deux · ⚠️ c'est le tenant qui écrit à SES comptes, la relance reste intacte · ⚠️ pas d'envoi sans essai
   reçu pour l'empreinte de CHAQUE étape ; refus partagé avec la relance (`docs/activation.md`).
-- **Facturation & avantages offerts** : ⚠️⚠️ **la facturation est tenue par oto-commerce depuis la coupure du cœur
-  (#1097)** — le cœur ne pose AUCUN droit (`org_entitlements` : oto-commerce seul, par l'API de service), les gestes
-  de vente et d'offre (souscrire, confirmer, moyen de paiement, résilier/reprendre, plan offert, contrat, option du catalogue) refusent en
-  409 `billing_moved`, le runner refuse toute échéance ; lectures, factures et webhook restent servis
-  (`docs/droits-declares.md`) · `billing.status` porte `granted[]`, qui n'annonce plus un droit du catalogue · ⚠️ l'avantage **se nomme** et **est un avantage ce qui est vendu** — un drapeau de population
-  comme `beta` n'est pas un cadeau · ⚠️⚠️ rien qui s'adresse au titulaire d'une org ne touche une org d'un **tenant
-  tiers** · ⚠️ le discriminant est `db.org_tenant_slug`, **union de trois axes** — `orgs.tenant_id` porte désormais,
-  mais il est ÉCRIT par quelqu'un quand les deux autres se DÉRIVENT du jeton, donc jamais seul · ⚠️ l'usage inclus **ne refuse
-  rien** et ne sert aucun ratio · ⚠️ **aucun e-mail de facture depuis le 09/09** — la facture se met à disposition
-  (PDF téléchargeable), elle ne s'envoie pas ; `emailed_at` est une archive sans écrivain · ⚠️⚠️ **plus rien n'est
-  créé chez Pennylane depuis le 09/09** — le seam fournisseur est RETIRÉ, un encaissement est tracé `held` et le
-  document se pose à la main ; `OTO_PENNYLANE_API_KEY` n'a plus de lecteur · ⚠️ **le client Pennylane d'une org se
-  DÉSIGNE** (admin plateforme, `billing_identities.pennylane_customer_id`, `/api/admin/orgs/{id}/billing-identity`),
-  il ne se rapproche jamais par TVA ni SIREN ; le formulaire côté org **ne connaît pas** cette colonne — un test
-  rougit si elle entre dans son `SET` (`docs/billing.md`).
+- **Facturation** : ⚠️⚠️ **tenue par oto-commerce, et son code est SORTI du cœur (#1104)** — ni
+  capacité `billing*`, ni runner, ni webhook Mollie, ni identité de facturation, ni variable
+  `OTO_BILLING_*`. Le cœur ne pose AUCUN droit (`org_entitlements` : oto-commerce seul, par
+  l'API de service ; la `source` d'une ligne est une étiquette obligatoire du producteur, sans
+  liste fermée) ; les gestes qui écriraient une clé du catalogue refusent en 409
+  `billing_moved` (`docs/droits-declares.md`) · ⚠️ les tables de facturation (`org_subscriptions`,
+  `billing_*`) restent en base SANS écrivain, jusqu'à leur export puis leur
+  retrait (gestes d'exploitation) ; deux lecteurs : l'export de reprise du commerce
+  (`/api/service/billing/export`, tant qu'il l'appelle) et la garde d'effacement d'org · ⚠️ la
+  fiche d'org ADMIN sert `billing` = l'état POUSSÉ par le commerce (`db/etat_abonnement.py`),
+  jamais une table du cœur · ⚠️⚠️ rien qui s'adresse au titulaire d'une org ne touche une org
+  d'un **tenant tiers** · ⚠️ le discriminant est `db.org_tenant_slug`, **union de trois axes**.
 - **Recherche & KB** : `oto_search` = LE verbe « retrouver », fusion RRF lexicale + sémantique · ⚠️ invariant
   **« cherchable ⇔ lisible »**, tripwire par source = critère de merge (`docs/search-and-kb.md`).
 - **Onboarding & profil** (ADR 0032 §7) : pas de mode d'accueil, un projet « Découverte » semé à la création de l'org
@@ -298,12 +298,16 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `monitoring.md` — enquête, rétention, Sentry
 - `event-loop-perf.md` — les gels mono-loop, et la garde « pas de SQL dans la boucle » (`db/_hors_boucle.py`, stock gelé qui ne fait que rétrécir)
 - `silences-2026-08-27.md` — `except` muets, `# noqa: SILENT`
+- `lectures-sensibles.md` — un outil marqué lecture sensible : réservé à l'admin MEMBRE de l'org de
+  l'appel (aucun passe-droit plateforme), appel direct seulement, une ligne par patient servi écrite
+  et validée AVANT de rendre ; journal en ajout seul tenu par un déclencheur, conservé à l'effacement
+  d'org, durée posée par la plateforme (≥ 180 j, auditée), lu par la route de service `read_audit` au
+  curseur sans perte `(xact_id, id)` (#2029)
 - `redaction.md` — rédaction de champs, résultat servi, **un seul canal** (le structuré se mérite)
 - `live-migrations.md` — migrations vivantes, base partagée ; un ordre de boot sans rien à faire ne part pas (`db/_ddl_garde.py`, zéro verrou fort sur base à jour)
 - `migrations-versionnees.md` — ce que le boot exécute ; une base neuve naît estampillée à la tête du registre Alembic, jamais une base existante (`db/_version_alembic.py`, §5.2), sur des prérequis vérifiés (`db/_prerequis.py`) et sous le tenant primaire que l'instance DÉCLARE (`OTO_TENANT_PRIMAIRE_SLUG`, `docs/tenants.md`) ; un retrait (DROP, non additif) passe toujours par une révision, jamais par un geste manuel (§5.3) ; le registre part d'une RÉFÉRENCE vide et ne garde que les révisions sur lesquelles une base vivante est en retard — une base plus ancienne est refusée en nommant le tag qui la monte (§5.4)
 - `sirene-stock.md` — DuckDB sur parquet INSEE
 - `connector-test-gate-theirstack-origami.md` — porte de test locale
-- `billing.md` — abonnement par org, Mollie, TVA, **avantage offert / échéance / usage inclus**
 - `export-perimetre.md` — extraire d'une base partagée tout ce qui appartient à un propriétaire, et rien
   d'autre (chaque table classée, un schéma non couvert REFUSE), puis l'importer dans une base née par
   `oto-mcp perimetre naitre`, AVANT le premier démarrage de l'app (sinon refus nommé, #1161) : tenant en ligne 1, comptes dénudés, secrets rechiffrés, vérification par relecture ; le
