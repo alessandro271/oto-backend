@@ -602,6 +602,20 @@ lecteurs --appliquer    # sur décision, après lecture de l'audit
 lecteurs                # « aucun partage viewer par lequel quelqu'un cliquait », code 0
 ```
 
+### Les images des apps d'avant le lot — `oto-mcp maintenance images-connues-reprise`
+
+Le lot des images connues (`docs/apps.md` §Images) n'apprend une adresse qu'à l'écriture :
+les apps enregistrées avant lui ne sont pas connues, et le jour où le cadre refermera
+`img-src`, leurs images disparaîtraient. La commande lit le HTML et le manifeste, vivants
+et brouillons, de chaque app non archivée, et apprend leurs adresses d'image comme une
+écriture d'app le ferait, rattachées à l'org de l'app, sous les mêmes plafonds. Sûr : ce
+qui est enregistré l'a été avant toute lecture. Les LIGNES d'avant le lot ne sont pas
+reprises. **À blanc par défaut** (le compte) ; `--appliquer` exige le lot allumé
+(`OTO_IMAGES_CONNUES_ENABLED=1`). N'imprime que des comptes. Idempotente (une adresse
+connue ne bouge pas). Sorties : 0 fait / rien à faire, 2 erreur ou lot éteint, 3 à blanc
+avec des adresses à apprendre. Elle se rejoue aussi sur une instance cible après le
+déplacement d'une org (le registre ne part pas avec l'export).
+
 ## Pin oto-core — une version déployée = une coordonnée reproductible
 
 - **`oto-core` PINNÉ sur un tag git** (`oto-core[anonymize] @ git+…@vX.Y.Z` dans `pyproject.toml` — l'extra est `anonymize`, `browser` a été retiré côté backend et n'est resté que sur le CLI local ; plus `@main` flottant ni dép `oto-cli`) : une version déployée = coordonnée reproductible. ⚠️ **`pip` ne réinstalle PAS une dép VCS déjà présente** (`oto-core` "satisfait" quelle que soit sa version) → `pip install -e .` seul ne monte JAMAIS oto-core au tag bumpé. Le deploy installe **par le verrou** (`uv sync --frozen`, #932) : oto-core au commit que `uv.lock` désigne, plus de force-reinstall. Bump connecteurs = tag oto-core + édit du pin **+ `uv lock` dans le même commit** (le verrou est versionné, la CI installe par lui et refuse un verrou en retard — `docs/verrou-dependances.md`) + deploy (PAS de `git pull` box). Cf. ADR 0020. ⚠️ **Symptôme trompeur en LOCAL** : des tests rouges peuvent être un venv en retard sur le pin, pas du code cassé (05/08 : 17 rouges sur un connecteur neuf ; 26/08 : 48 ; 01/09 : 28) → **sous-section ci-dessous**, qui porte la trace exacte à reconnaître et la recette. (⚠️ box `otomata-0` a un VIEUX oto-mcp décommissionné/stoppé avec un editable legacy `oto-cli` pré-split — ne pas s'y fier, le runtime live est la box dédiée.) ⚠️ **Le pin est un champ que TOUTES les sessions // éditent → régressions silencieuses récurrentes** : vécu 2026-07-07, un commit concurrent a réécrit le pin `v1.18.0→v1.17.0` et **cassé un tool déployé SANS erreur** (le tool était enregistré, sa méthode absente de l'ancien oto-core → `AttributeError` seulement à l'appel). Toujours bumper en **superset** (tag haut ⊇ tags bas) ; à la moindre divergence de pin en merge/rebase, **garder la version haute**.
