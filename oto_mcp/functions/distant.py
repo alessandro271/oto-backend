@@ -96,6 +96,11 @@ class FermeIndisponible(RuntimeError):
     appelants la servent en `executor.BacASableAbsent` : 503 `sandbox_unavailable`."""
 #: L'en-tête d'une trame : le canal, puis la longueur des données.
 TRAME = struct.Struct("!cI")
+#: La plus longue trame admise : celle que l'agent envoie au plus (il lit la sortie par
+#: blocs de cette taille). La box exécute le code des membres : une trame annoncée plus
+#: longue (l'en-tête permet 4 Gio) ferait grossir la mémoire du serveur. Refusée, la
+#: connexion est coupée.
+TRAME_MAX = 64 * 1024
 
 
 def adresse() -> Optional[tuple[str, int]]:
@@ -258,6 +263,10 @@ class ProcessusDistant:
                     await vanne.ouverte.wait()
                 tete = await self._reader.readexactly(TRAME.size)
                 canal, longueur = TRAME.unpack(tete)
+                if longueur > TRAME_MAX:
+                    logger.warning("ferme : trame de %d octets annoncée (au plus %d) — "
+                                   "connexion coupée", longueur, TRAME_MAX)
+                    raise ConnectionError("trame trop longue")
                 donnees = await self._reader.readexactly(longueur) if longueur else b""
                 if canal == b"o":
                     self.stdout.feed_data(donnees)

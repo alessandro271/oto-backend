@@ -154,9 +154,7 @@ async def _executer_avec_pont(*, sources: dict, entrypoint: str, appeler: Appele
         # budget, le jugement et le service des appels restent ici, inchangés. Ferme
         # pleine, injoignable ou d'une autre empreinte : `BacASableOccupe`, avant tout
         # départ. Les chemins de Pyodide et des roues sont ceux de la box.
-        for dependance in requirements:
-            if dependance not in executor.contract.DEPENDANCES:
-                raise ValueError(f"dépendance hors liste blanche : {dependance}")
+        executor.exiger_liste_blanche(requirements)
         try:
             ouverture = await distant.ouvrir(
                 script="pont", requirements=sorted(set(requirements)),

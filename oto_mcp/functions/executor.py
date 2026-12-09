@@ -127,11 +127,18 @@ def _repertoire() -> Path:
     return racine
 
 
-def _roues(racine: Path, requirements: list[str]) -> list[str]:
-    chemins = []
-    for dependance in sorted(set(requirements)):
+def exiger_liste_blanche(requirements: list[str]) -> None:
+    """Chaque dépendance demandée est dans la liste blanche (`contract.DEPENDANCES`), sinon
+    `ValueError` — le même refus en local, sur la ferme et par le pont."""
+    for dependance in requirements:
         if dependance not in contract.DEPENDANCES:
             raise ValueError(f"dépendance hors liste blanche : {dependance}")
+
+
+def _roues(racine: Path, requirements: list[str]) -> list[str]:
+    chemins = []
+    exiger_liste_blanche(requirements)
+    for dependance in sorted(set(requirements)):
         for projet in _ROUES[dependance]:
             trouvees = sorted((racine / "wheels").glob(f"{projet}-*.whl"))
             if len(trouvees) != 1:
@@ -225,9 +232,7 @@ def _executer_sur_la_ferme(*, sources: dict, entrypoint: str, requirements: list
     """L'aller simple sur la ferme de recettes (`distant.py`) : la même tâche, avec les
     chemins de Pyodide et des roues que la box rend à l'ouverture. La place de
     `places.py` est prise ICI (part équitable par compte) ; la ferme a les siennes."""
-    for dependance in requirements:
-        if dependance not in contract.DEPENDANCES:
-            raise ValueError(f"dépendance hors liste blanche : {dependance}")
+    exiger_liste_blanche(requirements)
     nonce = secrets.token_hex(16)
     harnais = _HARNAIS.read_text(encoding="utf-8")
 

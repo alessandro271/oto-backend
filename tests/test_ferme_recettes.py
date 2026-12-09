@@ -560,6 +560,41 @@ def test_la_lecture_de_la_ferme_suit_son_lecteur():
     assert lu > 0
 
 
+def test_une_trame_trop_longue_coupe_la_connexion():
+    """Une ferme (compromise) qui annonce une trame plus longue que ce que l'agent envoie
+    ne fait rien lire de plus : la connexion est coupée, le processus tenu pour mort."""
+    async def scenario():
+        async def mentir(reader, writer):
+            writer.write(distant.TRAME.pack(b"o", distant.TRAME_MAX + 1))
+            await writer.drain()
+            await asyncio.sleep(1)
+            writer.close()
+
+        serveur = await asyncio.start_server(mentir, "127.0.0.1", 0)
+        port = serveur.sockets[0].getsockname()[1]
+        async with serveur:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            proc = distant.ProcessusDistant(reader, writer, 64 * 1024)
+            code = await asyncio.wait_for(proc.wait(), 0.5)
+            return code, writer.is_closing(), await proc.stdout.read()
+    code, coupee, lu = asyncio.run(scenario())
+    assert code == -1 and coupee and lu == b""
+    assert agent_mod._BLOC == distant.TRAME_MAX
+
+
+def test_l_agent_refuse_de_demarrer_en_mode_direct(monkeypatch, pki):
+    monkeypatch.setenv("FERME_RECETTES_SECRET", SECRET)
+    monkeypatch.setenv("FERME_RECETTES_HOTE", "10.0.0.5")
+    monkeypatch.setenv("FERME_RECETTES_TLS_CERT", pki["ferme"][0])
+    monkeypatch.setenv("FERME_RECETTES_TLS_KEY", pki["ferme"][1])
+    monkeypatch.setenv("FERME_RECETTES_TLS_CA", pki["ca"])
+    monkeypatch.setenv("OTO_FUNCTIONS_ISOLATION", "direct")
+    with pytest.raises(SystemExit, match="direct"):
+        agent_mod.Reglages.depuis_env()
+    monkeypatch.setenv("OTO_FUNCTIONS_ISOLATION", "bwrap")
+    assert agent_mod.Reglages.depuis_env().hote == "10.0.0.5"
+
+
 def test_un_en_tete_trop_long_est_refuse_avant_le_secret(bac, monkeypatch, pki):
     async def scenario():
         agent, serveur = await _demarrer(monkeypatch)

@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
-from oto_mcp.functions import distant, executor, pont
+from oto_mcp.functions import distant, executor, isolement, pont
 
 logger = logging.getLogger("ferme_recettes")
 
@@ -57,7 +57,7 @@ MARGE_S = 5.0
 #: La plus longue ligne d'en-tête acceptée (le secret, l'empreinte, quelques noms) : la
 #: limite du lecteur de chaque connexion, donc AVANT la vérification du secret.
 MAX_ENTETE = 16 * 1024
-_BLOC = 64 * 1024
+_BLOC = distant.TRAME_MAX
 
 
 @dataclass
@@ -104,6 +104,15 @@ class Reglages:
         except ValueError as e:
             raise SystemExit(f"réglage FERME_RECETTES_* illisible : {e}") from None
         reglages.contexte_tls()   # des certificats illisibles refusent de démarrer ICI
+        try:
+            mode = isolement.mode()
+        except isolement.IsolementIndisponible as e:
+            raise SystemExit(f"isolement illisible : {e}") from None
+        if mode == "direct":
+            # La box exécute le code des membres : jamais sans la barrière du système.
+            raise SystemExit(f"{isolement.ENV_MODE}=direct : l'agent de la ferme refuse de "
+                             "démarrer sans isolement (bwrap, ou systemd sous un service "
+                             "privilégié).")
         return reglages
 
     def contexte_tls(self) -> ssl.SSLContext:

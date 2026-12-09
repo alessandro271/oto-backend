@@ -12,13 +12,15 @@ Group=oto-ferme
 WorkingDirectory=/opt/oto-ferme-recettes
 EnvironmentFile=/etc/oto-ferme-recettes/agent.env
 Environment=PYTHONPATH=/opt/oto-ferme-recettes
+# L'agent tourne SANS privilège : l'isolement est `bwrap` (espace de noms utilisateur
+# non privilégié, voir oto_mcp/functions/isolement.py) ; `systemd` exigerait un service
+# privilégié, et `direct` est refusé au démarrage. Placé APRÈS l'EnvironmentFile : il
+# l'emporte sur une valeur qui y traînerait.
+Environment=OTO_FUNCTIONS_ISOLATION=bwrap
 ExecStart=/usr/bin/python3 -m ferme_recettes.agent
 Restart=on-failure
 RestartSec=5
-NoNewPrivileges=no
-# `OTO_FUNCTIONS_ISOLATION=systemd` lance chaque processus en unité transitoire sous
-# l'utilisateur dédié du bac à sable : l'agent doit pouvoir le faire (voir
-# oto_mcp/functions/isolement.py). Avec `bwrap`, NoNewPrivileges=yes est possible.
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target

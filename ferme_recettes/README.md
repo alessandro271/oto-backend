@@ -20,11 +20,28 @@ l'agent refuse de démarrer ; le serveur aussi.
 
 - une copie de `ferme_recettes/` et de `oto_mcp/functions/` (bibliothèque standard
   seulement), DU MÊME TAG que le serveur : l'empreinte (`executor.empreinte()`) doit être
-  la même des deux côtés, sinon l'agent refuse (le serveur rend 429 `sandbox_busy`) ;
+  la même des deux côtés, sinon l'agent refuse : le serveur rend 429 `sandbox_busy`
+  pendant 10 minutes (un déploiement en cours), puis 503 `sandbox_unavailable` ;
 - le répertoire du bac à sable (`deno`, `deno_dir/`, `wheels/`) posé par
   `scripts/installer_bac_a_sable.py`, en lecture seule pour l'utilisateur de l'agent ;
-- l'isolement du processus (`OTO_FUNCTIONS_ISOLATION`, `systemd` par défaut :
-  utilisateur dédié, sans réseau, mémoire et durée bornées).
+- l'isolement du processus : `OTO_FUNCTIONS_ISOLATION=bwrap`, posé par le gabarit de
+  l'unité (l'agent tourne sans privilège, `NoNewPrivileges=yes` ; `systemd` exigerait un
+  service privilégié, et l'agent refuse de démarrer en `direct`). Sur une distribution
+  qui restreint les espaces de noms utilisateur non privilégiés (Ubuntu ≥ 23.10,
+  `kernel.apparmor_restrict_unprivileged_userns=1`), poser un profil AppArmor qui
+  n'accorde `userns` qu'à `/usr/bin/bwrap`, par exemple
+  `/etc/apparmor.d/bwrap` :
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+    include if exists <local/bwrap>
+  }
+  ```
+
+  puis `apparmor_parser -r /etc/apparmor.d/bwrap`.
 
 ## Réglages (environnement de l'unité)
 
@@ -40,7 +57,7 @@ l'agent refuse de démarrer ; le serveur aussi.
 | `FERME_RECETTES_ATTENTE_S` | attente d'une place avant le refus `busy` (bornée aussi par ce que le serveur annonce) | 20 |
 | `FERME_RECETTES_DUREE_MAX_S` | durée maximale d'un processus (sa location de place) | 900 |
 | `OTO_FUNCTIONS_SANDBOX_DIR` | répertoire du bac à sable | — |
-| `OTO_FUNCTIONS_ISOLATION` | `systemd` \| `bwrap` \| `direct` (dev seulement) | `systemd` |
+| `OTO_FUNCTIONS_ISOLATION` | `bwrap` (posé par l'unité) ; `systemd` sous un service privilégié ; `direct` refusé | `bwrap` (unité) |
 
 Dimensionner `FERME_RECETTES_PLACES` sur la mémoire : un processus en cours tient
 environ 200 Mo mesurés (recette de calcul pur), plafonné à 1 Go par l'isolement.
