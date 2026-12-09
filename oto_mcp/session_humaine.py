@@ -7,7 +7,10 @@ est pas une — ou rien :
 
 - un appel RELAYÉ (`relaye`, posé par `tools/meta.executer_cible` autour de la cible) :
   recette, fonction, cascade, agent intégré — tout sauf `oto_call` d'une personne
-  (`direct=True`), fail-closed pour un relais ajouté demain ;
+  (`direct=True`), fail-closed pour un relais ajouté demain QUI PASSE PAR
+  `executer_cible`. Un nouveau répartiteur qui appellerait `tool.run` directement ne
+  poserait pas la marque : son appel serait lu comme celui d'une personne. Tout relais
+  neuf passe donc par `executer_cible` ;
 - ce que la garde des lectures sensibles refuse déjà (`lectures_sensibles.garde.
   appel_indirect`) : jeton de délégation d'un agent hébergé, travail porté par le
   jeton, clé d'org, worker, service, opérateur qui « voit en tant que » ;

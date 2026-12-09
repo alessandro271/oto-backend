@@ -194,6 +194,50 @@ def test_read_is_the_default_level_and_covers_no_entry():
             assert set(scopes) <= lu, tool
 
 
+def test_a_call_at_the_read_level_is_refused_by_the_gate(monkeypatch):
+    """Not only the declaration: the call itself, under `read` (the default, nothing
+    set), is refused `access_level_denied` by the gate; under `full` it passes."""
+    from oto_mcp import access, call_axes
+    from oto_mcp.connectors import access_level_gate as gate
+    from oto_mcp.connectors import access_levels as al
+
+    monkeypatch.setattr(call_axes, "current_user_sub_from_token", lambda: "sub-x")
+    monkeypatch.setattr(access, "current_org", lambda sub: 11)
+    monkeypatch.setattr(access, "current_group", lambda sub: None)
+    reglage: dict = {}
+    monkeypatch.setattr(al, "settings", lambda org, group: reglage)
+
+    async def schema():
+        return None
+
+    args = dict(op="add_bonus", code="PR01", montant=300.0, **_EMP)
+    with pytest.raises(McpError) as e:
+        asyncio.run(gate.require_covered("silae_act", args, schema))
+    data = e.value.error.data
+    assert data["code"] == "access_level_denied"
+    assert (data["level"], data["tool"], data["op"]) == ("read", "silae_act", "add_bonus")
+    reglage["silae"] = {"org": "full"}
+    asyncio.run(gate.require_covered("silae_act", args, schema))
+
+
+def test_payroll_values_leave_masked_in_the_log():
+    """`tool_calls` is read by the supervision surfaces: the matricule, the amount, the
+    value, the hours and a bonus's labels never reach it in clear."""
+    from oto_mcp.calllog import truncated_args
+
+    secrets = {"matricule_salarie": "0042-SECRET", "montant": 987654.25,
+               "valeur_chaine": "VAL-SECRET", "nombre": 31.75,
+               "intitule_bulletin": "Prime SECRET", "intitule_court": "PSECRET"}
+    for tool, args in (("silae_act", {"op": "add_bonus", "code": "PR01", **secrets}),
+                       ("oto_call", {"name": "silae_act",
+                                     "arguments": {"op": "add_bonus", **secrets}})):
+        col = repr(truncated_args(args, tool=tool))
+        for valeur in ("0042-SECRET", "987654.25", "VAL-SECRET", "31.75", "Prime SECRET",
+                       "PSECRET"):
+            assert valeur not in col, (tool, valeur)
+    assert truncated_args({"op": "add_bonus", "code": "PR01"}, tool="silae_act")["code"] == "PR01"
+
+
 # --- a person's interactive session only (replacing hours, confirming a month) -----
 
 _REPLACE = dict(op="add_hours", code="HS25", nombre=4.5, ajouter=False, **_EMP)
