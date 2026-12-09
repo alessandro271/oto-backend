@@ -276,8 +276,10 @@ def test_tls_de_l_essai_mutuel(tmp_path):
     anonyme = ssl.create_default_context(cafile=tls["ca"])
     with socket.create_connection(("127.0.0.1", port), timeout=5) as brut, \
             anonyme.wrap_socket(brut, server_hostname="127.0.0.1") as s:
-        s.sendall(b"bonjour")
+        # Le refus arrive à l'écriture ou à la lecture, selon le moment où l'alerte du
+        # serveur tombe : les deux sont dans le bloc.
         with pytest.raises((ssl.SSLError, ConnectionError)):
+            s.sendall(b"bonjour")
             if not s.recv(16):
                 raise ConnectionError("fermée")
     fil.join(5)
