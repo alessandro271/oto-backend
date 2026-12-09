@@ -95,6 +95,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.apps.FICHIERS,            # fichiers déposés dans une app par un lecteur, pour ses agents
     schema.apps.FICHIERS_ORIGINE,    # d'où vient un fichier d'app : déposé, ou rendu par un agent
     schema.apps.VERSIONS,            # brouillon d'une app et versions publiées, gardées à part
+    schema.apps.PRET,                # une app qui prête l'accès d'une personne nommée, et le réglage d'org
     schema.apps.ROLES,               # le rôle d'app d'un partage (resserre le manifeste)
     schema.apps.ACCES_PAR_L_APP,     # un tableau ouvert à travers une app seulement
     schema.apps.LECTURES,            # le journal des lectures d'app, en compteurs par jour
@@ -120,6 +121,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
     schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
     schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
+    schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)

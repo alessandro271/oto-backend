@@ -38,8 +38,8 @@ lisent plus ces tableaux), puis les colonnes (chaque lecteur revient au rôle pa
 de l'app ; un périmètre de lignes posé sur un partage se perd — ⚠️ ce lecteur verrait
 alors TOUTES les lignes que son rôle ouvre : retirer d'abord son partage) et la séquence.
 
-Révision : 20261207_1420_app_roles
-Précédente : 20261204_1600_lignes_par_run
+Révision : 20261209_0852_app_roles
+Précédente : 20261207_1505_app_act_as
 """
 from __future__ import annotations
 
@@ -47,8 +47,8 @@ from alembic import op
 
 from oto_mcp.db.schema.apps import ACCES_PAR_L_APP, LECTURES, ROLES
 
-revision = "20261207_1420_app_roles"
-down_revision = "20261204_1600_lignes_par_run"
+revision = "20261209_0852_app_roles"
+down_revision = "20261207_1505_app_act_as"
 branch_labels = None
 depends_on = None
 

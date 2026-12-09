@@ -163,6 +163,23 @@ ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS note TEXT;
 ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ;
 """
 
+PRET = """
+-- Une app qui MONTRE ce qu'elle déclare avec les droits d'une personne NOMMÉE
+-- (`docs/apps.md` § Une app qui prête l'accès de quelqu'un) : à qui l'app est partagée
+-- lit ses tableaux sans les avoir reçus lui-même. NULL = l'app ne prête rien (la règle
+-- auteur ∩ lecteur, comme avant). Posé par `oto_apps op=act_as`, par la personne
+-- elle-même : on ne prête que ses propres droits.
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as TEXT;
+-- L'empreinte (sha256) du manifeste que cette personne a approuvé en prêtant ; NULL dès
+-- qu'une autre personne écrit l'app : le prêt est suspendu jusqu'à un nouveau prêt.
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_manifest TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_at TIMESTAMPTZ;
+-- Le réglage de l'ORG de l'app : ses apps peuvent-elles prêter. NULL = le défaut de
+-- l'instance (`OTO_APPS_ACT_AS_DEFAULT`, éteint s'il n'est pas déclaré) ; TRUE / FALSE =
+-- le choix d'un admin de l'org (`oto_org_settings domain=apps_act_as`).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS apps_act_as BOOLEAN;
+"""
+
 ROLES = """
 -- Le rôle d'APP d'un partage (`docs/apps.md` § Rôles d'une app) : la clé d'un des rôles
 -- que le manifeste déclare (`manifest.roles`), posée par qui gouverne l'app
@@ -171,7 +188,7 @@ ROLES = """
 -- par défaut du manifeste (`default_role`). Sur le partage même : il part avec lui
 -- (retrait, échéance — un partage échu puis repartagé repart du rôle par défaut, comme
 -- un partage neuf), suit la fusion de comptes et l'export comme lui. Colonne AJOUTÉE
--- (révision `20261207_1420_app_roles`) : le fragment `grants.GRANTS` a déjà été joué.
+-- (révision `20261209_0852_app_roles`) : le fragment `grants.GRANTS` a déjà été joué.
 ALTER TABLE resource_grants ADD COLUMN IF NOT EXISTS app_role TEXT;
 -- L'IDENTITÉ d'un partage (`docs/apps.md` § Accès par l'app) : un numéro jamais repris,
 -- tiré à sa pose (`db.grant_resource`). Changer son rôle ou son échéance tant qu'il est
