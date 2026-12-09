@@ -87,7 +87,7 @@ le lire.)*
 Le backend porte l'ÉTAT du runner d'agents hébergé ; la BOUCLE vit dans le repo
 public **`otomata-tech/oto-runner`** (worker = client pur MCP+REST, ordonnanceur
 de flotte `fleet.py` — AUCUN kind serveur, la file reste uniforme ; déployé
-`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « otomata-0 »
+`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « l'ancienne box »
 jusqu'au 01/09/2026 : c'est faux et constaté sur la machine), gaté par le cran
 `OTO_RUNNER_ARMED`). Quatre tables + leurs capacités :
 - **fil des runs** `run_messages` — capacité `runs.thread` (MCP `oto_run_thread`

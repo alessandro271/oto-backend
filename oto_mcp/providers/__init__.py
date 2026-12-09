@@ -755,7 +755,7 @@ def public_catalog() -> list[dict]:
             ],
             "href": c.href,
             "publisher": c.publisher_name,   # publisher (curated) — catalog
-            "logo_url": c.logo_url_for(),     # publisher logo (oto-media), None if absent
+            "logo_url": c.logo_url_for(),     # publisher logo (seau média), None if absent
             "availability": c.availability,
             "auth_modes": sorted(c.auth_modes),
             "personal_session": c.personal_session,
