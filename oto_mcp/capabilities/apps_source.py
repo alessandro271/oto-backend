@@ -26,7 +26,9 @@ commentaires et littéraux d'expression régulière (reconnus au caractère qui 
 une heuristique). Le code écrit par un agent est souvent sans retrait : l'indentation ne
 dit rien, les accolades si. Un compte qui se trompe fausse une FIN, jamais le texte rendu
 par `lines` ou `search` ; une fonction écrite autrement n'y paraît pas, la recherche la
-trouve. Linéaire, un seul passage.
+trouve. Linéaire, un seul passage : aucun motif n'admet de retour arrière qui croisse
+plus vite que la ligne (une ligne d'un million de caractères ne bloque pas le worker), les
+fins se calculent d'un seul passage, à rebours.
 """
 from __future__ import annotations
 
@@ -55,6 +57,10 @@ MAX_NIVEAU = 1
 # niveau 0 et si elle couvre au moins autant de lignes : les grands blocs, pas chaque
 # constante.
 MIN_LIGNES_DECLARATION = 20
+# Un titre (commentaire de section, nom d'une feuille) tient sur une ligne courte : au-delà,
+# la ligne n'en est pas un. Un début de fonction, de classe ou de déclaration se lit dans
+# les premiers caractères de sa ligne. Aucune regex de ce module ne voit plus long.
+MAX_TETE = 500
 
 _OUVRE = re.compile(r"<(script|style)\b[^<>]*>", re.I)
 _IDENT = r"[A-Za-z_$][\w$]*"
@@ -68,9 +74,15 @@ _CLASSE = re.compile(rf"^\s*(?:export\s+)?class\s+({_IDENT})")
 _DECLARATION = re.compile(rf"^\s*(?:const|let|var)\s+({_IDENT})\s*=")
 # Un commentaire seul sur sa ligne, décoré (`// ── X ──`, `/* ==== X ==== */`,
 # `<!-- --- X --- -->`) : un titre de section.
-_SECTION = re.compile(r"^\s*(?://|/\*|<!--)\s*(.*?)\s*(?:\*/|-->)?\s*$")
+# Sans ambiguïté : l'ouverture, puis le reste ; la fermeture et les blancs se retirent en
+# Python (`_titre`). L'ancien motif, aux blancs optionnels de part et d'autre d'un texte
+# paresseux, était cubique sur `//a` suivi de blancs.
+_SECTION = re.compile(r"^\s*(?://|/\*|<!--)(.*)$")
+_FIN_DE_COMMENTAIRE = ("*/", "-->")
 _DECOR = re.compile(r"[=─━═—#*~]{2,}|-{3,}")
-_ID = re.compile(r"<([A-Za-z][\w-]*)\b[^<>]*\bid\s*=\s*[\"']([^\"'<>]+)[\"']")
+# Le nom de la balise est possessif : un nom à tirets (`<a-a-a-…`) ne se relit pas
+# position par position, ce qui rendait la ligne quadratique.
+_ID = re.compile(r"<([A-Za-z][\w-]*+)\b[^<>]*\bid\s*=\s*[\"']([^\"'<>]+)[\"']")
 # Après ces caractères, un `/` ouvre une expression régulière, pas une division.
 _AVANT_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
 
@@ -158,40 +170,53 @@ def _accolades(lignes: list[str]) -> list[tuple[int, int, bool]]:
     return out
 
 
+def _fins(niveaux: list[tuple[int, int, bool]], premiere: int,
+          fin_du_bloc: int) -> list[list[int]]:
+    """`fins[niveau][k]` : la première ligne j ≥ k (numéro du HTML) qui finit au plus au
+    `niveau` et hors d'un gabarit ou d'un commentaire — la fin d'une entrée ouverte à la
+    ligne k —, sinon la fin du bloc. Un seul passage à rebours par niveau du plan : un
+    gabarit resté ouvert ne fait plus reparcourir le bloc à chaque fonction."""
+    fins = []
+    for niveau in range(MAX_NIVEAU + 1):
+        ligne_fin, col = fin_du_bloc, [0] * len(niveaux)
+        for j in range(len(niveaux) - 1, -1, -1):
+            _, apres, ouvert = niveaux[j]
+            if apres <= niveau and not ouvert:
+                ligne_fin = premiere + j
+            col[j] = ligne_fin
+        fins.append(col)
+    return fins
+
+
 def _js(entrees: list, lignes: list[str], premiere: int, fin_du_bloc: int) -> None:
     """Les fonctions, classes, grandes déclarations et sections d'un `<script>` dont le
     contenu va des lignes `premiere` à `fin_du_bloc` (numéros du HTML)."""
     corps = lignes[premiere - 1:fin_du_bloc]
     niveaux = _accolades(corps)
-
-    def fin(k: int, niveau: int) -> int:
-        for j in range(k, len(corps)):
-            _, apres, ouvert = niveaux[j]
-            if apres <= niveau and not ouvert:
-                return premiere + j
-        return fin_du_bloc
+    fins = _fins(niveaux, premiere, fin_du_bloc)
 
     sections = []
     for k, ligne in enumerate(corps):
         niveau = niveaux[k][0]
         nom, genre = None, None
+        tete = ligne[:MAX_TETE]
         for motif in _FONCTIONS:
-            m = motif.match(ligne)
+            m = motif.match(tete)
             if m is not None:
                 nom, genre = m.group(1), "function"
                 break
         if nom is None:
-            m = _CLASSE.match(ligne)
+            m = _CLASSE.match(tete)
             if m is not None:
                 nom, genre = m.group(1), "class"
         if nom is None:
-            m = _DECLARATION.match(ligne)
+            m = _DECLARATION.match(tete)
             if m is not None and niveau == 0:
                 nom, genre = m.group(1), "declaration"
         if nom is not None:
             if niveau > MAX_NIVEAU:
                 continue
-            bout = fin(k, niveau)
+            bout = fins[niveau][k]
             if genre == "declaration" and bout - (premiere + k) + 1 < MIN_LIGNES_DECLARATION:
                 continue
             entrees.append({"kind": genre, "name": nom, "line": premiere + k, "end": bout,
@@ -205,11 +230,28 @@ def _js(entrees: list, lignes: list[str], premiere: int, fin_du_bloc: int) -> No
     _fins_de_sections(sections, fin_du_bloc)
 
 
-def _section(ligne: str, i: int) -> Optional[dict]:
-    m = _SECTION.match(ligne)
-    if m is None or not _DECOR.search(m.group(1) or ""):
+def _titre(ligne: str) -> Optional[str]:
+    """Le texte d'un commentaire seul sur sa ligne, sans l'ouverture, sans UNE fermeture
+    finale et sans les blancs autour ; `None` si la ligne n'en est pas un, ou trop longue
+    pour être un titre."""
+    if len(ligne) > MAX_TETE:
         return None
-    nom = _DECOR.sub(" ", m.group(1)).strip(" -:")
+    m = _SECTION.match(ligne)
+    if m is None:
+        return None
+    texte = m.group(1).rstrip()
+    for fermeture in _FIN_DE_COMMENTAIRE:
+        if texte.endswith(fermeture):
+            texte = texte[:-len(fermeture)]
+            break
+    return texte.strip()
+
+
+def _section(ligne: str, i: int) -> Optional[dict]:
+    titre = _titre(ligne)
+    if not titre or not _DECOR.search(titre):
+        return None
+    nom = _DECOR.sub(" ", titre).strip(" -:")
     return {"kind": "section", "name": nom[:80], "line": i, "end": i, "depth": 0} if nom else None
 
 
@@ -217,6 +259,19 @@ def _fins_de_sections(sections: list, fin_du_bloc: int) -> None:
     # Une section court jusqu'à la suivante du même bloc, ou à la fin du bloc.
     for a, b in zip(sections, sections[1:] + [None]):
         a["end"] = (b["line"] - 1) if b is not None else fin_du_bloc
+
+
+_OUVRE_COMMENTAIRE = re.compile(r"\s*/\*")
+
+
+def _nom_de_feuille(ligne: str) -> str:
+    """Le texte du commentaire `/* … */` qui ouvre la ligne, jusqu'au PREMIER `*/` ; vide
+    sinon. Un `find`, pas un motif paresseux suivi de blancs, qui était quadratique."""
+    m = _OUVRE_COMMENTAIRE.match(ligne)
+    if m is None:
+        return ""
+    fin = ligne.find("*/", m.end())
+    return ligne[m.end():fin].strip() if fin >= 0 else ""
 
 
 def plan(html: str) -> dict[str, Any]:
@@ -251,9 +306,9 @@ def plan(html: str) -> dict[str, Any]:
             else:
                 # Le premier commentaire d'une feuille la nomme (`/* v19: day list window */`).
                 for j in range(i + 1, min(bout, i + 4)):
-                    c = re.match(r"\s*/\*\s*(.*?)\s*\*/", lignes[j - 1])
-                    if c and c.group(1):
-                        bloc["name"] = c.group(1)[:80]
+                    nom = _nom_de_feuille(lignes[j - 1])
+                    if nom:
+                        bloc["name"] = nom[:80]
                         break
         i = bout + 1
     _fins_de_sections(sections_html, total)
