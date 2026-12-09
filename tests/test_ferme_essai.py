@@ -6,6 +6,7 @@ il génère l'autorité et les certificats de l'essai."""
 from __future__ import annotations
 
 import os
+import pathlib
 import socket
 import ssl
 import stat
@@ -16,8 +17,13 @@ import threading
 
 import pytest
 
-from ferme_recettes import essai
-from oto_mcp.functions import distant, executor, places
+# La racine du dépôt n'est pas dans `sys.path` en CI (pytest lancé par son binaire) :
+# sans cette ligne, `ferme_recettes` ne s'importe que si un test passé avant, dans la
+# même part, l'y a mise — le fichier lancé seul échouait à la collecte.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from ferme_recettes import essai  # noqa: E402
+from oto_mcp.functions import distant, executor, places  # noqa: E402
 
 SENTINELLES = ("bwrap", "prlimit", "systemctl", "systemd-run", "journalctl", "ssh", "sudo")
 
