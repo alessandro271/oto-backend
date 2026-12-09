@@ -49,7 +49,8 @@ d'`ownership` (`apps.owner_type/owner_id`, partages dans `resource_grants`,
   projection contenu `read`, refusé hors d'une app (400 `role_for_apps_only`) ; Edit = la
   modifier ; Manage = la repartager (gouvernance : propriétaire, admin, gérant). Use ne
   donne aucun droit sur ce que l'app touche : chaque geste reste jugé auteur ∩ lecteur
-  (ci-dessous). Un partage `viewer` d'avant ce rôle reste View : il ne clique plus —
+  (ci-dessous), sauf quand l'app PRÊTE l'accès d'une personne nommée (§ Une app qui
+  prête l'accès de quelqu'un). Un partage `viewer` d'avant ce rôle reste View : il ne clique plus —
   `oto-mcp maintenance apps-lecteurs-actifs` liste ceux qui cliquaient et, avec
   `--appliquer`, les passe en Use (`docs/commands.md`). Transférer l'app à l'org ou
   à une équipe la rend à tous leurs membres (propriétaires : ils cliquent).
@@ -113,7 +114,24 @@ d'`ownership` (`apps.owner_type/owner_id`, partages dans `resource_grants`,
   écriture concurrente n'est jamais écrasée sans un mot). Il rend un **reçu** (`rev`,
   `replaced`, `warnings`), jamais le HTML : l'op existe pour qu'un agent change une
   ligne d'une app de 40 000 caractères en deux cents jetons, au lieu de la réécrire
-  entière — ce qui coupait l'agent intégré à `max_tokens`.
+  entière — ce qui coupait l'agent intégré à `max_tokens`. Un `find` ambigu nomme les
+  lignes de ses premières occurrences (`lines 120, 480, …`), à relire avec `op=source`.
+- **`op=source` lit le HTML par morceaux** (`capabilities/apps_source.py`) — de quoi
+  écrire un `find` sans `op=get`, qui sert l'app entière (une app de 500 000 caractères,
+  quelque 150 000 jetons, ne passe plus dans un tour de modèle). Seule : le **plan**, en
+  texte compact (chaque `<style>`/`<script>`, fonction et classe aux deux premiers niveaux,
+  grande déclaration, commentaire de section décoré, élément à `id`, avec ses lignes et sa
+  taille ; au-delà de `MAX_PLAN` entrées tombent les plus petites, jamais la fin). Les
+  fins suivent un compte d'accolades qui saute chaînes, gabarits, commentaires et
+  regex — le code d'un agent est souvent sans retrait. `search` : un texte LITTÉRAL, sans
+  casse (jamais une regex d'agent sur un million de caractères), en lignes numérotées avec
+  `context` lignes autour ; `exact` compte les occurrences à la casse près. `lines` :
+  [première, dernière], numérotées comme `cat -n`. 40 000 caractères par réponse ; une
+  ligne au-delà de 4 000 est coupée, ou fenêtrée autour de l'occurrence (texte exact).
+  **Le texte lu est celui qu'un `patch` écrirait** : pour un éditeur d'une app à
+  brouillon, le brouillon s'il existe, sinon l'état vivant dont il naîtra, avec le `rev`
+  et la `target` à reprendre ; `draft: true` exige le brouillon (éditeurs), `draft:
+  false` lit le vivant ; un lecteur ne lit que le vivant. Lecture : ni bêta ni écriture.
 - **Chaque tableau déclaré est rangé par son NUMÉRO** (résolu à l'écriture pour
   l'auteur) : un nom résoudrait dans l'org active de qui le lit.
 - **`set`, `add`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
@@ -142,7 +160,10 @@ et `batch`, un lot de lectures (plus bas).
   session. Le lecteur est jugé en exécutant POUR LUI les capacités existantes (lignes,
   agrégat). Auteur inconnu ou qui a perdu l'accès : 403 `app_author_unknown` /
   `app_author_lost_access` ; tableau sorti de l'org du projet depuis l'écriture :
-  403 `table_outside_project_org`.
+  403 `table_outside_project_org`. Un lecteur sans accès propre au tableau
+  (`ownership.can_access`, jugé avant le store) le lit si l'app le lui PRÊTE
+  (§ ci-dessous), sinon 403 `app_author_not_lending`, dont le message dit pourquoi —
+  l'écran hôte le montre tel quel (préfixe `app_author_`).
 - **Borné au manifeste, côté serveur** : projection aux champs déclarés (plus `_id`,
   `_revision`, les dates), filtre / tri / regroupement / mesure sur ces champs seuls,
   recherche plein texte seulement sans liste de champs. `limit` et `offset` sont des
@@ -194,6 +215,81 @@ et `batch`, un lot de lectures (plus bas).
 - **Journal** : l'appel est tracé comme toute requête REST (`tool_calls`, `kind=rest`),
   mais la route y est réduite (`/api/me/apps/:id/call`) : le numéro de l'app et le
   tableau lu n'y sont pas. Aucun journal d'audit des lectures n'existe à ce jour.
+
+### Une app qui prête l'accès de quelqu'un (`oto_apps op=act_as`)
+
+**Le cas** : une app partagée à quelqu'un — un invité d'une autre org surtout, qu'un
+partage en attente fait entrer par CETTE app et rien d'autre — qui n'a reçu aucun de
+ses tableaux. Auteur ∩ lecteur : l'app s'ouvre, chaque lecture échoue. Partager les
+tableaux un par un ouvre bien plus que l'app n'en montre (toutes les colonnes, sans
+borne de temps). **Le prêt** : l'app montre ce qu'elle déclare avec les droits d'une
+personne NOMMÉE, à qui elle est partagée, bornée par son manifeste — ce que cette
+personne pouvait déjà faire en partageant les tableaux elle-même, réduit à ce que l'app
+en montre.
+
+- **Une personne nommée, qui se nomme elle-même** : `op=act_as enabled=true` pose
+  `apps.acts_as` = l'appelant — on ne prête que ses propres droits, jamais « le dernier
+  à avoir écrit l'app ». Il faut GOUVERNER l'app (propriétaire, gérant, admin), être
+  membre de son org, et que l'org le permette (403 `act_as_off` sinon). `enabled=false`
+  retire le prêt (qui gouverne l'app, ou la personne nommée). Un agent hébergé agit
+  comme son propriétaire : l'autorisation se juge sur l'identité, pas sur le canal.
+- **Pour le code que la personne nommée a approuvé** : prêter se fait sur la version
+  qu'elle a LUE (`expected_rev`, qui couvre titre, manifeste, HTML et vignette).
+  `acts_as_manifest` = l'empreinte du manifeste vivant à cet instant,
+  `encode(sha256(convert_to(manifest::text, 'UTF8')), 'hex')` calculée par PostgreSQL
+  (le texte d'un jsonb est canonique) et comparée par lui (`acts_as_current`) : une
+  liste dit l'état d'un prêt sans lire ni manifeste ni HTML. **Toute écriture de l'état
+  vivant par quelqu'un d'autre** — HTML (un patch compris), titre, vignette, manifeste,
+  restauration, publication d'un brouillon — remet l'empreinte à NULL
+  (`ecrire_sous_verrou`, le seul point d'écriture de l'état vivant) : le prêt est
+  SUSPENDU, l'écriture le dit dans ses `warnings`, jusqu'à ce que la personne approuve
+  la nouvelle version en prêtant à nouveau (`op=act_as enabled=true` contre la rev
+  qu'elle a lue). Écrite par elle, l'empreinte la suit — si le prêt valait encore : sa
+  propre écriture n'approuve pas ce qu'un autre a changé avant elle. Un brouillon
+  écrit par un autre ne change rien tant qu'il n'est pas publié ; publié par la personne
+  nommée, il est le sien (elle publie contre la rev du brouillon qu'elle a lu). Un
+  aperçu de brouillon ne prête jamais.
+- **Un réglage d'org, éteint par défaut** : `orgs.apps_act_as` (`oto_org_settings
+  domain=apps_act_as`, REST `/api/orgs/{id}/apps-act-as`) — le choix d'un admin, sinon
+  le défaut de l'instance `OTO_APPS_ACT_AS_DEFAULT` (éteint s'il n'est pas déclaré).
+  Éteint, aucune app de l'org ne prête ; le réglage de chaque app reste, inerte.
+- **Des champs bornés** : seul un tableau déclaré AVEC sa liste de champs se prête — un
+  tableau déclaré sans liste (tout lire, la recherche plein texte) non. Les écritures
+  restent celles du manifeste (`set` : champ et valeurs, `add` : colonnes).
+- **La personne pourrait partager CE tableau** (`ownership.can_govern`) et en a le droit
+  demandé : prêter, c'est partager ce que l'app en montre.
+- **Jamais un agent** : un lancement reste au nom du lecteur, avec ses droits
+  (`_agent`) — un invité ne fait pas agir les connexions, le forfait ou les clés d'un
+  autre. Pas de plafond de lancements à tenir : il n'y en a aucun.
+
+**Comment le store lit au nom de la personne** (`apps_appel._sous`) : un contexte neuf
+(`ResolvedCtx(sub=prêteur)`) — jamais sa session — et l'org de l'APPEL épinglée sur
+l'org de l'app (`session_org.set_call_org`) le temps du geste : sans elle,
+`access.current_org(prêteur)` rendrait l'org que le LECTEUR consulte (l'org de
+consultation REST n'est pas propre à un `sub`), où le prêteur n'est pas, et le tableau
+ne se résoudrait pas. Le journal des révisions garde le lecteur (`geste`, le porteur de
+la session) ; la réponse d'un geste prêté porte `through_app: true` — l'hôte ne propose
+pas de l'annuler par les routes de tableau, qui le refuseraient au lecteur.
+
+**Ce que voient les éditeurs** : `op=get` (et la réponse d'`op=act_as`) porte
+`acts_as` = `{sub, email, at, current, tables: {alias: null | pourquoi pas}}` — le
+jugement même de l'appel, tableau par tableau ; chaque carte d'`op=list` porte `lends`
+= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien.
+
+**Qui décide de qui voit** : la personne nommée prête SES droits, et le prêt suit
+l'audience de l'app. Quiconque peut repartager l'app (un autre gérant, le partage par
+défaut de l'org, un transfert à l'org) élargit cette audience, une autre org comprise,
+**sans suspendre le prêt** : il sert aussi les lecteurs ajoutés après lui. Seule une
+écriture de l'état vivant par un autre le suspend (ci-dessus). La personne nommée le
+retire par `op=act_as enabled=false` ; le prêt tombe aussi quand elle ne gère plus
+l'app. L'écran le dit à qui prête. Gardé par
+`test_un_repartage_par_un_autre_gerant_ne_suspend_pas_le_pret`.
+
+**Déploiement** : colonnes nullables (`20261207_1505_app_act_as`, fragment `PRET`),
+ordre indifférent avec le code. Personne ne gagne d'accès au tag : il faut une org qui
+le permet ET une personne qui prête. Gardé par `tests/test_apps_pret_db.py` (de bout en
+bout, lecteur d'une autre org, chaque garde retirée tour à tour) et
+`tests/test_apps_pret.py`.
 
 ### Écrire, ajouter, lancer, déposer — l'accord du lecteur, donné hors de l'app (`me.app.consent`, #1386)
 

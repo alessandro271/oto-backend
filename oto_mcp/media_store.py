@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import quote, unquote, urlsplit
 
+from . import retrait_seau
+
 # Type sniffé → extension stockée. On ne fait JAMAIS confiance au Content-Type
 # déclaré par le client : l'extension dérive des magic bytes.
 _ALLOWED = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
@@ -1046,26 +1048,14 @@ def delete_by_key(key: str) -> None:
 
 def supprimer_toutes_versions(key: str) -> int:
     """Supprime DÉFINITIVEMENT `key` : chacune de ses versions et chacun de ses marqueurs
-    de suppression (seau versionné), ou l'objet lui-même (seau non versionné, version
-    `null`). Un `delete_object` sans version ne fait que poser un marqueur dans un seau
-    versionné : le contenu y resterait. Rend le nombre de versions retirées ; lève
-    `MediaError` si le stockage refuse (l'appelant retente, rien n'est perdu de vue)."""
+    de suppression (`retrait_seau`). Un `delete_object` sans version ne fait que poser un
+    marqueur dans un seau versionné : le contenu y resterait. Rend le nombre de versions
+    retirées ; lève `MediaError` si le stockage refuse (l'appelant retente, rien n'est
+    perdu de vue)."""
     if not key:
         return 0
-    client, retirees = _get_client(), 0
-    params = {"Bucket": _bucket(), "Prefix": key}
     try:
-        while True:
-            page = client.list_object_versions(**params)
-            for v in (page.get("Versions") or []) + (page.get("DeleteMarkers") or []):
-                if v["Key"] != key:  # même préfixe, autre clé : pas la nôtre
-                    continue
-                client.delete_object(Bucket=_bucket(), Key=key, VersionId=v["VersionId"])
-                retirees += 1
-            if not page.get("IsTruncated"):
-                return retirees
-            params["KeyMarker"] = page.get("NextKeyMarker") or ""
-            params["VersionIdMarker"] = page.get("NextVersionIdMarker") or ""
+        return retrait_seau.supprimer_toutes_versions(_get_client(), _bucket(), key)
     except Exception as e:  # boto / réseau
         raise MediaError(500, "delete_failed", str(e)) from None
 
@@ -1091,25 +1081,10 @@ def retirer_fichier_projet(fichier: dict) -> bool:
 
 
 def client_et_seau():
-    """(client S3, seau) de l'instance — pour un travail de fond qui lit et réécrit des
-    objets privés hors des gestes ci-dessus (la réécriture des archives du journal par
-    l'effacement d'une org)."""
+    """(client S3, seau) de l'instance — pour un travail de fond qui lit, réécrit et
+    retire des objets privés hors des gestes ci-dessus (l'effacement d'une org : ses
+    objets, les archives du journal, la sonde de ses droits)."""
     return _get_client(), _bucket()
-
-
-def supprimer_objet(key: str) -> None:
-    """Supprime un objet par sa clé et LÈVE (`MediaError`) s'il n'est pas supprimé —
-    le pendant strict de `delete_by_key`, pour l'effacement d'une org : un objet resté
-    est une donnée que l'effacement promettait d'avoir retirée. Un objet déjà absent
-    n'est pas un refus (S3 rend 204 sur une clé inconnue)."""
-    if not key:
-        return
-    try:
-        _get_client().delete_object(Bucket=_bucket(), Key=key)
-    except MediaError:
-        raise
-    except Exception as e:  # boto / réseau
-        raise MediaError(500, "delete_failed", str(e))
 
 
 def make_public(key: str) -> str:

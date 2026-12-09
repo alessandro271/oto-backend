@@ -118,6 +118,11 @@ SECRET_TOOL_ARGS: dict[str, frozenset] = {
     "payfit_act": frozenset({"social_security_number", "absence_type"}),
     "payfit_collaborator": frozenset({"social_security_number"}),
     "payfit_absence": frozenset({"absence_type"}),
+    # Payroll entries: who (the matricule) gets how much, for what. The amount, the
+    # value, the hours and a bonus's labels must not reach the log in clear; the
+    # matricule's fingerprint still correlates the calls of one employee.
+    "silae_act": frozenset({"matricule_salarie", "montant", "valeur_chaine", "nombre",
+                            "intitule_bulletin", "intitule_court"}),
 }
 
 _UUID_RE = re.compile(
