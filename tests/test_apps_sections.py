@@ -210,21 +210,45 @@ def test_majuscules_et_fermante_avec_blancs():
     assert r('<DIV data-oto-section=a>SECRET</Div >GARDE') == "GARDE"
 
 
+def _cas_adverses(n):
+    """Les cas adverses du tokenizer, à la taille `n` (à `n = 1 000 000`, ceux d'avant)."""
+    return ['<a b c d e f g h i j k l>' * (n // 25) + '<i data-oto-section=a>x</i>',
+            '<' * n + '<i data-oto-section=a>x</i>',
+            '<div data-oto-section=a>' + '<table>' * 400 + '</td>' * (n // 5),
+            '<div data-oto-section=a>'
+            + ('<span data-oto-section=a>' + '<table>' * 500) * (n // 32_000),
+            '<svg>' * 600 + '</svg>' * (n // 6) + '<i data-oto-section=a>x</i>',
+            '<p data-oto-section=a>x</p>' * (n // 27),
+            '<script><!--<script>' * (n // 20) + '<b data-oto-section=a>',
+            ''.join(f'<i data-oto-section="n{k}">x</i>\n' for k in range(n // 40))]
+
+
+def _duree(html):
+    t = time.perf_counter()
+    r(html)
+    avertissements({"roles": {"r": {"sections": ["z"]}}}, html)
+    return time.perf_counter() - t
+
+
+#: Quatre fois plus d'entrée : un coût linéaire prend environ quatre fois plus de temps
+#: (mesuré de 3 à 5 selon le cas), un coût quadratique seize fois.
+RAPPORT_MAX = 10
+
+
 def test_lineaire_au_plafond():
+    """Chaque cas adverse coûte un temps LINÉAIRE : jugé par le rapport des temps entre
+    deux tailles (n et n/4), que la vitesse du runner n'atteint pas — un temps absolu
+    (5 s) a rougi sur un runner lent (5,36 s) pour un coût resté linéaire. La borne
+    absolue, large, ne garde que l'ordre de grandeur."""
     n = 1_000_000
-    cas = ['<a b c d e f g h i j k l>' * (n // 25) + '<i data-oto-section=a>x</i>',
-           '<' * n + '<i data-oto-section=a>x</i>',
-           '<div data-oto-section=a>' + '<table>' * 400 + '</td>' * (n // 5),
-           '<div data-oto-section=a>' + ('<span data-oto-section=a>' + '<table>' * 500) * 31,
-           '<svg>' * 600 + '</svg>' * (n // 6) + '<i data-oto-section=a>x</i>',
-           '<p data-oto-section=a>x</p>' * (n // 27),
-           '<script><!--<script>' * (n // 20) + '<b data-oto-section=a>',
-           ''.join(f'<i data-oto-section="n{k}">x</i>\n' for k in range(n // 40))]
-    for html in cas:
-        t = time.perf_counter()
-        r(html)
-        avertissements({"roles": {"r": {"sections": ["z"]}}}, html)
-        assert time.perf_counter() - t < 5, html[:40]
+    for grand, petit in zip(_cas_adverses(n), _cas_adverses(n // 4)):
+        tg, tp = _duree(grand), _duree(petit)
+        if tg / tp >= RAPPORT_MAX:
+            # Un à-coup du runner sur l'une des deux mesures : la meilleure de trois tranche.
+            tg = min(tg, _duree(grand), _duree(grand))
+            tp = min(tp, _duree(petit), _duree(petit))
+        assert tg < 15, grand[:40]
+        assert tg / tp < RAPPORT_MAX, (grand[:40], round(tg, 3), round(tp, 3))
 
 
 # ── Les avertissements à l'écriture ──────────────────────────────────────────────
