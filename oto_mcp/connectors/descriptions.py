@@ -335,6 +335,20 @@ def reglages(description: dict) -> tuple:
     return tuple(description["connector"].get("settings") or ())
 
 
+def refus_de_reglage(description: dict, nom: str, valeur: str) -> Optional[str]:
+    """Why the engine would refuse `valeur` for the account's setting `nom`, by its own rule
+    (`engine.address.account_settings`, the setting judged alone); `None` when it fits. Read when a setting is
+    WRITTEN (`credentials_store`), so that a value every call would refuse is not kept. Never the value in the
+    reason: the engine's words name the setting and what it must be."""
+    from oto.connectors.engine import AccountSettingError, address
+    reglage = next(r for r in reglages(description) if r["name"] == nom)
+    try:
+        address.account_settings({"settings": [reglage]}, {nom: valeur})
+    except AccountSettingError as e:
+        return str(e)
+    return None
+
+
 def champ_du_coffre(description: dict) -> str:
     """The name of the credential field in the vault: `key` for a key, the description's own for a service account
     or for a key kept beside settings (`providers._model._decrit`: the account's fields are then one record)."""

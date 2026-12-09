@@ -18,7 +18,7 @@ import pytest
 from fastmcp import FastMCP
 
 import _decrit_d_essai as essai
-from oto_mcp import calllog, error_taxonomy, journal_secrets, providers
+from oto_mcp import calllog, egress, error_taxonomy, journal_secrets, providers
 from oto_mcp.connectors import descriptions
 from oto_mcp.connectors import verify as connector_verify
 from oto_mcp.mcp_errors import McpError
@@ -276,6 +276,10 @@ def test_a_sensitive_function_without_effect_is_refused_at_mount():
      "connector.settings with mode platform"),
     (lambda d: d["connector"].update(settings=[{"name": "api_key", "label": "K", "type": "url"}]),
      "connector.settings: api_key is also a credential field"),
+    # A consent has no record in the vault to hold a setting (`test_decrits_consentement.py`, its import).
+    (lambda d: d["connector"].update(settings=[{"name": "region", "type": "choice", "choices": ["eu"]}],
+                                     auth={"kind": "oauth2_user"}),
+     r"connector.settings with a consent \(oauth2_user\)"),
     (lambda d: d["connector"]["credential"].append({"name": "secret", "label": "S", "secret": True}),
      "the credential is not one secret of the account"),
     # A consent is served since 04/12/2026 (`tests/test_decrits_consentement.py`), but no account types in a key.
@@ -1245,12 +1249,25 @@ def _resoudre_vers(adresse: str):
     return resolver
 
 
+def _session_espionnee(vendeur, monkeypatch) -> list:
+    """The guarded session the reader asks for (`egress_transport.session`), noted, and served by the fake vendor:
+    the guard at the connection is proved on the real transport in `tests/test_egress_guard.py`."""
+    demandees: list = []
+
+    def session(**kw):
+        demandees.append(kw)
+        return vendeur.session()
+    monkeypatch.setattr(decrits.egress_transport, "session", session)
+    return demandees
+
+
 @pytest.fixture
 def a_reglage(vendeur, monkeypatch):
     """`essai` on an address, mounted; `resolve_credential_fields` answers `etat["champs"]`, the instance resolves to
-    a public address (the engine's guard, no network)."""
+    a public address (the engine's guard, no network); the guarded sessions asked for in `etat["sessions"]`."""
     from oto.tools.common import url_guard
-    etat = {"champs": {"api_key": "key-0", "instance_url": "https://send.example.test"}, "demandes": []}
+    etat = {"champs": {"api_key": "key-0", "instance_url": "https://send.example.test"}, "demandes": [],
+            "sessions": _session_espionnee(vendeur, monkeypatch)}
 
     def resoudre(nom, *a, **k):
         etat["demandes"].append(nom)
@@ -1290,6 +1307,8 @@ def test_a_call_goes_to_the_address_of_the_account_with_its_key(a_reglage, vende
     envoi = essai.envoyee(vendeur.requests[0])
     assert envoi["url"] == "https://send.example.test/api/account"
     assert envoi["headers"]["x-key"] == "key-0" and etat["demandes"] == ["essai"]
+    # sent through oto's egress guard, in the name of the account's row (a bare dict here: nobody)
+    assert etat["sessions"] == [{"connector": "essai", "field": "instance_url", "titulaire": egress.AUCUN}]
 
 
 def test_an_account_without_its_address_is_refused_before_sending(a_reglage, vendeur):
@@ -1314,12 +1333,20 @@ def test_an_address_that_is_not_public_https_is_refused_before_sending(a_reglage
 
 
 def test_the_probe_reads_the_address_from_the_fields_tested(a_reglage, vendeur):
+    """The record tested, never `config`: the call reads the record only, the probe does as well (one builder,
+    `_reglages_du_compte`). Its session goes out in the name of the row probed (`instance`)."""
+    outils, etat = a_reglage
     vendeur.answers.append((200, {"id": 7, "credits": 3}))
-    connector_verify._REGISTRY["essai"]({"api_key": "key-1", "instance_url": "https://other.example.test"}, {})
+    connector_verify._REGISTRY["essai"]({"api_key": "key-1", "instance_url": "https://other.example.test"}, {},
+                                        instance=("org", "5", ""))
     envoi = essai.envoyee(vendeur.requests[0])
     assert envoi["url"] == "https://other.example.test/api/account" and envoi["headers"]["x-key"] == "key-1"
+    assert etat["sessions"] == [{"connector": "essai", "field": "instance_url", "titulaire": ("org", "5")}]
     with pytest.raises(RuntimeError, match="settings are refused: setting instance_url is not set"):
         connector_verify._REGISTRY["essai"]({"api_key": "key-1"}, {})
+    with pytest.raises(RuntimeError, match="settings are refused: setting instance_url is not set"):
+        connector_verify._REGISTRY["essai"]({"api_key": "key-1"}, {"instance_url": "https://other.example.test"})
+    assert len(vendeur.requests) == 1
 
 
 def test_a_choice_left_empty_takes_its_default(vendeur, monkeypatch):
@@ -1331,6 +1358,7 @@ def test_a_choice_left_empty_takes_its_default(vendeur, monkeypatch):
                                    "default": "eu"}]
     champs = {"api_key": "key-0"}
     monkeypatch.setattr(decrits.access, "resolve_credential_fields", lambda nom, *a, **k: dict(champs))
+    _session_espionnee(vendeur, monkeypatch)
     outils = {t.name: t for t in decrits.monter(FastMCP("essai"), "essai", d)}
     try:
         vendeur.answers += [(200, {"id": 7, "credits": 3}), (200, {"id": 7, "credits": 3})]
@@ -1344,14 +1372,62 @@ def test_a_choice_left_empty_takes_its_default(vendeur, monkeypatch):
         "https://eu.example.test/account", "https://us.example.test/account"]
 
 
-def test_a_described_destination_is_a_url_setting_the_engine_guards():
-    """`test_egress_guard` judges the tool files; a described connector has none. Its call path is the engine's, which
-    guards an address built from a `url` setting at each request (https only, every resolved address public, no
-    redirect). So a NOT secret field of a described connector that names a destination is such a setting, never a
-    field the engine would not guard."""
-    for c in descriptions.inscrits():
-        url = {r["name"] for r in descriptions.reglages(descriptions.charger(c.name)) if r["type"] == "url"}
-        for champ in c.secret_fields:
-            if not champ.secret and any(m in champ.name.lower() for m in ("url", "host", "domain")):
-                assert champ.name in url, (c.name, champ.name)
+def test_a_setting_is_checked_when_it_is_written(monkeypatch):
+    """The engine's own rule (`engine.address.account_settings`), at the write: a value every call would refuse is not
+    kept, and the refusal names the setting and what it must be, never the value. A setting left empty is judged
+    with the other missing fields."""
+    from oto_mcp import credentials_store
+    from oto_mcp.providers._model import _decrit
+    monkeypatch.setattr(descriptions, "charger", lambda nom: _a_reglage())
+    monkeypatch.setitem(providers.REGISTRY, "essai", _decrit(
+        "essai", help="h", href="https://example.test", key_help="the token",
+        settings_help={"instance_url": "the address you log in to"}))
+    for adresse, attendu in (("http://send.example.test", "must start with https://"),
+                             ("https://send.example.test/?k=1", "must have no credentials, query")):
+        with pytest.raises(credentials_store.CredentialFieldsInvalid) as refus:
+            credentials_store.validate_fields("essai", {"api_key": "k", "instance_url": adresse})
+        assert refus.value.code == "invalid_field_value" and attendu in refus.value.message
+        assert refus.value.message.startswith("Instance address : setting instance_url")
+        assert "send.example.test" not in refus.value.message
+    assert credentials_store.validate_fields("essai", {"api_key": "k", "instance_url": "https://send.example.test"}) \
+        == {"api_key": "k", "instance_url": "https://send.example.test"}
+    with pytest.raises(credentials_store.CredentialFieldsInvalid) as refus:
+        credentials_store.validate_fields("essai", {"api_key": "k"})
+    assert refus.value.code == "missing_credentials" and "Instance address" in refus.value.message
 
+
+#: The described connectors whose accounts the vault keeps as a raw `key` (`keyed`, `secret_kind="api_key"`), on
+#: 09/12/2026. A setting added to one of them (a bump of the library) would move its key under the description's
+#: field name, in a `fields` record (`descriptions.champ_du_coffre`): every key already set would no longer be read,
+#: silently. One leaves this list only with the takeover of its rows written; a new one keyed enters it.
+_A_CLE_BRUTE = frozenset({"alma", "demodesk", "heyreach", "instantly", "metricool", "seranking"})
+
+
+def _cles_brutes_qui_changent_de_forme() -> list[str]:
+    inscrits = {c.name: c for c in descriptions.inscrits()}
+    return sorted(n for n in _A_CLE_BRUTE if n in inscrits
+                  and (not inscrits[n].keyed or descriptions.reglages(descriptions.servie(inscrits[n]))))
+
+
+def test_a_connector_kept_as_a_raw_key_gains_no_setting_before_its_rows_are_taken_over():
+    assert not _cles_brutes_qui_changent_de_forme(), (
+        "a described connector whose keys the vault keeps raw (`key`) declares a setting: its record would change "
+        "shape and the keys already set would no longer be read. Write the takeover of its rows first.")
+    inscrits = {c.name for c in descriptions.inscrits()}
+    a_cle = {c.name for c in descriptions.inscrits() if c.keyed}
+    assert a_cle - _A_CLE_BRUTE == set(), "a new described connector kept as a raw key: add it to `_A_CLE_BRUTE`"
+    assert _A_CLE_BRUTE <= inscrits, f"no longer inscribed, take out of `_A_CLE_BRUTE`: {_A_CLE_BRUTE - inscrits}"
+
+
+def test_the_raw_key_ratchet_sees_a_setting_appear(monkeypatch):
+    """The ratchet can redden: a library that gives `alma` a setting is caught."""
+    reel = descriptions.charger
+
+    def avec_reglage(nom):
+        d = reel(nom)
+        if nom == "alma":
+            d = {**d, "connector": {**d["connector"], "settings": [
+                {"name": "instance_url", "label": "Instance address", "type": "url"}]}}
+        return d
+    monkeypatch.setattr(descriptions, "charger", avec_reglage)
+    assert _cles_brutes_qui_changent_de_forme() == ["alma"]
