@@ -19,6 +19,7 @@ Les handlers vivent par DOMAINE, chacun une fonction de module appelable seule :
 | `api/uploads.py`    | réception d'un upload signé (`/api/upload/{token}`)   |
 | `api/pennylane_firm.py` | relais d'upload vers la GED Pennylane (`/api/relay/{token}`, manifeste d'un lot `/api/relay/batch/{token}`) |
 | `api/wttj.py` | lien DURABLE vers le CV d'un candidat WTTJ (`/api/wttj/resume/{token}`, 302 vers une URL fraîchement signée) |
+| `api/fichiers.py` | liens de fichiers signés servis par l'instance (`/api/files/{token}`, `/api/files/part/{token}`), relayés en flux au stockage |
 
 Les modules ANTÉRIEURS à la découpe gardent leur forme : sirene, accords —
 ils exposent un `make_routes(...)` qui reçoit les primitives en paramètres. Les retours
@@ -88,6 +89,7 @@ from . import copilot as api_copilot
 from . import uploads
 from . import pennylane_firm as api_pennylane_firm
 from . import wttj as api_wttj
+from . import fichiers as api_fichiers
 
 logger = logging.getLogger(__name__)
 
@@ -928,6 +930,15 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
         # réutilisable) : rejoue compte / org / équipe scellés, redemande le candidat à
         # WTTJ et redirige (302) vers son `resume_url` signé à l'instant (`api/wttj.py`).
         Route("/api/wttj/resume/{token}", api_wttj.resume_open, methods=["GET"]),
+        # Liens de fichiers SIGNÉS servis sous le domaine de l'instance
+        # (`OTO_MCP_FILES_BASE_URL`, `liens_fichiers.py`) au lieu de l'hôte du stockage :
+        # jeton `typ="file_get"` / `"file_part"`, aucun JWT, relais en flux de la
+        # présignature scellée (`api/fichiers.py`). `{token}` n'avale pas de `/` : la
+        # partie (`part/…`) ne collisionne pas avec la lecture.
+        Route("/api/files/{token}", api_fichiers.fichier_lire, methods=["GET"]),
+        Route("/api/files/{token}", api_fichiers.fichiers_preflight, methods=["OPTIONS"]),
+        Route("/api/files/part/{token}", api_fichiers.partie_deposer, methods=["PUT"]),
+        Route("/api/files/part/{token}", api_fichiers.fichiers_preflight, methods=["OPTIONS"]),
         # Page de partage publique server-rendered (lisible par un agent, ADR gap
         # « pages SPA non lisibles »). Servie sous dashboard.oto.ninja via Caddy.
         Route("/p/d/{token}", public.public_doc_view, methods=["GET"]),

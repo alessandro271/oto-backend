@@ -760,11 +760,13 @@ sources = [
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
   "oto_mcp/large_uploads.py",
+  "oto_mcp/liens_fichiers.py",
   "oto_mcp/fichiers_echus.py",
   "oto_mcp/capabilities/uploads.py",
   "oto_mcp/api/uploads.py",
   "oto_mcp/api/upload_page.py",
   "oto_mcp/api/media.py",
+  "oto_mcp/api/fichiers.py",
   "oto_mcp/db/upload_tokens.py",
   "oto_mcp/tools/lecture.py",
   "oto_mcp/tools/images_base64.py",
@@ -772,6 +774,7 @@ sources = [
 ]
 tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
          "tests/test_transit.py", "tests/test_large_uploads.py",
+         "tests/**/test_liens_fichiers*.py",
          "tests/test_migration_20261202_file_expiry.py",
          "tests/test_migration_20261202_large_upload_slots.py"]
 

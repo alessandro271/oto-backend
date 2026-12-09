@@ -283,6 +283,7 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `onboarding-et-profil.md` — Découverte, `me.profile`
 - `unipile.md` — split compte/canaux, DSN, identités
 - `browser-automation.md` — Browserbase, cookie-bound
+- `liens-de-fichiers.md` — les liens de fichiers signés : URL présignées du stockage, ou servis sous le domaine de l'instance (`OTO_MCP_FILES_BASE_URL`, `/api/files/{token}`, relais en flux) pour un bac à sable à liste de sortie
 - `pennylane-firm.md` — Pennylane cabinet : un jeton pour tout le portefeuille, relais d'upload `/api/relay/{token}` (transit disque assumé, cache anti-doublon), liens par lots servis par un manifeste `/api/relay/batch/{token}`
 - `email.md` — envoi per-org, quiet hours
 - `relance-comptes.md` — relancer qui n'a jamais rien fait : le comptage, l'exclusion partenaire, l'absence de signal de langue

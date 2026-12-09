@@ -1172,6 +1172,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",
              ("oto_mcp/media_store.py:87",)),
+    Variable("OTO_MCP_FILES_BASE_URL", Classe.REGLAGE, None,
+             "Base des liens de fichiers SIGNÉS (téléchargements, exports, pièces "
+             "jointes, fichiers d'app et de transit, parties d'un gros dépôt) servis "
+             "par l'instance elle-même — `<base>/api/files/<jeton>`, relayés en flux au "
+             "stockage — au lieu de l'hôte régional du stockage objet, partagé par tous "
+             "ses clients : un bac à sable à liste de sortie n'ouvre alors que le domaine "
+             "de l'instance. Son DNS doit pointer sur ce service (ce peut être "
+             "`OTO_MCP_PUBLIC_URL` elle-même). Absente ou vide, chaque lien reste l'URL "
+             "présignée du stockage, comme avant.",
+             ("oto_mcp/config.py:61",)),
     Variable("OTO_SENTRY_DSN", Classe.REGLAGE, "",
              "DSN Sentry — vide, Sentry est no-op.", ("oto_mcp/sentry_setup.py:90",)),
     Variable("OTO_SENTRY_ENV", Classe.REGLAGE, "",

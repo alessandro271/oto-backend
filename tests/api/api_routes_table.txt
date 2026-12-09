@@ -34,6 +34,10 @@ POST /api/upload/large/{token}/complete -> large_complete
 POST /api/relay/{token} -> relay_receive
 GET,HEAD /api/relay/batch/{token} -> relay_manifest
 GET,HEAD /api/wttj/resume/{token} -> resume_open
+GET,HEAD /api/files/{token} -> fichier_lire
+OPTIONS /api/files/{token} -> fichiers_preflight
+PUT /api/files/part/{token} -> partie_deposer
+OPTIONS /api/files/part/{token} -> fichiers_preflight
 GET,HEAD /p/d/{token} -> public_doc_view
 GET,HEAD,POST /o/u/{token} -> outreach_unsubscribe
 GET,HEAD,POST /o/d/{token} -> digest_unsubscribe
