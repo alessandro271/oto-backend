@@ -337,9 +337,11 @@ retrouvé les pages que les fournisseurs de données n'avaient pas, pour quelque
 ## Les gens d'une société (`waterfall_people`)
 
 **Pipecorn en tête** : sa base de personnes (`pipecorn op=people`, `live: false` — jamais une
-session LinkedIn) ne coûte aucun crédit (une recherche puise dans les limites
-d'extraction du plan de la clé) et nomme les gens en entier, à la page LinkedIn de la
-société : l'étape est `free`, donc devant tout. Elle exige `company_linkedin_url` (Pipecorn
+session LinkedIn) ne coûte aucun crédit et nomme les gens en entier, à la page LinkedIn de la
+société. Une recherche puise dans les limites d'extraction du plan de la clé : l'étape est
+`quota_only`, comme la base de lemlist — en tête sur la propre clé Pipecorn de l'appelant,
+derrière ses propres clés sur une clé partagée (`ordre._plan`), jamais comptée dans
+`max_paid_steps`. Elle exige `company_linkedin_url` (Pipecorn
 ne prend pas de domaine : sans la page, sautée — `waterfall_company` la rend) et un filtre
 de personnes au moins : les `roles` comme filtre de titre (non re-filtrés ici, la leçon de
 lemlist), sinon toutes ses séniorités. Asynchrone : soumise, relevée par

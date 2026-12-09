@@ -336,10 +336,12 @@ def _merge_organic(results: list) -> dict:
 
 
 PEOPLE_STEPS: tuple[Step, ...] = (
-    # First: Pipecorn's people database spends no credit (a search draws on the key's plan),
-    # names people fully, at the company's page. Asynchronous: submitted, then read for its
-    # own wait; still running, the cascade goes on (`falls_through`). On a shared key only
-    # where the instance opens it (`tools/pipecorn_shared.py`).
+    # First: Pipecorn's people database spends no credit, names people fully, at the
+    # company's page. A search draws on the key's extraction limits: `quota_only`, like
+    # lemlist's database below — first on the caller's own key, behind their own keys on a
+    # shared one (`ordre._plan`). Asynchronous: submitted, then read for its own wait;
+    # still running, the cascade goes on (`falls_through`). On a shared key only where the
+    # instance opens it (`tools/pipecorn_shared.py`).
     Step("pipecorn", "pipecorn", (("company_linkedin_url",),),
          _pipecorn_args, _pipecorn_people,
          "free search (no Pipecorn credits; draws on the key's plan)",
@@ -351,7 +353,7 @@ PEOPLE_STEPS: tuple[Step, ...] = (
                                 if isinstance(submitted, dict) and submitted.get("search_id")
                                 else None),
              lambda res: isinstance(res, dict) and bool(res.get("done"))),
-         poll=PIPECORN_POLL, falls_through=True, free=True,
+         poll=PIPECORN_POLL, falls_through=True, quota_only=True,
          own_key_only=True, shared_serves=_pipecorn_opened,
          explains=(
              "Pipecorn's people database — full names, current titles and LinkedIn URLs of "

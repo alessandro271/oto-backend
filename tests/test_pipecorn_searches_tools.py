@@ -3,8 +3,9 @@
 Ce fichier verrouille ce qui est propre à ces ops :
 - trois ops de l'outil `pipecorn` (le connecteur ne sert que sa paire) : `people` crée,
   `people_result` relève, `people_preview` répond ;
-- aucun crédit : chaque appel trace `provider_credits` 0 ; sur la clé de plateforme, une recherche
-  trace une `units`, un aperçu et une relève zéro ;
+- aucun crédit : chaque appel trace `provider_credits` 0 et `quantity` 0, quel que soit le nombre de
+  lignes rendues (le relevé agrégé somme `quantity` par outil, sans l'op) ; sur la clé de plateforme,
+  une recherche trace une `units`, un aperçu et une relève zéro ;
 - la clé partagée ne sert ces recherches que si l'instance les ouvre (`platform.ops`), refus AVANT
   tout envoi sinon ; ouverte, une recherche et un aperçu se résolvent AVEC les contrôles d'usage (équité
   par org, quota, blocages de dépense), une relève sans ; une recherche y extrait au plus
@@ -158,7 +159,7 @@ def test_la_releve_sert_les_personnes_sans_aucun_contact(key, trace, client):
                                "linkedin_url": "https://www.linkedin.com/in/jane-doe/",
                                "location": "Paris", "company": "Acme", "company_website": "acme.com",
                                "company_linkedin_url": PAGE}]
-    assert trace == {"quantity": 1, "provider_credits": 0}
+    assert trace == {"quantity": 0, "provider_credits": 0}
     entiere = _fn()(op="result", search_id=SEARCH, full=True)["people"][0]
     assert "email" not in entiere["lead"] and "phone" not in entiere["lead"]
     assert "email_status" not in entiere["lead"]
@@ -183,7 +184,7 @@ def test_un_statut_d_erreur_est_un_refus_nomme(key, trace, client):
 def test_l_apercu_rend_le_compte_et_25_personnes(key, trace, client):
     out = _fn()(op="preview", job_titles=["vp sales"], included_locations=["country:fr"])
     assert out["total_count"] == 1234 and out["count"] == 1
-    assert trace == {"quantity": 1, "provider_credits": 0}
+    assert trace == {"quantity": 0, "provider_credits": 0}
 
 
 # --- la clé partagée ---------------------------------------------------------------------------
@@ -211,7 +212,7 @@ def test_ouverte_par_l_instance_elle_passe_sous_les_controles_d_usage(key, trace
     key["mode"] = "platform"
     _fn()(op=op, **args)
     assert key["check_usage"] is check_usage
-    assert trace["units"] == units and trace["provider_credits"] == 0
+    assert trace == {"quantity": 0, "provider_credits": 0, "units": units}
 
 
 def test_ouvrir_la_societe_n_ouvre_pas_les_personnes(key, trace, client, ouvert):
@@ -284,7 +285,7 @@ def test_la_releve_rend_les_societes_sans_aucun_contact(key, trace, client):
                                  "linkedin_url": "https://www.linkedin.com/company/acme/",
                                  "industry": "Software", "employees": 248}]
     assert "phone" not in _societes(op="result", list_id=LISTE, full=True)["companies"][0]
-    assert trace == {"quantity": 1, "provider_credits": 0}
+    assert trace == {"quantity": 0, "provider_credits": 0}
 
 
 @pytest.mark.parametrize("status, done", [("ONGOING", False), ("SCHEDULED", False)])
@@ -303,6 +304,7 @@ def test_l_apercu_de_societes_rend_le_compte(key, trace, client):
     out = _societes(op="preview", included_locations=["country:fr"])
     assert out["total_count"] == 342 and out["companies"] == [{"name": "Acme",
                                                                "employees_band": "201-500"}]
+    assert trace == {"quantity": 0, "provider_credits": 0}
 
 
 def test_la_releve_sans_list_id_est_refusee_avant_toute_cle(key, trace, client):
@@ -322,7 +324,7 @@ def test_societes_ouvertes_par_l_instance_sous_les_controles_d_usage(key, trace,
     key["mode"] = "platform"
     _societes(op=op, **args)
     assert key["check_usage"] is check_usage
-    assert trace["units"] == units and trace["provider_credits"] == 0
+    assert trace == {"quantity": 0, "provider_credits": 0, "units": units}
 
 
 def test_ouvrir_les_personnes_n_ouvre_pas_les_societes(key, trace, client, ouvert):

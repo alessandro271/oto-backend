@@ -179,3 +179,17 @@ def test_pipecorn_ferme_reste_saute_sur_la_cle_partagee(calls):
     out = _run("waterfall_company", domain="acme.com", dry_run=True)
     pipecorn = next(a for a in out["attempts"] if a["provider"] == "pipecorn")
     assert pipecorn["code"] == "own_key_required"
+
+
+@pytest.mark.parametrize("mode", ["org", "user", "group"])
+def test_sur_sa_propre_cle_pipecorn_reste_la_premiere_fiche_payee(calls, mode):
+    """Décision de produit : une org qui a SA PROPRE clé Pipecorn garde la fiche de Pipecorn en
+    tête des fiches payées de `waterfall_company`, devant ses autres propres clés payantes (AI
+    Ark, Apollo, TheirStack, Cognism). Seuls restent devant le registre gratuit et une recherche
+    `quota_only` sur sa propre clé (la base de lemlist), qui ne facturent rien."""
+    calls["modes"] = {"pipecorn": mode, "lemlist_database": "org", "linkedin_aiark_search": "org",
+                      "apollo_enrich_organization": "org", "theirstack_companies_search": "org",
+                      "cognism_enrich_account": "org"}
+    out = _run("waterfall_company", domain="acme.com", company_name="Acme", dry_run=True)
+    keys = [a["provider"] for a in out["attempts"]]
+    assert keys[:5] == ["fr", "lemlist", "pipecorn", "aiark", "apollo"]

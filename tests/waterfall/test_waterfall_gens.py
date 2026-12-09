@@ -467,10 +467,11 @@ def test_lemlist_garde_sa_place_apres_apollo(calls):
 def test_lemlist_passe_en_tete_sur_la_cle_de_l_appelant(calls, mode):
     """Sa propre clé lemlist (org, perso, équipe) : la base de lemlist passe devant tout
     ce qui facture, Apollo sur sa propre clé compris — des noms complets qui ne facturent
-    rien. Seule la base de Pipecorn, qui ne coûte rien à l'appelant, reste devant."""
+    rien. La base de Pipecorn sur la clé partagée (`quota_only`, comme lemlist) passe
+    derrière les propres clés de l'appelant, en tête des clés partagées."""
     calls["modes"] = {"lemlist_database": mode, "apollo_search_people": "org"}
     out = _run("waterfall_people", domain="acme.fr", dry_run=True)
-    assert [a["provider"] for a in out["attempts"]][:4] == ["pipecorn", "lemlist", "apollo",
+    assert [a["provider"] for a in out["attempts"]][:4] == ["lemlist", "apollo", "pipecorn",
                                                             "google"]
 
 
@@ -855,3 +856,26 @@ def test_le_mode_tableau_laisse_pipecorn_dehors():
     from oto_mcp.waterfall import gens
     step = next(s for s in gens.PEOPLE_STEPS if s.key == "pipecorn")
     assert step.collect is not None and step.collect.tool == "pipecorn"
+
+
+@pytest.mark.parametrize("mode", ["org", "user", "group"])
+def test_sur_sa_propre_cle_pipecorn_reste_en_tete_des_gens(calls, mode):
+    """Décision de produit : une org qui a SA PROPRE clé Pipecorn garde la base de personnes de
+    Pipecorn en tête de `waterfall_people`, devant ses autres propres clés — la base de lemlist
+    (`quota_only` elle aussi) et les étapes payantes comprises."""
+    calls["modes"] = {"pipecorn": mode, "lemlist_database": "org", "apollo_search_people": "org",
+                      "linkedin_aiark_search": "org", "apify_run_sync": "org"}
+    out = _run("waterfall_people", company_linkedin_url=PIPECORN_PAGE, domain="acme.fr",
+               dry_run=True)
+    keys = [a["provider"] for a in out["attempts"]]
+    assert keys[:3] == ["pipecorn", "lemlist", "apollo"]
+
+
+def test_l_etape_pipecorn_des_gens_puise_un_quota_elle_n_est_pas_gratuite():
+    """Une recherche puise dans les limites d'extraction du plan de la clé : `quota_only`, comme
+    la base de lemlist — jamais `free`, qui la ferait passer, sur une clé partagée, devant les
+    propres clés de l'appelant ; elle ne compte pas dans `max_paid_steps`."""
+    from oto_mcp.waterfall import gens
+    from oto_mcp.waterfall.etape import _bills
+    step = next(s for s in gens.PEOPLE_STEPS if s.key == "pipecorn")
+    assert step.quota_only and not step.free and not _bills(step)

@@ -47,6 +47,9 @@ result).
   `provider_credits` = the Pipecorn credits it cost (`LOOKUP_CREDITS`): 1 a person or a
   company resolved, 3 a technology stack (per request, found or not; a 404 aside), 1 per
   job returned.
+- the six searches (`people`, `companies`, their `_result`, `_preview`) trace `quantity=0`
+  and `provider_credits=0`, whatever rows they return (the count is in the answer); on the
+  shared key `units=1` a search, 0 a read or a preview (`tools/pipecorn_searches.py`).
 
 **Units budget** (`access/credits.py`): the submission is in the perimeter, as the
 connectors library's `pipecorn.submit_enrichment`, PRICED PER KIND FOUND — the units

@@ -17,7 +17,7 @@ read back here.
 **No credit.** A people search draws on the plan's extraction limits, a company import on
 its import limits, not on the enrichment balance; the previews draw on nothing; a read is
 free. Every call traces `provider_credits` = 0 — measured, never absent: the billing lens
-bills a `pipecorn` call on it. A lead carries `email`, `email_status` and `phone`: never
+bills a `pipecorn` call on it — and `quantity` = 0, no billable result whatever rows it returns. A lead carries `email`, `email_status` and `phone`: never
 served (`without_contacts`) — a contact is the contact lookup's, priced as such.
 
 **The shared key** (any key that is not the caller's own) serves them only where the
@@ -89,12 +89,15 @@ def _company(item: dict) -> dict:
     return {k: v for k, v in out.items() if v not in (None, "", [], {})}
 
 
-def _trace(rc, *, units: int, quantity: int) -> None:
-    # `units` is the shared key's quota axis: noted on the platform key only.
+def _trace(rc, *, units: int) -> None:
+    # `quantity` keeps the tool's meaning (`tools/pipecorn.py`, Metering): 1 a billable result
+    # found, else 0 — a search, a read and a preview bill nothing, so 0 whatever rows they return
+    # (the aggregated view sums `quantity` per tool, without the op). The row count is in the
+    # answer (`count`). `units` is the shared key's quota axis: noted on the platform key only.
     if rc.is_platform:
-        session_org.note_call_trace(quantity=quantity, provider_credits=0, units=units)
+        session_org.note_call_trace(quantity=0, provider_credits=0, units=units)
     else:
-        session_org.note_call_trace(quantity=quantity, provider_credits=0)
+        session_org.note_call_trace(quantity=0, provider_credits=0)
 
 
 def check(op: str, given: dict) -> None:
@@ -123,18 +126,18 @@ def run(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
         search = answer.get("search") if isinstance(answer, dict) else None
         status = (search or {}).get("status")
         if status in _FAILED:
-            _trace(rc, units=0, quantity=0)
+            _trace(rc, units=0)
             raise McpError(ErrorData(
                 code=INVALID_PARAMS,
                 message=f"Refusal `pipecorn_search_failed`: Pipecorn stopped search {search_id} ({status}); "
                         "nothing more will come. Create it again later.",
                 data={"code": "pipecorn_search_failed", "retryable": False, "status": status}))
         if not (search or {}).get("results_ready"):
-            _trace(rc, units=0, quantity=0)
+            _trace(rc, units=0)
             return {"done": False, "search_id": search_id, "status": status or "ongoing",
                     "next_step": "Still running: read it again in a few seconds."}
         leads = [x for x in (answer.get("leads") or []) if isinstance(x, dict)]
-        _trace(rc, units=0, quantity=len(leads))
+        _trace(rc, units=0)
         found = without_contacts(leads) if given.get("full") else [_person(x) for x in leads]
         return {"done": True, "search_id": search_id, "people": found, "count": len(found),
                 "pagination": answer.get("pagination"), "pipecorn_credits": 0}
@@ -143,7 +146,7 @@ def run(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
         answer = call(lambda: client.preview_people(
             included_companies=given.get("included_companies"), keyword=given.get("keyword"), **filters))
         preview = [p for p in (answer.get("preview") or []) if isinstance(p, dict)]
-        _trace(rc, units=0, quantity=len(preview))
+        _trace(rc, units=0)
         return {"total_count": answer.get("total_count"), "people": without_contacts(preview),
                 "count": len(preview), "pipecorn_credits": 0}
 
@@ -156,7 +159,7 @@ def run(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
     answer = call(lambda: client.search_people_at_company(
         name=f"People at {page_of}", company_linkedin_url=url, company_linkedin_id=ident,
         limit=wanted, **filters))
-    _trace(rc, units=1, quantity=0)
+    _trace(rc, units=1)
     message = answer.get("message") if isinstance(answer, dict) else None
     search_id = message.get("id") if isinstance(message, dict) else None
     if not search_id:
@@ -189,18 +192,18 @@ def _companies(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
         answer = call(lambda: client.get_list(list_id))
         status = answer.get("status") if isinstance(answer, dict) else None
         if status in _LIST_FAILED:
-            _trace(rc, units=0, quantity=0)
+            _trace(rc, units=0)
             raise McpError(ErrorData(
                 code=INVALID_PARAMS,
                 message=f"Refusal `pipecorn_import_failed`: Pipecorn stopped import {list_id} ({status}); "
                         "nothing more will come.",
                 data={"code": "pipecorn_import_failed", "retryable": False, "status": status}))
         if status != "FINISHED":
-            _trace(rc, units=0, quantity=0)
+            _trace(rc, units=0)
             return {"done": False, "list_id": list_id, "status": status or "ONGOING",
                     "next_step": "Still importing: read it again in a few seconds."}
         found = [c for c in (answer.get("companies") or []) if isinstance(c, dict)]
-        _trace(rc, units=0, quantity=len(found))
+        _trace(rc, units=0)
         companies = without_contacts(found) if given.get("full") else [_company(c) for c in found]
         return {"done": True, "list_id": list_id, "companies": companies, "count": len(companies),
                 "not_found": answer.get("companies_not_found") or [], "pipecorn_credits": 0}
@@ -208,7 +211,7 @@ def _companies(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
     if op == "companies_preview":
         answer = call(lambda: client.preview_companies(**filters))
         preview = [c for c in (answer.get("preview") or []) if isinstance(c, dict)]
-        _trace(rc, units=0, quantity=len(preview))
+        _trace(rc, units=0)
         return {"total_count": answer.get("total_count"), "count": len(preview),
                 "companies": [_company(c) for c in preview], "pipecorn_credits": 0}
 
@@ -218,7 +221,7 @@ def _companies(op: str, client, rc, given: dict, call, own_key: bool) -> dict:
                    f"(`limit`); got {wanted}. Narrow it, or use your own Pipecorn key. Nothing was done.")
     answer = call(lambda: client.search_companies(
         webhook_url=pipecorn_receiver.url_de_reception(), name="Company search", limit=wanted, **filters))
-    _trace(rc, units=1, quantity=0)
+    _trace(rc, units=1)
     list_id = answer.get("id") if isinstance(answer, dict) else None
     if not list_id:
         raise McpError(ErrorData(
