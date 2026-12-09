@@ -447,6 +447,7 @@ def register(mcp: FastMCP) -> None:
             with_photo: op="people" — True = `profile.picture` stays in the default
                 view (the person's photo, `{"source": url}`), to show faces in an app
                 or store them on a row. Default False: image URLs are dropped.
+                Refused with op="companies".
             fields: keep ONLY these keys on each record; the envelope (totals,
                 pagination, trackId) always stays — without it you would think you
                 saw everything. Combine with `full=True` to project the raw record.
@@ -471,6 +472,10 @@ def register(mcp: FastMCP) -> None:
                 account=account, contact=contact, lists=lists, page=page, size=size))
         elif op == "companies":
             _reject_dead_filters(_DEAD_COMPANY_FILTERS, account=account)
+            if with_photo:
+                raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+                    "`with_photo` applies to op=\"people\" only: a company record "
+                    "carries no person's photo. Drop it, or search people.")))
             result = _run(lambda c: c.search_companies(
                 account=account, lists=lists,
                 lookalike_domains=lookalike_domains, page=page, size=size))

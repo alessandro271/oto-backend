@@ -151,7 +151,9 @@ def test_with_photo_garde_la_petite_photo_seulement():
     assert it["profile_picture_url"] == "d"
 
 
-def test_with_photo_se_rabat_sur_public_picture_url():
-    it = U._slim_search({"items": [{"id": "9", "public_picture_url": "x"}]},
+def test_with_photo_garde_la_cle_d_origine_de_public_picture_url():
+    """Seule `public_picture_url` revient : elle reste sous sa clé, sans être renommée."""
+    it = U._slim_search({"items": [{"id": "9", "public_picture_url": "x",
+                                    "public_picture_url_large": "y"}]},
                         with_photo=True)["items"][0]
-    assert it == {"id": "9", "profile_picture_url": "x"}
+    assert it == {"id": "9", "public_picture_url": "x"}

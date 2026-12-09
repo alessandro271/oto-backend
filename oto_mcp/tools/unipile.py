@@ -329,9 +329,10 @@ def _slim_search(res, *, facettes=(), page_suivante=False, with_photo=False):
       BOTH (same list) for downstream stability; the agent only needs `items`/`cursor`;
     - removes the image URLs from each result (`*picture_url*`: photo + large + background) =
       dead weight in search (the agent does not render images; a specific profile → linkedin_unipile_profile).
-      `with_photo=True` (opt-in, 26/11/2026) keeps ONE: `profile_picture_url`, the small
-      photo (filled from `public_picture_url` when only that one comes back) — for an
-      app or a CRM row that shows the person's face. `_large` and the banner still leave.
+      `with_photo=True` (opt-in, 26/11/2026) keeps ONE, under its own key: the small
+      photo `profile_picture_url`, or `public_picture_url` when only that one comes
+      back — for an app or a CRM row that shows the person's face. `_large` and the
+      banner still leave.
     Touches NOTHING else (all business fields stay).
 
     ...and SAYS what the page amputates (#536): `returned`/`truncated` as soon as
@@ -348,12 +349,12 @@ def _slim_search(res, *, facettes=(), page_suivante=False, with_photo=False):
         items = res.get("data") or []
     for it in items:
         if isinstance(it, dict):
-            photo = (it.get("profile_picture_url") or it.get("public_picture_url")
-                     if with_photo else None)
-            for k in [k for k in it if "picture_url" in k.lower()]:
+            # The photo keeps its own key: one from `public_picture_url` is not
+            # renamed `profile_picture_url`, which would hide where it came from.
+            garde = (next((k for k in ("profile_picture_url", "public_picture_url")
+                           if it.get(k)), None) if with_photo else None)
+            for k in [k for k in it if "picture_url" in k.lower() and k != garde]:
                 it.pop(k, None)
-            if photo:
-                it["profile_picture_url"] = photo
     cursor = res.get("cursor") or res.get("next_cursor")
     total = res.get("total_count")
     out = {"items": items, "cursor": cursor}
@@ -1616,9 +1617,11 @@ def register(mcp: FastMCP) -> None:
                 the connected account's LinkedIn subscription). Recruiter/Sales Nav require
                 the premium seat activated at connect (otherwise 403 "out of scope").
             cursor: Pagination cursor returned by a previous call.
-            with_photo: True = each item keeps `profile_picture_url` (the person's
-                small photo, a temporary LinkedIn CDN URL) — to show faces in an app or
-                store them on a row. Default False: image URLs are dropped (token cost).
+            with_photo: True = each item keeps the person's small photo (a temporary
+                LinkedIn CDN URL) under its own key: `profile_picture_url`, or
+                `public_picture_url` when only that one comes back — to show faces in
+                an app or store them on a row. Default False: image URLs are dropped
+                (token cost).
         """
         sub = _actor_key()
         poses = dict(company=company, location=location, industry=industry,
