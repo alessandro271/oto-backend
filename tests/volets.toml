@@ -651,6 +651,7 @@ sources = [
   "oto_mcp/capabilities/apps_sections.py",
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
+  "oto_mcp/capabilities/apps_source.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
@@ -884,5 +885,8 @@ sources = [
   "oto_mcp/capabilities/lectures_sensibles.py",
   "oto_mcp/db/lectures_sensibles.py",
   "oto_mcp/db/schema/lectures_sensibles.py",
+  # Appel d'une personne dans sa session, ou non : lit `garde.appel_indirect`. Les tests
+  # qui l'importent (`test_silae_act.py`) suivent d'eux-mêmes.
+  "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]

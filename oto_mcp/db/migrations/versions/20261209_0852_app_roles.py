@@ -48,7 +48,7 @@ from alembic import op
 from oto_mcp.db.schema.apps import ACCES_PAR_L_APP, LECTURES, ROLES
 
 revision = "20261209_0852_app_roles"
-down_revision = "20261207_1505_app_act_as"
+down_revision = "20261209_0735_effort_agents"
 branch_labels = None
 depends_on = None
 

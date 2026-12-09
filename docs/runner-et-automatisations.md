@@ -1065,7 +1065,7 @@ plafond de jetons), exactement comme `max_steps`. Atteinte, une limite conclut
 (écrit NULL). Charge du travail : `max_tokens`, `max_seconds` — présents seulement quand
 ils sont déclarés.
 
-### L'effort et le plafond de complétion appartiennent au MODÈLE (14/09/2026)
+### Le modèle porte son effort par défaut et son plafond de complétion (14/09/2026)
 
 Le catalogue porte, par modèle, l'effort de réflexion (`effort`) et le plafond de
 complétion d'un tour (`max_output_tokens`). `runner_models.charge()` n'envoie avec le
@@ -1098,6 +1098,42 @@ fournisseur.
 ⚠️ **Un `continue` relit l'effort et le plafond du `start`**, jamais le catalogue
 courant (`db.modele_du_run`). Les deux voyagent ensemble : relire l'effort sans le
 plafond faisait lever toute reprise d'un run qui raisonne (relevé en revue).
+
+### L'agent peut DÉCLARER son effort (29/11/2026)
+
+Le catalogue garde l'effort PAR DÉFAUT de chaque modèle ; un déclencheur (`oto_trigger`
+create/update) ou une flotte (`oto_fleet` create, figé comme le modèle) peut en déclarer un
+autre — le geste qu'un client fait depuis SON assistant, par les outils MCP, sans écran.
+`runner_models.charge(model, effort)` le fait l'emporter sur le catalogue **s'il est admis
+pour ce modèle** (`efforts_admis`) :
+
+| Famille / modèle | Efforts qu'un agent peut déclarer |
+|---|---|
+| `anthropic` (Claude 5 / 5.5) | `low` `medium` `high` `xhigh` `max` |
+| `claude-haiku-4-5` | aucun (il refuse tout effort) |
+| `openrouter` | `none` `minimal` `low` `medium` `high` `xhigh` `max` |
+| `mistral-medium-2604`, `mistral-small-2603` | `none` `high` |
+| `mistral-large-2512`, abonnements `sub:*` | aucun |
+
+- **Refusé à l'écriture** (`400 invalid_effort`) en nommant les valeurs admises ; `""` sur
+  `update` revient au catalogue. Il se juge contre le modèle que l'agent UTILISERA : celui
+  que pose la retouche, sinon celui qu'il porte (lu seulement quand un effort est posé) —
+  `effort=none` sur un agent Claude est refusé là où il se corrige, pas écarté sans bruit à
+  chaque run. Refus déclaré dans le contrat d'`oto_trigger` et d'`oto_fleet`.
+- **Changer de modèle juge aussi l'effort porté** : une retouche qui pose `model` sans
+  `effort` est refusée (`invalid_effort`) si l'agent porte un effort que le nouveau modèle
+  n'admet pas ; le refus propose `effort=""` ou les valeurs admises, dans la même retouche.
+- **Jamais refusé au travail** : un effort que le modèle de l'agent n'admet plus (le
+  catalogue a changé depuis) ne part pas, le catalogue reprend — plutôt qu'un 400 chez le
+  fournisseur — et le journal le dit (`runner_models.charge`, niveau `WARNING`).
+- **Le plafond de complétion reste celui du catalogue** : l'effort de l'agent ne l'ajoute
+  ni ne le retire (tous les modèles hors `anthropic` qui admettent un effort déclarent
+  déjà le leur).
+- **Le repli d'un abonnement sur une clé** (`db.claim_fallback_job`) repose l'effort du modèle d'ARRIVÉE,
+  celui du catalogue : l'effort déclaré ne voyage pas d'un modèle à l'autre.
+- **Stockage** : `runner_triggers.effort` et `runner_fleets.effort` (`TEXT`, NULL = le
+  catalogue), posées par la révision `20261209_0735_effort_agents` et par le démarrage sous
+  garde de catalogue (même DDL, ordre indifférent).
 
 ### La génération Claude 5.5 passe devant, et les agents la rejoignent (11/11/2026)
 
