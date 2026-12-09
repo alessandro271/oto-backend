@@ -14,10 +14,11 @@ import time
 import psycopg
 
 from . import (_prerequis, org_d_inscription, slack_reglage, regions_de_modeles, modeles_eteints, access_shadow, alertes_agents, copilot as copilot_store, doc_archivage, index_concurrent, index_releve, journal_calls, journal_jour, _tenant_primaire, _version_alembic, connector_instances, datastore_ns, journal_revisions, attribution_cellules, regles_de_comptes,
-               projects, recipes, revision, runner_fleets, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
+               embed_file, projects, recipes, revision, runner_fleets, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
 from ._conn import _connect
 from ._ddl_garde import GardeDdl, ddl_a_faire
 from ._schema import _SCHEMA
+from . import lectures_sensibles
 from .invitations_ressource import DDL_INDEX_RESSOURCE_ATTENTE
 
 logger = logging.getLogger(__name__)
@@ -614,15 +615,19 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # tout ce qui n'a pas encore d'embedding est marqué dirty (idempotent).
     conn.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_embed_dirty ON docs(id) WHERE embed_dirty")
+    # Une page sortie de la file en échec (`embed_sources`) n'y revient pas ici : elle
+    # reviendrait à chaque démarrage, donc à chaque bascule.
     conn.execute("UPDATE docs SET embed_dirty = TRUE "
-                 "WHERE embed_dirty = FALSE AND id NOT IN (SELECT doc_id FROM doc_embeddings)")
+                 "WHERE embed_dirty = FALSE AND id NOT IN (SELECT doc_id FROM doc_embeddings) "
+                 f"AND {embed_file.hors_echec_sql('doc', 'docs.id')}")
     # Sémantique AUSSI sur les briefs de projet (#6 C) : même outbox. Additif
     # (ADD COLUMN IF NOT EXISTS) → sûr sur la base partagée. Backfill dirty. (Les
     # couches de contexte, elles, portent leur marqueur dans `props` — voir plus bas.)
     conn.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_embed_dirty ON projects(id) WHERE embed_dirty")
     conn.execute("UPDATE projects SET embed_dirty = TRUE "
-                 "WHERE embed_dirty = FALSE AND id NOT IN (SELECT ref FROM aux_embeddings WHERE kind='brief')")
+                 "WHERE embed_dirty = FALSE AND id NOT IN (SELECT ref FROM aux_embeddings WHERE kind='brief') "
+                 f"AND {embed_file.hors_echec_sql('brief', 'projects.id')}")
     # Sémantique OPT-IN des LIGNES de datastore (#67 V2.2) : flag par namespace
     # (`semantic_search`, défaut FALSE = jamais systématique — coût variable maîtrisé)
     # + outbox `embed_dirty` sur les rows (défaut FALSE, PAS de backfill massif : une
@@ -661,6 +666,11 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # indifférent entre elles.
     if _colonne_absente(conn, "projects", projects.COLONNE_POSITION):
         conn.execute(projects.DDL_COLONNE_POSITION)
+    # L'échéance d'un fichier gardé pour un temps — la même que pose la révision
+    # `20261202_1132_file_expiry` : ordre indifférent entre elles.
+    if _colonne_absente(conn, "project_files", projects.COLONNE_EXPIRES_AT):
+        conn.execute(projects.DDL_COLONNE_EXPIRES_AT)
+        conn.execute(projects.DDL_INDEX_EXPIRES_AT)
     # Le rang d'affichage d'un lien de projet — le même que pose la révision `20261021_1615_links_position` : ordre
     # indifférent entre elles.
     if _colonne_absente(conn, "project_links", projects.COLONNE_POSITION_LIEN):
@@ -710,14 +720,17 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # `20261024_0900_docs_archivage` : ordre indifférent entre elles.
     if any(_colonne_absente(conn, "docs", c) for c in doc_archivage.COLONNES):
         conn.execute(doc_archivage.DDL_COLONNES)
+    # Le responsable d'une page et d'une procédure (`db/responsables.py`) — les mêmes que
+    # pose la révision `20261125_1700_responsables` : ordre indifférent.
+    from . import responsables
+    if _colonne_absente(conn, "docs", responsables.COLONNE):
+        conn.execute(responsables.DDL_COLONNE_PAGES)
+    if _colonne_absente(conn, "org_instructions", responsables.COLONNE):
+        conn.execute(responsables.DDL_COLONNE_PROCEDURES)
     # Le partage par défaut d'une org — la même que pose la révision
     # `20261024_1101_default_sharing` : ordre indifférent entre elles.
     if _colonne_absente(conn, "orgs", runner_triggers.COLONNE_PARTAGE_PAR_DEFAUT):
         conn.execute(runner_triggers.DDL_COLONNE_PARTAGE_PAR_DEFAUT)
-    # Le préréglage d'une personne dans une org — la même que pose la révision
-    # `20261031_0040_agent_preset` : ordre indifférent entre elles.
-    if _colonne_absente(conn, "org_members", runner_triggers.COLONNE_PRESET_PARTAGE):
-        conn.execute(runner_triggers.DDL_COLONNE_PRESET_PARTAGE)
     # L'issue que l'agent a conclue de son travail, et sa note (`issues_des_travaux`) —
     # les mêmes que pose la révision `20261109_2105_issue_des_travaux` : ordre indifférent.
     from . import issues_des_travaux
@@ -730,6 +743,20 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # ordre indifférent.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_OUTILS_ANNULES):
         conn.execute(runner_triggers.DDL_COLONNE_OUTILS_ANNULES)
+    # Commentaires de CELLULE et de COLONNE d'un tableau (`datastore_commentaires`) —
+    # les mêmes ordres que la révision `20261207_1200_doc_cell_comments` : ordre
+    # indifférent. Chacun gardé par le catalogue : sur une base à jour, aucun verrou.
+    from . import datastore_commentaires as _commentaires_tableau
+    if _colonne_absente(conn, "datastore_row_comments", _commentaires_tableau.COLONNE_CIBLE):
+        conn.execute(_commentaires_tableau.DDL_COLONNE_CIBLE)
+    if conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = "
+            "'datastore_row_comments' AND column_name = 'row_id' AND is_nullable = 'NO'"
+    ).fetchone():
+        conn.execute(_commentaires_tableau.DDL_LIGNE_FACULTATIVE)
+    conn.execute(_commentaires_tableau.DDL_CONTRAINTE_CIBLE)
+    if _index_absent(conn, _commentaires_tableau.INDEX_COLONNE):
+        conn.execute(_commentaires_tableau.DDL_INDEX_COLONNE)
     # Le message au client et les messages Slack partis, sur l'épisode (`alertes_slack`) —
     # les mêmes que pose la révision `20261109_2120_alertes_slack` : ordre indifférent.
     from . import alertes_slack
@@ -814,6 +841,13 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     if not index_concurrent.scalaire_de(conn)(_paths.SQL_FONCTION_VALEURS_PRESENTE):
         conn.execute(_paths.DDL_FONCTION_VALEURS_TEXTE)
     for index in _search.INDEX_VALEURS:
+        index_concurrent.poser_au_demarrage(conn, index)
+    # Les pages de travail à part des sources brutes (`docs.kind`) : leurs index
+    # partiels sous le même verdict — construits ici sur une base neuve seulement ; une
+    # base servie les reçoit de la révision `20261120_2240_docs_par_genre`.
+    from . import projects as _projects
+    for index in (*_search.INDEX_PAGES_DE_TRAVAIL, _projects.INDEX_TRAVAIL_PAR_PROJET,
+                  _projects.INDEX_SOURCES_RECENTES):
         index_concurrent.poser_au_demarrage(conn, index)
     # Le texte des valeurs servies MATÉRIALISÉ par ligne (16/10/2026) : colonnes,
     # déclencheur qui les remplit à chaque écriture de `data` (ancien code compris,
@@ -903,8 +937,8 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     conn.execute("ALTER TABLE option_comps ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ")
     # ADR 0043 bascule Stancer→Mollie (2026-07-24) : réaligne l'index partiel
     # de la file de réconciliation sur les statuts terminaux MOLLIE (le
-    # prédicat doit matcher billing_payments.TERMINAL_PAYMENT_STATUSES pour
-    # que l'index serve). Tables billing dormantes → drop/recreate sans coût.
+    # prédicat suivait les statuts terminaux du runner de facturation, retiré par
+    # #1104). Tables billing dormantes → drop/recreate sans coût.
     # Reposé SEULEMENT si le prédicat a changé : le couple DROP/CREATE tournait à
     # chaque boot, sous `AccessExclusiveLock` sur l'index et `ShareLock` sur la table.
     _reposer_index(conn, "idx_billing_payments_open",
@@ -938,6 +972,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
         conn.execute(rowlock.DDL_COLONNE_DERNIERE_PRISE)
     if _index_absent(conn, rowlock.INDEX_FILE):
         conn.execute(rowlock.DDL_INDEX_FILE)
+    # Les lignes que tient un RUN (`claimed_run = %s`), sous le verdict CONCURRENTLY :
+    # construit ici sur une base neuve seulement ; une base servie le reçoit de la
+    # révision `20261204_1600_lignes_par_run` ou à la main. APRÈS la colonne.
+    index_concurrent.poser_au_demarrage(conn, rowlock.INDEX_PAR_RUN)
     # La RÉVISION de ligne (12/09/2026) : colonne `rev` + le premier déclencheur du
     # dépôt, qui l'avance quelle que soit la version du code qui écrit (bleu/vert sur
     # base partagée). Posé seulement s'il manque — cf. `db/revision.py`. Appelé par le
@@ -950,6 +988,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # QUI A TROUVÉ chaque case (en-tête des colonnes) : sa table et son déclencheur à
     # part, APRÈS le journal dont il lit l'interrupteur — cf. `db/attribution_cellules.py`.
     attribution_cellules.poser_attribution(conn)
+    # L'AJOUT SEUL du journal des lectures sensibles (#2029), tenu par la base : après
+    # `_SCHEMA`, qui crée la table ; déclencheur posé seulement s'il manque — cf.
+    # `db/lectures_sensibles.poser_ajout_seul`.
+    lectures_sensibles.poser_ajout_seul(conn)
     # Le journal et la garde des RÈGLES de comptes (#1499) : après `_SCHEMA`, qui crée
     # leurs tables ; déclencheurs posés seulement s'ils manquent — cf.
     # `db/regles_de_comptes.py`.

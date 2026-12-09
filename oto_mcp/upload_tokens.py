@@ -135,6 +135,29 @@ def verify(token: str, typ: str = "upload") -> Optional[dict]:
     return data
 
 
+def why_refused(token: str, typ: str = "upload") -> str:
+    """Why `verify` refused `token`, in one sentence for the caller: EXPIRED (signed,
+    right family, past `exp`) or ALTERED (anything else). Both stay
+    `invalid_or_expired_token`; the sentence tells a caller who minted the link seconds
+    ago that the TTL is not the problem — the URL it sent is not the one it was given
+    (an agent retyping a long signed link into a shell command is the usual cause)."""
+    try:
+        p_b64, sig_b64 = token.split(".", 1)
+        payload = _b64url_decode(p_b64)
+        signed = hmac.compare_digest(
+            _b64url_decode(sig_b64), hmac.new(_secret(), payload, hashlib.sha256).digest())
+        data = json.loads(payload) if signed else None
+    # noqa: SILENT — an unreadable token is the "altered" answer
+    except Exception:
+        data = None
+    if isinstance(data, dict) and data.get("typ") == typ:
+        return ("This link has expired (it lives 15 minutes and serves once): mint "
+                "a new one.")
+    return ("This link is not the one that was issued: its signature does not match. "
+            "Send the URL exactly as `oto_upload_url` returned it (copy it, never "
+            "retype it), or mint a new one.")
+
+
 def target_label(target: dict, lang: str = "en") -> str:
     """Libellé humain de la cible (page d'upload GET, servie SANS authentification).
     Pas de secret, pas de contenu — et depuis oto#86, plus aucun IDENTIFIANT
@@ -334,7 +357,8 @@ def import_rows(sub: str, target: dict, rows: list, *, deadline: float,
     store = ds.make_store(sub)
     ns_id = int(target["ns_id"])
     # Retired-word refusals are judged on the whole file before the first slice.
-    mdp.controler(*(r for r in rows[resume_from:] if isinstance(r, dict)))
+    mdp.controler(*rows[resume_from:], lot=True, key=target.get("key"),
+                  premier_rang=resume_from + 1)
     # oto#124: so are undeclared columns — nothing written.
     try:
         cnd.juger_le_lot(store._schema_of(ns_id), rows[resume_from:])
@@ -461,6 +485,25 @@ def _resolve_content_type(target: dict, request_ct: Optional[str]) -> str:
     return "application/octet-stream"
 
 
+def juger_fichier_projet(target: dict, data: bytes, request_ct: Optional[str]) -> str:
+    """Le type d'un fichier de projet, jugé sur l'extension de son nom et ses octets
+    (`media_store.PROJECT_FILE_EXTENSIONS`) — ou `UploadError(415, "file_type")`. Appelée AVANT
+    de consommer un lien signé (un refus ne brûle pas le lien) et de nouveau au dépôt
+    (`deposer_fichier_projet`, qui sert aussi `oto_import`)."""
+    try:
+        return media_store.type_de_fichier_projet(
+            data, _resolve_content_type(target, request_ct), target.get("filename"))
+    except media_store.MediaError as e:
+        raise UploadError(e.status, e.code, str(e))
+
+
+def juger_avant_consommation(target: dict, data: bytes, request_ct: Optional[str]) -> None:
+    """Ce qui se juge sur les seuls octets, avant que le jeton à usage unique ne soit
+    consommé : aujourd'hui le type d'un fichier de projet."""
+    if target.get("kind") == "project_file":
+        juger_fichier_projet(target, data, request_ct)
+
+
 def deposer_fichier_projet(sub: str, target: dict, data: bytes,
                            request_ct: Optional[str]) -> dict:
     """Range `data` en fichier du projet de `target` et rend la LIGNE créée (son id
@@ -472,12 +515,13 @@ def deposer_fichier_projet(sub: str, target: dict, data: bytes,
     from . import db  # lazy : évite tout cycle d'import au boot
     pid = int(target["project_id"])
     filename = target.get("filename") or "file"
-    # Le type DÉCLARÉ ne fait que départager ; ce qui est écrit et enregistré est
-    # le type SERVI, décidé sur le contenu (#562).
-    ctype = media_store.type_servi(data, _resolve_content_type(target, request_ct)).content_type
+    # Le type rangé est celui que la table lie à l'extension du nom, octets vérifiés
+    # (`media_store.PROJECT_FILE_EXTENSIONS`), sinon 415 (CASA 5.2.1) ; le déclaré n'y
+    # entre pas. Hors image, PDF, audio et vidéo, il est écrit neutre, en téléchargement.
+    ctype = juger_fichier_projet(target, data, request_ct)
     try:
-        key = media_store.upload_object("project-files", str(pid), data, ctype,
-                                        filename, max_bytes=max_bytes())
+        key = media_store.upload_fichier_projet(pid, data, ctype, filename,
+                                                max_bytes=max_bytes())
     except media_store.MediaError as e:
         raise UploadError(e.status, e.code, str(e))
     row = db.add_project_file(pid, key, filename, mime=ctype, size_bytes=len(data),
