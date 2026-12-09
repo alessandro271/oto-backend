@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import db, media_store, ownership
 from ..db import functions as db_functions
-from ..functions import contract, executor, places
+from ..functions import contract, distant, executor, places
 from . import _bac_occupe, _code_humain
 from ._authz import BY_OP, ORG_MEMBER_OPT, SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -374,8 +374,8 @@ async def _function(ctx: ResolvedCtx, inp: FunctionInput) -> dict:
     # file, rien n'est lancé.
     await run_in_threadpool(_fonction, ctx, inp)
     try:
-        async with places.place_async(ctx.sub, executor.DELAI_S + places.MARGE_ARRET_S,
-                                      org_id=ctx.org_id, pour_le_fil=True):
+        duree = executor.DELAI_S + places.MARGE_ARRET_S + distant.attente_ouverture_s()
+        async with places.place_async(ctx.sub, duree, org_id=ctx.org_id, pour_le_fil=True):
             return await run_in_threadpool(_dispatch, ctx, inp)
     except places.BacASableOccupe as e:
         raise _bac_occupe.refus(e) from None
