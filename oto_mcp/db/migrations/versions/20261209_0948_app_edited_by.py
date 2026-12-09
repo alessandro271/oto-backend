@@ -1,5 +1,6 @@
 """Apps : qui a écrit l'état vivant et le brouillon (`apps.edited_by`,
-`apps.draft_edited_by`), à côté de leur auteur (`updated_by`, `draft_by`).
+`apps.draft_edited_by`), à côté de leur auteur (`updated_by`, `draft_by`) ; et l'auteur
+de chaque version gardée (`app_revisions.author`), à côté de qui l'a écrite.
 
 Des colonnes NEUVES sur une table déjà posée — le DDL est le fragment
 `db/schema/apps.py::EDITEUR`, exécuté tel quel (`ADD COLUMN IF NOT EXISTS`) : le
@@ -12,7 +13,7 @@ change ni ses tableaux ni ses agents (`docs/apps.md` § Modifier une app sans se
 tableaux) : ces colonnes disent qui a écrit. **Personne ne gagne d'accès** : l'auteur, et
 donc ce que l'app peut lire, ne change pas.
 
-**Verrous.** `AccessExclusiveLock` bref sur `apps` (catalogue seul : colonnes nullables
+**Verrous.** `AccessExclusiveLock` bref sur `apps` et `app_revisions` (catalogue seul : colonnes nullables
 sans défaut, aucune réécriture). `lock_timeout` 5 s : un échec propre se rejoue.
 
 **Ordre avec le code : indifférent.** Le démarrage pose les colonnes avant de servir ;
@@ -45,5 +46,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(_ATTENTE_MAX)
+    op.execute("ALTER TABLE app_revisions DROP COLUMN IF EXISTS author")
     for col in ("edited_by", "draft_edited_by"):
         op.execute(f"ALTER TABLE apps DROP COLUMN IF EXISTS {col}")

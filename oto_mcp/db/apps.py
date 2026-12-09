@@ -342,10 +342,11 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
     remplace = published or manifest is not None or html is not None
     conn.execute(
         "INSERT INTO app_revisions (app_id, title, manifest, html, thumbnail, edited_by, "
-        "published_at, note, saved_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "author, published_at, note, saved_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (app_id, prior["title"], Jsonb(prior["manifest"]), prior["html"],
          Jsonb(prior["thumbnail"]) if prior["thumbnail"] is not None else None,
-         prior.get("edited_by") or prior["updated_by"],
+         prior.get("edited_by") or prior["updated_by"], prior["updated_by"],
          prior.get("published_at") if remplace else None,
          prior.get("version_note") if remplace else None, prior.get("updated_at")),
     )
@@ -359,11 +360,17 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
             (app_id, app_id, garde),
         )
     _purger_au_budget(conn, app_id)
-    # `by` = l'AUTEUR, dont les droits bornent l'app ; `edited_by` = qui écrit. Un
-    # éditeur qui n'atteint pas tous les tableaux de l'app écrit sans en devenir
-    # l'auteur (`capabilities/apps.py::_auteur_garde`) : les deux diffèrent alors.
-    sets = ["updated_at = NOW()", "updated_by = %s", "edited_by = %s", *extra_sets]
-    params: list = [by, edited_by or by]
+    # `by` = l'AUTEUR, dont les droits bornent l'app ; `edited_by` = qui a écrit son
+    # code. Un éditeur qui n'atteint pas tous les tableaux de l'app écrit sans en devenir
+    # l'auteur (`capabilities/apps.py::_auteur_garde`) : les deux diffèrent alors, et
+    # chaque geste de l'app demande l'accord du lecteur (`apps_appel.accord_exige`).
+    # L'auteur en place qui ne change que la carte (titre, vignette) ne reprend pas à son
+    # nom le code d'un autre : `edited_by` reste.
+    sets = ["updated_at = NOW()", "updated_by = %s", *extra_sets]
+    params: list = [by]
+    if remplace or (edited_by or by) != by or by != prior["updated_by"]:
+        sets.append("edited_by = %s")
+        params.append(edited_by or by)
     if title is not None:
         sets.append("title = %s")
         params.append(title)
@@ -377,10 +384,12 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
         sets.append("thumbnail = %s")
         params.append(Jsonb(thumbnail) if thumbnail is not None else None)
     if prior["acts_as"]:
-        if prior["acts_as"] != by:
+        if prior["acts_as"] != (edited_by or by):
             # Le prêt vaut pour le code que la personne nommée a approuvé : toute écriture
             # par quelqu'un d'autre le SUSPEND, jusqu'à ce qu'elle prête à nouveau, sur la
-            # version qu'elle a lue (`op=act_as`, `expected_rev`).
+            # version qu'elle a lue (`op=act_as`, `expected_rev`). Jugé sur qui ÉCRIT
+            # (`edited_by`), jamais sur l'auteur gardé : un éditeur sans les tableaux
+            # écrit sous l'auteur d'avant, qui peut être la personne nommée.
             sets.append("acts_as_manifest = NULL")
         elif manifest is not None:
             # Réécrit par elle, le prêt la suit — s'il valait encore : sa propre écriture
@@ -483,7 +492,8 @@ def revisions(app_id: int, limit: int = MAX_REVISIONS + MAX_PUBLISHED) -> list[d
     révisions ordinaires gardées ET les versions publiées, que la purge garde à part."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, app_id, title, edited_by, created_at, published_at, note, saved_at "
+            "SELECT id, app_id, title, edited_by, author, created_at, published_at, note, "
+            "saved_at "
             "FROM app_revisions WHERE app_id = %s ORDER BY id DESC LIMIT %s",
             (app_id, limit),
         ).fetchall()
@@ -494,8 +504,9 @@ def revision(app_id: int, revision_id: int) -> Optional[dict]:
     autre app ne se restaure pas ici."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, app_id, title, manifest, html, thumbnail, edited_by, created_at, "
-            "published_at, note, saved_at FROM app_revisions WHERE id = %s AND app_id = %s",
+            "SELECT id, app_id, title, manifest, html, thumbnail, edited_by, author, "
+            "created_at, published_at, note, saved_at FROM app_revisions "
+            "WHERE id = %s AND app_id = %s",
             (revision_id, app_id),
         ).fetchone()
 

@@ -188,4 +188,7 @@ EDITEUR = """
 -- les deux diffèrent alors. NULL = l'auteur (états d'avant ces colonnes).
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS edited_by TEXT;
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_edited_by TEXT;
+-- Chaque version gardée garde aussi son AUTEUR, à côté de qui l'a écrite (`edited_by`).
+-- NULL = révision d'avant cette colonne.
+ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS author TEXT;
 """

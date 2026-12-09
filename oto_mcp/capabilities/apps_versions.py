@@ -122,10 +122,12 @@ def publier(ctx: ResolvedCtx, row: dict, expected_rev: Optional[str], note: Opti
     if courant["rev"] != expected_rev:
         raise _conflit(db.app_versions.DraftConflict(courant["rev"]))
     # Qui publie sans atteindre tout ce que le brouillon déclare le publie quand même si
-    # l'auteur du brouillon l'atteint encore : celui-ci reste l'auteur de l'app.
+    # l'auteur du brouillon l'atteint encore ET que le brouillon déclare ce que la
+    # version en ligne déclare déjà : celui-ci reste l'auteur de l'app.
     manifest, auteur = checked_manifest(
         ctx, org_de_l_app(row), courant["manifest"],
-        base={"manifest": courant["manifest"], "updated_by": courant["by"]})
+        base={"manifest": courant["manifest"], "updated_by": courant["by"]},
+        en_ligne=row["manifest"])
     extra = avertir(manifest, courant["html"])
     try:
         out = db.app_versions.publish(row["id"], by=auteur, edited_by=ctx.sub,
@@ -165,5 +167,6 @@ def version(row: dict, revision_id: Optional[int]) -> dict[str, Any]:
     old = db.apps.revision(row["id"], int(revision_id))
     _require(old is not None, "unknown_revision", "No such revision of this app.", 404)
     return {k: old.get(k) for k in ("id", "title", "manifest", "html", "thumbnail",
-                                    "edited_by", "created_at", "saved_at", "published_at",
+                                    "edited_by", "author", "created_at", "saved_at",
+                                    "published_at",
                                     "note")}

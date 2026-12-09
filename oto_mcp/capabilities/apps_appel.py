@@ -286,6 +286,20 @@ class AppConsentOut(BaseModel):
     # Le nombre de gestes que ce jeton couvre : toujours `GESTES_PAR_ACCORD` (1).
     gestures: int = GESTES_PAR_ACCORD
     summary: AppGestureSummary
+    # La version servie a été écrite par une autre personne que son auteur
+    # (`accord_exige`) : le clic dans l'app ne vaut PAS accord, l'hôte affiche
+    # `summary` dans son chrome et attend la confirmation du lecteur.
+    confirm: bool = False
+
+
+def accord_exige(app: dict) -> bool:
+    """La version servie (ou l'aperçu du brouillon) a-t-elle été écrite par une autre
+    personne que son AUTEUR, celui dont les droits la bornent ? Un éditeur sans les
+    tableaux l'écrit sans en devenir l'auteur (`apps.py::_auteur_garde`) : son code tourne
+    chez des lecteurs qui ont ce qu'il n'a pas. Alors chaque geste (écriture vers un
+    tableau, entrée d'agent, dépôt) demande l'accord explicite du lecteur, avec ce qui
+    part affiché — jamais le seul clic dans l'app."""
+    return bool(app.get("edited_by")) and app["edited_by"] != app["updated_by"]
 
 
 def _refus(status: int, code: str, msg: str) -> AuthzDenied:
@@ -323,7 +337,7 @@ def _app_pour(ctx: ResolvedCtx, app_id: int, draft: bool = False,
         # Un aperçu de brouillon ne PRÊTE jamais (`_preteur`) : son manifeste n'est pas
         # celui qu'une personne a prêté.
         app = {**app, "manifest": brouillon["manifest"], "updated_by": brouillon["by"],
-               "_brouillon": True}
+               "edited_by": brouillon["edited_by"], "_brouillon": True}
     # Après le brouillon : un lecteur qui le demande reçoit le refus du brouillon, qu'il
     # en existe un ou non — jamais un indice.
     if geste_ and not peut_cliquer(ctx.sub, int(app["id"])):
@@ -903,7 +917,7 @@ def _consent(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
     db.apps.consent_issue(int(app["id"]), ctx.sub, inp.action, _empreinte(inp),
                           _hash_jeton(jeton), ttl)
     return {"consent": jeton, "expires_in": ttl, "gestures": GESTES_PAR_ACCORD,
-            "summary": resume}
+            "summary": resume, "confirm": accord_exige(app)}
 
 
 # Les lectures de tableau d'une app ouverte : UN emprunt au pool pour tout l'appel

@@ -81,7 +81,7 @@ PAR_LOTS: dict[str, tuple[str, ...]] = {
     "nodes": ("owner_id",),
     "doc_revisions": ("edited_by",),
     "apps": ("created_by", "updated_by", "draft_by", "acts_as", "edited_by", "draft_edited_by"),
-    "app_revisions": ("edited_by",),
+    "app_revisions": ("edited_by", "author"),
     "docs": ("created_by", "updated_by", "verified_by", "owner_sub"),
     "project_activity": ("sub",),
     "usage_signals": ("sub", "resolved_by"),

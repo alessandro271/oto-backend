@@ -673,6 +673,8 @@ def editeur(seams, monkeypatch):
         return dict(row, **{k: v for k, v in fields.items() if v is not None and v is not ...},
                     updated_by=by, edited_by=edited_by)
     monkeypatch.setattr(db.apps, "update", update)
+    from oto_mcp.capabilities import apps_auteur_prevenu
+    monkeypatch.setattr(apps_auteur_prevenu, "prevenir", lambda avant, apres: False)
     seams["ecrit"] = vus
     return seams
 
@@ -708,6 +710,8 @@ def test_le_manifeste_resolu_par_l_auteur_est_celui_ecrit(editeur):
     {"tables": {"t": {"table": "99", "fields": ["score"]}, "u": {"table": "99"}}},
     # Un agent en plus.
     {**SANS, "agents": {"a": 9}},
+    # Le dépôt de fichiers ouvert.
+    {**SANS, "files": True},
 ])
 def test_un_editeur_sans_les_tableaux_ne_change_pas_ce_que_l_app_declare(editeur, manifest):
     e = _refus(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=manifest)))
@@ -749,6 +753,45 @@ def test_publier_un_brouillon_sans_ses_tableaux_garde_son_auteur(editeur, monkey
     monkeypatch.setattr(db.app_versions, "publish", publish)
     A._app(CTX, A.AppInput(op="publish", app_id=5, expected_rev="d1"))
     assert vus == [("auteur", "u1", "99")]
+
+
+def test_publier_un_brouillon_qui_declare_autre_chose_qu_en_ligne_est_refuse(
+        editeur, monkeypatch):
+    """Un éditeur qui n'est pas l'auteur ne publie que ce que la version en ligne déclare
+    déjà : un brouillon de l'auteur qui ouvre le dépôt de fichiers lui est refusé."""
+    brouillon = {"manifest": {**SANS, "files": True}, "html": "<p>d</p>", "by": "auteur",
+                 "edited_by": "auteur", "at": "t", "rev": "d1"}
+    monkeypatch.setattr(db.app_versions, "draft", lambda i: brouillon)
+    monkeypatch.setattr(db.app_versions, "publish",
+                        lambda *a, **k: pytest.fail("publié"))
+    with pytest.raises(AuthzDenied) as e:
+        A._app(CTX, A.AppInput(op="publish", app_id=5, expected_rev="d1"))
+    assert e.value.code == "invalid_manifest"
+
+
+@pytest.mark.parametrize("ecrit, attendu", [
+    ({"updated_by": "a", "edited_by": None}, False),
+    ({"updated_by": "a", "edited_by": "a"}, False),
+    ({"updated_by": "a", "edited_by": "e"}, True),
+])
+def test_un_geste_demande_l_accord_si_un_autre_que_l_auteur_a_ecrit(ecrit, attendu):
+    from oto_mcp.capabilities import apps_appel as C
+    assert C.accord_exige(ecrit) is attendu
+
+
+@pytest.mark.parametrize("avant, apres, attendu", [
+    # L'auteur écrit lui-même : personne à prévenir.
+    ({"updated_by": "a", "edited_by": "a"}, {"updated_by": "a", "edited_by": "a"}, None),
+    # Un autre écrit après l'auteur : l'auteur est prévenu.
+    ({"updated_by": "a", "edited_by": None}, {"updated_by": "a", "edited_by": "e"}, "a"),
+    # Le même continue sa série : une fois suffit.
+    ({"updated_by": "a", "edited_by": "e"}, {"updated_by": "a", "edited_by": "e"}, None),
+    # Un deuxième éditeur prend la suite : prévenu de nouveau.
+    ({"updated_by": "a", "edited_by": "e"}, {"updated_by": "a", "edited_by": "f"}, "a"),
+])
+def test_l_auteur_est_prevenu_au_debut_d_une_serie(avant, apres, attendu):
+    from oto_mcp.capabilities import apps_auteur_prevenu as P
+    assert P.a_prevenir(avant, apres) == attendu
 
 
 def test_ecrire_le_brouillon_sans_ses_tableaux_garde_son_auteur(editeur, monkeypatch):

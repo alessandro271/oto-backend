@@ -18,6 +18,7 @@ def monde(live, monkeypatch):
     from oto_mcp.capabilities import resources as R
     from oto_mcp.datastore.core import make_store
     monkeypatch.setattr(R.email, "send_resource_shared_email", lambda to, **kw: True)
+    monkeypatch.setattr(R.email._gabarits, "send_app_edited_email", lambda to, **kw: True)
     u = uuid.uuid4().hex[:8]
     auteur, editeur, lecteur = f"auteur_{u}", f"editeur_{u}", f"lecteur_{u}"
     for s in (auteur, editeur, lecteur):
@@ -132,3 +133,77 @@ def test_les_roles_comptent_comme_une_declaration():
     assert A._ouvre({**base, "roles": {"user": {}}}) != A._ouvre(
         {**base, "roles": {"user": {"tables": {}}}})
     assert A._ouvre({**base, "default_role": "a"}) != A._ouvre({**base, "default_role": "b"})
+
+
+def test_l_ecriture_d_un_editeur_suspend_le_pret_de_l_auteur(monde):
+    """Le prêt (`op=act_as`) vaut pour le code que la personne nommée a approuvé : un
+    éditeur sans les tableaux écrit en gardant l'auteur, qui est ici la personne
+    nommée — le prêt est suspendu quand même, jugé sur qui ÉCRIT."""
+    from oto_mcp import db
+    m = monde
+    db.apps.poser_apps_act_as(m["org"], True)
+    db.apps.set_acts_as(m["app"], m["auteur"], _ligne(m)["rev"])
+    assert _ligne(m)["acts_as_current"] is True
+    out = _app(m, m["editeur"], op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    app = _ligne(m)
+    assert (app["updated_by"], app["edited_by"]) == (m["auteur"], m["editeur"])
+    assert not app["acts_as_current"]
+    assert any("no longer lends" in w for w in out.get("warnings", []))
+
+
+def test_chaque_version_garde_son_auteur_et_son_editeur(monde):
+    m = monde
+    _app(m, m["editeur"], op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    _app(m, m["auteur"], op="patch", edits=[{"find": "v2", "replace": "v3"}])
+    revs = _app(m, m["auteur"], op="revisions")["revisions"]
+    # La plus récente garde l'état écrit par l'éditeur, sous l'auteur.
+    assert (revs[0]["author"], revs[0]["edited_by"]) == (m["auteur"], m["editeur"])
+    assert (revs[1]["author"], revs[1]["edited_by"]) == (m["auteur"], m["auteur"])
+
+
+def test_l_auteur_est_prevenu_une_fois_par_serie(monde, monkeypatch):
+    from oto_mcp import email
+    m = monde
+    envois = []
+    monkeypatch.setattr(email._gabarits, "send_app_edited_email",
+                        lambda to, **kw: envois.append((to, kw["editor"])) or True)
+    _app(m, m["editeur"], op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    _app(m, m["editeur"], op="patch", edits=[{"find": "v2", "replace": "v3"}])
+    assert envois == [(f"{m['auteur']}@example.test", f"{m['editeur']}@example.test")]
+    _app(m, m["auteur"], op="patch", edits=[{"find": "v3", "replace": "v4"}])
+    _app(m, m["editeur"], op="update", title="Encore")
+    assert len(envois) == 2
+
+
+def test_un_geste_demande_l_accord_quand_un_autre_a_ecrit(monde):
+    """Écrite par une autre personne que son auteur, la version servie demande l'accord
+    du lecteur à chaque geste (`confirm`) ; l'auteur qui ne change que la carte ne la
+    reprend pas à son nom, il la reprend en réécrivant son code."""
+    from oto_mcp.capabilities import apps_appel as C
+    m = monde
+    assert C.accord_exige(_ligne(m)) is False
+    _app(m, m["editeur"], op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    assert C.accord_exige(_ligne(m)) is True
+    _app(m, m["auteur"], op="update", title="Carte")
+    assert C.accord_exige(_ligne(m)) is True
+    _app(m, m["auteur"], op="patch", edits=[{"find": "v2", "replace": "v3"}])
+    assert C.accord_exige(_ligne(m)) is False
+
+
+def test_l_editeur_ne_publie_que_les_declarations_en_ligne(monde):
+    """Un brouillon de l'auteur qui ouvre le dépôt de fichiers : l'éditeur sans les
+    tableaux ne le publie pas (refusé, rien d'écrit) ; l'auteur, si."""
+    from oto_mcp.capabilities._types import AuthzDenied
+    m = monde
+    _app(m, m["auteur"], op="set_drafts", enabled=True)
+    manifest = dict(_ligne(m)["manifest"], files=True)
+    recu = _app(m, m["auteur"], op="update", manifest=manifest)
+    rev = _app(m, m["auteur"], op="get", draft=True)["app"]["rev"]
+    avant = _ligne(m)["rev"]
+    with pytest.raises(AuthzDenied) as e:
+        _app(m, m["editeur"], op="publish", expected_rev=rev)
+    assert e.value.code == "invalid_manifest"
+    assert _ligne(m)["rev"] == avant
+    assert recu["target"] == "draft"
+    _app(m, m["auteur"], op="publish", expected_rev=rev)
+    assert _ligne(m)["manifest"]["files"] is True

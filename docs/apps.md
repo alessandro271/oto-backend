@@ -133,37 +133,24 @@ d'`ownership` (`apps.owner_type/owner_id`, partages dans `resource_grants`,
 
 ## Modifier une app sans ses tableaux
 
-Décidé le 25/11/2026 : **un éditeur d'une app la modifie même s'il n'a reçu aucun de ses
-tableaux** (`capabilities/apps.py::_auteur_garde`). Avant, toute écriture faisait de son
-auteur celui de l'app, et un éditeur sans les tableaux était refusé (`would_break_app`,
-`invalid_manifest`) — il aurait cassé l'app pour tous ses lecteurs.
+**Un éditeur d'une app la modifie même s'il n'a pas reçu ses tableaux.**
 
-- **Qui atteint tout ce que l'app déclare en devient l'auteur**, comme avant.
-- **Qui n'atteint pas tout écrit quand même, et l'auteur RESTE celui d'avant**
-  (`updated_by`, `draft_by` pour un brouillon), dont les droits bornent toujours chaque
-  lecteur. `edited_by` (`draft_edited_by`) dit qui a écrit ; l'historique
-  (`app_revisions.edited_by`) nomme qui a écrit chaque état, pas son auteur. Servi
-  partout où l'app s'écrit : `update` (HTML, titre, vignette, manifeste), `patch`,
-  `restore`, brouillon et `publish` ; `op=validate` dit bon un tel manifeste.
-- **Une borne** : il ne change ni les tableaux (numéro, `fields`, `set`, `add`), ni les
-  agents que l'app déclare, ni ses rôles (`roles`, leur ordre, `default_role`, dès
-  qu'une app en déclare : élargir un rôle ouvre ce que l'auteur n'a pas choisi de
-  montrer) — comparés après résolution par l'auteur, le reste du
-  manifeste (titre, hauteur, `files`) est libre — **et l'auteur d'avant les atteint
-  encore**. Sinon le refus est le sien, nommé par SES problèmes (rien ne dit ce que
-  l'auteur atteint). Une restauration ou une publication se juge pareil, contre ce
-  qu'elle remplace.
-- **Il ne lit rien de plus par l'app** : à l'appel, la règle auteur ∩ lecteur le juge
-  comme tout lecteur (refusé sur un tableau qu'il n'a pas).
-- **Ce qui change** : jusqu'ici, qui écrivait le HTML lisait déjà tout ce que l'app
-  montre. Désormais le HTML d'un éditeur SANS les tableaux tourne chez des lecteurs qui
-  les ont. Le cadre isolé ne laisse rien sortir vers lui (§ Ce que le cadre isolé laisse
-  sortir : `connect-src 'none'`, requêtes vers les CDN permis seuls). Restent trois
-  chemins, chacun derrière un geste du LECTEUR : `oto.open(url)` (l'adresse entière
-  montrée, ouverte s'il la choisit), `set`/`add` vers un tableau déclaré que l'éditeur
-  lit (accord du lecteur, valeur montrée), et l'entrée d'un agent déclaré `run` (accord
-  du lecteur). L'éditeur ne peut ni ajouter un tableau, un champ ou un agent, ni élargir
-  `set`/`add` : ces chemins sont ceux que l'auteur a déclarés.
+- Qui atteint tout ce que l'app déclare en devient l'auteur : ses droits bornent chaque
+  lecteur (auteur ∩ lecteur).
+- Qui ne l'atteint pas modifie le HTML, le titre, la vignette et la hauteur ; l'auteur
+  reste celui d'avant. Il ne change pas ce que l'app ouvre : ses tableaux, ses champs,
+  ses écritures (`set`, `add`), ses agents, le dépôt de fichiers (`files`) et ses rôles.
+  Il ne publie ou ne restaure qu'une version qui déclare la même chose que la version en
+  ligne. Il ne lit rien de plus par l'app.
+- Tant que la version servie a été écrite par une autre personne que son auteur, chaque
+  geste de l'app (écrire dans un tableau, lancer un agent, déposer un fichier) demande
+  l'accord du lecteur, avec ce qui part affiché : le clic dans l'app ne suffit plus
+  (§ Contrat de l'écran hôte, `confirm`). Une écriture de l'auteur lui-même (HTML,
+  manifeste, publication) reprend la version à son nom.
+- L'auteur est prévenu par email quand une autre personne modifie son app.
+- Chaque version gardée nomme son auteur (`author`) et qui l'a écrite (`edited_by`).
+- Une app qui prête l'accès d'une personne (`op=act_as`) cesse de le prêter dès qu'une
+  autre personne la modifie, même en gardant l'auteur.
 
 ## Une app ouverte — auteur ∩ lecteur (`me.app.call`)
 
@@ -362,7 +349,9 @@ qu'une app demande :
 2. **Demander le jeton** : `POST /api/me/apps/{app_id}/consent`, même corps que l'appel,
    depuis le chrome de l'hôte (son origine déclarée, sa session). Un refus (403, 400,
    413…) se montre au lecteur et se rend à l'app ; aucun jeton n'existe.
-3. **Juger le clic** : le geste vaut accord si le navigateur montre une activation
+3. **Juger le clic** : si la réponse porte `confirm: true` (la version servie a été écrite
+   par une autre personne que son auteur, § Modifier une app sans ses tableaux), le clic
+   ne vaut jamais accord : passer à 4. Sinon, le geste vaut accord si le navigateur montre une activation
    (`navigator.userActivation.isActive`), si le chrome de l'hôte n'a pas été touché
    depuis 5 secondes, et sous 20 gestes en 5 secondes. Sans activation (minuteur,
    ouverture de l'app), le geste est refusé.

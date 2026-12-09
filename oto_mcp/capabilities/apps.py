@@ -36,9 +36,12 @@ l'AUTEUR, et à l'appel l'intersection auteur ∩ lecteur.
 atteint tout ce que l'app déclare en devient l'auteur ; qui n'atteint pas tout écrit
 quand même — HTML, titre, vignette, hauteur, publication d'un brouillon — et l'auteur
 RESTE celui d'avant, dont les droits bornent toujours l'app (`edited_by` dit qui a
-écrit). Une seule borne : il ne change ni les tableaux (numéros, champs, `set`, `add`)
-ni les agents que l'app déclare, et l'auteur d'avant les atteint encore. Changer ces
-déclarations sans les atteindre reste refusé.
+écrit). Une seule borne : il ne change ni les tableaux (numéros, champs, `set`, `add`),
+ni les agents, ni le dépôt de fichiers (`files`), ni les rôles que l'app déclare, et
+l'auteur d'avant les atteint encore ; il ne publie ou ne restaure que ce que la version en
+ligne déclare déjà. Changer ces déclarations sans les atteindre reste refusé. L'auteur en
+est prévenu (`apps_auteur_prevenu`), et tant que la version servie est écrite par un
+autre que son auteur, chaque geste demande l'accord du lecteur (`apps_appel.accord_exige`).
 
 **Face REST : session interactive seule** (`allow_api_token=False`) — aucun jeton
 `oto_`, délégation d'agent hébergé comprise : une app s'écrit par un humain ou par son
@@ -56,6 +59,7 @@ from .. import db, interrupteurs, org_suspension, ownership
 from ._authz import SUB_ONLY
 from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .apps_html import avertissements
+from . import apps_auteur_prevenu
 from . import apps_versions as V
 from .apps_manifeste import auteur, forme, org_de_l_app
 from .orgs import partage_par_defaut
@@ -186,7 +190,10 @@ class AppDraft(BaseModel):
 class AppRevision(BaseModel):
     id: int
     title: str
+    # Qui a écrit cet état, et son AUTEUR (dont les droits le bornaient) ; `author`
+    # absent pour les révisions d'avant la colonne.
     edited_by: Optional[str] = None
+    author: Optional[str] = None
     # `created_at` : quand cet état a été REMPLACÉ (la révision s'écrit alors).
     created_at: Optional[Any] = None
     # Quand cet état a été ÉCRIT ; absent pour les révisions d'avant la colonne.
@@ -284,11 +291,12 @@ def _problemes(sub: str, org_id: Optional[int], raw: Optional[dict]) -> tuple[di
 
 
 # Ce qui, dans un manifeste normalisé, OUVRE quelque chose à ses lecteurs : les tableaux
-# (numéro, champs, `set`, `add`), les agents — et, dès qu'une app déclare des rôles,
+# (numéro, champs, `set`, `add`), les agents, le dépôt de fichiers (`files`) — et, dès
+# qu'une app déclare des rôles,
 # leur définition, leur ordre et le rôle par défaut (`apps_roles.py`) : élargir un rôle
 # ouvre à ceux qui le tiennent ce que l'auteur n'a pas choisi de leur montrer. Une clé
 # que le manifeste ne porte pas se compare comme absente des deux côtés.
-_CE_QUI_OUVRE = ("tables", "agents", "roles", "role_order", "default_role")
+_CE_QUI_OUVRE = ("tables", "agents", "files", "roles", "role_order", "default_role")
 
 
 def _ouvre(clean: dict) -> dict:
@@ -297,17 +305,20 @@ def _ouvre(clean: dict) -> dict:
 
 def _declarations(manifest: Optional[dict]) -> dict:
     """Ce qu'un manifeste ouvre (`_CE_QUI_OUVRE`), normalisé par `forme` — le reste
-    (titre, hauteur, fichiers) n'ouvre rien."""
+    (titre, hauteur) n'ouvre rien."""
     clean, _ = forme(manifest if manifest is not None else {})
     return _ouvre(clean)
 
 
 def _auteur_garde(ctx: ResolvedCtx, org_id: Optional[int], base: dict,
-                  raw: Optional[dict]) -> Optional[dict]:
+                  raw: Optional[dict], en_ligne: Optional[dict] = None) -> Optional[dict]:
     """Un éditeur qui n'atteint pas tout ce que l'app déclare écrit-il SANS en devenir
     l'auteur ? Oui si l'auteur de `base` (`{"manifest", "updated_by"}` : l'état vivant
     ou le brouillon que l'écriture remplace) existe, atteint encore tout ce que `raw`
-    déclare, et que `raw` déclare exactement les mêmes tableaux, agents et rôles que `base`.
+    déclare, et que `raw` déclare exactement les mêmes tableaux, agents, fichiers et rôles
+    que `base` — et, pour une publication ou une restauration, que la version EN LIGNE
+    (`en_ligne`, son manifeste) : un éditeur qui n'est pas l'auteur ne met en ligne que ce
+    que la version servie déclare déjà, brouillon compris.
     Rend alors le manifeste résolu par cet auteur ; sinon `None` (le refus de l'appelant
     reste, nommé par SES problèmes : rien ne dit ce que l'auteur atteint)."""
     a = base.get("updated_by")
@@ -318,11 +329,14 @@ def _auteur_garde(ctx: ResolvedCtx, org_id: Optional[int], base: dict,
         return None
     if _ouvre(essai) != _declarations(base.get("manifest")):
         return None
+    if en_ligne is not None and _ouvre(essai) != _declarations(en_ligne):
+        return None
     return essai
 
 
 def _checked_manifest(ctx: ResolvedCtx, org_id: Optional[int], raw: Optional[dict],
-                      base: Optional[dict] = None) -> tuple[dict, str]:
+                      base: Optional[dict] = None,
+                      en_ligne: Optional[dict] = None) -> tuple[dict, str]:
     """Le manifeste jugé, et l'AUTEUR de l'écriture : l'appelant s'il atteint tout ce
     qu'il déclare ; sinon, avec `base`, l'auteur d'avant quand l'écriture garde ses
     déclarations (`_auteur_garde`)."""
@@ -330,7 +344,7 @@ def _checked_manifest(ctx: ResolvedCtx, org_id: Optional[int], raw: Optional[dic
     if not problems:
         return clean, ctx.sub
     if base is not None:
-        garde = _auteur_garde(ctx, org_id, base, raw)
+        garde = _auteur_garde(ctx, org_id, base, raw, en_ligne)
         if garde is not None:
             return garde, base["updated_by"]
     raise AuthzDenied(400, "invalid_manifest",
@@ -642,6 +656,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
 
     if inp.op == "publish":
         out, extra = V.publier(ctx, row, inp.expected_rev, inp.note, _checked_manifest, _avertir)
+        apps_auteur_prevenu.prevenir(row, out)
         return {"app": _view(sub, out), "target": "live",
                 **_avec(extra, _avertir_pret(row, out))}
 
@@ -716,9 +731,11 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         # Restaurer, c'est RÉÉCRIRE l'app sous son nom : le manifeste d'hier est rejugé
         # contre celui qui restaure (il devient l'auteur) et l'org de l'app d'aujourd'hui.
         # Un éditeur sans les tableaux restaure une version qui déclare les mêmes
-        # tableaux et agents que ce qu'elle remplace (`_auteur_garde`).
+        # tableaux, agents et fichiers que la version en ligne, brouillon compris
+        # (`_auteur_garde`).
         manifest, a = _checked_manifest(ctx, org_de_l_app(row), old["manifest"],
-                                        base=_base_brouillon(row) if inp.to_draft else row)
+                                        base=_base_brouillon(row) if inp.to_draft else row,
+                                        en_ligne=row["manifest"])
         extra = _avertir(manifest, old["html"])
         if inp.to_draft:
             # Vers le brouillon : l'essayer avant de la rendre vivante. Le titre et la
@@ -842,7 +859,8 @@ def _update_brouillon(ctx: ResolvedCtx, row: dict, inp: AppInput,
 
 def _update(sub: str, row: dict, expected_rev: Optional[str], *,
             auteur: Optional[str] = None, **fields) -> dict:
-    """Écrit l'état vivant : `auteur` (défaut : `sub`) en devient l'auteur, `sub` l'a écrit."""
+    """Écrit l'état vivant : `auteur` (défaut : `sub`) en devient l'auteur, `sub` l'a écrit.
+    L'auteur est prévenu quand une autre personne écrit (`apps_auteur_prevenu`)."""
     try:
         out = db.apps.update(row["id"], by=auteur or sub, edited_by=sub,
                              expected_rev=expected_rev, **fields)
@@ -851,6 +869,7 @@ def _update(sub: str, row: dict, expected_rev: Optional[str], *,
                           f"This app changed since you read it (now at rev {e.current_rev}): "
                           "read it again before writing.") from None
     _require(out is not None, "unknown_app", f"App {row['id']} doesn't exist.", 404)
+    apps_auteur_prevenu.prevenir(row, out)
     return out
 
 
