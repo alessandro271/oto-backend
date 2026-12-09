@@ -8,6 +8,7 @@ import datetime
 import ipaddress
 import json
 import os
+import pathlib
 import ssl
 import stat
 import sys
@@ -20,8 +21,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from ferme_recettes import agent as agent_mod
-from oto_mcp.functions import distant, executor, places, pont
+# La racine du dépôt n'est pas dans `sys.path` en CI (pytest lancé par son binaire) :
+# sans cette ligne, `ferme_recettes` ne s'importe que si un test passé avant, dans la
+# même part, l'y a mise — le fichier lancé seul échouait à la collecte.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from ferme_recettes import agent as agent_mod  # noqa: E402
+from oto_mcp.functions import distant, executor, places, pont  # noqa: E402
 
 SECRET = "s" * 40
 
