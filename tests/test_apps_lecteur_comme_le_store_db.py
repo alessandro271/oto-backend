@@ -178,3 +178,65 @@ def test_sans_partage_l_admin_d_org_ne_lit_pas_le_tableau_perso_d_un_membre(mond
     m = monde
     assert not _store_lit(m, m["admin"])
     assert _refus(_lire, m, m["admin"]).code == "app_author_not_lending"
+
+
+# ── Avec des rôles : le store ouvre le tableau, le rôle et le périmètre le bornent ─
+
+def test_admin_hors_de_l_equipe_ne_lit_que_son_role_et_son_perimetre(monde, monkeypatch):
+    """Le store sert à Claire (admin de O hors de Ventes) le tableau ENTIER ; l'app qui
+    déclare des rôles ne lui en montre que ce que son rôle (`name` seul) et le périmètre
+    de lignes de son partage (`partner_id = P-1`) ouvrent — en lignes, en agrégat et
+    dans un lot. Le jugement du lecteur par le store ne contourne ni l'un ni l'autre."""
+    from oto_mcp import db, ownership
+    from oto_mcp.capabilities import apps as A
+    from oto_mcp.capabilities import apps_appel as C
+    from oto_mcp.capabilities import resources as R
+    from oto_mcp.capabilities.apps_manifeste import forme
+    from oto_mcp.capabilities.resources_v2 import ResourceInputV2
+    from oto_mcp.datastore.core import make_store
+    m = monde
+    monkeypatch.setattr(R.email, "send_resource_shared_email", lambda to, **kw: True)
+    _partager_tableau(m, "group", m["ventes"])
+    ns = str(m["ns_id"])
+    st = make_store(m["auteur"])
+    st.set_schema(ns, {"fields": SCHEMA["fields"] + [{"key": "partner_id", "type": "text"}]})
+    for nom, pid in (("Alpha", "P-1"), ("Beta", "P-2")):
+        st.append_row(ns, {"name": nom, "status": "open", "partner_id": pid})
+    clean, problems = forme({
+        "tables": {"leads": {"table": ns, "fields": ["name", "status", "partner_id"]}},
+        "roles": {"partenaire": {"tables": {"leads": {"fields": ["name"]}},
+                                 "rows": {"leads": {"partner_id": "$share"}}}},
+        "default_role": "partenaire"})
+    assert problems == []
+    clean["tables"]["leads"]["table"] = ns
+    app = db.apps.create(("user", m["auteur"]), m["org"], title="Desk roles",
+                         manifest=clean, html="", thumbnail=None, by=m["auteur"])
+    m = {**m, "app": int(app["id"])}
+    R._resources(_ctx(m, m["auteur"]), ResourceInputV2(
+        op="share", resource_type="app", resource_id=str(m["app"]), audience="person",
+        email=f"{m['admin']}@example.test", role="contributor"))
+    A._app(_ctx(m, m["auteur"]), A.AppInput(
+        app_id=m["app"], op="set_scope", principal_type="user", principal_id=m["admin"],
+        scope={"leads": {"partner_id": "P-1"}}))
+
+    # Le chemin éprouvé : ni partage propre du tableau, ni éditeur de l'app — c'est le
+    # store qui ouvre le tableau, et à lui seul il le servirait entier.
+    assert not ownership.can_access(m["admin"], ownership.TYPE_RESSOURCE_DATASTORE, ns, "read")
+    assert not ownership.can_access(m["admin"], C.APP_RTYPE, str(m["app"]), "write")
+    assert _store_lit(m, m["admin"])
+
+    rows = _lire(m, m["admin"])["rows"]
+    assert [r["name"] for r in rows] == ["Alpha"]
+    assert all("status" not in r and "partner_id" not in r for r in rows)
+    groupes = _lire(m, m["admin"], "read_aggregate")["groups"]
+    assert sum(g.get("count", 0) for g in groupes) == 1
+    with _ecran(m["admin"], m["org"]):
+        out = C._call(_ctx(m, m["admin"]), C.AppCallInput(
+            app_id=m["app"], action="batch",
+            reads=[{"id": "a", "action": "read_rows", "table": "leads"},
+                   {"id": "b", "action": "read_rows", "table": "leads",
+                    "options": {"filter": {"partner_id": "P-2"}}}]))
+    r = {x["id"]: x for x in out["results"]}
+    assert [x["name"] for x in r["a"]["rows"]] == ["Alpha"]
+    # Filtrer sur un champ que le rôle ne lit pas : refusé, jamais élargi.
+    assert (r["b"]["ok"], r["b"]["status"], r["b"]["code"]) == (False, 403, "undeclared_field")
