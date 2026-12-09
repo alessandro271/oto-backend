@@ -194,7 +194,9 @@ def test_un_million_de_caracteres():
 def test_une_ligne_d_un_million_de_caracteres_ne_bloque_pas(html):
     debut = time.perf_counter()
     S.lire(html)
-    assert time.perf_counter() - debut < 2
+    # Au plus 0,3 s ici (le cas « fonction » : le compte d'accolades parcourt la ligne) ;
+    # avant, des heures. La borne laisse de la marge à un runner de CI lent.
+    assert time.perf_counter() - debut < 5
 
 
 def test_un_gabarit_reste_ouvert_ne_rend_pas_le_plan_quadratique():
