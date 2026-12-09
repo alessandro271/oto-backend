@@ -1326,7 +1326,13 @@ def run_content_archived(run_id: str, *, org_id: Optional[int] = None) -> Option
     ⚠️ Le registre porte deux grains dans la même colonne `mois` : `AAAA-MM` (inscriptions
     d'avant le 30/11/2026) et `AAAA-MM-JJ`. Chaque inscription se compare au run À SON
     GRAIN : une inscription d'un jour comparée au seul mois dirait archivé un run du 25
-    dont seul le 3 est parti."""
+    dont seul le 3 est parti.
+
+    Le champ `months` garde son nom (contrat inchangé) et porte TOUTES les clés de la
+    fenêtre, aux deux grains : `AAAA-MM` ou `AAAA-MM-JJ`. La phrase `message`, elle, se
+    borne à la première et à la dernière clé, avec leur nombre : un run resté ouvert
+    consulte jusqu'à aujourd'hui, et énumérer ses jours archivés ferait une phrase de
+    centaines de dates sur la page du run."""
     clauses = ["run_id = %s"]
     params: list[Any] = [run_id]
     if org_id is not None:
@@ -1356,12 +1362,14 @@ def run_content_archived(run_id: str, *, org_id: Optional[int] = None) -> Option
         return None
     mois = [r["mois"] for r in rows]
     archived_at = max(r["archived_at"] for r in rows)
+    periode = (mois[0] if len(mois) == 1
+               else f"{len(mois)} périodes, de {mois[0]} à {mois[-1]}")
     return {
         "archived_at": archived_at,
         "months": mois,
         "message": (
             f"Contenu archivé le {archived_at:%d/%m/%Y} : les appels de ce déroulé "
-            f"({', '.join(mois)}) ont quitté la base pour l'archive froide, passé la "
+            f"({periode}) ont quitté la base pour l'archive froide, passé la "
             "rétention du journal. Ses bornes — ouverture, clôture, issue — restent "
             "ici ; le détail s'obtient auprès de l'exploitant de la plateforme."),
     }

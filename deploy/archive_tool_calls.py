@@ -48,6 +48,11 @@ travail tourne chaque jour ; un passage sans jour éligible ne fait rien. Pour c
   `--export-only`) : adopté seulement s'il porte EXACTEMENT les lignes encore en base
   (même compte, chaque `id` couvert, aucun doublon), puis inscrit ;
 - tout le reste lève `ArchiveIncoherente`, qui dit quoi vérifier, et rien n'est supprimé.
+Deux refus le précèdent, pour tout jour éligible : un jour pas encore consolidé dans
+`journal_jours_consolides` (ses totaux par jour se calculent depuis ces lignes : les
+supprimer avant les consoliderait à zéro, en silence), et un jour dont le MOIS est inscrit
+au grain du mois (suppression d'un mois interrompue avant le grain du jour : réexporter
+ses lignes dans des objets de jour les doublerait au froid ; à reprendre à la main).
 ⚠️ L'objet S3 n'est JAMAIS écrasé : le versionnage du bucket n'est pas une garantie
 (suspendu), et réécrire un objet avec le reste d'une suppression interrompue effaçait
 pour de bon les lignes déjà supprimées.
@@ -61,6 +66,11 @@ trace : le passage qui trouve le verrou pris (un autre tourne), le passage à bl
 `--export-only` (des exercices à la main, qui ne purgent pas). La lecture :
 `oto_admin_monitoring op=journal_archive`, en erreur `journal_archive_late` passé 48 h
 sans passage réussi.
+
+**Le jour est le jour UTC.** La connexion du passage fixe son fuseau à UTC
+(`_connecter`) : le nom d'un jour et sa plage ne dépendent plus du fuseau par défaut de la
+base, et ce jour est celui des lecteurs (`oto_mcp/db/_conn.py` force `TimeZone=UTC`) et
+des totaux par jour (`journal_jours_consolides`, jours UTC).
 
 **Ce que coûte la suppression.** Elle avance par PLAGE de `created_at` (index
 `idx_tool_calls_created_at`) avec un curseur : chaque lot lit les 20 000 lignes suivantes
@@ -147,7 +157,27 @@ def _s3_client():
 
 class ArchiveIncoherente(RuntimeError):
     """L'état d'un jour ne permet ni d'exporter ni de reprendre sans risquer de perdre des
-    lignes. Le message dit quoi vérifier ; RIEN n'a été supprimé pour ce jour."""
+    lignes (ou leurs totaux). Le message dit quoi vérifier ; RIEN n'a été supprimé pour ce
+    jour."""
+
+
+def _connecter() -> psycopg.Connection:
+    """La connexion du passage, au fuseau UTC.
+
+    Le nom d'un jour (`date_trunc('day', created_at)`) et sa plage (`'AAAA-MM-JJ'::date::
+    timestamptz`) se calculent dans le fuseau de la session. Laissé au défaut de la base,
+    un jour d'ici ne serait pas le jour des lecteurs, qui sont en UTC (`oto_mcp/db/
+    _conn.py`, totaux par jour) : chaque nuit, `run_content_archived` pourrait rater ou
+    attribuer à tort la clé d'un run proche de minuit, et la garde de consolidation
+    comparerait deux jours différents. `SET` après l'ouverture : il prime sur tout réglage
+    venu du DSN ou de l'environnement (`PGTZ`)."""
+    conn = psycopg.connect(_env("DATABASE_URL"), autocommit=True)
+    try:
+        conn.execute("SET TIME ZONE 'UTC'")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
 
 
 def _cle(jour: str) -> str:
@@ -157,7 +187,8 @@ def _cle(jour: str) -> str:
 def _bornes(conn: psycopg.Connection, jour: str) -> tuple[datetime, datetime]:
     """[début, fin) du jour calendaire, calculés PAR LA BASE dans le fuseau de la session :
     le même que celui de `date_trunc('day', created_at)` dans `_jours_a_archiver`. Le
-    jour compté là et la plage purgée ici sont donc le même ensemble de lignes.
+    jour compté là et la plage purgée ici sont donc le même ensemble de lignes. Ce fuseau
+    est UTC, fixé à l'ouverture (`_connecter`) : le jour d'ici est celui des lecteurs.
 
     ⚠️ C'est ce qui rend la suppression indexable : une PLAGE sur `created_at` se sert de
     `idx_tool_calls_created_at`, un prédicat sur `to_char(date_trunc(...))` d'aucun index."""
@@ -229,9 +260,44 @@ def _jours_a_archiver(conn: psycopg.Connection, retention_days: int) -> list[tup
 
 
 def _inscription(conn: psycopg.Connection, jour: str) -> dict | None:
-    """L'inscription du jour au registre (`cle`, `lignes`), ou None."""
+    """L'inscription d'une clé du registre (`cle`, `lignes`), ou None : un jour, ou un
+    mois inscrit au grain d'avant le 30/11/2026."""
     return conn.cursor(row_factory=dict_row).execute(
         "SELECT cle, lignes FROM journal_archives WHERE mois = %s", (jour,)).fetchone()
+
+
+def _refuser_mois_inscrit(conn: psycopg.Connection, jour: str) -> None:
+    """Lève si le MOIS du jour est inscrit au grain du mois (`AAAA-MM`).
+
+    Un mois inscrit qui porte encore des lignes, c'est une suppression mensuelle
+    interrompue avant le passage au grain du jour. `_inscription(conn, jour)` ne lit que
+    la clé du jour : sans cette garde, ces lignes partiraient dans des objets de jour sans
+    qu'on vérifie qu'elles sont déjà dans l'objet du mois — des doublons au froid, comptés
+    deux fois par l'extraction d'un tenant."""
+    mois = jour[:7]
+    inscription = _inscription(conn, mois)
+    if inscription is not None:
+        raise ArchiveIncoherente(
+            f"{jour} : mois {mois} inscrit au grain du mois ({inscription['cle']}), lignes "
+            "restantes : à reprendre à la main (vérifier qu'elles sont dans l'objet du mois "
+            "avant de les supprimer) ; rien exporté, rien supprimé.")
+
+
+def _refuser_jour_non_consolide(conn: psycopg.Connection, jour: str) -> None:
+    """Lève si le jour n'est pas inscrit dans `journal_jours_consolides`.
+
+    Les totaux par jour (facturation, monitoring) se calculent depuis ces lignes, et ne
+    sont jamais purgés. Supprimer un jour avant sa consolidation (maintenance
+    `journal-jour` en retard) le ferait consolider plus tard à zéro, sans erreur : des
+    totaux faux en silence. Les deux registres comptent en jours UTC (`_connecter`)."""
+    consolide = conn.cursor(row_factory=dict_row).execute(
+        "SELECT EXISTS (SELECT 1 FROM journal_jours_consolides WHERE jour = %s::date) AS ok",
+        (jour,)).fetchone()["ok"]
+    if not consolide:
+        raise ArchiveIncoherente(
+            f"{jour} : jour absent de journal_jours_consolides (maintenance journal-jour en "
+            "retard ?). Le supprimer maintenant figerait ses totaux à zéro : le consolider "
+            "d'abord ; rien exporté, rien supprimé.")
 
 
 def _objet_present(s3, bucket: str, key: str) -> int | None:
@@ -514,6 +580,8 @@ def _passage(conn: psycopg.Connection, bucket: str, args: argparse.Namespace,
 
     s3 = _s3_client()
     for jour, restantes in jours:
+        _refuser_mois_inscrit(conn, jour)
+        _refuser_jour_non_consolide(conn, jour)
         key = _cle(jour)
         inscription = _inscription(conn, jour)
         taille = _objet_present(s3, bucket, key)
@@ -557,7 +625,7 @@ def main() -> int:
              args.retention_days, " (À BLANC)" if args.dry_run else "")
 
     bucket = _env("OTO_MCP_S3_BUCKET")
-    with psycopg.connect(_env("DATABASE_URL"), autocommit=True) as conn:
+    with _connecter() as conn:
         if not conn.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]:
             log.warning("une autre exécution tient le verrou — abandon (rien n'a été touché)")
             return 0

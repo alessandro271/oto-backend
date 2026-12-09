@@ -120,6 +120,21 @@ def test_les_deux_grains_se_lisent_ensemble(conn):
     assert usage.run_content_archived("r-ouvert")["months"] == ["2026-06", "2026-07-02"]
 
 
+def test_un_run_ouvert_depuis_des_mois_a_une_phrase_bornee(conn):
+    """Un run resté ouvert consulte jusqu'à aujourd'hui : au grain du jour, sa fenêtre
+    porte des dizaines de clés. `months` les garde toutes ; la phrase servie sur la page
+    du run n'en dit que la première, la dernière et leur nombre."""
+    _run_de_juin(conn, "r-ouvert", clos=False)
+    _inscrire(conn, "2026-06", datetime(2026, 8, 3, tzinfo=timezone.utc))
+    jours = [f"2026-{m:02d}-{j:02d}" for m in (7, 8, 9) for j in range(1, 29)]
+    for jour in jours:
+        _inscrire(conn, jour, datetime(2026, 10, 30, tzinfo=timezone.utc))
+    etat = usage.run_content_archived("r-ouvert")
+    assert etat["months"] == ["2026-06", *jours]
+    assert f"({len(jours) + 1} périodes, de 2026-06 à 2026-09-28)" in etat["message"]
+    assert "2026-07-15" not in etat["message"]
+
+
 def test_les_deux_faces_servent_content_archived(conn):
     from oto_mcp.capabilities import org_monitoring, usage as cap_usage
     _run_de_juin(conn)
@@ -178,6 +193,7 @@ def test_main_inscrit_avant_de_supprimer_et_rien_sans_inscription(monkeypatch, i
     monkeypatch.setattr(arch, "_s3_client", lambda: object())
     monkeypatch.setattr(arch, "_jours_a_archiver", lambda c, r: [("2026-06-10", 5)])
     monkeypatch.setattr(arch, "_inscription", lambda c, m: None)
+    monkeypatch.setattr(arch, "_refuser_jour_non_consolide", lambda c, j: None)
     monkeypatch.setattr(arch, "_objet_present", lambda s, b, k: None)
     monkeypatch.setattr(arch, "_export_jour", lambda c, s, b, m: f"k/{m}")
     monkeypatch.setattr(arch, "_verify_archive", lambda s, b, k, n: journal.append("relu"))

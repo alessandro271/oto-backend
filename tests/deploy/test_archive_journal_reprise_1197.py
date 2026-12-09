@@ -52,7 +52,10 @@ def _ddl_reel() -> list[str]:
     # Chaque passage y laisse sa trace (`test_archive_passages.py`).
     passages = re.search(r"^CREATE TABLE IF NOT EXISTS journal_archive_passages \(.*?^\);",
                          _schema._SCHEMA, re.S | re.M).group(0)
-    return [table, index, registre, passages]
+    # Le registre des jours consolidés : l'archive ne purge qu'un jour qui y figure.
+    consolides = re.search(r"^CREATE TABLE IF NOT EXISTS journal_jours_consolides \(.*?^\);",
+                           _schema._SCHEMA, re.S | re.M).group(0)
+    return [table, index, registre, passages, consolides]
 
 
 class FauxS3:
@@ -90,7 +93,8 @@ def base(pg_module_dsn, monkeypatch):
     psycopg = pytest.importorskip("psycopg")
     from psycopg.rows import dict_row
     with psycopg.connect(pg_module_dsn, row_factory=dict_row, autocommit=True) as c:
-        c.execute("DROP TABLE IF EXISTS journal_archive_passages, journal_archives, tool_calls")
+        c.execute("DROP TABLE IF EXISTS journal_archive_passages, journal_archives, tool_calls, "
+                  "journal_jours_consolides")
         for ddl in _ddl_reel():
             c.execute(ddl)
         debut = datetime(2025, 3, 1, tzinfo=timezone.utc)
@@ -102,6 +106,8 @@ def base(pg_module_dsn, monkeypatch):
             c.execute("INSERT INTO tool_calls (created_at, sub, tool) VALUES (%s, 'u1', %s)",
                       (debut + timedelta(days=2), tool))
         c.execute("INSERT INTO tool_calls (sub, tool) VALUES ('u1', 'fr_search')")  # aujourd'hui
+        c.execute("INSERT INTO journal_jours_consolides (jour, lignes) VALUES (%s, %s)",
+                  (JOUR, ORDINAIRES))
         monkeypatch.setenv("DATABASE_URL", pg_module_dsn)
         monkeypatch.setenv("OTO_MCP_S3_BUCKET", "seau")
         yield c
@@ -324,3 +330,57 @@ def test_la_plage_du_jour_est_le_jour_compte_quel_que_soit_le_fuseau(base):
         assert comptes["2025-03-01"] == ORDINAIRES + 1 and comptes["2025-04-01"] == 1
     finally:
         base.execute("RESET TIME ZONE")
+
+
+# ── Les gardes du grain du jour ────────────────────────────────────────────────────────
+
+def test_le_passage_tourne_en_utc_quel_que_soit_le_fuseau_de_la_base(
+        base, s3, monkeypatch, pg_module_dsn):
+    """Le nom d'un jour et sa plage se calculent dans le fuseau de la session ; les
+    lecteurs et les totaux par jour sont en UTC. Une base (ou un DSN) réglée sur un autre
+    fuseau ne déplace pas le jour du passage."""
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    dsn = make_conninfo(pg_module_dsn, options="-c TimeZone=Europe/Paris")
+    with psycopg.connect(dsn) as temoin:  # le DSN impose bien un autre fuseau
+        assert temoin.execute("SHOW TimeZone").fetchone()[0] == "Europe/Paris"
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    monkeypatch.setenv("PGTZ", "Pacific/Kiritimati")
+    arch = _script()
+    vus: list[str] = []
+    monkeypatch.setattr(arch, "_passage", lambda conn, bucket, args, faits: vus.append(
+        conn.execute("SHOW TimeZone").fetchone()[0]))
+    assert _lancer(arch, s3, monkeypatch) == 0
+    assert vus == ["UTC"]
+
+
+def test_un_jour_non_consolide_n_est_ni_exporte_ni_supprime(base, s3, monkeypatch):
+    """Ses totaux par jour se calculent depuis ces lignes : supprimé avant d'être
+    consolidé, il le serait plus tard à zéro, sans erreur."""
+    base.execute("DELETE FROM journal_jours_consolides")
+    ids = _ordinaires_du_mois(base)
+    arch = _script()
+    with pytest.raises(arch.ArchiveIncoherente, match="absent de journal_jours_consolides"):
+        _lancer(arch, s3, monkeypatch)
+    assert s3.ecritures == [] and _registre(base) == []
+    assert _ordinaires_du_mois(base) == ids
+    # Consolidé, le même jour part normalement.
+    base.execute("INSERT INTO journal_jours_consolides (jour, lignes) VALUES (%s, %s)",
+                 (JOUR, ORDINAIRES))
+    assert _lancer(_script(), s3, monkeypatch) == 0
+    assert s3.ecritures == [CLE] and _ordinaires_du_mois(base) == []
+
+
+def test_un_mois_inscrit_au_grain_du_mois_avec_des_lignes_restantes_leve(base, s3, monkeypatch):
+    """Suppression mensuelle interrompue avant le grain du jour : réexporter ses lignes
+    dans des objets de jour les doublerait au froid. À reprendre à la main."""
+    base.execute("INSERT INTO journal_archives (mois, cle, lignes) "
+                 "VALUES ('2025-03', 'journal/tool_calls/2025-03.csv.gz', 100)")
+    ids = _ordinaires_du_mois(base)
+    arch = _script()
+    with pytest.raises(arch.ArchiveIncoherente,
+                       match="mois 2025-03 inscrit au grain du mois.*à reprendre à la main"):
+        _lancer(arch, s3, monkeypatch)
+    assert s3.ecritures == []
+    assert [r["mois"] for r in _registre(base)] == ["2025-03"]
+    assert _ordinaires_du_mois(base) == ids

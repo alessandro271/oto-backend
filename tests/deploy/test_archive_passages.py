@@ -31,7 +31,8 @@ from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
 from oto_mcp.db import _schema, usage
 
 CTX = ResolvedCtx(sub="admin-sub")
-TABLES = ("tool_calls", "journal_archives", "journal_archive_passages")
+TABLES = ("tool_calls", "journal_archives", "journal_archive_passages",
+          "journal_jours_consolides")
 
 
 def _script():
@@ -103,6 +104,9 @@ def _jour_ancien(c, n=5):
     for i in range(n):
         c.execute("INSERT INTO tool_calls (created_at, sub, tool) VALUES (%s, 'u1', "
                   "'fr_search')", (debut + timedelta(hours=i),))
+    # Consolidé : l'archive ne purge qu'un jour dont les totaux sont posés.
+    c.execute("INSERT INTO journal_jours_consolides (jour, lignes) VALUES ('2025-03-01', %s)",
+              (n,))
 
 
 # ── la trace ──────────────────────────────────────────────────────────────────

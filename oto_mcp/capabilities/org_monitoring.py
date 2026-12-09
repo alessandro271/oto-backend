@@ -387,10 +387,12 @@ class RunContentArchived(BaseModel):
     """Le corps d'un run parti à l'archive froide (#665, option B du 23/09/2026).
 
     Présent ⟹ la timeline ne porte plus que ce que l'archive a gardé en base (les
-    bornes `run_start`/`run_finish`, et les appels des mois non archivés) : la page
+    bornes `run_start`/`run_finish`, et les appels des jours non archivés) : la page
     affiche `message` à la place du contenu, jamais une timeline réduite sans un mot."""
-    archived_at: str                 # date de l'archivage (la plus récente si plusieurs mois)
-    months: list[str]                # mois 'YYYY-MM' du run partis au froid
+    archived_at: str                 # date de l'archivage (la plus récente si plusieurs périodes)
+    # Périodes du run parties au froid : jours 'YYYY-MM-DD' depuis le 30/11/2026, mois
+    # 'YYYY-MM' avant. Le nom `months` est gardé (contrat inchangé, cf. `run_content_archived`).
+    months: list[str]
     message: str                     # la phrase à afficher, telle quelle
 
 
