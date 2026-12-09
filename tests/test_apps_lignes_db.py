@@ -92,7 +92,9 @@ MANIFESTE = {
                           "add": ["name", "status"]}},
     "roles": {"partner": {"rows": {"fiches": {"partner_id": "$share"}}},
               "contact": {"rows": {"fiches": {"contact_email": "$email"}}},
-              "free": {}},
+              "free": {},
+              # Lit le tableau sans la colonne `name` : ni la voir, ni la clé qu'elle porte.
+              "aveugle": {"tables": {"fiches": {"fields": ["status", "partner_id"]}}}},
     "default_role": "partner"}
 
 
@@ -460,18 +462,66 @@ def test_un_perimetre_ne_reecrit_pas_la_cle(monde, monkeypatch):
     assert (e.status, e.code) == (403, "row_scope_key")
 
 
-def test_le_refus_d_une_cle_deja_portee_ne_nomme_pas_la_ligne(monde):
-    """Un lecteur SANS périmètre (rôle `free`) qui ajoute une clé déjà portée : le 409 ne
-    livre ni l'identifiant ni les valeurs de la ligne en place."""
+def _neutre(e, m, nom):
+    """Le 409 neutre : ni l'identifiant ni rien de la ligne en place."""
+    assert (e.status, e.code) == (409, "row_conflict")
+    assert m["lignes"][nom]["_id"] not in (e.message or "")
+    assert not e.details
+
+
+def _nomme(e, m, nom):
+    """Le 409 d'avant les rôles : il nomme la ligne en place, que l'app peut désigner."""
+    assert (e.status, e.code) == (409, "business_key_exists")
+    assert e.details["id"] == m["lignes"][nom]["_id"]
+
+
+def test_qui_lit_la_ligne_par_l_app_recoit_le_refus_qui_la_nomme(monde):
+    """Un lecteur SANS rôle qui le borne (`free` : le tableau entier, aucun périmètre) lit
+    Beta par l'app : le 409 qui la nomme ne lui livre rien qu'il ne voie déjà."""
     m = monde
     _cle(m, "name")
     _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
           role="free")
-    e = _refus(_geste, m, m["p3"], action="add_row", table="fiches",
-               values={"name": "Beta", "status": "open"})
-    assert (e.status, e.code) == (409, "row_conflict")
-    assert m["lignes"]["Beta"]["_id"] not in (e.message or "")
-    assert not e.details
+    assert "Beta" in _noms(m, m["p3"])
+    _nomme(_refus(_geste, m, m["p3"], action="add_row", table="fiches",
+                  values={"name": "Beta", "status": "open"}), m, "Beta")
+
+
+def test_l_auteur_recoit_le_refus_qui_nomme_la_ligne(monde):
+    m = monde
+    _cle(m, "name")
+    _nomme(_refus(_geste, m, m["auteur"], action="add_row", table="fiches",
+                  values={"name": "Beta", "status": "open"}), m, "Beta")
+
+
+def test_un_role_qui_cache_la_colonne_cle_recoit_le_refus_neutre(monde):
+    """`aveugle` lit Beta, mais pas sa colonne `name` : nommer la ligne qui porte « Beta »
+    lui dirait la valeur d'un champ que son rôle lui cache."""
+    m = monde
+    _cle(m, "name")
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
+          role="aveugle")
+    _neutre(_refus(_geste, m, m["p3"], action="add_row", table="fiches",
+                   values={"name": "Beta", "status": "open"}), m, "Beta")
+
+
+def test_un_perimetre_qui_cache_la_ligne_recoit_le_refus_neutre(monde):
+    """La clé est une colonne que le périmètre IMPOSE (`partner_id`) : l'ajout la porte
+    sans la choisir. Le périmètre de p1 tient aussi `contact_email`, que Alpha n'a pas :
+    la ligne en place lui est cachée, le refus ne la nomme pas. Avec le seul
+    `partner_id`, Alpha est dans son périmètre : le refus la nomme."""
+    m = monde
+    _cle(m, "partner_id")
+    _apps(m, m["auteur"], op="set_scope", principal_type="user", principal_id=m["p1"],
+          scope={"fiches": {"partner_id": "P-1", "contact_email": "autre@example.test"}})
+    assert _noms(m, m["p1"]) == []
+    _neutre(_refus(_geste, m, m["p1"], action="add_row", table="fiches",
+                   values={"status": "open"}), m, "Alpha")
+    _apps(m, m["auteur"], op="set_scope", principal_type="user", principal_id=m["p1"],
+          scope={"fiches": {"partner_id": "P-1"}})
+    assert _noms(m, m["p1"]) == ["Alpha"]
+    _nomme(_refus(_geste, m, m["p1"], action="add_row", table="fiches",
+                  values={"status": "open"}), m, "Alpha")
 
 
 def test_le_manifeste_refuse_un_role_a_perimetre_qui_ajoute_la_cle(monde):
