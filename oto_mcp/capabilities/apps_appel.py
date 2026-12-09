@@ -349,7 +349,7 @@ def _table(app: dict, alias: Optional[str], viewer: str,
     if not ownership.can_access(app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
         raise _refus(403, "app_author_lost_access",
                      f"This app's author can no longer {want} table {ns}: the app can't either.")
-    if ownership.can_access(viewer, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+    if _le_lecteur_peut(viewer, ns, want):
         return ns, t, None
     preteur, raison = _preteur(app, ns, t, want)
     if preteur is None:
@@ -358,6 +358,28 @@ def _table(app: dict, alias: Optional[str], viewer: str,
                      f"lend access to it: {raison}. Ask the app's owner to share the table "
                      "with you, or to lend their access to this app.")
     return ns, t, preteur
+
+
+def _le_lecteur_peut(viewer: str, ns: str, want: str) -> bool:
+    """Le lecteur peut-il `want` ce tableau AVEC SES PROPRES DROITS — jugé comme le store
+    le jugera ensuite (`_sous` lui garde son contexte et son org de consultation), ni
+    plus large ni plus étroit :
+
+    - **écrire** : le store exige `ownership.can_access(…, "write")` (`DatastorePg.
+      _trouver` avec `write=True`) — le même juge qu'ici ;
+    - **lire** : le store ne juge pas par `can_access` mais par sa RÉSOLUTION dans l'org
+      consultée (`_active_scope` → `db.resolve_datastore_ns`). Elle sert aussi un
+      tableau reçu en partage par une équipe que l'admin de l'org voit sans en être
+      membre (toutes les équipes de l'org), ou par l'org que consulte un superadmin.
+      `can_access` ne suit pas cette escalade pour un PARTAGE (`_best_grant` : les
+      appartenances réelles seules) : un lecteur que le store servait recevait
+      `app_author_not_lending`. À son refus, le store tranche donc la lecture."""
+    if ownership.can_access(viewer, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+        return True
+    if want != "read":
+        return False
+    from ..datastore.core import make_store
+    return make_store(viewer).peut_lire(ns)
 
 
 def prets_permis(org_id: Optional[int]) -> bool:
