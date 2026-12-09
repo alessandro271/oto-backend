@@ -95,22 +95,25 @@ def _b64url_decode(s: str) -> bytes:
 
 
 def sign(sub: str, org_id: Optional[int], target: dict, *, ttl: int = _TTL,
-         typ: str = "upload") -> tuple[str, int]:
+         typ: str = "upload", cle: Optional[bytes] = None) -> tuple[str, int]:
     """Signe un jeton d'upload scellant (sub, org, cible). Renvoie (token, exp_epoch).
     `typ` sépare les familles de jetons (`relay` : le relais Pennylane cabinet) — un
-    jeton d'une famille ne s'ouvre jamais sur la route d'une autre."""
+    jeton d'une famille ne s'ouvre jamais sur la route d'une autre. `cle` : une clé
+    propre à une famille (dérivée du secret, `liens_fichiers`) au lieu du secret lui-même."""
     exp = int(time.time()) + ttl
     payload = json.dumps(
         {"typ": typ, "jti": secrets.token_urlsafe(12), "sub": sub,
          "org": org_id, "target": target, "exp": exp},
         separators=(",", ":"), sort_keys=True).encode()
-    sig = hmac.new(_secret(), payload, hashlib.sha256).digest()
+    sig = hmac.new(cle or _secret(), payload, hashlib.sha256).digest()
     return f"{_b64url(payload)}.{_b64url(sig)}", exp
 
 
-def verify(token: str, typ: str = "upload") -> Optional[dict]:
+def verify(token: str, typ: str = "upload",
+           cle: Optional[bytes] = None) -> Optional[dict]:
     """Renvoie le payload si signature valide, `typ` attendu et non expiré ; None sinon.
-    NE consomme PAS le jeton (l'usage unique est appliqué à la matérialisation)."""
+    NE consomme PAS le jeton (l'usage unique est appliqué à la matérialisation). `cle` :
+    celle qui a signé (`sign(cle=…)`), le secret par défaut."""
     if not token or "." not in token:
         return None
     p_b64, sig_b64 = token.split(".", 1)
@@ -120,7 +123,7 @@ def verify(token: str, typ: str = "upload") -> Optional[dict]:
     # noqa: SILENT — fail-closed : toute erreur de vérification ⇒ jeton refusé
     except Exception:
         return None
-    expected = hmac.new(_secret(), payload, hashlib.sha256).digest()
+    expected = hmac.new(cle or _secret(), payload, hashlib.sha256).digest()
     if not hmac.compare_digest(sig, expected):
         return None
     try:

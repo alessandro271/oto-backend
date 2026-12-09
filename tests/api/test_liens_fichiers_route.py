@@ -9,7 +9,9 @@ DEMANDE au stockage, pas ce qu'on croit qu'elle demande :
   `Content-Length` manque ou diffère ;
 - un jeton falsifié, expiré ou d'une autre famille se refuse en 403 ; un objet absent en
   404 ; un stockage en panne en 502 — et aucun jeton ne s'écrit au journal ;
-- l'adresse d'un lien passée en argument d'un outil s'écrit masquée au journal.
+- l'adresse d'un lien passée en argument d'un outil s'écrit masquée au journal ;
+- le type et la disposition servis sont décidés par la route : hors table de service et
+  textes passifs, `application/octet-stream` en téléchargement, et `sandbox` hors PDF.
 """
 from __future__ import annotations
 
@@ -129,6 +131,7 @@ def test_une_lecture_relaie_la_presignature_scellee(client, stockage):
     assert rep.headers["content-length"] == str(len(CONTENU))
     assert rep.headers["cache-control"] == "private, no-store"
     assert rep.headers["x-content-type-options"] == "nosniff"
+    assert rep.headers["content-security-policy"] == "sandbox"
     [demande] = stockage.requetes
     url = urlsplit(str(demande.url))
     assert url.netloc == "s3.exemple.test" and url.path == f"/media-test/{CLE}"
@@ -137,6 +140,33 @@ def test_une_lecture_relaie_la_presignature_scellee(client, stockage):
     assert q["response-content-disposition"] == [
         "attachment; filename*=UTF-8''rapport%20%C3%A9.pdf"]
     assert int(q["X-Amz-Expires"][0]) == fichiers._SIGNATURE_S
+
+
+@pytest.mark.parametrize("scelle", ["text/html", "image/svg+xml", "application/javascript",
+                                    None])
+def test_un_type_actif_ou_inconnu_part_neutre_en_telechargement(client, stockage, scelle):
+    """Un HTML, un SVG ou un script fourni par un utilisateur — ou un objet présigné sans
+    type, que le stockage sert sous le sien — ne s'affiche jamais sur l'origine des liens,
+    qui peut être celle de l'instance."""
+    rep = client.get(_chemin(media_store.presign_get(CLE, content_type=scelle)))
+    assert rep.status_code == 200
+    assert rep.headers["content-type"] == "application/octet-stream"
+    assert rep.headers["content-disposition"] == "attachment"
+    assert rep.headers["content-security-policy"] == "sandbox"
+    head = client.head(_chemin(media_store.presign_get(CLE, content_type=scelle)))
+    assert (head.headers["content-type"], head.headers["content-disposition"]) == (
+        "application/octet-stream", "attachment")
+
+
+@pytest.mark.parametrize("scelle,csp", [("application/pdf", None), ("image/png", "sandbox"),
+                                        ("video/mp4", "sandbox"),
+                                        ("text/plain; charset=utf-8", "sandbox"),
+                                        ("text/csv", "sandbox")])
+def test_un_type_de_la_table_de_service_passe_sous_son_nom(client, stockage, scelle, csp):
+    rep = client.get(_chemin(media_store.presign_get(CLE, content_type=scelle)))
+    assert rep.headers["content-type"] == scelle
+    assert "content-disposition" not in rep.headers
+    assert rep.headers.get("content-security-policy") == csp
 
 
 def test_une_lecture_honore_les_plages(client, stockage):

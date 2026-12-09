@@ -35,23 +35,37 @@ devient un lien de l'instance (`liens_fichiers.py`) :
 | lecture (`presign_get`, `upload_private`, et tout ce qui passe par eux) | URL présignée `get_object` | `GET <base>/api/files/<jeton>` |
 | partie d'un gros dépôt (`presign_partie`, `GET /api/upload/large/<jeton>/part/<n>`) | URL présignée `upload_part` | `PUT <base>/api/files/part/<jeton>` |
 
-Le **jeton** est celui des uploads signés (`upload_tokens.sign/verify`, HMAC-SHA256 sur
-`OTO_MCP_OAUTH_STATE_SECRET`), dans une famille à lui (`typ="file_get"` / `"file_part"` :
-il ne s'ouvre jamais sur une autre route, et un jeton d'une autre famille ne l'ouvre pas).
+Le **jeton** a la forme de ceux des uploads signés (`upload_tokens.sign/verify`,
+HMAC-SHA256), mais il est signé d'une **sous-clé** propre aux liens, dérivée de
+`OTO_MCP_OAUTH_STATE_SECRET` (`HMAC(secret, "file-link/v1")`) : un state OAuth, un jeton
+d'upload ou de relais, signés du secret lui-même, ne l'ouvrent pas. Il est d'une famille à
+lui (`typ="file_get"` / `"file_part"` : il ne s'ouvre jamais sur la route de l'autre) et
+**scelle l'origine qui le sert** (`aud`, l'origine de `OTO_MCP_FILES_BASE_URL`), vérifiée à
+la lecture : deux instances qui partageraient le secret n'ouvrent pas les liens l'une de
+l'autre.
 Il **scelle exactement les paramètres de la présignature qu'il remplace** — la clé, le type
 servi (`ResponseContentType`) et la disposition (`ResponseContentDisposition`) pour une
 lecture ; la clé, le dépôt, le numéro et la longueur pour une partie — et **expire à la
-même seconde** qu'elle aurait expiré. Le seau n'est pas scellé : c'est toujours celui de
-l'instance.
+même seconde** qu'elle aurait expiré — au plus sept jours, la borne d'une présignature
+SigV4 : au-delà (`OTO_MCP_S3_PRESIGN_EXPIRY` réglé plus haut), le lien n'est pas fabriqué
+et l'appel lève. Le seau n'est pas scellé : c'est toujours celui de l'instance.
 
 La **route** (`api/fichiers.py`, route de NATURE : aucun JWT, le jeton fait foi) refait
 CETTE présignature pour soixante secondes et relaie la requête **en flux** (`httpx`
 asynchrone : ni fil ni boucle tenus, aucun fichier en mémoire) :
 
 - une lecture relaie `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since` et rend la
-  réponse du stockage — statut (200, 206, 304), type, longueur, plages, disposition,
-  `ETag` —, sous `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` et
+  réponse du stockage — statut (200, 206, 304), longueur, plages, `ETag` —, sous
+  `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` et
   `X-Content-Type-Options: nosniff` ; `HEAD` rend les mêmes en-têtes sans corps ;
+- le **type et la disposition servis sont décidés par la route**, pas repris du stockage :
+  seuls les types de la table de service des fichiers (image, PDF, audio, vidéo :
+  `media_store.servi_en_ligne`) et les textes passifs (`text/plain`, `text/csv`) passent
+  sous leur nom ; tout le reste — HTML, SVG, script, un objet écrit avant la neutralisation
+  par `type_servi`, une présignature faite sans `content_type` — part en
+  `application/octet-stream`, `Content-Disposition: attachment`. Toute lecture hors PDF
+  porte `Content-Security-Policy: sandbox`. Un contenu fourni par un utilisateur ne
+  s'exécute donc jamais sur l'origine des liens, même quand c'est celle de l'instance ;
 - une partie exige un `Content-Length` (411 `length_required`) ÉGAL à la longueur scellée
   (400 `bad_part_size`, avant tout relais) — c'est la longueur que la signature du stockage
   porte —, puis la compte pendant le relais (413 `content_too_large`).
@@ -64,14 +78,24 @@ range_not_satisfiable`, `502 storage_unavailable` / `storage_unreachable` /
 
 ### Ce qu'un lien ne donne pas de plus
 
-Le même objet, la même opération, les mêmes en-têtes servis, la même échéance — et,
+Le même objet, la même opération, la même échéance — et,
 comme l'URL présignée, **réutilisable** jusqu'à elle (une lecture par plages, une
 reprise, un lecteur vidéo en ont besoin). Il ne rejuge pas l'identité de qui l'a reçu :
 l'URL présignée ne le faisait pas, et `presign_get` ne connaît pas l'appelant. Le payload
 est signé, pas chiffré : il montre la clé et le nom de fichier, ce que l'URL présignée
 montrait déjà dans son chemin et sa query.
 
-### Le jeton ne s'écrit nulle part
+### Aucune révocation
+
+Comme l'URL présignée qu'il remplace, un lien est **porteur** et ne se révoque pas : collé
+dans un chat, un mail ou un ticket, il s'ouvre par quiconque jusqu'à son échéance — une
+heure par défaut (`OTO_MCP_S3_PRESIGN_EXPIRY`), cinq minutes pour un fichier d'app, dix
+pour la pièce lue par l'agent intégré, une heure pour une partie. Les seuls moyens de le
+couper avant sont de supprimer l'objet, ou de changer `OTO_MCP_OAUTH_STATE_SECRET` — ce
+qui coupe TOUS les liens en cours d'un coup (et les states OAuth, les uploads signés, le
+relais), faute d'identifiant de clé et donc de rotation douce.
+
+### Le jeton ne s'écrit pas dans les journaux du processus
 
 Le segment `{token}` de la route est masqué au journal d'appels (`tool_calls`), au
 journal d'accès d'uvicorn (`journal_secrets.declare_routes`, dérivé de la table servie)
@@ -85,6 +109,10 @@ son chemin — `journal_secrets.masquer_chemins` masque tout segment lié à un 
 route secret, dans toute URL d'un texte journalisé. L'écho d'une source d'import
 (`capabilities/uploads._public_url`) le masque de même. Le relais ne journalise que des
 statuts.
+
+Le **journal d'accès du proxy inverse** n'est pas couvert par le processus : un proxy qui
+écrit l'URI entière écrit le jeton, valable jusqu'à son échéance. Son masquage fait partie
+de la mise en service (étape 3).
 
 ## Ce qui ne change pas
 
@@ -110,14 +138,15 @@ statuts.
 ## Mise en service
 
 1. **Choisir l'hôte — un hôte DÉDIÉ de préférence** (`https://fichiers.exemple.tld`, une
-   origine seule, sans chemin : la variable en refuse un). Un lien sert en ligne les
-   fichiers que la table de service autorise (image, PDF, audio, vidéo ; tout le reste
-   part en téléchargement `application/octet-stream`) : sous un hôte à part, ce contenu
-   fourni par des utilisateurs ne s'affiche jamais sur l'origine de l'API, comme il ne
-   s'affichait pas sur elle quand il venait du stockage. L'hôte dédié sépare aussi le
-   trafic de fichiers du trafic MCP au proxy (limites, journaux, plus tard un cache).
-   `OTO_MCP_FILES_BASE_URL` = `OTO_MCP_PUBLIC_URL` marche aussi (un seul domaine à ouvrir
-   côté client), au prix de ce partage d'origine.
+   origine seule, en `https`, sans identifiants ni chemin : la variable refuse le reste ;
+   `http` n'est admis que pour `localhost`). La route ne sert sous leur type que les
+   images, PDF, audio, vidéo et textes passifs, sous `Content-Security-Policy: sandbox`
+   hors PDF, et tout le reste en téléchargement neutre : même sur l'origine de l'API, un
+   contenu fourni par un utilisateur ne s'y exécute pas. L'hôte dédié ajoute une
+   séparation de plus (un PDF, servi sans `sandbox`, reste hors de l'origine de l'API) et
+   sépare le trafic de fichiers du trafic MCP au proxy (limites, journaux, plus tard un
+   cache). `OTO_MCP_FILES_BASE_URL` = `OTO_MCP_PUBLIC_URL` marche aussi (un seul domaine à
+   ouvrir côté client), au prix de ce partage d'origine.
 2. **DNS et TLS** : l'hôte pointe sur ce service, derrière le même proxy inverse que
    l'API, avec son certificat.
 3. **Proxy inverse** : accepter un corps de requête au moins égal à
@@ -128,6 +157,9 @@ statuts.
    une taille de partie réglée au-delà demanderait de relever
    `OTO_BORNE_CORPS_UPLOAD_OCTETS` aussi. Sans jeton porté, les liens sont de la classe
    `anonyme` de la limite de débit (par adresse), comme l'upload signé.
+   **Masquer le jeton au journal d'accès du proxy**, comme pour `/api/upload/` : le
+   segment qui suit `/api/files/` et `/api/files/part/` ne doit pas s'y écrire (ou ne
+   pas journaliser l'URI de ces chemins).
 4. **Poser la variable** dans l'environnement de chaque rôle, puis redémarrer.
 5. **Vérifier** : la `download_url` d'un fichier de projet (la liste des fichiers d'un
    projet) est sous la nouvelle base, et `curl -sI` sur ce lien répond 200.

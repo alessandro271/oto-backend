@@ -66,12 +66,22 @@ def files_base_url() -> Optional[str]:
     # (`/api/files/…`) ne sert pas sans réécriture au proxy, et que le journal ne
     # masquerait plus (les segments secrets se comptent depuis la racine du chemin).
     if (morceaux.scheme not in ("http", "https") or not morceaux.hostname
+            or morceaux.username is not None or morceaux.password is not None
             or morceaux.path.strip("/") or morceaux.params or morceaux.query
             or morceaux.fragment):
         raise RuntimeError(
             f"OTO_MCP_FILES_BASE_URL n'est pas une origine ({brut!r}) : attendu "
-            "https://fichiers.exemple.tld, schéma compris, sans chemin.")
+            "https://fichiers.exemple.tld, schéma compris, sans identifiants ni chemin.")
+    # Un lien porte son accès (le jeton) dans son chemin : en `http`, il passerait en
+    # clair sur le réseau. `http` ne se dit que d'un poste de développement.
+    if morceaux.scheme == "http" and morceaux.hostname not in _HOTES_LOCAUX:
+        raise RuntimeError(
+            f"OTO_MCP_FILES_BASE_URL en http hors du poste local ({brut!r}) : un lien "
+            "porteur passerait en clair ; attendu https://.")
     return brut.rstrip("/")
+
+
+_HOTES_LOCAUX = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def project_domain() -> str:

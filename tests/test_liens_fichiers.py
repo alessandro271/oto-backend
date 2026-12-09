@@ -7,9 +7,11 @@ Ce que ces tests décrivent, sur le VRAI `media_store` (seul le client S3 est fa
 - variable POSÉE : le lien est `<base>/api/files/<jeton>` (ou `…/part/<jeton>`), aucune
   présignature n'est faite, et le jeton scelle exactement ce que la présignature aurait
   porté, pour la même durée ;
-- le jeton se refuse falsifié, expiré, signé d'un autre secret, d'une autre famille, ou
-  de forme inattendue ;
-- une valeur inutilisable de la variable lève au lien, jamais un repli silencieux.
+- le jeton se refuse falsifié, expiré, signé d'un autre secret ou du secret lui-même (la
+  sous-clé des liens), d'une autre famille, d'une autre origine, ou de forme inattendue ;
+- sa durée est bornée à sept jours ;
+- une valeur inutilisable de la variable (`http` hors du poste local compris) lève au
+  lien, jamais un repli silencieux.
 """
 from __future__ import annotations
 
@@ -114,7 +116,8 @@ def test_avec_variable_presign_get_rend_un_lien_de_l_instance(base):
     cible = liens_fichiers.lire(_jeton(url), liens_fichiers.LECTURE)
     assert cible == {"Key": CLE, "ResponseContentType": "application/octet-stream",
                      "ResponseContentDisposition": "attachment; filename*=UTF-8''rapport.pdf"}
-    exp = upload_tokens.verify(_jeton(url), typ=liens_fichiers.LECTURE.typ)["exp"]
+    exp = upload_tokens.verify(_jeton(url), typ=liens_fichiers.LECTURE.typ,
+                               cle=liens_fichiers._cle())["exp"]
     assert avant + 300 <= exp <= int(time.time()) + 300   # la durée de la présignature
 
 
@@ -149,7 +152,9 @@ def test_avec_variable_la_page_d_upload_n_ouvre_que_l_origine_des_liens(base):
 @pytest.mark.parametrize("valeur", ["fichiers.exemple.tld", "ftp://fichiers.exemple.tld",
                                     "https://", "https://fichiers.exemple.tld/prefixe",
                                     "https://fichiers.exemple.tld/?x=1",
-                                    "https://fichiers.exemple.tld/#f"])
+                                    "https://fichiers.exemple.tld/#f",
+                                    "http://fichiers.exemple.tld",
+                                    "https://u:p@fichiers.exemple.tld"])
 def test_une_variable_inutilisable_leve_au_lien(s3, monkeypatch, valeur):
     monkeypatch.setenv("OTO_MCP_FILES_BASE_URL", valeur)
     with pytest.raises(RuntimeError):
@@ -158,6 +163,12 @@ def test_une_variable_inutilisable_leve_au_lien(s3, monkeypatch, valeur):
         media_store.presign_get(CLE)
     assert e.value.code == "presign_failed"
     assert s3.presignes == []                       # aucun repli sur le stockage
+
+
+@pytest.mark.parametrize("valeur", ["http://localhost:8000", "http://127.0.0.1:8000"])
+def test_http_n_est_admis_que_sur_le_poste_local(s3, monkeypatch, valeur):
+    monkeypatch.setenv("OTO_MCP_FILES_BASE_URL", valeur)
+    assert media_store.presign_get(CLE).startswith(f"{valeur}/api/files/")
 
 
 # ── Le jeton ──────────────────────────────────────────────────────────────────────
@@ -199,13 +210,58 @@ def test_un_jeton_ne_s_ouvre_que_dans_sa_famille(base):
     assert liens_fichiers.lire(upload, liens_fichiers.LECTURE) is None
 
 
+def _signe(cible: dict, famille=liens_fichiers.LECTURE, **kw) -> str:
+    """Un jeton de lien signé à la main, de la sous-clé des liens par défaut."""
+    kw.setdefault("cle", liens_fichiers._cle())
+    return upload_tokens.sign(None, None, cible, typ=famille.typ, **kw)[0]
+
+
 def test_un_jeton_de_forme_inattendue_se_refuse(base):
-    jeton, _ = upload_tokens.sign(None, None, {"Key": CLE, "Bucket": "autre-seau"},
-                                  typ=liens_fichiers.LECTURE.typ)
+    assert liens_fichiers.lire(_signe({"aud": BASE, "Key": CLE}),
+                               liens_fichiers.LECTURE) == {"Key": CLE}   # le témoin
+    assert liens_fichiers.lire(_signe({"aud": BASE, "Key": CLE, "Bucket": "autre-seau"}),
+                               liens_fichiers.LECTURE) is None
+    assert liens_fichiers.lire(_signe({"aud": BASE, "Key": CLE, "UploadId": "U"},
+                                      liens_fichiers.PARTIE), liens_fichiers.PARTIE) is None
+    assert liens_fichiers.lire(_signe(["pas", "un", "objet"]), liens_fichiers.LECTURE) is None
+
+
+def test_un_jeton_signe_du_secret_lui_meme_se_refuse(base):
+    """La sous-clé sépare les liens des autres jetons du même secret (states OAuth,
+    uploads, relais) : un jeton bien formé, de la bonne famille et de la bonne origine,
+    mais signé du secret, n'ouvre rien."""
+    jeton = _signe({"aud": BASE, "Key": CLE}, cle=None)
     assert liens_fichiers.lire(jeton, liens_fichiers.LECTURE) is None
-    jeton, _ = upload_tokens.sign(None, None, {"Key": CLE, "UploadId": "U"},
-                                  typ=liens_fichiers.PARTIE.typ)
-    assert liens_fichiers.lire(jeton, liens_fichiers.PARTIE) is None
+
+
+def test_un_lien_ne_s_ouvre_que_sous_l_origine_qui_l_a_rendu(base, monkeypatch):
+    """Deux instances qui partagent le secret n'ouvrent pas les liens l'une de l'autre."""
+    jeton = _jeton(media_store.presign_get(CLE))
+    monkeypatch.setenv("OTO_MCP_FILES_BASE_URL", "https://fichiers.autre-instance.tld")
+    assert liens_fichiers.lire(jeton, liens_fichiers.LECTURE) is None
+    assert liens_fichiers.lire(_signe({"Key": CLE}), liens_fichiers.LECTURE) is None
+
+
+def test_sans_variable_aucun_lien_ne_s_ouvre(base, monkeypatch):
+    jeton = _jeton(media_store.presign_get(CLE))
+    monkeypatch.delenv("OTO_MCP_FILES_BASE_URL")
+    assert liens_fichiers.lire(jeton, liens_fichiers.LECTURE) is None
+
+
+@pytest.mark.parametrize("duree", [0, -1, liens_fichiers.DUREE_MAX_S + 1])
+def test_la_duree_d_un_lien_est_bornee(base, monkeypatch, duree):
+    with pytest.raises(ValueError):
+        liens_fichiers.lien(liens_fichiers.LECTURE, {"Bucket": "b", "Key": CLE}, expiry=duree)
+    monkeypatch.setenv("OTO_MCP_S3_PRESIGN_EXPIRY", str(liens_fichiers.DUREE_MAX_S + 1))
+    with pytest.raises(media_store.MediaError) as e:
+        media_store.presign_get(CLE)
+    assert e.value.code == "presign_failed"
+    assert base.presignes == []                     # aucun repli sur le stockage
+
+
+def test_une_duree_de_sept_jours_passe(base):
+    assert liens_fichiers.lien(liens_fichiers.LECTURE, {"Bucket": "b", "Key": CLE},
+                               expiry=liens_fichiers.DUREE_MAX_S)
 
 
 def test_un_lien_ne_scelle_que_les_parametres_de_sa_famille(base):

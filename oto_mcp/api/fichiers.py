@@ -12,10 +12,15 @@ l'hôte régional du stockage objet partagé par tous ses clients. Ils ne décid
    (`media_store.url_presignee_du_stockage`) ;
 3. elle relaie la requête EN FLUX (`httpx`, asynchrone : rien ne tient la boucle ni un
    fil, aucun fichier n'est tenu en mémoire) et rend la réponse du stockage — statut,
-   type, longueur, plages, disposition — sous `Cache-Control: private, no-store`.
+   longueur, plages — sous `Cache-Control: private, no-store` ;
+4. le type et la disposition servis sont décidés par la ROUTE (`_type_servi`), pas repris
+   du stockage : seuls les types de la table de service et les textes passifs passent
+   sous leur nom, tout le reste part en `application/octet-stream`, en téléchargement,
+   et toute lecture hors PDF porte `Content-Security-Policy: sandbox`.
 
 Un lien ne peut donc rien de plus que l'URL présignée qu'il remplace : même objet, même
-opération, mêmes en-têtes servis, même échéance, réutilisable comme elle jusque-là.
+opération, même échéance, réutilisable comme elle jusque-là — et il sert un type actif
+moins volontiers qu'elle (point 4).
 
 **Pas de JWT**, comme `/api/upload/{token}` : le jeton fait foi. Il ne s'écrit nulle part :
 le paramètre de route `{token}` est masqué au journal d'appels et au journal d'accès
@@ -58,6 +63,17 @@ _ENTETES_RENDUS = ("content-type", "content-length", "content-range", "accept-ra
 _STATUTS_SERVIS = frozenset({200, 206, 304})
 _PROTECTION = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
                "X-Content-Type-Options": "nosniff"}
+# Ce qu'une lecture sert SOUS SON TYPE : les types de la table de service des fichiers
+# (`media_store.servi_en_ligne` : image, PDF, audio, vidéo) et les textes passifs. Tout
+# autre type — HTML, SVG, script, ou un objet écrit avant la neutralisation par
+# `type_servi`, ou présigné sans `content_type` — part neutre et en téléchargement :
+# la base des liens peut être l'origine de l'instance (`OTO_MCP_FILES_BASE_URL` =
+# `OTO_MCP_PUBLIC_URL`), et un contenu fourni par un utilisateur ne doit jamais s'y
+# exécuter. La règle est celle de la ROUTE, pas du stockage.
+_TEXTES_PASSIFS = frozenset({"text/plain", "text/csv"})
+# Hors PDF (que le lecteur intégré d'un navigateur ne rend pas sous `sandbox`), toute
+# lecture est servie sous une CSP qui interdit script, formulaire et même origine.
+_CSP_BAC_A_SABLE = "sandbox"
 _PHRASE_JETON = ("This file link is unreadable, altered or expired: ask for the file "
                  "again to get a new one.")
 
@@ -103,6 +119,19 @@ async def fichiers_preflight(request: Request) -> Response:
     return Response(status_code=204, headers=entetes)
 
 
+def _type_servi(rendus: dict[str, str]) -> None:
+    """Fixe, dans les en-têtes rendus, le type et la disposition sous lesquels la route
+    sert l'objet (`_TEXTES_PASSIFS`, `media_store.servi_en_ligne`), et la CSP."""
+    type_ = (rendus.get("content-type") or "").split(";")[0].strip().lower()
+    if not (media_store.servi_en_ligne(type_) or type_ in _TEXTES_PASSIFS):
+        type_ = "application/octet-stream"
+        rendus["content-type"] = type_
+        if not rendus.get("content-disposition", "").lower().startswith("attachment"):
+            rendus["content-disposition"] = "attachment"
+    if type_ != "application/pdf":
+        rendus["Content-Security-Policy"] = _CSP_BAC_A_SABLE
+
+
 async def _fermer(amont: httpx.Response, client: httpx.AsyncClient) -> None:
     await amont.aclose()
     await client.aclose()
@@ -140,9 +169,10 @@ async def fichier_lire(request: Request) -> Response:
         logger.warning("lien de fichier : le stockage a répondu %s à une lecture", statut)
         return _refus(request, _json_error(request, 502, "storage_refused"))
     rendus = {k: v for k in _ENTETES_RENDUS if (v := amont.headers.get(k)) is not None}
+    _type_servi(rendus)
     rendus.update(_PROTECTION)
     rendus.update(_cors(request))
-    media = rendus.get("content-type") or "application/octet-stream"
+    media = rendus["content-type"]
     if request.method == "HEAD":
         await _fermer(amont, client)
         return _file(request, b"", media_type=media, headers=rendus,
@@ -241,8 +271,9 @@ fichier_lire.contrat = ContratDeRoute(
         "propre domaine (`OTO_MCP_FILES_BASE_URL`). Aucun en-tête `Authorization` : le "
         "jeton de l'adresse fait foi — il scelle l'objet, le type et la disposition "
         "servis, et expire avec le lien ; il sert autant de fois que voulu jusque-là. "
-        "Le contenu est relayé en flux depuis le stockage, avec ses en-têtes ; `Range` "
-        "est honoré (206)."),
+        "Le contenu est relayé en flux depuis le stockage ; `Range` est honoré (206). "
+        "Seuls les images, PDF, audio, vidéo et textes simples sont servis sous leur type ; "
+        "tout autre fichier part en `application/octet-stream`, en téléchargement."),
     errors=(
         DeclaredError(403, "invalid_or_expired_token",
                       "le jeton de l'adresse est illisible, falsifié, expiré ou n'est pas "

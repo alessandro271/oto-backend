@@ -24,6 +24,14 @@ ne le faisait pas, et `presign_get` ne connaît pas l'appelant. Le payload est s
 chiffré — il montre la clé et le nom de fichier, ce que l'URL présignée montrait déjà
 dans son chemin et sa query.
 
+**Ce qui sépare ces liens des autres jetons.** Ils sont signés d'une SOUS-CLÉ dérivée
+du secret (`HMAC(secret, "file-link/v1")`), pas du secret qui signe aussi les states OAuth,
+les uploads et le relais ; ils scellent l'origine qui les sert (`aud`), vérifiée à la
+lecture — deux instances qui partageraient le secret n'ouvrent pas les liens l'une de
+l'autre ; et leur durée est bornée à `DUREE_MAX_S` (sept jours, la borne d'une présignature
+SigV4 qu'ils remplacent) : au-delà, le lien n'est pas fabriqué (`ValueError`). Aucune
+révocation, comme l'URL présignée : changer le secret coupe TOUS les liens en cours.
+
 **Variable absente ou vide** : rien ne change, octet pour octet — `media_store` présigne
 comme avant, au même appel du même client. Les URL PUBLIQUES (avatars, logos, documents
 partagés) ne sont pas des liens signés : leur hôte se règle déjà par
@@ -31,11 +39,20 @@ partagés) ne sont pas des liens signés : leur hôte se règle déjà par
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
 
 from . import config, upload_tokens
+
+
+# La borne d'une présignature SigV4 (sept jours) : un lien de l'instance ne vit pas plus
+# que l'URL qu'il remplace, quel que soit `OTO_MCP_S3_PRESIGN_EXPIRY`.
+DUREE_MAX_S = 7 * 24 * 3600
+# L'usage de la sous-clé : le changer coupe tous les liens en cours (pas de rotation douce).
+_USAGE_DE_LA_CLE = b"file-link/v1"
 
 
 @dataclass(frozen=True)
@@ -71,22 +88,39 @@ def origine() -> str:
     return f"{morceaux.scheme}://{morceaux.netloc}"
 
 
+def _cle() -> bytes:
+    """La sous-clé des liens de fichiers, dérivée du secret partagé : un jeton d'une
+    autre famille (state OAuth, upload, relais) ne se vérifie jamais avec elle, même s'il
+    en imitait le `typ`. Secret absent : `UploadError(no_state_secret)`, sans repli."""
+    return hmac.new(upload_tokens._secret(), _USAGE_DE_LA_CLE, hashlib.sha256).digest()
+
+
 def lien(famille: Famille, params: dict, *, expiry: int) -> str:
     """Le lien de l'instance qui remplace la présignature `famille.operation` sur
-    `params` (les paramètres boto, seau compris), valable `expiry` secondes."""
+    `params` (les paramètres boto, seau compris), valable `expiry` secondes (au plus
+    `DUREE_MAX_S`, sinon `ValueError`)."""
     cible = {k: v for k, v in params.items() if k != "Bucket"}
     if not famille.requis <= cible.keys() <= famille.permis:
         raise ValueError(f"paramètres inattendus pour {famille.typ} : {sorted(cible)}")
-    jeton, _ = upload_tokens.sign(None, None, cible, ttl=int(expiry), typ=famille.typ)
+    if not 0 < int(expiry) <= DUREE_MAX_S:
+        raise ValueError(f"durée d'un lien de fichier hors de ]0, {DUREE_MAX_S}] s : {expiry}")
+    jeton, _ = upload_tokens.sign(None, None, {"aud": origine(), **cible}, ttl=int(expiry),
+                                  typ=famille.typ, cle=_cle())
     return f"{config.files_base_url()}{famille.chemin}{jeton}"
 
 
 def lire(jeton: str, famille: Famille) -> Optional[dict]:
-    """Les paramètres scellés dans `jeton` (sans le seau), ou `None` : signature
-    fausse, autre famille, expiré, ou forme inattendue."""
-    payload = upload_tokens.verify(jeton, typ=famille.typ)
+    """Les paramètres scellés dans `jeton` (sans le seau ni l'origine), ou `None` :
+    signature fausse, autre famille, expiré, servi par une autre origine, forme
+    inattendue — ou l'instance ne sert pas de liens (variable absente)."""
+    if not actif():
+        return None
+    payload = upload_tokens.verify(jeton, typ=famille.typ, cle=_cle())
     cible = (payload or {}).get("target")
     if not isinstance(cible, dict):
+        return None
+    cible = dict(cible)
+    if cible.pop("aud", None) != origine():
         return None
     if not famille.requis <= cible.keys() <= famille.permis:
         return None
