@@ -15,9 +15,19 @@ Pour chaque mois archivé depuis la création de l'org :
    condition de l'ancienne clé), puis seulement retirer l'ancien objet.
 
 Rejouable : un objet neuf déjà déposé (passage coupé) est relu et adopté s'il porte le
-compte attendu, sinon le mois lève sans rien retirer. Le tout tient le verrou
-consultatif de l'archivage (`LOCK_KEY`) : les deux ne réécrivent jamais le même mois en
-même temps — prod et préprod partagent la base.
+compte attendu, sinon le mois lève sans rien retirer. Un mois dont le registre porte déjà
+la clé de CET effacement (suppression de l'ancien objet coupée : refus d'accès, panne
+réseau) n'est pas refiltré : son objet d'origine est retiré s'il est encore là.
+
+L'étape n'est faite que si AUCUN objet d'origine ne reste : avant de rendre, chaque clé
+d'origine des mois réécrits (la chaîne entière, quand plusieurs effacements ont touché le
+même mois) est contrôlée absente du seau. Celle de cet effacement est retirée ci-dessus ;
+celle d'un effacement ANTÉRIEUR n'est pas la sienne à retirer : elle lève, nommée. Elle
+porte pourtant les lignes de l'org (une archive réécrite ne fait que retirer) : se dire
+fait en la laissant serait faux.
+
+Le tout tient le verrou consultatif de l'archivage (`LOCK_KEY`) : les deux ne réécrivent
+jamais le même mois en même temps — prod et préprod partagent la base.
 """
 from __future__ import annotations
 
@@ -26,6 +36,7 @@ import gzip
 import io
 import logging
 import os
+import re
 import shutil
 import tempfile
 from typing import Iterator
@@ -67,9 +78,24 @@ def _present(s3, seau: str, cle: str) -> bool:
         raise
 
 
+_SUFFIXE = re.compile(r"\.effacement-(\d+)\.csv\.gz$")
+
+
 def cle_neuve(cle: str, id_effacement: int) -> str:
     base = cle[:-len(".csv.gz")] if cle.endswith(".csv.gz") else cle
     return f"{base}.effacement-{id_effacement}.csv.gz"
+
+
+def origines(cle: str) -> list[tuple[int, str]]:
+    """Les clés d'origine d'une archive réécrite, de la plus proche à la plus ancienne,
+    chacune avec l'effacement qui l'a remplacée : `<mois>.effacement-5.effacement-9.csv.gz`
+    → `[(9, <mois>.effacement-5.csv.gz), (5, <mois>.csv.gz)]`. Une archive jamais
+    réécrite n'en a aucune."""
+    out = []
+    while (m := _SUFFIXE.search(cle)):
+        cle = cle[:m.start()] + ".csv.gz"
+        out.append((int(m.group(1)), cle))
+    return out
 
 
 def _filtrer(s3, seau: str, cle: str, org_id: int, partants: set[str],
@@ -133,6 +159,7 @@ def reecrire(conn, s3, seau: str, *, id_effacement: int, org_id: int,
             if n:
                 reecrits += 1
                 retirees_total += n
+        _aucune_origine_restante(conn, s3, seau, depuis_mois)
         return {"mois_lus": len(mois), "mois_reecrits": reecrits, "lignes_retirees": retirees_total}
     finally:
         conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
@@ -141,8 +168,16 @@ def reecrire(conn, s3, seau: str, *, id_effacement: int, org_id: int,
 def _un_mois(conn, s3, seau, m: dict, id_effacement: int, org_id: int,
              partants: set[str]) -> int:
     ancienne, neuve = m["cle"], cle_neuve(m["cle"], id_effacement)
-    if ancienne == neuve:
-        return 0       # déjà réécrit par CET effacement
+    proche = origines(ancienne)[:1]
+    if proche and proche[0][0] == id_effacement:
+        # Déjà réécrit par CET effacement ; la suppression de l'ancien objet a pu être
+        # coupée après le repointage du registre : elle se rejoue ici.
+        origine = proche[0][1]
+        if _present(s3, seau, origine):
+            s3.delete_object(Bucket=seau, Key=origine)
+            _log.info("effacement %s : archive %s, ancien objet %s retiré à la reprise",
+                      id_effacement, m["mois"], origine)
+        return 0
     libre = shutil.disk_usage(tempfile.gettempdir()).free
     if libre < _ESPACE_MIN:
         raise ArchiveNonReecrite(f"moins de 2 Go libres sur {tempfile.gettempdir()} : "
@@ -177,3 +212,18 @@ def _un_mois(conn, s3, seau, m: dict, id_effacement: int, org_id: int,
     _log.info("effacement %s : archive %s réécrite (%s ligne(s) retirée(s))",
               id_effacement, m["mois"], retirees)
     return retirees
+
+
+def _aucune_origine_restante(conn, s3, seau, depuis_mois: str) -> None:
+    """Lève si un objet d'origine d'un mois réécrit est encore dans le seau : il porte
+    des lignes que la réécriture a retirées, cité par aucun registre."""
+    restes = []
+    for m in conn.execute("SELECT mois, cle FROM journal_archives WHERE mois >= %s "
+                          "ORDER BY mois", (depuis_mois,)).fetchall():
+        for id_eff, cle in origines(m["cle"]):
+            if _present(s3, seau, cle):
+                restes.append(f"{m['mois']} : {cle} (remplacé par l'effacement {id_eff})")
+    if restes:
+        raise ArchiveNonReecrite(
+            "objet(s) d'origine encore dans le seau, hors registre — l'effacement n'est "
+            "pas fait tant qu'ils restent : " + " ; ".join(restes))

@@ -127,7 +127,10 @@ travail liste ce qu'il ferait et n'écrit rien. Dans l'ordre, chaque étape not�
 6. **archives froides du journal** (`effacement/archives.py`) : chaque mois archivé depuis
    la création de l'org est relu en flux et redéposé SANS ses lignes, sous une clé neuve
    (une archive n'est jamais écrasée), recompté, repointé dans `journal_archives`, puis
-   l'ancien objet retiré — sous le verrou consultatif de l'archivage ;
+   l'ancien objet retiré — sous le verrou consultatif de l'archivage. Une suppression
+   coupée se rejoue au passage suivant ; l'étape n'est notée que si aucun objet d'origine
+   (la chaîne entière, quand plusieurs effacements ont touché le mois) ne reste dans le
+   seau, sinon elle lève en le nommant ;
 7. **done**.
 
 Les objets du stockage sont ceux des colonnes de clé, des colonnes d'URL, ET de toute URL

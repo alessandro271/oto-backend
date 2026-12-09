@@ -116,3 +116,115 @@ def test_un_compte_qui_ne_tombe_pas_juste_ne_reecrit_rien(conn):
         archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
                           depuis_mois="2026-01")
     assert list(seau.objets) == ["journal/tool_calls/2026-08.csv.gz"]
+
+
+class _Refus(Exception):
+    response = {"Error": {"Code": "AccessDenied"}}
+
+
+class SeauQuiRefuseUneSuppression(Seau):
+    """La suppression de l'ancien objet lève une fois (refus d'accès, panne réseau),
+    APRÈS le dépôt de la neuve et le repointage du registre."""
+
+    def __init__(self):
+        super().__init__()
+        self.refus = 1
+
+    def delete_object(self, Bucket, Key):  # noqa: N803
+        if self.refus:
+            self.refus -= 1
+            raise _Refus()
+        super().delete_object(Bucket, Key)
+
+
+def _passage(conn, seau, recu: dict, *, id_effacement: int, org_id: int) -> None:
+    """Le geste de `travail` : le reçu `archives` n'est noté que si `reecrire` rend."""
+    recu["archives"] = archives.reecrire(conn, seau, "seau", id_effacement=id_effacement,
+                                         org_id=org_id, partants=(), depuis_mois="2026-01")
+
+
+def test_une_suppression_coupee_se_rejoue_et_le_recu_attend(conn):
+    seau = SeauQuiRefuseUneSuppression()
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    neuve = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    seau.objets[origine] = _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                     ["2", "t", "voisin", "7", "t", "{}"]])
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 2)", (origine,))
+    recu: dict = {}
+    with pytest.raises(_Refus):
+        _passage(conn, seau, recu, id_effacement=9, org_id=ORG)
+    # Le registre pointe déjà la neuve, l'origine est restée, rien n'est noté.
+    assert conn.execute("SELECT cle FROM journal_archives").fetchone()["cle"] == neuve
+    assert origine in seau.objets and recu == {}
+    _passage(conn, seau, recu, id_effacement=9, org_id=ORG)
+    assert sorted(seau.objets) == [neuve]
+    assert [r[0] for r in _relire(seau, neuve)] == ["2"]
+    assert "archives" in recu
+
+
+def test_une_origine_qui_reste_leve_nommee(conn):
+    """La suppression rend sans erreur mais l'objet reste : l'étape n'est pas faite."""
+    class SeauSourd(Seau):
+        def delete_object(self, Bucket, Key):  # noqa: N803
+            pass
+
+    seau = SeauSourd()
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    seau.objets[origine] = _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                     ["2", "t", "voisin", "7", "t", "{}"]])
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 2)", (origine,))
+    for _ in range(2):   # le passage suivant ne se dit pas fait non plus
+        with pytest.raises(archives.ArchiveNonReecrite, match=origine.replace(".", r"\.")):
+            archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                              depuis_mois="2026-01")
+
+
+def test_deux_effacements_enchaines_sur_le_meme_mois(conn):
+    seau = SeauQuiRefuseUneSuppression()
+    seau.refus = 0
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    seau.objets[origine] = _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                     ["2", "t", "y", "77", "t", "{}"],
+                                     ["3", "t", "voisin", "7", "t", "{}"]])
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 3)", (origine,))
+    archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                      depuis_mois="2026-01")
+    apres_9 = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    apres_11 = "journal/tool_calls/2026-08.effacement-9.effacement-11.csv.gz"
+    assert archives.origines(apres_11) == [(11, apres_9), (9, origine)]
+    # Le second effacement voit sa suppression coupée, puis la rejoue : il retire SON
+    # origine (la sortie du premier), pas celle du premier.
+    seau.refus = 1
+    with pytest.raises(_Refus):
+        archives.reecrire(conn, seau, "seau", id_effacement=11, org_id=77, partants=(),
+                          depuis_mois="2026-01")
+    assert sorted(seau.objets) == [apres_9, apres_11]
+    out = archives.reecrire(conn, seau, "seau", id_effacement=11, org_id=77, partants=(),
+                            depuis_mois="2026-01")
+    assert out["mois_lus"] == 1
+    assert sorted(seau.objets) == [apres_11]
+    assert [r[0] for r in _relire(seau, apres_11)] == ["3"]
+    reg = conn.execute("SELECT cle, lignes FROM journal_archives").fetchone()
+    assert (reg["cle"], reg["lignes"]) == (apres_11, 1)
+
+
+def test_l_origine_laissee_par_un_effacement_anterieur_bloque_sans_etre_retiree(conn):
+    """Un effacement antérieur a laissé son origine (suppression coupée avant ce
+    correctif) : elle porte aussi les lignes de l'org courante. Le second ne la retire
+    pas — elle n'est pas la sienne — mais ne se dit pas fait : il la nomme."""
+    seau = Seau()
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    apres_9 = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    seau.objets[origine] = _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                     ["2", "t", "y", "77", "t", "{}"]])
+    seau.objets[apres_9] = _archive([["2", "t", "y", "77", "t", "{}"]])
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 1)", (apres_9,))
+    with pytest.raises(archives.ArchiveNonReecrite, match=r"effacement 9"):
+        archives.reecrire(conn, seau, "seau", id_effacement=11, org_id=77, partants=(),
+                          depuis_mois="2026-01")
+    assert origine in seau.objets
+    assert "journal/tool_calls/2026-08.effacement-9.effacement-11.csv.gz" in seau.objets
