@@ -323,12 +323,16 @@ def _alertes_recherche(items, total, cursor, facettes, page_suivante):
     return out
 
 
-def _slim_search(res, *, facettes=(), page_suivante=False):
+def _slim_search(res, *, facettes=(), page_suivante=False, with_photo=False):
     """Slim down a search response (feedback #335, token cost ÷~2 in bulk):
     - de-duplicates `data`/`items` and `next_cursor`/`cursor` — oto-core `_norm` returns
       BOTH (same list) for downstream stability; the agent only needs `items`/`cursor`;
     - removes the image URLs from each result (`*picture_url*`: photo + large + background) =
       dead weight in search (the agent does not render images; a specific profile → linkedin_unipile_profile).
+      `with_photo=True` (opt-in, 26/11/2026) keeps ONE, under its own key: the small
+      photo `profile_picture_url`, or `public_picture_url` when only that one comes
+      back — for an app or a CRM row that shows the person's face. `_large` and the
+      banner still leave.
     Touches NOTHING else (all business fields stay).
 
     ...and SAYS what the page amputates (#536): `returned`/`truncated` as soon as
@@ -345,7 +349,11 @@ def _slim_search(res, *, facettes=(), page_suivante=False):
         items = res.get("data") or []
     for it in items:
         if isinstance(it, dict):
-            for k in [k for k in it if "picture_url" in k.lower()]:
+            # The photo keeps its own key: one from `public_picture_url` is not
+            # renamed `profile_picture_url`, which would hide where it came from.
+            garde = (next((k for k in ("profile_picture_url", "public_picture_url")
+                           if it.get(k)), None) if with_photo else None)
+            for k in [k for k in it if "picture_url" in k.lower() and k != garde]:
                 it.pop(k, None)
     cursor = res.get("cursor") or res.get("next_cursor")
     total = res.get("total_count")
@@ -1530,6 +1538,7 @@ def register(mcp: FastMCP) -> None:
         url: Optional[str] = None,
         api: str = "classic",
         cursor: Optional[str] = None,
+        with_photo: bool = False,
     ) -> dict:
         """LinkedIn search via Unipile.
 
@@ -1608,6 +1617,11 @@ def register(mcp: FastMCP) -> None:
                 the connected account's LinkedIn subscription). Recruiter/Sales Nav require
                 the premium seat activated at connect (otherwise 403 "out of scope").
             cursor: Pagination cursor returned by a previous call.
+            with_photo: True = each item keeps the person's small photo (a temporary
+                LinkedIn CDN URL) under its own key: `profile_picture_url`, or
+                `public_picture_url` when only that one comes back — to show faces in
+                an app or store them on a row. Default False: image URLs are dropped
+                (token cost).
         """
         sub = _actor_key()
         poses = dict(company=company, location=location, industry=industry,
@@ -1620,7 +1634,7 @@ def register(mcp: FastMCP) -> None:
             industry=industry, network_distance=network_distance,
             advanced_keywords=advanced_keywords, skills=skills, url=url, api=api,
             cursor=cursor,
-        ), client), facettes=facettes, page_suivante=bool(cursor))
+        ), client), facettes=facettes, page_suivante=bool(cursor), with_photo=with_photo)
 
     @mcp.tool()
     def linkedin_unipile_facets(facet_type: str, keywords: str, limit: int = 25) -> dict:
@@ -1914,8 +1928,10 @@ def register(mcp: FastMCP) -> None:
           a `linkedin_unipile_search` / `linkedin_unipile_profile` result; `message` =
           note ≤300 characters.
         - **"accept_invitation"** / **"decline_invitation"**: answers a RECEIVED
-          invitation — `invitation_id` AND `shared_secret` from the SAME item of
-          `linkedin_unipile_network(op="invitations", direction="received")`.
+          invitation — `invitation_id` = the item's `id`, exactly as
+          `linkedin_unipile_network(op="invitations", direction="received")` serves
+          it (the whole `RECEIVED_…` string, never cut). Nothing else is needed: the
+          listing's items carry no `shared_secret`, and LinkedIn no longer asks for one.
         - **"cancel_invitation"**: withdraws a SENT invitation (`invitation_id` of a
           `direction="sent"` item).
 
@@ -1943,8 +1959,9 @@ def register(mcp: FastMCP) -> None:
             provider_id: op="invite" — recipient's LinkedIn provider id.
             message: op="invite" — accompanying note (≤300 characters).
             invitation_id: accept_invitation / decline_invitation / cancel_invitation.
-            shared_secret: accept_invitation / decline_invitation — LinkedIn token of
-                the same item (required).
+            shared_secret: accept_invitation / decline_invitation — no longer used
+                (the invitation's `id` is enough); accepted and ignored so older
+                callers keep working.
             identifier: endorse / update_member — the member.
             skill_endorsement_id: op="endorse" — id of the skill to endorse.
             api: op="update_member" — 'sales_navigator' or 'recruiter'.
@@ -2008,9 +2025,11 @@ def register(mcp: FastMCP) -> None:
 
         if op in ("accept_invitation", "decline_invitation"):
             iid = _need(invitation_id, "invitation_id", op)
-            secret = _need(shared_secret, "shared_secret", op)
+            # Unipile v2 answers a received invitation by its id alone; the
+            # client keeps `shared_secret` in its signature for compatibility only.
             return unipile_client().handle_invitation(
-                iid, secret, "accept" if op == "accept_invitation" else "decline")
+                iid, shared_secret or "",
+                "accept" if op == "accept_invitation" else "decline")
 
         if op == "cancel_invitation":
             iid = _need(invitation_id, "invitation_id", op)

@@ -2918,6 +2918,18 @@ session naît et reste dans le sandbox. Effacer (`?destroy=true`) DÉTRUIT le sa
 avant d'oublier la ligne ; un échec se dit (502), la ligne reste, coupée. Le worker de la
 famille (oto-runner, `OTO_RUNNER_PROVIDER=claude-subscription`) tourne sur la même box.
 
+**Une instance sans ferme (08/12/2026).** `OTO_FERME_URL` et `OTO_FERME_TOKEN` sont
+facultatives : les deux posées, l'instance a sa ferme et rien ne change ; aucune, elle ne
+propose PAS l'abonnement personnel ; l'une sans l'autre lève (`ferme.configuree`). Sans
+ferme, `_abonnement.ouvert` rend faux pour tous (`/api/me` : `claude_subscription:
+false`, le front masque l'option), et tout geste qui en dépend — se connecter, prêter ou
+ouvrir son abonnement (`lent_to`, `used_in`), effacer un sandbox, poser un agent sur un
+modèle `sub:` par les quatre chemins de pose — refuse d'emblée en 403
+`subscription_not_offered` (`_abonnement.exiger_propose`), sans appel réseau. Se
+déconnecter, lire ses abonnements et régler son plafond restent ouverts : ils ne touchent
+que la base. Le jeton est un secret CONDITIONNEL (`env_secrets.REQUIS_SI`) : le lanceur
+le tire dès que `OTO_FERME_URL` est posée, sans déclaration, et ne le tire pas sinon.
+
 **Ce que ce dépôt ne fait PAS** : facturer — la famille portée par le run
 (`modele_du_run`) suffit au service d'usage pour ne compter aucun jeton sur ces
 exécutions.
