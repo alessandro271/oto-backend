@@ -325,6 +325,25 @@ def test_slides_at_the_read_level_refuses_a_write_before_anything_is_sent(presen
     assert refus.value.code == "access_level_denied" and vendeur.requests == []
 
 
+def test_an_account_connected_before_the_identity_scopes_serves_slides_and_docs(presentations, docs, coffre, niveau,
+                                                                             vendeur):
+    """An account connected before the card asked for the identity scopes (25/09/2026) recorded Drive without `openid`
+    nor `userinfo.email`, and every level of Slides and Docs names them: its call was refused
+    `access_level_not_granted` (« authorized Google Drive without what the access level `full` of Google Slides
+    needs »). The identity scopes are counted as granted, as the mount counts them for the card: the call is served,
+    with its explicit account as without it. Drive itself is still judged (`test_decrits_consentement`)."""
+    avant = " ".join(google_oauth.SERVICE_SCOPES[svc][0] for svc in ("sheets", "drive", "gmail"))
+    coffre.coffre.poser("a@example.test", "rt-a", defaut=True, scopes=avant, access_token="AT-a")
+    for valeur in ("full", "read"):
+        niveau["niveau"] = valeur
+        vendeur.answers.append((200, {"presentationId": DECK, "title": "Review", "slides": []}))
+        vendeur.answers.append((200, {"documentId": DOC, "title": "Note"}))
+        assert _appel(presentations["google_slides"], op="get_presentation", presentation_id=DECK,
+                      account="a@example.test")["title"] == "Review"
+        assert _appel(docs["google_docs"], op="get_document", document_id=DOC)["title"] == "Note"
+    assert [_envoyee(vendeur, i)["headers"]["authorization"] for i in range(4)] == ["Bearer AT-a"] * 4
+
+
 # --- google_drive: the comments ------------------------------------------------------------------------------------
 
 

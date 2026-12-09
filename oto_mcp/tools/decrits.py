@@ -30,7 +30,8 @@ connector. What the description derives (pair, effects, batches, personal argume
   The card must be active for the org and team of the call (`activation_gate.refus_de_la_carte_pretee`, named
   refusal before anything else). Both tools take `account`; the card's scopes must cover every level the
   description declares (refused at mount), and every address it declares must be Google's own (refused at mount),
-  and the scopes the account actually granted must cover the level of the call (`access_level_not_granted`). The
+  and the scopes the account actually granted must cover the level of the call (`access_level_not_granted`), the
+  identity scopes counted as granted (an account connected before 25/09/2026 recorded none). The
   consent stays the card's: never the description's `authorize_url`, never a scope of its own. No probe is
   registered: the account's health is the card's.
 - A connector with mode `platform` resolves the shared key as any shared key resolves (closed or open, grants, quota:
@@ -210,8 +211,8 @@ class Servi:
             creds = google_oauth.credentials_for(sub, account=account, service=self.service)
         except RuntimeError as e:
             raise _invalide(str(e)) from None
-        if niveau is not None and descriptions.niveaux_non_couverts(
-                _au_niveau(self.description, niveau), creds.scopes or (), google_oauth.SCOPE_IMPLIES):
+        if niveau is not None and _niveaux_que_la_carte_ne_couvre_pas(
+                _au_niveau(self.description, niveau), creds.scopes or ()):
             carte = google_oauth.SERVICE_LABELS.get(self.service, self.service)
             exige = self.description["connector"]["auth"]["access_levels"][niveau]["scopes"]
             raise RefusNomme(engine.Refused(
@@ -383,14 +384,22 @@ def _carte_du_consentement(nom: str, description: dict, service: str) -> str:
         raise descriptions.DescriptionNonServie(
             f"{nom}: a consent (oauth2_user) borrows one of the Google service cards "
             f"({', '.join(google_oauth.SERVICES)}), not {service!r}")
-    # Every consent of a card asks for the identity scopes too (`auth/google.scopes_for`): a level that names them
-    # (`openid`, `email`) is covered by any grant of the card.
-    jamais = descriptions.niveaux_non_couverts(
-        description, google_oauth.IDENTITY_SCOPES + google_oauth.SERVICE_SCOPES[service], google_oauth.SCOPE_IMPLIES)
+    jamais = _niveaux_que_la_carte_ne_couvre_pas(description, google_oauth.SERVICE_SCOPES[service])
     if jamais:
         raise descriptions.DescriptionNonServie(
             f"{nom}: the scopes of the card {service!r} never cover the access level(s) {', '.join(jamais)}")
     return service
+
+
+def _niveaux_que_la_carte_ne_couvre_pas(description: dict, accordes) -> list[str]:
+    """The levels of `description` that the scopes `accordes` of a Google card (the card's own, at mount; the
+    account's grant, at the call) do not cover, by the description's `scope_implies` and oto 1's `SCOPE_IMPLIES`, the
+    identity scopes (`openid`, `email`) counted as granted. Every consent of a card asks for them since 25/09/2026
+    (`auth/google.scopes_for`), but an account connected before recorded none (`auth/google._fetch_email` named it
+    from its Gmail profile), and its grant must serve a level that names them all the same: the vault row names the
+    account's address, and the engine never calls the identity endpoint of a description at the call."""
+    return descriptions.niveaux_non_couverts(
+        description, (*google_oauth.IDENTITY_SCOPES, *accordes), google_oauth.SCOPE_IMPLIES)
 
 
 def _au_niveau(description: dict, niveau: str) -> dict:
