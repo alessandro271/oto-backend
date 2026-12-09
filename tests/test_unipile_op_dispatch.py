@@ -24,12 +24,24 @@ def _tool(name: str):
     return asyncio.run(m.get_tool(name)).fn
 
 
+def _suivi(status, error=None):
+    """La réponse du proxy Unipile (`{object, headers, data}`) à un `batch_create` de
+    LinkedIn : le résultat PAR ÉLÉMENT (protocole Rest.li), dans une réponse 200."""
+    item = {"status": status}
+    if error is not None:
+        item["error"] = error
+    elif 200 <= status < 300:
+        item["id"] = "7001"
+    return {"object": "LinkedInRawResponse", "headers": {}, "data": {"elements": [item]}}
+
+
 @pytest.fixture
 def client(monkeypatch):
     """Faux client Unipile + `sub` résolu (les ops de scrape passent par `_scrape`)."""
     from oto_mcp.tools import unipile as U
 
     inst = MagicMock()
+    inst.invite_to_follow_company.return_value = _suivi(201)
     monkeypatch.setattr(U, "unipile_client", lambda *a, **k: inst)
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
     monkeypatch.setattr(U, "_rate_limit_guard", lambda sub: None)
@@ -200,6 +212,60 @@ def test_invite_to_follow_page_passes_the_ids_and_counts_as_an_invitation(client
                                   provider_id="ACoAAB1x2y3")
     client.invite_to_follow_company.assert_called_once_with("12345", "ACoAAB1x2y3")
     assert vues == ["invitation"]
+
+
+def test_invite_to_follow_page_reads_the_element_status(client):
+    out = _tool("linkedin_unipile_act")(op="invite_to_follow_page", company_id="12345",
+                                        provider_id="ACoAAB1x2y3")
+    assert out == {"invited": True, "company_id": "12345", "provider_id": "ACoAAB1x2y3",
+                   "status": 201, "invitation_id": "7001"}
+
+
+def test_invite_to_follow_page_reads_the_normalized_envelope_too(client):
+    client.invite_to_follow_company.return_value = {
+        "object": "LinkedInRawResponse", "headers": {},
+        "data": {"data": {"elements": [{"status": 201}]}, "included": []}}
+    out = _tool("linkedin_unipile_act")(op="invite_to_follow_page", company_id="12345",
+                                        provider_id="ACoAAB1x2y3")
+    assert out["invited"] is True and out["status"] == 201
+
+
+def test_a_failed_element_in_a_200_is_a_named_refusal(client):
+    """LinkedIn répond 200 avec un échec PAR ÉLÉMENT (membre hors du 1er degré, crédits
+    mensuels de la page épuisés) : jamais lu comme un succès."""
+    client.invite_to_follow_company.return_value = _suivi(
+        400, {"status": 400, "message": "Invitee is not a connection", "serviceErrorCode": 100})
+    with pytest.raises(McpError, match="linkedin_follow_invitation_refused") as e:
+        _tool("linkedin_unipile_act")(op="invite_to_follow_page", company_id="12345",
+                                      provider_id="ACoAAB1x2y3")
+    assert e.value.error.data["status"] == 400
+    assert e.value.error.data["service_error_code"] == 100
+    assert "Invitee is not a connection" in e.value.error.message
+
+
+@pytest.mark.parametrize("resp", [
+    {"object": "LinkedInRawResponse", "headers": {}, "data": {}},
+    {"object": "LinkedInRawResponse", "headers": {}, "data": {"elements": []}},
+    {"object": "LinkedInRawResponse", "headers": {}, "data": {"elements": [{"id": "1"}]}},
+    "<html></html>",
+])
+def test_an_answer_without_an_element_status_is_never_a_success(client, resp):
+    client.invite_to_follow_company.return_value = resp
+    with pytest.raises(McpError, match="linkedin_follow_invitation_unconfirmed"):
+        _tool("linkedin_unipile_act")(op="invite_to_follow_page", company_id="12345",
+                                      provider_id="ACoAAB1x2y3")
+
+
+@pytest.mark.exige_pin_oto_core
+def test_invite_to_follow_company_exists_on_the_pinned_library():
+    """L'op appelle `UnipileClient.invite_to_follow_company`, servie par la lib des
+    connecteurs ÉPINGLÉE (`pyproject.toml`) : une épingle qui ne la porte pas rend la CI
+    rouge, au lieu d'une `AttributeError` au premier appel servi."""
+    import inspect
+    from oto.tools.unipile import UnipileClient
+    method = getattr(UnipileClient, "invite_to_follow_company", None)
+    assert callable(method)
+    assert list(inspect.signature(method).parameters) == ["self", "company_id", "provider_id"]
 
 
 @pytest.mark.parametrize("kwargs,says", [

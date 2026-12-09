@@ -181,6 +181,44 @@ def _invitation_refused(err) -> Optional[McpError]:
     return None
 
 
+def _follow_invitation_outcome(resp, company_id: str, provider_id: str) -> dict:
+    """What LinkedIn did with ONE invitation to follow a page. The request is a Rest.li
+    `batch_create` relayed by Unipile's proxy (`{object, headers, data}`, `data` = LinkedIn's
+    body): LinkedIn may answer 200 with the outcome PER ELEMENT — `{"elements": [{"status":
+    201, …}]}`, or a failed element `{"status": 4xx, "error": {"message", …}}` (not a
+    1st-degree connection, the page's monthly credits spent, not an admin). A failed element
+    is the named refusal `linkedin_follow_invitation_refused`; an answer without a readable
+    element status is `linkedin_follow_invitation_unconfirmed` — never read as a success."""
+    data = resp.get("data") if isinstance(resp, dict) else None
+    elements = None
+    for holder in (data, data.get("data") if isinstance(data, dict) else None):
+        if isinstance(holder, dict) and isinstance(holder.get("elements"), list):
+            elements = holder["elements"]
+            break
+    item = elements[0] if elements and len(elements) == 1 and isinstance(elements[0], dict) else None
+    status = item.get("status") if item else None
+    if not isinstance(status, int) or isinstance(status, bool):
+        raise McpError(ErrorData(code=INTERNAL_ERROR, message=(
+            "Refused `linkedin_follow_invitation_unconfirmed`: LinkedIn's answer carries no "
+            f"status for the invitation — {str(resp)[:300]}. It may have been sent: do not send "
+            "it again; check the page's sent invitations on LinkedIn."),
+            data={"code": "linkedin_follow_invitation_unconfirmed", "retryable": False}))
+    if 200 <= status < 300:
+        out = {"invited": True, "company_id": company_id, "provider_id": provider_id,
+               "status": status}
+        if item.get("id") is not None:
+            out["invitation_id"] = item["id"]
+        return out
+    error = item.get("error") if isinstance(item.get("error"), dict) else {}
+    raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+        f"Refused `linkedin_follow_invitation_refused`: LinkedIn did not create the invitation "
+        f"(status {status}) — {str(error.get('message') or 'no message')[:300]}. Usual causes: "
+        "the member is not a 1st-degree connection of the account, the page's monthly "
+        "invitation credits are spent, or the account is not an admin of the page."),
+        data={"code": "linkedin_follow_invitation_refused", "retryable": False,
+              "status": status, "service_error_code": error.get("serviceErrorCode")}))
+
+
 def _rate_limit_guard(sub: str) -> None:
     """Refuse a scrape during the ongoing 429 cooldown (without hitting Unipile) — the duration
     is THE ONE Unipile asked for. Avoids hammering during the backoff."""
@@ -1943,7 +1981,9 @@ def register(mcp: FastMCP) -> None:
           provider id (`ACoA…`), not a slug. The connected account must be an admin
           of the page and the member one of its 1st-degree connections; LinkedIn
           caps these with the page's monthly invitation credits. Counted against
-          the account's invitation limits, like `invite`.
+          the account's invitation limits, like `invite` (the same daily count as
+          connection requests). Answers `invited: true`; an invitation LinkedIn did
+          not create is the refusal `linkedin_follow_invitation_refused`.
 
         `op` — a member (`identifier` = public slug or URN):
         - **"endorse"**: endorses a skill (`skill_endorsement_id` = `endorsement_id` of
@@ -2059,8 +2099,10 @@ def register(mcp: FastMCP) -> None:
                            "member's provider id (ACoA…), not a slug")
             from .. import unipile_limites
             client = unipile_client()
-            return _within_limits(client, unipile_limites.INVITATION,
+            # The slot stays counted whatever LinkedIn answers: the request went out.
+            resp = _within_limits(client, unipile_limites.INVITATION,
                                   lambda: client.invite_to_follow_company(cid, pid))
+            return _follow_invitation_outcome(resp, cid, pid)
 
         if op == "endorse":
             ident = _need(identifier, "identifier", op)
