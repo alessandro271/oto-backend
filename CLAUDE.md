@@ -210,7 +210,7 @@ propre niveau** — une borne posée au plus profond ne borne rien si les envelo
 ⚠️ **Le refus est bruyant, la divergence est muette** : `scripts/lint_silences.py` (joué par la suite) refuse un
 `except Exception` qui ne re-lève, ne journalise ni ne rend un refus nommé ; échappatoire unique `# noqa: SILENT —
 <raison>` (`docs/silences-2026-08-27.md`).
-**Box Scaleway dédiée** (ADR 0002, dépôt `infra`) : oto-backend isolé + Caddy ; DB = PG managé partagé (`otomata-main-enc`, DB `oto_mcp`) ;
+**Box Scaleway dédiée** (ADR 0002, dépôt `infra`) : oto-backend isolé + Caddy ; DB = PG managé partagé (`<instance>`, DB `<base>`) ;
 coffre `connector_credentials` chiffré au repos (AES-256-GCM, master key en Secret Manager au boot) ; S3 pour
 avatars/logos · ⚠️ **aucun serveur ne suit le tronc** : un geste `avant` se joue depuis un arbre du SHA du tag, juste avant la
 bascule (`docs/deploiement.md`) ; seule une instance déclarée `OTO_ENV=prod` fait tourner les boucles de fond qui agissent
