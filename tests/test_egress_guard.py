@@ -412,6 +412,94 @@ def test_ce_qui_est_ecarte_de_l_inventaire_est_justifie():
         assert raison.strip(), f"{cle} écarté sans raison"
 
 
+# ── 4 bis. les connecteurs DÉCRITS : un réglage d'adresse ────────────────────
+#
+# Un connecteur décrit n'a pas de fichier d'outil : son chemin d'appel est le
+# lecteur générique (`tools/decrits.py`) et le moteur de la lib. Une adresse bâtie
+# sur un réglage `url` ou `text` y vient de ce qu'a tapé un administrateur. La garde
+# du moteur ne juge que « https, et publique » : elle laisse passer oto lui-même
+# (#1499) et résout l'hôte une seconde fois (rebinding). Le lecteur passe donc au
+# moteur une session de la garde d'oto (`egress_transport.session`), à l'appel
+# comme à la sonde. L'inventaire se DÉRIVE du registre, comme au cran 1.
+
+_LECTEUR = _TOOLS / "decrits.py"
+
+
+def _reglages_de_destination() -> dict[str, set[str]]:
+    """Connecteur décrit → ses réglages `url` ou `text` (une adresse tapée)."""
+    from oto_mcp.connectors import descriptions
+    trouve: dict[str, set[str]] = {}
+    for c in descriptions.inscrits():
+        for r in descriptions.reglages(descriptions.servie(c)):
+            if r["type"] in ("url", "text"):
+                trouve.setdefault(c.name, set()).add(r["name"])
+    return trouve
+
+
+def test_un_champ_de_destination_d_un_connecteur_decrit_est_un_reglage():
+    """Un champ non secret d'un connecteur décrit qui désigne une destination est
+    un réglage `url` ou `text` : c'est ce qui le fait passer par la session gardée
+    du lecteur, jamais un champ que personne ne garderait."""
+    from oto_mcp.connectors import descriptions
+    reglages = _reglages_de_destination()
+    for c in descriptions.inscrits():
+        for champ in c.secret_fields:
+            if not champ.secret and any(m in champ.name.lower() for m in ("url", "host", "domain")):
+                assert champ.name in reglages.get(c.name, set()), (c.name, champ.name)
+
+
+def _appelle_la_session_gardee(noeud) -> bool:
+    return any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "session" and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "egress_transport"
+        for n in ast.walk(noeud))
+
+
+def appels_du_moteur_non_gardes(source: str, chemin: str = "<mémoire>") -> list[str]:
+    """Fonctions qui appellent `engine.execute` sans `session=`, ou sans session de
+    la garde sur leur chemin (`egress_transport.session`, directement ou par une
+    fonction du module qui l'appelle)."""
+    arbre = ast.parse(source)
+    fonctions = [f for f in ast.walk(arbre)
+                 if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    porteurs = {f.name for f in fonctions if _appelle_la_session_gardee(f)}
+    fautes = []
+    for fn in fonctions:
+        appels = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                  and isinstance(n.func, ast.Attribute) and n.func.attr == "execute"
+                  and isinstance(n.func.value, ast.Name) and n.func.value.id == "engine"]
+        if not appels:
+            continue
+        sans_session = any("session" not in {k.arg for k in a.keywords} for a in appels)
+        gardee = _appelle_la_session_gardee(fn) or any(
+            _nom_appele(n) in porteurs for n in ast.walk(fn) if isinstance(n, ast.Call))
+        if sans_session or not gardee:
+            fautes.append(f"{chemin}:{fn.lineno} {fn.name}()")
+    return fautes
+
+
+def test_le_lecteur_generique_passe_une_session_gardee_au_moteur():
+    source = _LECTEUR.read_text(encoding="utf-8")
+    fautes = appels_du_moteur_non_gardes(source, "oto_mcp/tools/decrits.py")
+    assert not fautes, (
+        "appel(s) du moteur hors session gardée — une adresse bâtie sur un réglage "
+        "échapperait à la garde d'oto :\n  " + "\n  ".join(fautes))
+    # l'appel ET la sonde : un détecteur qui ne trouverait plus rien serait vert à vide
+    assert source.count("engine.execute(") >= 2
+
+
+def test_le_detecteur_du_lecteur_voit_un_appel_sans_session():
+    assert appels_du_moteur_non_gardes(
+        "def f(d):\n    engine.execute(d, 'x', {}, credential={})\n") == ["<mémoire>:1 f()"]
+    assert appels_du_moteur_non_gardes(
+        "def f(d, s):\n    engine.execute(d, 'x', {}, credential={}, session=s)\n") == ["<mémoire>:1 f()"]
+    assert appels_du_moteur_non_gardes(
+        "def g(t):\n    return egress_transport.session(connector='x', titulaire=t)\n"
+        "def f(d, t):\n    with g(t) as s:\n"
+        "        engine.execute(d, 'x', {}, credential={}, session=s)\n") == []
+
+
 # ── 5. le câblage, cran 2 : l'APPEL, pas seulement sa présence ───────────────
 #
 # Le cran 1 lit du texte. Ces épreuves-ci appellent le vrai code des sondes avec
@@ -661,3 +749,73 @@ def test_le_detecteur_de_sites_voit_LE_site_retire_quand_l_autre_reste():
 def test_le_detecteur_de_sites_ignore_une_fonction_sans_client():
     src = 'def _excerpt(r):\n    return r.text[:500]\n'
     assert sites_non_gardes(src) == []
+
+
+# ── 7. l'adresse d'un réglage, sur le VRAI transport ─────────────────────────
+# Le moteur juge l'adresse publique (sa résolution est remplacée) : seule la garde
+# d'oto, à la connexion, peut refuser. Aucune socket ne s'ouvre, aucune requête ne
+# part, et le refus ne cite pas l'hôte tapé.
+
+def _decrit_a_adresse() -> dict:
+    import _decrit_d_essai as essai
+    d = essai.description()
+    d["connector"]["base_url"] = "{instance_url}/api"
+    d["connector"]["settings"] = [{"name": "instance_url", "label": "Instance address", "type": "url"}]
+    return d
+
+
+@pytest.fixture
+def lecteur_a_adresse(monkeypatch):
+    import socket
+
+    import _decrit_d_essai as essai
+    from fastmcp import FastMCP
+    from oto.connectors import engine
+    from oto.tools.common import url_guard
+    from oto_mcp import egress_transport
+    from oto_mcp.connectors import verify as connector_verify
+    from oto_mcp.tools import decrits
+
+    champs = {"api_key": "key-0"}
+    monkeypatch.setattr(decrits.access, "resolve_credential_fields", lambda nom, *a, **k: dict(champs))
+    monkeypatch.setattr(url_guard.socket, "getaddrinfo", lambda host, port, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))])
+    vendeur = essai.Vendeur()     # la session propre du moteur : elle noterait un envoi
+    monkeypatch.setattr(engine.run, "_session", vendeur.session)
+    ouvertes: list = []
+
+    def _ouvrir(*a, **k):
+        ouvertes.append(a)
+        raise AssertionError("une socket s'est ouverte")
+    monkeypatch.setattr(egress_transport, "_ouvrir", _ouvrir)
+    monkeypatch.delenv(egress.ALLOW_VAR, raising=False)
+    outils = {t.name: t for t in decrits.monter(FastMCP("essai"), "essai", _decrit_a_adresse())}
+    yield SimpleNamespace(outil=outils["essai"], champs=champs, vendeur=vendeur, ouvertes=ouvertes,
+                          sonde=connector_verify._REGISTRY["essai"])
+    connector_verify._REGISTRY.pop("essai", None)
+    connector_verify._COUVERTURE.pop("essai", None)
+
+
+@pytest.mark.parametrize("adresse, resolue", [
+    ("https://mcp.exemple.test", "93.184.216.34"),        # oto lui-même (#1499)
+    ("https://acme--mcp.exemple.test", "93.184.216.34"),  # un hôte épinglé d'org
+    ("https://rebind.acme.test", "10.0.0.7"),             # la connexion résout vers l'intérieur
+])
+def test_une_adresse_de_reglage_refusee_par_la_garde_ne_part_pas(lecteur_a_adresse, monkeypatch,
+                                                                 adresse, resolue):
+    import asyncio
+    from urllib.parse import urlsplit
+
+    from oto_mcp.mcp_errors import McpError
+
+    lecteur = lecteur_a_adresse
+    monkeypatch.setattr(egress, "resolved_addresses", lambda h, p: {resolue})
+    hote = urlsplit(adresse).hostname
+    lecteur.champs["instance_url"] = adresse
+    with pytest.raises(McpError) as pris:
+        asyncio.run(lecteur.outil.run({"op": "get_account"}))
+    assert "settings stop this call" in str(pris.value) and hote not in str(pris.value)
+    with pytest.raises(RuntimeError) as pris:
+        lecteur.sonde({"api_key": "key-1", "instance_url": adresse}, {}, instance=("org", "1", ""))
+    assert "settings are refused" in str(pris.value) and hote not in str(pris.value)
+    assert lecteur.vendeur.requests == [] and lecteur.ouvertes == []

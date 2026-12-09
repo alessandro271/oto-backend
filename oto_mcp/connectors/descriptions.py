@@ -35,6 +35,11 @@ This module is PURE (no I/O, no `oto_mcp` import at module level): from a served
   hand-written connector's `ACCESS_LEVELS`, its default level included (`auth.default_level`); a consent's level is
   set under its own name (`own_setting`), never under the account it borrows, and every level must be covered by
   the scopes its card grants (`niveaux_non_couverts`);
+- the SETTINGS of an account (`connector.settings`, since 23/11/2026): an address (`url`), a tenant name (`text`) or a
+  closed choice, each a NOT secret field of the account, kept beside its secret under the description's names
+  (`access.resolve_credential_fields`) and given to the engine as `settings=`, which validates each value and guards
+  an address built from one (https only, never a private host, no redirect); never with the platform key, whose
+  account holds no setting, nor with a consent, which has no record in the vault to hold one;
 - the ACCESS of a connector that opens by several (`connector.accesses`, since oto-core v1.243.0): oto 1 serves ONE
   of them, named in `ACCES_SERVIS`, and reads the description as that access sees it (`charger`); a connector with
   several accesses and none named here is refused at load, never served by a default one;
@@ -326,10 +331,31 @@ def compte_de_service(description: dict) -> bool:
     return description["connector"]["auth"]["kind"] == _AUTH_A_COMPTE_DE_SERVICE
 
 
+def reglages(description: dict) -> tuple:
+    """The settings of an account the description declares (`connector.settings`), in its order; `()` without."""
+    return tuple(description["connector"].get("settings") or ())
+
+
+def refus_de_reglage(description: dict, nom: str, valeur: str) -> Optional[str]:
+    """Why the engine would refuse `valeur` for the account's setting `nom`, by its own rule
+    (`engine.address.account_settings`, the setting judged alone); `None` when it fits. Read when a setting is
+    WRITTEN (`credentials_store`), so that a value every call would refuse is not kept. Never the value in the
+    reason: the engine's words name the setting and what it must be."""
+    from oto.connectors.engine import AccountSettingError, address
+    reglage = next(r for r in reglages(description) if r["name"] == nom)
+    try:
+        address.account_settings({"settings": [reglage]}, {nom: valeur})
+    except AccountSettingError as e:
+        return str(e)
+    return None
+
+
 def champ_du_coffre(description: dict) -> str:
     """The name of the credential field in the vault: `key` for a key, the description's own for a service account
-    (`providers._model._decrit`)."""
-    return secret_unique(description)["name"] if compte_de_service(description) else CHAMP_DE_CLE
+    or for a key kept beside settings (`providers._model._decrit`: the account's fields are then one record)."""
+    if compte_de_service(description) or reglages(description):
+        return secret_unique(description)["name"]
+    return CHAMP_DE_CLE
 
 
 def _adresses(spec) -> list:
@@ -470,9 +496,14 @@ def refus_de_montage(description: dict) -> list[str]:
         champs_du_compte(description)
     except DescriptionNonServie as e:
         raisons.append(str(e).split(": ", 1)[1])
-    if "settings" in connecteur:
-        # The engine resolves them, but oto 1 keeps no setting of a described account to give it.
-        raisons.append("connector.settings")
+    if reglages(description):
+        if "platform" in connecteur["modes"]:
+            raisons.append("connector.settings with mode platform: the shared key's account holds no setting")
+        if consentement(description):
+            raisons.append("connector.settings with a consent (oauth2_user): no record in the vault holds a setting")
+        champs = {c["name"] for c in connecteur.get("credential") or []} | {CHAMP_DE_CLE}
+        for nom in sorted(champs & {r["name"] for r in reglages(description)}):
+            raisons.append(f"connector.settings: {nom} is also a credential field")
     if consentement(description):
         if "platform" in connecteur["modes"]:
             raisons.append("a consent (oauth2_user) on a platform key")

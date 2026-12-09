@@ -1053,11 +1053,35 @@ def _guard_prefixes(c, provided: dict) -> None:
                 f"{', '.join(p + '…' for p in f.prefixes)}.")
 
 
+def _guard_reglages(c, provided: dict) -> None:
+    """Refuse un RÉGLAGE de compte d'un connecteur décrit (`connector.settings` : une
+    adresse, un nom de tenant, un choix) que le moteur refuserait à chaque appel — par
+    la règle du moteur lui-même (`descriptions.refus_de_reglage`), comme `choices` et
+    `prefixes` le sont plus haut. Sans cette garde, une adresse en `http://` s'écrit
+    `ok: true` et chaque appel la refuse ensuite. Seules les valeurs SAISIES sont
+    jugées : un réglage requis laissé vide est dit plus bas, avec les autres champs
+    manquants. ⚠️ Le message ne cite jamais la valeur."""
+    if c is None or not c.decrit or all(f.secret for f in c.secret_fields):
+        return
+    from .connectors import descriptions
+    description = descriptions.servie(c)
+    champs = {f.name: f for f in c.secret_fields}
+    for reglage in descriptions.reglages(description):
+        f = champs[reglage["name"]]
+        val = clean_field_value(f, provided.get(f.name))
+        if not val:
+            continue
+        raison = descriptions.refus_de_reglage(description, f.name, str(val))
+        if raison is not None:
+            raise CredentialFieldsInvalid("invalid_field_value", f"{f.label or f.name} : {raison}.")
+
+
 def validate_fields(connector: str, provided: dict) -> dict:
     """Les champs RETENUS d'une saisie multi-champs, ou un refus nommé.
 
     SOURCE UNIQUE des trois set-paths (membre, équipe, org) : jeu fermé d'abord
-    (`choices`) et préfixes admis (`prefixes`), puis les seuls champs que le
+    (`choices`), préfixes admis (`prefixes`) et réglages d'un connecteur décrit
+    (`_guard_reglages`), puis les seuls champs que le
     discriminant rend PERTINENTS (`Connector.fields_for`), et parmi eux les
     `required` doivent être non vides.
 
@@ -1068,6 +1092,7 @@ def validate_fields(connector: str, provided: dict) -> dict:
     c = providers.REGISTRY.get(connector)
     _guard_choices(c, provided)
     _guard_prefixes(c, provided)
+    _guard_reglages(c, provided)
     relevant = c.fields_for(provided) if c is not None else ()
     kept: dict[str, str] = {}
     missing: list[str] = []

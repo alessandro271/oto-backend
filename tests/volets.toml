@@ -649,6 +649,7 @@ sources = [
   "oto_mcp/capabilities/apps_appel.py",
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
+  "oto_mcp/capabilities/apps_source.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
@@ -712,9 +713,11 @@ sources = [
   "oto_mcp/capabilities/node_procedure_ref.py",
   "oto_mcp/db/partages_procedure.py",
   "oto_mcp/db/procedure_commentaires.py",
+  "oto_mcp/capabilities/commentaires_doc.py",
+  "oto_mcp/db/doc_commentaires.py",
   "oto_mcp/db/schema/procedures.py",
 ]
-tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py"]
+tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py", "tests/**/test_commentaires_doc.py"]
 
 [[volet]]
 nom = "projets"
@@ -753,6 +756,7 @@ sources = [
   "oto_mcp/file_*.py",
   "oto_mcp/csv_*.py",
   "oto_mcp/media_store.py",
+  "oto_mcp/retrait_seau.py",
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
   "oto_mcp/large_uploads.py",
@@ -843,6 +847,11 @@ sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
 
 [[volet]]
+nom = "pipecorn (receveur des imports)"
+sources = ["oto_mcp/pipecorn_receiver.py"]
+tests = ["tests/**/test_pipecorn*.py"]
+
+[[volet]]
 nom = "carte de connexion d'un connecteur"
 # La face visuelle d'`oto_connector op=setup_link` : la carte « Connecter » (app Prefab).
 sources = ["oto_mcp/tools/connector_app.py"]
@@ -880,5 +889,8 @@ sources = [
   "oto_mcp/capabilities/lectures_sensibles.py",
   "oto_mcp/db/lectures_sensibles.py",
   "oto_mcp/db/schema/lectures_sensibles.py",
+  # Appel d'une personne dans sa session, ou non : lit `garde.appel_indirect`. Les tests
+  # qui l'importent (`test_silae_act.py`) suivent d'eux-mêmes.
+  "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]

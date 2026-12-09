@@ -3,7 +3,7 @@
 Le backend d'oto, **produit central et déployable** (SaaS ou on-premise : `Dockerfile`, config 100 % par env) : un
 serveur MCP (Streamable HTTP, toujours authentifié Logto) qui expose les connecteurs **oto-core** (`oto.tools`, importés
 directement — aucune dépendance à la CLI) et une face REST `/api/*` sur le même service. **Prod** = `mcp.oto.cx`,
-seule instance servie : `main` n'est que le tronc (CI seule), un tag `vX.Y.Z` est le seul déploiement (dépôt `infra`) ; le tableau de bord servi aux utilisateurs vient de `config.dashboard_url()`.
+seule instance servie : `main` n'est que le tronc (CI seule), un tag `vX.Y.Z` est le seul déploiement (doc d'infra privée) ; le tableau de bord servi aux utilisateurs vient de `config.dashboard_url()`.
 
 > **Ce fichier est une CARTE, pas un journal** : où vit quoi, les règles en vigueur, les pointeurs — ni date ni récit
 > d'incident ; l'histoire qui a produit chaque règle vit dans `docs/` (index en bas). **Un lot qui change un concept
@@ -13,8 +13,7 @@ seule instance servie : `main` n'est que le tronc (CI seule), un tag `vX.Y.Z` es
 > écrit la **forme** ou la **classe**. C'est une règle d'écriture, pas un contrôle : **rien ne l'attrapera à
 > votre place.**
 >
-> ADR et chantiers d'oto 1 : dépôt archivé `otomata-tech/oto-enterprise` (lecture seule). Les « ADR 00NN » cités
-> ici et dans `docs/` y vivent, sauf 0002 et 0040, dans le dépôt privé `otomata-tech/infra` (`docs/adr/`).
+> Les décisions de conception vivent dans `docs/`.
 
 ## Stack & environnement
 
@@ -22,7 +21,7 @@ Python `>=3.12` · `fastmcp[apps]>=3.4.2,<3.5` (plancher ET plafond : monter de 
 + `psycopg-pool` · JWT Logto ES384 · `oto-core[anonymize]` **pinné sur un tag git** (`pyproject.toml`).
 ⚠️ **Ce qui s'installe, c'est `uv.lock`** (versionné) : la CI fait `uv sync --frozen`, tout changement du manifeste
 — pin oto-core compris — se fait avec `uv lock` dans le même commit (`uv lock --check` en CI), et `GET /api/version` dit
-si l'installé égale le verrou (`deps_conformes`) · le pin est édité par toutes les sessions parallèles → bumper en
+si l'installé égale le verrou (`deps_conformes`) · le pin est édité par tous les contributeurs → bumper en
 **superset**, garder la version haute à tout conflit (`docs/verrou-dependances.md`).
 ⚠️ `.venv` est **partagé** et porte une copie figée d'oto-core : une grappe de rouges sur les connecteurs récents est un
 venv en retard sur le pin — la suite le dit (bannière `PIN oto-core`, tests `exige_pin_oto_core` non concluants) ; ne
@@ -36,24 +35,23 @@ dev compris (`identite_instance.py`, #968).
 
 ```
 oto_mcp/   server.py (FastMCP + uvicorn, montage /api + tools) · config.py (require_env, domaines, dashboard_url)
-  capabilities/ les CAPACITÉS (ADR 0009), par domaine · api/ la TABLE de routes (ordre = contrat) + 1 handler/domaine
+  capabilities/ les CAPACITÉS, par domaine · api/ la TABLE de routes (ordre = contrat) + 1 handler/domaine
   auth/ qui parle, comment un credential s'acquiert · connectors/ la GOUVERNANCE (activation, sélection, identités)
-  providers/ le REGISTRE, 1 déclaration/connecteur, reste PUR · tools/ 1 module/connecteur · fod/ clients FOD (ADR 0028)
+  providers/ le REGISTRE, 1 déclaration/connecteur, reste PUR · tools/ 1 module/connecteur · fod/ clients FOD
   datastore/ le spine de records typés · middleware/ la chaîne MCP — l'ORDRE d'enregistrement est un contrat
   access/ rôles, contexte, cascade, quotas (surface plate) · org_store/ le palier ORG · db/ le store PG (surface plate)
 deploy/    unités et timers systemd (/opt/oto-mcp, :9103), scripts de déploiement et d'ingestion
 ```
 ⚠️ **Le dossier d'un fichier EST son domaine** : ≥ 4 fichiers au même marqueur → package, `tests/` en miroir, jamais de
-ré-export à l'ancien chemin (`docs/conventions.md` §Où vit un fichier). **4 couches à sens unique** (ADR 0004) :
+ré-export à l'ancien chemin (`docs/conventions.md` §Où vit un fichier). **4 couches à sens unique** :
 backend-core (`db`, `credentials_store`, `org_store`, `access`, `crypto`, `providers`, `auth.hooks`) ← adaptateur MCP,
 adaptateur REST, runtime connecteurs — jamais l'inverse, et par interface. ⚠️ Une opération sur deux faces s'écrit UNE
-fois, comme **capacité** (ADR 0009) : **une route neuve naît capacité**, pas dans `api/` ; **secret brut jamais en
+fois, comme **capacité** : **une route neuve naît capacité**, pas dans `api/` ; **secret brut jamais en
 argument MCP** ; la table de routes est **figée** (`docs/architecture.md`, `docs/couches-et-capacites.md`).
 
 ## Auth, rôles, coffre, REST & version servie
 
-JWT Logto **ES384**, discovery RFC 9728 qui annonce l'émetteur Logto, client MCP inscrit chez Logto par **CIMD** (Logto ≥ 1.44 exigé), DCR RFC 7591 pour les clients sans CIMD sous le domaine de l'émetteur (`auth/inscription_dynamique.py`) ; au-dessus des orgs, l'étage **tenant** (ADR 0052 : un partenaire
-sert oto sous sa marque) · ⚠️ **on n'étend plus le tenant** : ni capacité, route, table,
+JWT Logto **ES384**, discovery RFC 9728 qui annonce l'émetteur Logto, client MCP inscrit chez Logto par **CIMD** (Logto ≥ 1.44 exigé), DCR RFC 7591 pour les clients sans CIMD sous le domaine de l'émetteur (`auth/inscription_dynamique.py`) ; au-dessus des orgs, l'étage **tenant** · ⚠️ **on n'étend plus le tenant** : ni capacité, route, table,
 colonne, rang de cascade, marque ou réglage par tenant neufs — un besoin « par tenant » se traite par instance ou
 par org, retirer reste permis ; gelé par `tests/test_tenant_ne_s_etend_plus.py` (`docs/tenants.md` §Convention). ⚠️ Logto de prod = **`auth.oto.ninja`**, pas `.zone` · ⚠️ **on n'annonce que ce qui SIGNE** :
 le PRM porte l'`issuer` (`LOGTO_ENDPOINT` + `/oidc`), jamais un autre domaine du même Logto — l'`iss` de RFC 9207
@@ -74,7 +72,7 @@ qu'avec l'**effacement de sa seule org** (`org.erasure`, `docs/effacement-d-org.
 compte en pause ne peut plus rien faire **dès la requête suivante, jeton déjà émis compris** (les deux branches
 d'`api.base._authenticate`, la levée d'`upsert_user`, et un middleware MCP sur **`on_request`** — pas `on_call_tool`,
 sinon un compte sorti lirait encore les instructions d'org du handshake) · ⚠️ **rien n'est détruit ni détaché** :
-appartenances, projets, documents, coffre et journal restent et le désignent toujours (ADR 0062-D4) · ⚠️ **aucune
+appartenances, projets, documents, coffre et journal restent et le désignent toujours · ⚠️ **aucune
 résurrection automatique** : `upsert_user` refuse de recréer une ligne dont la **chaîne** d'alias mène à un compte en
 pause, `migrate_sub` refuse la fusion **dans les deux sens, acte d'opérateur compris** · ⚠️ **le drain d'alias ne s'en
 charge PAS** (son prédicat de vivacité est l'existence de la ligne, qu'une pause conserve) · ⚠️ **les sièges ne
@@ -94,14 +92,14 @@ vert a déployé (`docs/version-servie.md`).
 
 « Org active » = trois notions — session (MCP) / consultation (REST, `X-Oto-Org`) / maison — résolues par le **seam
 unique** `access.current_org(sub)` · ⚠️ toute résolution d'action passe par ce seam, **scopé sur l'acteur courant**,
-jamais pour l'état d'un tiers (ADR 0023, `docs/org-context.md`). Groupes avec chef d'équipe, droits centralisés dans
+jamais pour l'état d'un tiers. Groupes avec chef d'équipe, droits centralisés dans
 `roles.py` (`platform_admin ⊇ org_admin ⊇ group_admin ⊇ member`), procédures d'équipe via le store unifié
 `org_store.<fn>('group', …)`, **la garde suit le verbe** (écrire = membre, supprimer = chef) · ⚠️ **invariant
-monotone** : l'équipe rétrécit ce que l'org expose, jamais l'inverse (ADR 0012, `docs/groups-and-roles.md`).
+monotone** : l'équipe rétrécit ce que l'org expose, jamais l'inverse.
 `ownership.py` = seam unique de la ressource possédée (`owner_type∈{user,group,org}` + `resource_grants`
 deny-by-default) ; **deux plans**, `can_access` (contenu) vs `can_govern` (gouvernance) ; le **projet** est le
 conteneur de travail possédé · ⚠️ une liste de contenu scope sur `active_owner(current_org)`, **jamais
-`owner_pairs()`** — fuite fail-open (ADR 0030/0032, `docs/ownership.md`, `docs/projects.md`) · ⚠️ **plus d'org perso** (05/11/2026) : l'inscription
+`owner_pairs()`** — fuite fail-open · ⚠️ **plus d'org perso** (05/11/2026) : l'inscription
 sans invitation pose une org ORDINAIRE (`org_store.ensure_home_org`, marquée `auto_created`), on ne quitte pas
 sa dernière org · ⚠️ **dans une org, une liste rend l'org, ses équipes, et MES objets perso créés en elle**
 (`ownership.mes_objets_ici`) ; la **maison** — où se listent ce qui n'a pas d'org de création et les partages
@@ -112,11 +110,11 @@ faits à la personne — est l'**org active** (`org_store.home_org`) ; les lenti
 
 Denylist `(sub, org active)` dans `session_visibility.py`, appliquée au handshake ; régime **« non-sélectionné =
 masqué »** ; `PROTECTED_TOOLS` (`tool_visibility.py`) = jamais masquables ; stdio local = accès complet · gouvernance,
-**pas une barrière de sécurité** (ADR 0031) · ⚠️ `BETA_TOOLS` = population **choisie** (option `beta` posée par un
+**pas une barrière de sécurité** · ⚠️ `BETA_TOOLS` = population **choisie** (option `beta` posée par un
 admin), **fail-closed**, **noms neufs seulement** · ⚠️ **un contrat servi ne se durcit pas en place, il se double** :
-l'héritée garde son défaut écrit dans sa description, la stricte l'exige (ADR 0019/0050, `docs/tool-visibility.md`).
+l'héritée garde son défaut écrit dans sa description, la stricte l'exige.
 **Agent readme** = prose injectée à chaque session, cumulée plateforme → org → équipe → user, éditée par la seule
-surface `me.guide{,s}` (ADR 0042) ; **procédure** = guide nommé chargé à la demande, qui embarque son schéma
+surface `me.guide{,s}` ; **procédure** = guide nommé chargé à la demande, qui embarque son schéma
 (le « digest d'ouverture » a été retiré le 10/09/2026, oto#159) · ⚠️ l'injection au handshake **n'est pas garantie** : le bloc A est un socle ≤ 2 000 c. (budget CI
 `tests/test_instructions_budget.py`) qui pointe le guide `notice` et `oto_context` ; tant que `oto_context` n'est pas lu depuis la
 dernière modification du README de l'org de l'appel, **chaque réponse d'outil le rappelle en tête** (`rappel_contexte.py`, sans état) · ⚠️ guides = **tout-DB** (dans `nodes` ; la table `guides` est sortie
@@ -126,14 +124,14 @@ base n'a pas bougé, CONSERVE et signale une base éditée — défauts servis p
 `scripts/aligner_guides_plateforme.py` (oto#236, `docs/guides.md`, `docs/alias-deprecies.md`).
 `ToolCallLogger` journalise chaque appel dans `tool_calls` (identité = `sub` ; **émetteur déclaré** = client MCP sous
 `args._client` + `token_kind`, lisible jamais opposable), lu par trois lentilles (membre / org / plateforme) ; exceptions vers **Sentry** · ⚠️ ne trace ni la connexion d'un connecteur ni `tools/list` → **compte actif
-≠ usage** · jamais un jeton en clair ; la table est la **source de vérité des exécutions** (ADR 0017, `docs/monitoring.md`).
+≠ usage** · jamais un jeton en clair ; la table est la **source de vérité des exécutions**.
 
 ## Données & autres sous-systèmes
 
-- **SIRENE stock** (ADR 0002) : le stock INSEE complet, DuckDB sur parquet depuis l'Object Storage — tools `fr_stock_*`
+- **SIRENE stock** : le stock INSEE complet, DuckDB sur parquet depuis l'Object Storage — tools `fr_stock_*`
   + REST `/api/sirene/*` (**routes figées**, `oto-cli`/`oto-core` en dépendent) · ⚠️ chercher une boîte = `fr_search`,
   le parquet sert lookups et bulk · ⚠️ `categorie_entreprise` est celle du **groupe** (`docs/sirene-stock.md`).
-- **Datastore** (ADR 0016) : PG/JSONB natif, tools `data_*` + REST `/api/datastore/*` (100 % dérivée), découpé par
+- **Datastore** : PG/JSONB natif, tools `data_*` + REST `/api/datastore/*` (100 % dérivée), découpé par
   coutures (`db/datastore_ns` = le tableau, `db/datastore` = les lignes, `datastore/core` compose) · ⚠️ **une pose de
   schéma remplace**, éditer = `data_patch_schema` · ⚠️ **une colonne se DÉCLARE avant de s'écrire** (oto#124) : une
   colonne non déclarée est refusée sur tous les tableaux (`unknown_column`, `datastore/colonnes_non_declarees.py`),
@@ -152,7 +150,7 @@ base n'a pas bougé, CONSERVE et signale une base éditée — défauts servis p
   NUMÉRO** (`ns_id`) : un nom est REFUSÉ depuis le 08/11/2026 (`400 datastore_by_name`, `datastore/errors.TableauParNom`, aucun repli) ; les remises (réservation, écriture,
   libération, page, schéma) portent le numéro et `namespace` y est le nom CANONIQUE, plus l'écho de l'adresse reçue
   (`docs/datastore.md`).
-- **Browser & cookie-bound** (ADR 0026) : aucun browser sur la box — **Browserbase** pour l'API privée cookie-bound,
+- **Browser & cookie-bound** : aucun browser sur la box — **Browserbase** pour l'API privée cookie-bound,
   Unipile pour LinkedIn, le générique `browser` traite un site comme un compte du coffre (`docs/browser-automation.md`).
 - **Messagerie** : `unipile` = le **compte**, plus six **connexions** au nom du réseau, noms de tools inchangés ·
   ⚠️ `namespace_of` résout au **plus long préfixe déclaré**, pas au 1er token (`docs/unipile.md`).
@@ -185,14 +183,14 @@ base n'a pas bougé, CONSERVE et signale une base éditée — défauts servis p
   d'un **tenant tiers** · ⚠️ le discriminant est `db.org_tenant_slug`, **union de trois axes**.
 - **Recherche & KB** : `oto_search` = LE verbe « retrouver », fusion RRF lexicale + sémantique · ⚠️ invariant
   **« cherchable ⇔ lisible »**, tripwire par source = critère de merge (`docs/search-and-kb.md`).
-- **Onboarding & profil** (ADR 0032 §7) : pas de mode d'accueil, un projet « Découverte » semé à la création de l'org
+- **Onboarding & profil** : pas de mode d'accueil, un projet « Découverte » semé à la création de l'org
   perso ; `oto_whoami` avant une action sensible (`docs/onboarding-et-profil.md`).
 - **Runner** : l'**état** ici (`run_messages`, `runner_jobs`, `runner_triggers`), la **boucle** dans `otomata-tech/oto-runner`
   · ⚠️ la reprise inter-agents lit le **journal**, jamais le fil (`docs/runner-et-automatisations.md`).
 - **MCP Apps, veille** : `prefab_ui` rend les `*_app` (`docs/mcp-apps.md`, `docs/mcp-spec-watch.md`) · ⚠️ **la
-  fédération MCP (`kind="mount"`) est RETIRÉE** (2026-09-09, ADR 0069, archive oto-enterprise) : trois connecteurs déclarés,
+  fédération MCP (`kind="mount"`) est RETIRÉE** : trois connecteurs déclarés,
   zéro vivant. Un service distant se joint par le connecteur `api` générique (Custom API), ou s'écrit en connecteur natif —
-  ce qu'est devenu `planity`. Ne pas la réintroduire sans remplacer l'ADR.
+  ce qu'est devenu `planity`. Ne pas la réintroduire sans une décision de conception explicite.
 
 ## Démarrage, silences & infra
 
@@ -205,17 +203,16 @@ ajouté au boot se mesure **avant** de poser son tag, ce qui n'a rien à faire a
 maintenance …`, timer quotidien **prod seulement**), et **tout ce qui attend un tiers doit avoir un délai maximal à son
 propre niveau** — une borne posée au plus profond ne borne rien si les enveloppes au-dessus attendent sans délai
 (oto-backend#892) · ⚠️ **le boot se juge sur une base qui existe déjà**, jamais sur une base vierge —
-`test_boot_order_replay.py` rejoue la séquence sans les colonnes posées par `ALTER` (ADR 0065,
-`docs/live-migrations.md`, `docs/migrations-versionnees.md`).
+`test_boot_order_replay.py` rejoue la séquence sans les colonnes posées par `ALTER`.
 ⚠️ **Le refus est bruyant, la divergence est muette** : `scripts/lint_silences.py` (joué par la suite) refuse un
 `except Exception` qui ne re-lève, ne journalise ni ne rend un refus nommé ; échappatoire unique `# noqa: SILENT —
 <raison>` (`docs/silences-2026-08-27.md`).
-**Box Scaleway dédiée** (ADR 0002, dépôt `infra`) : oto-backend isolé + Caddy ; DB = PG managé partagé (`otomata-main-enc`, DB `oto_mcp`) ;
+**Box Scaleway dédiée** (ADR 0002, dépôt `infra`) : oto-backend isolé + Caddy ; DB = PG managé partagé (`<instance>`, DB `<base>`) ;
 coffre `connector_credentials` chiffré au repos (AES-256-GCM, master key en Secret Manager au boot) ; S3 pour
 avatars/logos · ⚠️ **aucun serveur ne suit le tronc** : un geste `avant` se joue depuis un arbre du SHA du tag, juste avant la
 bascule (`docs/deploiement.md`) ; seule une instance déclarée `OTO_ENV=prod` fait tourner les boucles de fond qui agissent
-sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails machine et procédure de déploiement = repo privé `otomata-tech/infra`**, pas ici
-(ce repo est public) ; intervention prod = skill `prod-init`.
+sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails machine et procédure de déploiement = la doc d'infra (privée)**, pas ici
+(ce repo est public).
 
 ## Docs
 
@@ -225,7 +222,7 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
   heure (venv sans pytest, clone qui teste en réalité le tree partagé, **faux rouges d'un venv en
   retard sur le pin**, registre d'outils vide)
 - `architecture.md` — l'arbre des modules, les 4 couches
-- `couches-et-capacites.md` — ADR 0004 + capacités
+- `couches-et-capacites.md` — capacités
 - `connector-vault.md` — registre, coffre, instances, **garde d'egress** (`OTO_EGRESS_ALLOW`)
 - `partage-de-compte.md` — un seul geste « partager » (personne, équipe, org) ; le compte de l'org vs le compte
   prêté, qui ne sert que désigné explicitement ; ce que deviennent les chemins d'avant
@@ -262,7 +259,7 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `noeuds.md` — le NOUVEL univers de contenu : page/tableau/ligne, `props` vs `data`, les deux
   univers côte à côte, l'arrêt de la recopie
 - `fonctions.md` — `oto_function` : code pur versionné, publié sous la garde de ses tests,
-  exécuté dans un bac à sable Pyodide/Deno sans réseau (ADR 0073)
+  exécuté dans un bac à sable Pyodide/Deno sans réseau
 - `apps.md` — `oto_apps` : écrans bâtis sur la plateforme, rangés dans un projet (manifeste jugé à l'écriture
   contre les droits de l'auteur, HTML jamais exécuté côté serveur, révisions) — pas des pages de mémoire
 - `recettes.md` — `oto_recipe` : un outil de connecteur vers un tableau sans modèle —
