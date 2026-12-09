@@ -3,6 +3,8 @@
 Logique pure, sans base : le texte rendu doit être EXACT (un agent en tire un `find`),
 les fins du plan suivent les accolades et non le retrait, tout est borné.
 """
+import time
+
 import pytest
 
 from oto_mcp.capabilities import apps_source as S
@@ -174,3 +176,33 @@ def test_un_million_de_caracteres():
     assert len(html) > 1_000_000
     assert S.lire(html)["omitted"] > 0
     assert S.lire(html, search="f24999(")["matches"] == 1
+
+
+# ── Coût : linéaire, même sur une entrée hostile ─────────────────────────────────
+# Le plan se calcule dans le worker qui sert la requête : un motif à retour arrière
+# cubique (`//a` + 4 000 blancs + `x` : 72 s) ou une recherche de fin reprise à chaque
+# fonction derrière un gabarit resté ouvert (142 855 lignes : 419 s) le bloquaient.
+
+
+@pytest.mark.parametrize("html", [
+    "//a" + " " * 1_000_000 + "x",                          # titre de section, en HTML
+    "<script>\n//a" + " " * 1_000_000 + "x\n</script>",     # titre de section, en script
+    "<style>\n/*a" + " " * 1_000_000 + "x\n</style>",       # nom de la feuille
+    "<a" + "-a" * 500_000,                                  # balise à id, nom à tirets
+    "<script>\nfunction" + " " * 1_000_000 + "x\n</script>",  # début de fonction
+], ids=["section-html", "section-script", "feuille", "balise", "fonction"])
+def test_une_ligne_d_un_million_de_caracteres_ne_bloque_pas(html):
+    debut = time.perf_counter()
+    S.lire(html)
+    # Au plus 0,3 s ici (le cas « fonction » : le compte d'accolades parcourt la ligne) ;
+    # avant, des heures. La borne laisse de la marge à un runner de CI lent.
+    assert time.perf_counter() - debut < 5
+
+
+def test_un_gabarit_reste_ouvert_ne_rend_pas_le_plan_quadratique():
+    html = "<script>\nvar t = `\n" + "function f(){}\n" * 140_000 + "</script>"
+    debut = time.perf_counter()
+    out = S.lire(html)
+    # ~1 s ici (le compte d'accolades, linéaire) ; l'ancien calcul des fins : ~400 s.
+    assert time.perf_counter() - debut < 10
+    assert out["omitted"] > 0
