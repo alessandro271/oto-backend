@@ -655,4 +655,5 @@ def test_l_agent_refuse_de_demarrer_sans_secret_ni_adresse_ni_tls(monkeypatch, p
     monkeypatch.setenv("FERME_RECETTES_TLS_CERT", pki["ferme"][0])
     monkeypatch.setenv("FERME_RECETTES_TLS_KEY", pki["ferme"][1])
     monkeypatch.setenv("FERME_RECETTES_TLS_CA", pki["ca"])
+    monkeypatch.setenv("OTO_FUNCTIONS_ISOLATION", "bwrap")   # `direct` refusé à part
     assert agent_mod.Reglages.depuis_env().tls_ca == pki["ca"]
