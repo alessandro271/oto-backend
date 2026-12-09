@@ -20,6 +20,7 @@ local browser's session isolation (issue #5) — at the price of a paid SaaS.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -180,6 +181,44 @@ def _invitation_refused(err) -> Optional[McpError]:
     return None
 
 
+def _follow_invitation_outcome(resp, company_id: str, provider_id: str) -> dict:
+    """What LinkedIn did with ONE invitation to follow a page. The request is a Rest.li
+    `batch_create` relayed by Unipile's proxy (`{object, headers, data}`, `data` = LinkedIn's
+    body): LinkedIn may answer 200 with the outcome PER ELEMENT — `{"elements": [{"status":
+    201, …}]}`, or a failed element `{"status": 4xx, "error": {"message", …}}` (not a
+    1st-degree connection, the page's monthly credits spent, not an admin). A failed element
+    is the named refusal `linkedin_follow_invitation_refused`; an answer without a readable
+    element status is `linkedin_follow_invitation_unconfirmed` — never read as a success."""
+    data = resp.get("data") if isinstance(resp, dict) else None
+    elements = None
+    for holder in (data, data.get("data") if isinstance(data, dict) else None):
+        if isinstance(holder, dict) and isinstance(holder.get("elements"), list):
+            elements = holder["elements"]
+            break
+    item = elements[0] if elements and len(elements) == 1 and isinstance(elements[0], dict) else None
+    status = item.get("status") if item else None
+    if not isinstance(status, int) or isinstance(status, bool):
+        raise McpError(ErrorData(code=INTERNAL_ERROR, message=(
+            "Refused `linkedin_follow_invitation_unconfirmed`: LinkedIn's answer carries no "
+            f"status for the invitation — {str(resp)[:300]}. It may have been sent: do not send "
+            "it again; check the page's sent invitations on LinkedIn."),
+            data={"code": "linkedin_follow_invitation_unconfirmed", "retryable": False}))
+    if 200 <= status < 300:
+        out = {"invited": True, "company_id": company_id, "provider_id": provider_id,
+               "status": status}
+        if item.get("id") is not None:
+            out["invitation_id"] = item["id"]
+        return out
+    error = item.get("error") if isinstance(item.get("error"), dict) else {}
+    raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+        f"Refused `linkedin_follow_invitation_refused`: LinkedIn did not create the invitation "
+        f"(status {status}) — {str(error.get('message') or 'no message')[:300]}. Usual causes: "
+        "the member is not a 1st-degree connection of the account, the page's monthly "
+        "invitation credits are spent, or the account is not an admin of the page."),
+        data={"code": "linkedin_follow_invitation_refused", "retryable": False,
+              "status": status, "service_error_code": error.get("serviceErrorCode")}))
+
+
 def _rate_limit_guard(sub: str) -> None:
     """Refuse a scrape during the ongoing 429 cooldown (without hitting Unipile) — the duration
     is THE ONE Unipile asked for. Avoids hammering during the backoff."""
@@ -323,12 +362,16 @@ def _alertes_recherche(items, total, cursor, facettes, page_suivante):
     return out
 
 
-def _slim_search(res, *, facettes=(), page_suivante=False):
+def _slim_search(res, *, facettes=(), page_suivante=False, with_photo=False):
     """Slim down a search response (feedback #335, token cost ÷~2 in bulk):
     - de-duplicates `data`/`items` and `next_cursor`/`cursor` — oto-core `_norm` returns
       BOTH (same list) for downstream stability; the agent only needs `items`/`cursor`;
     - removes the image URLs from each result (`*picture_url*`: photo + large + background) =
       dead weight in search (the agent does not render images; a specific profile → linkedin_unipile_profile).
+      `with_photo=True` (opt-in, 26/11/2026) keeps ONE, under its own key: the small
+      photo `profile_picture_url`, or `public_picture_url` when only that one comes
+      back — for an app or a CRM row that shows the person's face. `_large` and the
+      banner still leave.
     Touches NOTHING else (all business fields stay).
 
     ...and SAYS what the page amputates (#536): `returned`/`truncated` as soon as
@@ -345,7 +388,11 @@ def _slim_search(res, *, facettes=(), page_suivante=False):
         items = res.get("data") or []
     for it in items:
         if isinstance(it, dict):
-            for k in [k for k in it if "picture_url" in k.lower()]:
+            # The photo keeps its own key: one from `public_picture_url` is not
+            # renamed `profile_picture_url`, which would hide where it came from.
+            garde = (next((k for k in ("profile_picture_url", "public_picture_url")
+                           if it.get(k)), None) if with_photo else None)
+            for k in [k for k in it if "picture_url" in k.lower() and k != garde]:
                 it.pop(k, None)
     cursor = res.get("cursor") or res.get("next_cursor")
     total = res.get("total_count")
@@ -1530,6 +1577,7 @@ def register(mcp: FastMCP) -> None:
         url: Optional[str] = None,
         api: str = "classic",
         cursor: Optional[str] = None,
+        with_photo: bool = False,
     ) -> dict:
         """LinkedIn search via Unipile.
 
@@ -1608,6 +1656,11 @@ def register(mcp: FastMCP) -> None:
                 the connected account's LinkedIn subscription). Recruiter/Sales Nav require
                 the premium seat activated at connect (otherwise 403 "out of scope").
             cursor: Pagination cursor returned by a previous call.
+            with_photo: True = each item keeps the person's small photo (a temporary
+                LinkedIn CDN URL) under its own key: `profile_picture_url`, or
+                `public_picture_url` when only that one comes back — to show faces in
+                an app or store them on a row. Default False: image URLs are dropped
+                (token cost).
         """
         sub = _actor_key()
         poses = dict(company=company, location=location, industry=industry,
@@ -1620,7 +1673,7 @@ def register(mcp: FastMCP) -> None:
             industry=industry, network_distance=network_distance,
             advanced_keywords=advanced_keywords, skills=skills, url=url, api=api,
             cursor=cursor,
-        ), client), facettes=facettes, page_suivante=bool(cursor))
+        ), client), facettes=facettes, page_suivante=bool(cursor), with_photo=with_photo)
 
     @mcp.tool()
     def linkedin_unipile_facets(facet_type: str, keywords: str, limit: int = 25) -> dict:
@@ -1864,7 +1917,8 @@ def register(mcp: FastMCP) -> None:
     def linkedin_unipile_act(
         op: Literal["send", "update", "react_message", "publish_post", "comment_post",
                     "react_post", "invite", "accept_invitation", "decline_invitation",
-                    "cancel_invitation", "endorse", "update_member"] = "send",
+                    "cancel_invitation", "invite_to_follow_page", "endorse",
+                    "update_member"] = "send",
         text: Optional[str] = None,
         chat_id: Optional[str] = None,
         recipient_id: Optional[str] = None,
@@ -1883,6 +1937,7 @@ def register(mcp: FastMCP) -> None:
         hiring_project_id: Optional[str] = None,
         stage: Optional[str] = None,
         list_id: Optional[str] = None,
+        company_id: Optional[str] = None,
     ) -> dict:
         """⚠️ ACTS on LinkedIn from the person's own account — the other members see it,
         at once, with no draft: a message, a post, a comment, a reaction, an invitation,
@@ -1920,6 +1975,15 @@ def register(mcp: FastMCP) -> None:
           listing's items carry no `shared_secret`, and LinkedIn no longer asks for one.
         - **"cancel_invitation"**: withdraws a SENT invitation (`invitation_id` of a
           `direction="sent"` item).
+        - **"invite_to_follow_page"**: invites ONE member to follow a LinkedIn company
+          page. `company_id` = the page's numeric `id` (from
+          `linkedin_unipile_profile(op="company")`); `provider_id` = the member's
+          provider id (`ACoA…`), not a slug. The connected account must be an admin
+          of the page and the member one of its 1st-degree connections; LinkedIn
+          caps these with the page's monthly invitation credits. Counted against
+          the account's invitation limits, like `invite` (the same daily count as
+          connection requests). Answers `invited: true`; an invitation LinkedIn did
+          not create is the refusal `linkedin_follow_invitation_refused`.
 
         `op` — a member (`identifier` = public slug or URN):
         - **"endorse"**: endorses a skill (`skill_endorsement_id` = `endorsement_id` of
@@ -1942,8 +2006,9 @@ def register(mcp: FastMCP) -> None:
             value: op="update" — value of the thread action; op="react_post" — the
                 reaction type (default LIKE).
             post_id: comment_post / react_post — the post's social_id.
-            provider_id: op="invite" — recipient's LinkedIn provider id.
             message: op="invite" — accompanying note (≤300 characters).
+            provider_id: op="invite" / "invite_to_follow_page" — the member's
+                LinkedIn provider id.
             invitation_id: accept_invitation / decline_invitation / cancel_invitation.
             shared_secret: accept_invitation / decline_invitation — no longer used
                 (the invitation's `id` is enough); accepted and ignored so older
@@ -1954,6 +2019,7 @@ def register(mcp: FastMCP) -> None:
             hiring_project_id: op="update_member" — recruiter pipeline actions.
             stage: op="update_member" — recruiter pipeline stage.
             list_id: op="update_member" — target Sales Navigator list (saveLead).
+            company_id: op="invite_to_follow_page" — the page's numeric id.
         """
         # Every refusal below comes BEFORE the client is built: an incomplete act never
         # reaches LinkedIn.
@@ -2021,6 +2087,23 @@ def register(mcp: FastMCP) -> None:
             iid = _need(invitation_id, "invitation_id", op)
             return unipile_client().cancel_invitation(iid)
 
+        if op == "invite_to_follow_page":
+            cid = str(_need(company_id, "company_id", op)).strip()
+            pid = str(_need(provider_id, "provider_id", op)).strip()
+            if not cid.isdigit():
+                raise _bad("op='invite_to_follow_page': `company_id` is the page's "
+                           "numeric id — the `id` of linkedin_unipile_profile("
+                           "op=\"company\"), not its slug or address")
+            if not re.fullmatch(r"ACo[A-Za-z0-9_-]+", pid):
+                raise _bad("op='invite_to_follow_page': `provider_id` is the "
+                           "member's provider id (ACoA…), not a slug")
+            from .. import unipile_limites
+            client = unipile_client()
+            # The slot stays counted whatever LinkedIn answers: the request went out.
+            resp = _within_limits(client, unipile_limites.INVITATION,
+                                  lambda: client.invite_to_follow_company(cid, pid))
+            return _follow_invitation_outcome(resp, cid, pid)
+
         if op == "endorse":
             ident = _need(identifier, "identifier", op)
             skill = _need(skill_endorsement_id, "skill_endorsement_id", op)
@@ -2035,8 +2118,8 @@ def register(mcp: FastMCP) -> None:
 
         raise _bad("op must be 'send', 'update', 'react_message', 'publish_post', "
                    "'comment_post', 'react_post', 'invite', 'accept_invitation', "
-                   "'decline_invitation', 'cancel_invitation', 'endorse' or "
-                   "'update_member'")
+                   "'decline_invitation', 'cancel_invitation', "
+                   "'invite_to_follow_page', 'endorse' or 'update_member'")
 
     # ---- posts -----------------------------------------------------------
 

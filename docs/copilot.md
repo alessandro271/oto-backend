@@ -143,7 +143,7 @@ borne du modèle pour une image), PDF (20 Mo), texte UTF-8 `text/plain`, `text/m
   `boucle._un_appel`) : au tour COURANT (le dernier message qui porte les mots de la
   personne, donc chaque étape de ce tour), une ligne `Attachment: <nom>` puis le contenu —
   image et PDF par une URL présignée que le fournisseur va lire (le stockage est joignable
-  d'internet), texte en document texte en ligne ; à un tour PRÉCÉDENT, une ligne qui dit
+  d'internet ; un lien de l'instance avec `OTO_MCP_FILES_BASE_URL`, `docs/liens-de-fichiers.md`), texte en document texte en ligne ; à un tour PRÉCÉDENT, une ligne qui dit
   qu'un fichier a été montré : il n'est pas refacturé à chaque tour suivant. Un bloc
   `oto_attachment` ne part jamais tel quel ; une pièce introuvable devient une ligne.
   ⚠️ L'URL est signée **une fois par jambe** (mémo de la jambe, jamais stocké) : une URL

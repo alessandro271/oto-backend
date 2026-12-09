@@ -32,7 +32,7 @@ from alembic import op
 from oto_mcp.db.schema.apps import EDITEUR
 
 revision = "20261209_0948_app_edited_by"
-down_revision = "20261207_1505_app_act_as"
+down_revision = "20261209_0852_app_roles"
 branch_labels = None
 depends_on = None
 
