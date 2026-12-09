@@ -57,6 +57,8 @@ def test_les_connecteurs_a_flux_sont_ceux_quon_attend():
         "google_ads",
         # search_console (2026-11-15) : neuvième service, même flux.
         "search_console",
+        # analytics (2026-12-09) : dixième service, même flux.
+        "analytics",
         # google_docs, google_drive (2026-12-05) : connecteurs décrits qui empruntent la
         # carte `drive` — leur geste est le flux de la carte.
         "google_docs", "google_drive",

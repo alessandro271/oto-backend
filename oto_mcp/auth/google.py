@@ -153,6 +153,15 @@ SERVICE_SCOPES: dict[str, tuple[str, ...]] = {
     # read-only scope (`SCOPE_IMPLIES`), so a grant holding EITHER covers the reads, and
     # it is a known scope, kept in the vault and in the refresh bound once granted.
     "search_console": (WEBMASTERS_READONLY,),
+    # Google Analytics 4, read-only: `analytics.readonly` lets the person's Google user
+    # read every GA4 account and property THEY can open — reports, realtime, metadata,
+    # key events — with no service account to add to each property. The OAuth project
+    # serving this card must declare the scope in its Data Access (and have it verified
+    # if Google classes it sensitive — read there, never assumed) and enable the
+    # Analytics Admin and Data APIs: until then Google refuses the consent, which is why
+    # the connector ships CLOSED (`providers/analytics.py`). The service-account
+    # connector `google_analytics` stays.
+    "analytics": ("https://www.googleapis.com/auth/analytics.readonly",),
 }
 # A wider scope Google documents as including a narrower one: a grant holding the key
 # covers every service that asks for the values (`services_granted`). Never guessed
@@ -187,11 +196,13 @@ SERVICES: tuple[str, ...] = tuple(SERVICE_SCOPES)
 SERVICE_LABELS = {"gmail": "Gmail", "drive": "Google Drive", "sheets": "Google Sheets",
                   "calendar": "Google Calendar", "tasks": "Google Tasks",
                   "chat": "Google Chat", "bigquery": "Google BigQuery",
-                  "google_ads": "Google Ads", "search_console": "Search Console (Google sign-in)"}
+                  "google_ads": "Google Ads", "search_console": "Search Console (Google sign-in)",
+                  "analytics": "Google Analytics (Google sign-in)"}
 
 # What the ACCOUNT (`google`) requests under our app: the six services from before the
 # split, for a dashboard with a single Google card. FROZEN at these six — a service
-# added since (bigquery 2026-10-02, google_ads 2026-10-08, search_console 2026-11-15) is authorized ONLY from its own card, it is not
+# added since (bigquery 2026-10-02, google_ads 2026-10-08, search_console 2026-11-15, analytics
+# 2026-12-09) is authorized ONLY from its own card, it is not
 # silently added to the account's consent.
 _CARRIER_SERVICES = ("sheets", "drive", "gmail", "tasks", "calendar", "chat")
 SCOPES = [scope for svc in _CARRIER_SERVICES for scope in SERVICE_SCOPES[svc]]

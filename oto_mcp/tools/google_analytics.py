@@ -56,13 +56,17 @@ def _bad(msg: str) -> McpError:
     return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
 
 
-def _upstream_message(e) -> str:
+def _upstream_message(e, metadata_hint: str = _METADATA_HINT) -> str:
     """The upstream refusal, translated into guidance. Read from the refusal's CLASS (the
-    canonical Google status, classified by the client), never from the text."""
+    canonical Google status, classified by the client), never from the text.
+
+    `metadata_hint` names where to check the names — `ga4_metadata` here, the sign-in
+    tool's own op there (`tools/analytics.py`, which reuses the refusals that do not
+    depend on the credential)."""
     from oto.tools.google_analytics import (GA4InvalidArgument, GA4PermissionDenied,
                                             GA4ServiceDisabled, ServiceAccountAuthError)
     if isinstance(e, GA4InvalidArgument):
-        return (f"GA4 refused the request: {e.message.strip()} — {_METADATA_HINT}. "
+        return (f"GA4 refused the request: {e.message.strip()} — {metadata_hint}. "
                 "Some dimension × metric combinations are also incompatible.")
     if isinstance(e, GA4PermissionDenied):
         quoi = e.resource or "this resource"
@@ -147,9 +151,128 @@ def _by_category(entries: list) -> dict:
     return grouped
 
 
+# --- the five reads, shared with the sign-in tool -------------------------------
+# One implementation per read, whatever the credential: `register` below serves them
+# with the org's service account (`ga4_*`), `tools/analytics.py` with the person's own
+# Google sign-in. Each takes a built `GA4Client` as `c` — the name the version-skew probe
+# reads as the client in a shared dispatcher (`tests/test_tools_client_methods_exist.py`)
+# — and returns the tool's answer; the refusals (`ValueError`, `UpstreamHTTPError`) are
+# translated by the caller.
+
+def table_view(resp: dict, prop: str, **echo) -> dict:
+    from oto.tools.google_analytics import flatten_report
+    out = {"property": prop, **{k: v for k, v in echo.items() if v is not None},
+           **flatten_report(resp)}
+    out["projection"] = ("table view (columns = dimensions then metrics); "
+                         "full=True returns GA4's raw response")
+    return out
+
+
+def read_properties(c, include_streams: bool = False, full: bool = False) -> dict:
+    summaries = c.account_summaries()
+    n = _count_properties(summaries)
+    if include_streams and n > _MAX_STREAM_PROPERTIES:
+        raise ValueError(
+            f"{n} visible properties: include_streams would make {n} calls. "
+            "List the properties first, then target the one you are interested in.")
+    if full:
+        out = {"accountSummaries": summaries, "property_count": n}
+        if include_streams:
+            out["dataStreams"] = {
+                p["property"]: c.list_data_streams(p["property"])
+                for a in summaries for p in a.get("propertySummaries") or ()}
+        return out
+    accounts = []
+    for a in summaries:
+        props = []
+        for p in a.get("propertySummaries") or ():
+            item = {"property": p.get("property"), "name": p.get("displayName")}
+            if p.get("propertyType") not in (None, "PROPERTY_TYPE_ORDINARY"):
+                item["type"] = p["propertyType"]
+            if include_streams:
+                item["streams"] = [_compact_stream(s) for s in
+                                   c.list_data_streams(p["property"])]
+            props.append(item)
+        accounts.append({"account": a.get("account"), "name": a.get("displayName"),
+                         "properties": props})
+    return {"accounts": accounts, "property_count": n}
+
+
+def read_report(c, property: str, metrics: list[str],
+                dimensions: Optional[list[str]] = None,
+                start_date: str = "30daysAgo", end_date: str = "yesterday",
+                dimension_filter: Optional[dict] = None,
+                metric_filter: Optional[dict] = None,
+                order_by: Optional[list[str]] = None,
+                limit: int = _DEFAULT_LIMIT, offset: int = 0, full: bool = False) -> dict:
+    resp = c.run_report(
+        property, metrics=metrics, dimensions=dimensions, start_date=start_date,
+        end_date=end_date, dimension_filter=dimension_filter,
+        metric_filter=metric_filter, order_by=order_by, limit=limit,
+        offset=offset or None)
+    if full:
+        return resp
+    out = table_view(resp, property, date_range=f"{start_date} → {end_date}")
+    if out["row_count"] > offset + len(out["rows"]):
+        out["next_offset"] = offset + len(out["rows"])
+    return out
+
+
+def read_realtime(c, property: str, metrics: Optional[list[str]] = None,
+                  dimensions: Optional[list[str]] = None,
+                  dimension_filter: Optional[dict] = None,
+                  metric_filter: Optional[dict] = None,
+                  order_by: Optional[list[str]] = None,
+                  limit: int = _DEFAULT_LIMIT, minutes_ago: Optional[int] = None,
+                  full: bool = False) -> dict:
+    resp = c.run_realtime_report(
+        property, metrics=metrics or ["activeUsers"], dimensions=dimensions,
+        dimension_filter=dimension_filter, metric_filter=metric_filter,
+        order_by=order_by, limit=limit, minutes_ago=minutes_ago)
+    if full:
+        return resp
+    return table_view(resp, property, window_minutes=minutes_ago)
+
+
+def read_metadata(c, property: str, kind: str = "all",
+                  search: Optional[str] = None, full: bool = False) -> dict:
+    meta = c.get_metadata(property)
+    parts = ("dimensions", "metrics") if kind == "all" else (kind,)
+    if full:
+        return {p: meta.get(p) or [] for p in parts}
+    if search:
+        needle = search.lower()
+        out = {}
+        for p in parts:
+            hits = [e for e in meta.get(p) or ()
+                    if needle in " ".join(str(e.get(k) or "") for k in
+                                          ("apiName", "uiName", "description")).lower()]
+            out[p] = [_compact_meta_entry(e) for e in hits]
+        return out
+    out = {p: _by_category(meta.get(p) or []) for p in parts}
+    out["counts"] = {p: len(meta.get(p) or ()) for p in parts}
+    out["projection"] = ("API names by category; `search` returns the detail of "
+                         "the matching entries, full=True the raw response")
+    return out
+
+
+def read_key_events(c, property: str, full: bool = False) -> dict:
+    events = c.list_key_events(property)
+    if full:
+        return {"keyEvents": events}
+    rows = []
+    for e in events:
+        item = {"event_name": e.get("eventName"),
+                "counting_method": e.get("countingMethod"),
+                "created": e.get("createTime"), "custom": e.get("custom"),
+                "default_value": e.get("defaultValue")}
+        rows.append({k: v for k, v in item.items() if v is not None})
+    return {"key_events": rows, "count": len(rows)}
+
+
 def register(mcp: FastMCP) -> None:
     from oto.tools.common.errors import UpstreamHTTPError
-    from oto.tools.google_analytics import GA4Client, flatten_report
+    from oto.tools.google_analytics import GA4Client
 
     connector_verify.register(_CONNECTOR, _verify)
 
@@ -164,17 +287,13 @@ def register(mcp: FastMCP) -> None:
         except UpstreamHTTPError as e:
             raise _bad(_upstream_message(e))
 
-    def _table(resp: dict, prop: str, **echo) -> dict:
-        out = {"property": prop, **{k: v for k, v in echo.items() if v is not None},
-               **flatten_report(resp)}
-        out["projection"] = ("table view (columns = dimensions then metrics); "
-                             "full=True returns GA4's raw response")
-        return out
-
     @mcp.tool()
     def ga4_properties(include_streams: bool = False, full: bool = False) -> dict:
         """The Google Analytics accounts and GA4 properties this connector can read
         — call it first: every other `ga4_*` tool needs a `property` id from here.
+
+        Take the `ga4_*` tools with the org's service account; with the person's own
+        Google sign-in, take `analytics` (same reads, as ops).
 
         Only properties where the service account was added as a user (Viewer is
         enough) are listed. A property you expect but don't see = that access is
@@ -186,36 +305,7 @@ def register(mcp: FastMCP) -> None:
                 refused above 25 properties.
             full: raw `accountSummaries` (and raw streams) instead of the compact view.
         """
-        def _go():
-            client = _client()
-            summaries = client.account_summaries()
-            n = _count_properties(summaries)
-            if include_streams and n > _MAX_STREAM_PROPERTIES:
-                raise ValueError(
-                    f"{n} visible properties: include_streams would make {n} calls. "
-                    "List the properties first, then target the one you are interested in.")
-            if full:
-                out = {"accountSummaries": summaries, "property_count": n}
-                if include_streams:
-                    out["dataStreams"] = {
-                        p["property"]: client.list_data_streams(p["property"])
-                        for a in summaries for p in a.get("propertySummaries") or ()}
-                return out
-            accounts = []
-            for a in summaries:
-                props = []
-                for p in a.get("propertySummaries") or ():
-                    item = {"property": p.get("property"), "name": p.get("displayName")}
-                    if p.get("propertyType") not in (None, "PROPERTY_TYPE_ORDINARY"):
-                        item["type"] = p["propertyType"]
-                    if include_streams:
-                        item["streams"] = [_compact_stream(s) for s in
-                                           client.list_data_streams(p["property"])]
-                    props.append(item)
-                accounts.append({"account": a.get("account"), "name": a.get("displayName"),
-                                 "properties": props})
-            return {"accounts": accounts, "property_count": n}
-        return _run(_go)
+        return _run(lambda: read_properties(_client(), include_streams, full))
 
     @mcp.tool()
     def ga4_report(
@@ -266,19 +356,9 @@ def register(mcp: FastMCP) -> None:
             offset: rows to skip, for paging.
             full: raw GA4 response instead of the table.
         """
-        def _go():
-            resp = _client().run_report(
-                property, metrics=metrics, dimensions=dimensions, start_date=start_date,
-                end_date=end_date, dimension_filter=dimension_filter,
-                metric_filter=metric_filter, order_by=order_by, limit=limit,
-                offset=offset or None)
-            if full:
-                return resp
-            out = _table(resp, property, date_range=f"{start_date} → {end_date}")
-            if out["row_count"] > offset + len(out["rows"]):
-                out["next_offset"] = offset + len(out["rows"])
-            return out
-        return _run(_go)
+        return _run(lambda: read_report(
+            _client(), property, metrics, dimensions, start_date, end_date,
+            dimension_filter, metric_filter, order_by, limit, offset, full))
 
     @mcp.tool()
     def ga4_realtime(
@@ -310,15 +390,9 @@ def register(mcp: FastMCP) -> None:
             minutes_ago: narrow the window to the last N minutes.
             full: raw GA4 response instead of the table.
         """
-        def _go():
-            resp = _client().run_realtime_report(
-                property, metrics=metrics or ["activeUsers"], dimensions=dimensions,
-                dimension_filter=dimension_filter, metric_filter=metric_filter,
-                order_by=order_by, limit=limit, minutes_ago=minutes_ago)
-            if full:
-                return resp
-            return _table(resp, property, window_minutes=minutes_ago)
-        return _run(_go)
+        return _run(lambda: read_realtime(
+            _client(), property, metrics, dimensions, dimension_filter, metric_filter,
+            order_by, limit, minutes_ago, full))
 
     @mcp.tool()
     def ga4_metadata(
@@ -343,26 +417,7 @@ def register(mcp: FastMCP) -> None:
             search: case-insensitive match on API name, UI name or description.
             full: raw `/metadata` response.
         """
-        def _go():
-            meta = _client().get_metadata(property)
-            parts = ("dimensions", "metrics") if kind == "all" else (kind,)
-            if full:
-                return {p: meta.get(p) or [] for p in parts}
-            if search:
-                needle = search.lower()
-                out = {}
-                for p in parts:
-                    hits = [e for e in meta.get(p) or ()
-                            if needle in " ".join(str(e.get(k) or "") for k in
-                                                  ("apiName", "uiName", "description")).lower()]
-                    out[p] = [_compact_meta_entry(e) for e in hits]
-                return out
-            out = {p: _by_category(meta.get(p) or []) for p in parts}
-            out["counts"] = {p: len(meta.get(p) or ()) for p in parts}
-            out["projection"] = ("API names by category; `search` returns the detail of "
-                                 "the matching entries, full=True the raw response")
-            return out
-        return _run(_go)
+        return _run(lambda: read_metadata(_client(), property, kind, search, full))
 
     @mcp.tool()
     def ga4_key_events(property: str, full: bool = False) -> dict:
@@ -373,16 +428,4 @@ def register(mcp: FastMCP) -> None:
             property: GA4 property id (from `ga4_properties`).
             full: raw `keyEvents` records.
         """
-        def _go():
-            events = _client().list_key_events(property)
-            if full:
-                return {"keyEvents": events}
-            rows = []
-            for e in events:
-                item = {"event_name": e.get("eventName"),
-                        "counting_method": e.get("countingMethod"),
-                        "created": e.get("createTime"), "custom": e.get("custom"),
-                        "default_value": e.get("defaultValue")}
-                rows.append({k: v for k, v in item.items() if v is not None})
-            return {"key_events": rows, "count": len(rows)}
-        return _run(_go)
+        return _run(lambda: read_key_events(_client(), property, full))

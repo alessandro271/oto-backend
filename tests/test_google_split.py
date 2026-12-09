@@ -33,7 +33,7 @@ pytestmark = pytest.mark.usefixtures("connecteurs_tous_disponibles")
 # Les six du split (2026-09-26) — ceux que le fan-out du boot a déménagés.
 SPLIT = ("gmail", "drive", "sheets", "calendar", "tasks", "chat")
 # Les services ajoutés DEPUIS : connecteurs neufs, jamais déménagés.
-POST_SPLIT = ("bigquery", "google_ads", "search_console")
+POST_SPLIT = ("bigquery", "google_ads", "search_console", "analytics")
 SERVICES = SPLIT + POST_SPLIT
 # Les connecteurs DÉCRITS qui empruntent la carte d'un service (`google_service`) : ils
 # empruntent le compte, mais ne sont pas une carte — aucun scope, aucun consentement à eux.
@@ -200,6 +200,18 @@ def test_search_console_demande_webmasters_readonly_seul_depuis_sa_carte():
     # Le nom de SA carte, que le refus « n'a pas encore autorisé … » cite : jamais celui
     # de la carte du compte de service (« Google Search Console »).
     assert G.SERVICE_LABELS["search_console"] == "Search Console (Google sign-in)"
+
+
+def test_analytics_demande_analytics_readonly_seul_depuis_sa_carte():
+    """analytics (2026-12-09) : même règle — `analytics.readonly` seul, depuis sa carte,
+    jamais ajouté au consentement du compte ; le coffre le connaît ; sa carte a son nom
+    propre, distinct de celle du compte de service (« Google Analytics 4 »)."""
+    ga = "https://www.googleapis.com/auth/analytics.readonly"
+    assert ga not in G.scopes_for("google", _app("env"))
+    assert G.scopes_for("analytics", _app("env")) == list(G.IDENTITY_SCOPES) + [ga]
+    assert ga in G.KNOWN_SCOPES
+    assert G.services_granted(f"{ga} {EMAIL}") == ["analytics"]
+    assert G.SERVICE_LABELS["analytics"] == "Google Analytics (Google sign-in)"
 
 
 def test_un_connecteur_inconnu_nobtient_aucun_scope():

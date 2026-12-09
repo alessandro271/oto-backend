@@ -202,6 +202,9 @@ _DECLARATIONS: tuple[str, ...] = (
     # `webmasters` at its `full` access level (instance-gated) for `search_console_act`.
     # The service-account connector `google_search_console` stays.
     "search_console",
+    # tenth service (2026-12-09) — same shape, `analytics.readonly` consent only,
+    # read-only tool. The service-account connector `google_analytics` stays.
+    "analytics",
     # Described connectors that BORROW the `drive` card's consent (`_decrit`,
     # `google_service="drive"`, 2026-12-05): no scope of their own.
     "google_docs",

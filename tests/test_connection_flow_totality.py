@@ -58,6 +58,7 @@ _DETTE_DECLARATION: dict[str, str] = {
     "bigquery": "lien par connector_link ; pas de hook status_hints (comme google)",
     "google_ads": "lien par connector_link ; pas de hook status_hints (comme google)",
     "search_console": "lien par connector_link ; pas de hook status_hints (comme google)",
+    "analytics": "lien par connector_link ; pas de hook status_hints (comme google)",
     # Les connecteurs décrits qui empruntent la carte `drive` (2026-12-05) : son lien et
     # son geste (`auth/google._declarer_les_emprunteurs`), donc son absence de hook.
     "google_docs": "lien et geste de la carte drive ; pas de hook status_hints (comme drive)",

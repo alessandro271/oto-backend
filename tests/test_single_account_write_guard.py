@@ -178,7 +178,7 @@ def test_seuls_deux_connecteurs_se_declarent_MULTI_et_on_sait_pourquoi():
     # Split google (2026-09-26) : les six services déclarent la cardinalité du compte
     # qu'ils empruntent — même raison de fournisseur, portée par `google.service`.
     # bigquery (2026-10-02) : septième service, même forme ; google_ads (2026-10-08),
-    # huitième ; search_console (2026-11-15), neuvième.
+    # huitième ; search_console (2026-11-15), neuvième ; analytics (2026-12-09), dixième.
     # sharepoint (2026-10-05, oto-backend#23) : OAuth comme google, une ligne par
     # compte Microsoft lié — même raison de fournisseur.
     # microsoft (2026-10-08) : le porteur du compte Microsoft 365 reprend la raison ;
@@ -187,7 +187,7 @@ def test_seuls_deux_connecteurs_se_declarent_MULTI_et_on_sait_pourquoi():
     # onenote, entra (2026-10-21) aussi.
     assert sorted(c.name for c in providers._REGISTRY_LIST
                   if c.cardinality == "multi") == [
-        "bigquery", "browser", "calendar", "chat", "drive", "entra", "gmail", "google",
+        "analytics", "bigquery", "browser", "calendar", "chat", "drive", "entra", "gmail", "google",
         "google_ads", "google_docs", "google_drive", "google_slides", "microsoft", "onenote", "outlook",
         "outlook_calendar", "powerbi", "search_console", "sharepoint", "sheets", "tasks", "teams"]
     for nom in ("zoho", "folk"):
@@ -232,7 +232,7 @@ def test_l_annonce_STATIQUE_de_l_axe_compte_n_est_plus_la_cardinalite():
     # `_account`, que l'annonce dynamique ne montrait jamais à l'emprunteuse.
     # + api (13/11/2026) : chaque compte de la carte est une API distincte, choisie par
     # `_account` à chaque appel, comme le disent ses descriptions.
-    assert statiques == ["api", "bigquery", "browser", "calendar", "chat", "drive", "entra", "folk", "gmail",
+    assert statiques == ["analytics", "api", "bigquery", "browser", "calendar", "chat", "drive", "entra", "folk", "gmail",
                          "google", "google_ads", "google_docs", "google_drive", "google_slides", "microsoft",
                          "onenote", "outlook", "outlook_calendar", "powerbi", "search_console", "sharepoint", "sheets",
                          "tasks", "teams", "zoho"]
