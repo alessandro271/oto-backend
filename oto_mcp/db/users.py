@@ -618,6 +618,10 @@ _SUB_COLUMNS = [
     ("usage_signals", "resolved_by"), ("docs", "created_by"),
     ("project_files", "created_by"),
     ("doc_change_requests", "requested_by"), ("doc_change_requests", "resolved_by"),
+    # Le RESPONSABLE d'une page ou d'une procédure (`db/responsables.py`) : la personne à
+    # qui s'adresser. La fusion donne un nouvel identifiant à la MÊME personne — elle
+    # reste responsable de ce qu'on lui avait confié.
+    ("docs", "owner_sub"), ("org_instructions", "owner_sub"),
     ("scheduled_emails", "created_by"), ("connector_credentials", "set_by"),
     ("connector_account_grants", "granted_by"),
     # Le pendant GROUPE (oto#40). Colonne d'AUTEUR, hors PK et SANS FK : elle
@@ -675,6 +679,9 @@ _SUB_COLUMNS = [
     ("apps", "created_by"), ("apps", "updated_by"), ("app_revisions", "edited_by"),
     # l'auteur du brouillon d'une app : il borne son aperçu, il suit la personne.
     ("apps", "draft_by"),
+    # la personne dont l'app PRÊTE l'accès (`op=act_as`) : ses droits, ils la suivent —
+    # laissée, l'app ne prêterait plus rien (l'ancien compte n'est membre de rien).
+    ("apps", "acts_as"),
     # qui a écrit l'app ou son brouillon sans en être l'auteur : le journal suit la personne.
     ("apps", "edited_by"), ("apps", "draft_edited_by"),
     # à qui un consentement de geste d'app a été donné — c'est aussi le journal des
@@ -689,6 +696,8 @@ _SUB_COLUMNS = [
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit
     #   de retirer le sien se lisent par elle), hors PK, indexée, UPDATE nu.
     ("datastore_row_comments", "auteur_sub"),
+    # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
+    ("doc_comments", "auteur_sub"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.

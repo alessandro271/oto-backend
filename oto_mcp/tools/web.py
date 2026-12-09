@@ -156,7 +156,7 @@ def check_url_public(url: str) -> None:
     and which let through a range the other refuses. One single seam."""
     try:
         egress.check_url(url, connector="web_read", field="url",
-                         exceptions_declarees=False)
+                         titulaire=egress.AGENT)
     except egress.EgressRefused as e:
         raise _bad(str(e)) from None
 
@@ -217,7 +217,7 @@ def _session_gardee() -> requests.Session:
     answer that changes between the check and the connection (rebinding) is refused
     there, and so is every redirect hop, which opens its own connection."""
     return egress_transport.session(connector="web_read", field="url",
-                                    exceptions_declarees=False)
+                                    titulaire=egress.AGENT)
 
 
 # ── tier ①: bare HTTP fetch, streamed, guarded ───────────────────────────────
@@ -548,6 +548,10 @@ def register(mcp: FastMCP) -> None:
         are refused, redirects included. Refused, never cut or converted: an
         image over 3 MB, an SVG, or an answer that is not an image (format read
         from the bytes, not from the Content-Type) — for a page, use `web_read`.
+
+        This only SHOWS the image to you. To KEEP it, for an app page or an
+        email to show: `oto_import(source={"kind": "url", "url": url},
+        target="image")` stores it and returns its public permanent URL.
 
         Args:
             url: absolute public URL (http/https) of the image itself.

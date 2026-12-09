@@ -137,7 +137,8 @@ def _role(ecarts: list[str], nom: str, r) -> None:
     else:
         requis = set(env_secrets.secrets_requis())
         for n in optionnels:
-            if not env_secrets.est_secret(n) or n in env_secrets.HORS_SERVEUR or n in requis:
+            if (not env_secrets.est_secret(n) or n in env_secrets.HORS_SERVEUR
+                    or n in requis or n in env_secrets.REQUIS_SI):
                 ecarts.append(f"{ou}.secrets_optionnels : {n} n'est pas un secret "
                               "facultatif de l'inventaire")
         if len(set(optionnels)) != len(optionnels):

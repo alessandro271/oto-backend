@@ -75,6 +75,14 @@ def purger_delegations_expirees(sub: str) -> int:
         return cur.rowcount or 0
 
 
+#: Le type d'un jeton qu'un opérateur de la plateforme émet POUR un autre compte
+#: (`platform.token.create`) : il n'est pas le jeton de la personne, `created_by` nomme
+#: l'émetteur. Listé et révoqué avec les jetons de la personne (`KINDS_DU_COMPTE`).
+KIND_TIERS = "tiers"
+#: Les jetons qu'un compte voit et révoque comme les siens.
+KINDS_DU_COMPTE = ("user", KIND_TIERS)
+
+
 def create_api_token(sub: str, label: str = "cli", ttl_days: Optional[int] = None,
                      scopes: Optional[dict] = None,
                      ttl_seconds: Optional[int] = None,
@@ -104,7 +112,8 @@ def create_api_token(sub: str, label: str = "cli", ttl_days: Optional[int] = Non
     la révocation du parent le révoque (`revoke_api_token`).
 
     `created_by` : qui a émis le jeton quand ce n'est pas son porteur — l'admin d'une
-    clé d'org (`kind='org'`, porteur = le compte de service de l'org).
+    clé d'org (`kind='org'`, porteur = le compte de service de l'org), l'opérateur
+    qui émet pour un tiers (`kind=KIND_TIERS`).
     """
     # ⚠️ `ttl_seconds` gagne sur `ttl_days` : un jeton de délégation vit le temps
     # d'un bail (quelques minutes), pas d'une journée. Sans lui, le plus court
@@ -204,6 +213,16 @@ def _as_scopes(raw: object) -> Optional[dict]:
     return {}
 
 
+def nature_api_token(token_id: int) -> Optional[dict]:
+    """`{kind, created_by}` du jeton `token_id`, None s'il n'existe pas. Sert l'émission
+    par un jeton ÉMETTEUR : l'enfant hérite du type et de l'émetteur de son parent, pour
+    qu'un jeton émis pour un tiers ne donne jamais un enfant de la personne."""
+    with _connect() as conn:
+        row = conn.execute("SELECT kind, created_by FROM user_api_tokens WHERE id = %s",
+                           (token_id,)).fetchone()
+        return dict(row) if row else None
+
+
 def list_api_tokens(sub: str, include_revoked: bool = False,
                     parent_id: Optional[int] = None,
                     kinds: tuple[str, ...] = ("user",)) -> list[dict]:
@@ -225,7 +244,7 @@ def list_api_tokens(sub: str, include_revoked: bool = False,
             # ils feraient mentir l'écran, et son bouton « révoquer » porterait
             # sur un accès en cours d'usage.
             "SELECT id, label, created_at, last_used_at, expires_at, scopes, "
-            "revoked_at, revoked_by, revoked_reason, parent_id, created_by "
+            "revoked_at, revoked_by, revoked_reason, parent_id, kind, created_by "
             f"FROM user_api_tokens WHERE sub = %s AND kind = ANY(%s) {revoques}"
             f"{enfants}ORDER BY created_at DESC",
             params,
