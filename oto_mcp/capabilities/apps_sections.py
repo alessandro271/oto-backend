@@ -516,7 +516,10 @@ def _commun(attrs: list[tuple[str, str]]) -> bool:
 
 def _url_javascript(v: str) -> bool:
     """Une valeur d'attribut qui est une URL `javascript:` telle que le navigateur la lit :
-    entités décodées, blancs et caractères de contrôle retirés, sans casse."""
+    entités décodées, blancs et caractères de contrôle retirés, sans casse. Sans `:` ni
+    entité, aucune ne l'est : jugé sans rien décoder (la plupart des valeurs)."""
+    if ":" not in v and "&" not in v:
+        return False
     return re.sub(r"[\x00-\x20]", "", _html.unescape(v)).lower().startswith("javascript:")
 
 
@@ -611,7 +614,7 @@ def non_classes(html: Optional[str]) -> list[str]:
             out.append(f"Line {ligne(j)}: an on… handler on <{nom}> is in no "
                        f"section: it ships to every viewer. Move it into a script, or mark "
                        f"the element {ATTRIBUT}=\"{COMMUN}\".")
-        elif not commun and any(_bas(k) == "srcdoc" or _url_javascript(v) for k, v in attrs):
+        elif not commun and any(k == "srcdoc" or _url_javascript(v) for k, v in attrs):
             out.append(f"Line {ligne(j)}: a srcdoc or javascript: URL on <{nom}> is in no "
                        f"section: it ships to every viewer. Mark the element "
                        f"{ATTRIBUT}=\"<section>\", or {ATTRIBUT}=\"{COMMUN}\".")
