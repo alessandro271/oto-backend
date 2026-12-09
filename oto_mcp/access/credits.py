@@ -486,15 +486,15 @@ def echoir(limite: int = 100) -> int:
     deadline (`credits_echeances`). Returns how many were settled here — a hold settled
     meanwhile by its call, or by another process, is skipped. The call or the turn is
     read from the hold's key; the key's rung only an asynchronous hold keeps (its
-    `job`): a synchronous hold that expires does not say it."""
-    from .credits_tours import appariement
+    `job`): a synchronous hold that expires does not say it; a turn's is journaled."""
+    from .credits_tours import appariement, journaliser_le_tour_clos
     n = 0
     for uid in db_credits.reservations_echues(limite):
-        if db_credits.regler(uid, montant=None, quantite=None,
-                             meta={**appariement(uid), "from": "hold_expired",
-                                   "exceeded": False,
-                                   "hold_expired": True}, etat=db_credits.ECHUE):
+        if hold := db_credits.regler(uid, montant=None, quantite=None, etat=db_credits.ECHUE,
+                                     meta={**appariement(uid), "from": "hold_expired",
+                                           "exceeded": False, "hold_expired": True}):
             n += 1
+            journaliser_le_tour_clos(uid, hold, "hold_expired")
     if n:
         logger.info("crédits : %d réservation(s) échue(s) réglée(s) au montant réservé", n)
     return n

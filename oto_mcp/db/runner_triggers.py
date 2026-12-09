@@ -74,11 +74,11 @@ _CHANGEMENT_PAR = f"{COLONNE_UPDATED_AT} = NOW(), {COLONNE_UPDATED_BY} = %s"
 COLONNE_PRET_DU_FORFAIT = "forfait_prete_model"
 
 # --- Le partage par défaut d'une org (`capabilities/orgs/partage_par_defaut.py`) ----
-# Ce qu'un objet NEUF de l'org reçoit d'office, par type : `{"agent": "lecture"}`.
+# Ce qu'un objet NEUF de l'org reçoit d'office, par type : `{"app": "lecture"}`.
 # NULL = rien, pour chaque type — l'état de toutes les orgs d'avant. Posée par la
 # révision `20261024_1101_default_sharing` ET par le démarrage, sous garde de
-# catalogue — même DDL. La colonne est ici parce que les agents en sont le seul
-# lecteur ; elle se lit et s'écrit BRUTE, la validation est au module de capacité.
+# catalogue — même DDL. Née pour les agents, qui n'en ont plus (01/12/2026) ; elle se
+# lit et s'écrit BRUTE, la validation est au module de capacité.
 COLONNE_PARTAGE_PAR_DEFAUT = "default_sharing"
 DDL_COLONNE_PARTAGE_PAR_DEFAUT = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS "
                                   f"{COLONNE_PARTAGE_PAR_DEFAUT} JSONB")
@@ -98,10 +98,11 @@ MARQUE_GARDE_AU_DON = "don:ancien_proprietaire"
 MARQUE_MIGRATION_0035 = "migration:0035_agents_partages_a_l_org"
 #: Les partages d'org que le pool tient pour consentis (03/11/2026), outre ceux du
 #: propriétaire (`= t.sub`) : celui que la révision 0035 a posé d'office sur les agents
-#: d'avant le 02/10. Ne comptent toujours pas : un partage posé par un ADMIN (la séquence
-#: qui permet de se partager l'agent d'un membre, qui tourne avec ses connexions
-#: personnelles) et celui du réglage `partage_par_defaut` (posé à la naissance par un
-#: réglage d'admin, pas par le propriétaire).
+#: d'avant le 02/10. Gardé tel quel le 03/12/2026 : les partages posés d'office ne
+#: bougent pour personne, pool compris. Ne comptent toujours pas : un partage posé par
+#: un ADMIN (la séquence qui permet de se partager l'agent d'un membre, qui tourne avec
+#: ses connexions personnelles) et celui du réglage `partage_par_defaut` (posé à la
+#: naissance par un réglage d'admin, pas par le propriétaire).
 MARQUES_D_ORG_EN_POOL = (MARQUE_MIGRATION_0035,)
 
 
@@ -131,51 +132,6 @@ def poser_partage_par_defaut(org_id: int, valeur: Optional[dict]) -> bool:
             (json.dumps(valeur) if valeur is not None else None, org_id),
         ).fetchone()
     return row is not None
-
-
-# --- Le préréglage d'une personne dans une org (`capabilities/preset_agents.py`) -------
-# Sur son APPARTENANCE : il vaut pour cette org, et quitter l'org l'efface. Une colonne
-# hors du DDL assemblé pour une base existante : posée par la révision
-# `20261031_0040_agent_preset` ET par le démarrage, sous garde de catalogue.
-COLONNE_PRESET_PARTAGE = "agent_preset_shared"
-DDL_COLONNE_PRESET_PARTAGE = (f"ALTER TABLE org_members ADD COLUMN IF NOT EXISTS "
-                              f"{COLONNE_PRESET_PARTAGE} BOOLEAN NOT NULL DEFAULT FALSE")
-
-
-def preset_agent_partage(sub: str, org_id: int) -> bool:
-    """Cette personne a-t-elle consenti d'avance à partager ses agents neufs dans cette
-    org ? False si elle n'en est pas membre."""
-    with _connect() as conn:
-        row = conn.execute(
-            f"SELECT {COLONNE_PRESET_PARTAGE} AS v FROM org_members "
-            "WHERE org_id = %s AND sub = %s", (org_id, sub),
-        ).fetchone()
-    return bool(row and row["v"])
-
-
-def poser_preset_agent_partage(sub: str, org_id: int, partage: bool) -> bool:
-    """Pose le préréglage de cette personne dans cette org. False si elle n'en est pas
-    membre : rien n'est écrit."""
-    with _connect() as conn:
-        row = conn.execute(
-            f"UPDATE org_members SET {COLONNE_PRESET_PARTAGE} = %s "
-            "WHERE org_id = %s AND sub = %s RETURNING sub", (partage, org_id, sub),
-        ).fetchone()
-    return row is not None
-
-
-def membres_en_preset_partage(org_id: int) -> list[dict]:
-    """Les membres de l'org dont les agents neufs naissent partagés : ce que son admin
-    voit (`oto_org_settings domain=partage_par_defaut`)."""
-    with _connect() as conn:
-        return [dict(r) for r in conn.execute(
-            f"""
-            SELECT m.sub, u.email FROM org_members m
-            LEFT JOIN users u ON u.sub = m.sub
-            WHERE m.org_id = %s AND m.{COLONNE_PRESET_PARTAGE}
-            ORDER BY m.joined_at, m.sub
-            """, (org_id,),
-        ).fetchall()]
 
 
 _COLS = ("id, org_id, sub, label, folder, procedure, project_id, tools, "
@@ -355,8 +311,7 @@ def _partage_collectif_du_proprietaire(alias_trigger: str) -> str:
     ÉQUIPE de l'org de l'agent dont `%s` est membre, ou à l'ORG entière dont il est
     membre (`_atteint_par_equipe_ou_org`). Ne comptent donc pas : un partage d'admin
     (reposé par un admin, un partage perd sa marque — l'upsert réécrit `granted_by`),
-    ceux de la révision 0035 (`MARQUE_MIGRATION_0035`) et du réglage
-    `partage_par_defaut` (`MARQUE_PARTAGE_PAR_DEFAUT`), ceux d'un ancien propriétaire.
+    ceux qu'un réglage ou une révision a posés (marqués), ceux d'un ancien propriétaire.
     UN paramètre. Lue par le prêt collectif ; le pool a sa propre lecture
     (`_partage_ouvrant_le_pool`), où le partage de la révision 0035 compte aussi."""
     from ._partage_vivant import PARTAGE_VIVANT_G

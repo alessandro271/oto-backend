@@ -1,8 +1,9 @@
 """Hunter.io — emails by domain + email finder + verifier.
 
 Key resolved per call: the caller's own key first, then their team's or their
-org's. oto holds no shared Hunter key: without one of these, the call is refused
-with the link to the connector's card.
+org's, then the instance's platform key if its vault holds one (granted, daily quota).
+An instance without a platform Hunter key refuses a caller who has none of these, with
+the link to the connector's card.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from fastmcp import FastMCP
 
 from ..connectors import verify as connector_verify
 
-from .. import access, output_projection
+from .. import access, output_projection, session_org
 
 
 def _verify(fields: dict, config: dict | None = None) -> dict:
@@ -83,29 +84,39 @@ def register(mcp: FastMCP) -> None:
     connector_verify.register("hunter", _verify,
                               couvre=connector_verify.AUTH_QUOTA)
 
-    def _client() -> HunterClient:
-        key, _ = access.resolve_api_key("hunter")
-        return HunterClient(api_key=key)
+    def _client() -> tuple[HunterClient, bool]:
+        key, is_platform = access.resolve_api_key("hunter")
+        return HunterClient(api_key=key), is_platform
 
-    def _appel(fn, **kwargs) -> dict:
+    def _appel(fn, is_platform: bool, **kwargs) -> dict:
         """Run a Hunter call; a 429 (the plan's credits are used up) names who acts.
 
         oto-core raises `HunterQuotaExhausted` with a NEUTRAL message: it does not know
-        whose key it is. Here it is always the caller's own, their team's or their
-        org's (oto holds no shared Hunter key), so the gesture is the account holder's:
-        top up or upgrade at Hunter. Re-raised as a `HunterError` 429 that keeps
-        `retryable=False`, so the error taxonomy still says `quota_exhausted`."""
+        whose key it is. Here we do: the caller's own key, their team's or their org's —
+        the gesture is the account holder's, top up or upgrade at Hunter — or the
+        instance's shared key, whose credits the caller cannot top up. Re-raised as a
+        `HunterError` 429 that keeps `retryable=False`, so the error taxonomy still
+        says `quota_exhausted`. A platform call is metered (`note_call_trace`)."""
         from oto.tools.hunter.client import HunterError, HunterQuotaExhausted
         try:
-            return fn(**kwargs)
+            result = fn(**kwargs)
         except HunterQuotaExhausted as e:
             attente = (f" Hunter says the quota frees up in {e.retry_after:g} s."
                        if e.retry_after is not None else "")
-            raise HunterError(
-                "Hunter: the account behind this key (yours, your team's or your org's) "
-                "has used its plan's credits for the period. Top up the account or "
-                "upgrade its plan at Hunter; retrying changes nothing until then."
-                + attente, status_code=429, retryable=False) from e
+            if is_platform:
+                quoi = ("Hunter: the shared key this instance provides has used its "
+                        "plan's credits for the period. Connect your own Hunter key (or "
+                        "your org's) to go on now, or ask this instance's admins; "
+                        "retrying on the shared key changes nothing until then.")
+            else:
+                quoi = ("Hunter: the account behind this key (yours, your team's or your "
+                        "org's) has used its plan's credits for the period. Top up the "
+                        "account or upgrade its plan at Hunter; retrying changes nothing "
+                        "until then.")
+            raise HunterError(quoi + attente, status_code=429, retryable=False) from e
+        if is_platform:
+            session_org.note_call_trace(units=1)
+        return result
 
     @mcp.tool()
     def hunter_domain_search(domain: str, limit: int = 10,
@@ -124,7 +135,8 @@ def register(mcp: FastMCP) -> None:
                 default; ask for them when you must justify WHERE an address comes
                 from (a real need under GDPR).
         """
-        result = _appel(_client().domain_search, domain=domain, limit=limit)
+        client, is_platform = _client()
+        result = _appel(client.domain_search, is_platform, domain=domain, limit=limit)
         # Tightened default (#36): a saving that has to be asked for serves no one
         # — measured, no agent ever passed the old `compact=True`.
         if not full:
@@ -145,8 +157,9 @@ def register(mcp: FastMCP) -> None:
         Provide either (`first_name` + `last_name`) or `full_name`.
         Cost: 1 Hunter credit per call.
         """
+        client, is_platform = _client()
         result = _appel(
-            _client().email_finder, domain=domain, first_name=first_name,
+            client.email_finder, is_platform, domain=domain, first_name=first_name,
             last_name=last_name, full_name=full_name,
         )
         return result
@@ -157,5 +170,6 @@ def register(mcp: FastMCP) -> None:
 
         Cost: 1 Hunter credit per call.
         """
-        result = _appel(_client().email_verifier, email=email)
+        client, is_platform = _client()
+        result = _appel(client.email_verifier, is_platform, email=email)
         return result

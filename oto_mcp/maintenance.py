@@ -94,11 +94,13 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             la joue AVANT `migrer upgrade head`
                                             (une révision de renommage lit ces
                                             copies) — PAS un travail : voir plus bas
-    oto-mcp maintenance partages-office --dry-run|--appliquer|--retablir
-                                            les partages d'org posés d'office sur les
-                                            agents : aperçu par org (lecture seule),
-                                            passage en lecture, retour arrière — un
-                                            GESTE sur décision, PAS un travail
+    oto-mcp maintenance agents-sans-office
+                                            compte à blanc (lecture seule) : partages
+                                            d'agents posés d'office encore en écriture,
+                                            leurs agents et orgs, forfaits prêtés,
+                                            réglages d'org qui portent encore une clé
+                                            d'agent, partages en écriture sans marque —
+                                            des nombres, rejouable, PAS un travail
     oto-mcp maintenance empreintes-2fa [--appliquer]
                                             pose l'empreinte de double authentification
                                             des comptes qui n'en ont pas, lue chez
@@ -743,9 +745,9 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
 
 def lectures_sensibles(*, dry_run: bool = False) -> dict:
     """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
-    de la durée posée pour CHAQUE org — la seule suppression de ce journal en ajout seul.
-    Une org sans durée posée ne perd rien. Timer quotidien, prod seulement : la préprod
-    partage la base."""
+    de la durée posée pour CHAQUE org, ou d'un an sans durée posée — la seule suppression
+    de ce journal en ajout seul. Timer quotidien, prod seulement : la préprod partage la
+    base."""
     from .db import lectures_sensibles as journal
     if dry_run:
         return {"purgeables": journal.compter_purgeables()}
@@ -1252,50 +1254,38 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
     return LECTEURS_RESTE if lecteurs.reste(rapport) else LECTEURS_FAIT
 
 
-# Codes de sortie de `partages-office`. Pas un travail : un geste d'exploitant, jamais
-# joué par le démarrage, une révision ni le timer, dont l'issue se lit au code.
-PARTAGES_OFFICE_FAIT = 0
-PARTAGES_OFFICE_ERREUR = 2     # base injoignable, lecture ou écriture en échec (annulée)
+# Codes de sortie d'`agents-sans-office`. Pas un travail : une lecture d'exploitant, jouée
+# sur une instance avant comme après la révision, dont l'issue se lit au code.
+AGENTS_SANS_OFFICE_FAIT = 0
+AGENTS_SANS_OFFICE_ERREUR = 2   # base injoignable ou lecture en échec
 
 
-def partages_office(argv: list[str]) -> int:
-    """`oto-mcp maintenance partages-office --dry-run | --appliquer | --retablir` : les
-    partages d'org posés d'office sur les agents (`db.partages_office`). `--dry-run`
-    compte par org sans rien écrire (transaction `READ ONLY`, `statement_timeout` 15 s) ;
-    `--appliquer` les rabat en lecture ; `--retablir` défait exactement ce geste. Un des
-    trois est exigé : rien ne s'écrit par défaut."""
-    from .db import partages_office as po
-    p = argparse.ArgumentParser(
-        prog="oto-mcp maintenance partages-office",
-        description=("Les partages d'org posés d'office sur les agents d'avant le "
-                     "02/10/2026 : aperçu par org (--dry-run, n'écrit rien), passage en "
-                     "lecture (--appliquer), retour arrière exact (--retablir)."))
-    mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--dry-run", action="store_true",
-                      help="compte par org, en lecture seule ; n'écrit rien")
-    mode.add_argument("--appliquer", action="store_true",
-                      help="rabat ces partages en lecture (viewer/read), sous sa marque")
-    mode.add_argument("--retablir", action="store_true",
-                      help="remet en écriture ce que --appliquer a rabattu")
-    args = p.parse_args(argv)
+def agents_sans_office(argv: list[str]) -> int:
+    """`oto-mcp maintenance agents-sans-office` : le compte à blanc des partages d'agents
+    posés d'office encore en écriture et des réglages d'org qui portent encore une clé
+    d'agent (`db.agents_sans_office`). Lecture seule (`READ ONLY`, `statement_timeout`
+    15 s) ; imprime des nombres, jamais un identifiant ni un contenu."""
+    from .db import agents_sans_office as aso
+    argparse.ArgumentParser(
+        prog="oto-mcp maintenance agents-sans-office",
+        description=("Compte à blanc, en lecture seule, avant comme après la révision "
+                     "20261201_1720_agents_sans_office, qui ne touche aucun partage : les "
+                     "partages d'agents posés d'office encore en écriture (marque de la "
+                     "révision 0035 ou de l'ancien réglage d'org), leurs agents, leurs "
+                     "orgs, ceux dont le forfait est prêté, les réglages d'org qui portent "
+                     "encore une clé d'agent, et les partages d'agents à l'org en écriture "
+                     "sans marque (posés par le propriétaire, ou par un autre)."
+                     )).parse_args(argv)
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if args.dry_run:
-        geste, verbe = po.compter_a_blanc, "à rabattre"
-    elif args.appliquer:
-        geste, verbe = po.rabattre, "rabattus en lecture"
-    else:
-        geste, verbe = po.retablir, "remis en écriture"
     try:
-        compte = geste()
+        compte = aso.compter_a_blanc()
     except Exception:
-        logger.error("partages-office : ERREUR — rien n'est écrit (transaction annulée)",
-                     exc_info=True)
-        return PARTAGES_OFFICE_ERREUR
-    print(f"partages d'org d'office {verbe} :")
-    print("\n".join(po.lignes_du_compte(compte)))
-    return PARTAGES_OFFICE_FAIT
+        logger.error("agents-sans-office : ERREUR — lecture en échec", exc_info=True)
+        return AGENTS_SANS_OFFICE_ERREUR
+    print(" ".join(f"{k}={compte[k]}" for k in aso.CLES_DU_COMPTE))
+    return AGENTS_SANS_OFFICE_FAIT
 
 
 # Codes de sortie d'`empreintes-2fa` — ceux d'`orphelins`. Un geste d'exploitant joué
@@ -1351,8 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":
         return apps_lecteurs_actifs(argv[1:])
-    if argv and argv[0] == "partages-office":
-        return partages_office(argv[1:])
+    if argv and argv[0] == "agents-sans-office":
+        return agents_sans_office(argv[1:])
     if argv and argv[0] == "empreintes-2fa":
         return empreintes_2fa(argv[1:])
     p = argparse.ArgumentParser(

@@ -8,8 +8,8 @@ from __future__ import annotations
 from ._model import _c
 
 CONNECTOR = _c(
-    "hunter", ["hunter"], auth_modes={"byo_user", "byo_org"}, keyed=True,
-    secret_kind="api_key",
+    "hunter", ["hunter"], auth_modes={"byo_user", "byo_org", "platform"}, keyed=True,
+    secret_kind="api_key", default_quota=5, platform_key_open=True,
     label="Hunter.io", help="emails", href="https://hunter.io",
 )
 
@@ -18,6 +18,6 @@ PUBLISHER = "Hunter.io"
 LOGO_DOMAIN = "hunter.io"
 
 DESCRIPTION = (
-    "Find and verify professional email addresses with Hunter.io, "
-    "on your own Hunter key or your organization's."
+    "Find and verify professional email addresses with Hunter.io, on your own Hunter "
+    "key, your organization's, or the instance's shared key where it provides one."
 )

@@ -4,7 +4,7 @@ Ce banc pose SES marques sur des outils fictifs et les reprend : le registre de
 l'instance est vide, et un test le tient. Il juge, sur les trois chemins qui exécutent
 un outil (MCP direct, `executer_cible` sous `oto_call`, REST) :
 
-- la garde avant le connecteur : direct seulement, administrateur de l'org de l'appel,
+- la garde avant le connecteur : direct seulement, membre de l'org de l'appel,
   patient désigné ;
 - l'ordre : connecteur, journal validé, rendu — un connecteur en échec n'écrit rien, un
   journal en échec ne rend rien ;
@@ -37,10 +37,14 @@ OUTIL_EXIGE = "fictif_notes"
 ORG = 41
 ADMIN = "u-admin"
 MEMBRE = "u-membre"
+#: Une personne qui n'est pas membre de l'org de l'appel.
+HORS = "u-hors"
 #: Deux admins PLATEFORME (super admin) : l'un hors de l'org, l'autre simple membre.
 PLAT_HORS = "u-plateforme-hors"
 PLAT_MEMBRE = "u-plateforme-membre"
 _PLATEFORME = {PLAT_HORS, PLAT_MEMBRE}
+#: Le compte de service de l'org (sa clé d'API) : `get_org_role` le rend `org_member`.
+CLE = f"org-{ORG}"
 
 
 def _servis_liste(args, charge):
@@ -85,7 +89,8 @@ def identite(monkeypatch):
     admins : l'escalade de `roles` les ferait admins de toute org — la garde ne la suit
     pas."""
     etat = SimpleNamespace(sub=ADMIN, axes={}, travail=None)
-    membres = {ADMIN: roles.ORG_ADMIN, MEMBRE: roles.ORG_MEMBER, PLAT_MEMBRE: roles.ORG_MEMBER}
+    membres = {ADMIN: roles.ORG_ADMIN, MEMBRE: roles.ORG_MEMBER, PLAT_MEMBRE: roles.ORG_MEMBER,
+               CLE: roles.ORG_MEMBER}
     monkeypatch.setattr(hooks, "current_user_sub_from_token",
                         lambda: hooks._sub_override.get() or etat.sub)
     monkeypatch.setattr(hooks, "current_token_axes", lambda: dict(etat.axes))
@@ -94,6 +99,12 @@ def identite(monkeypatch):
     monkeypatch.setattr(access, "current_org", lambda sub: ORG)
     monkeypatch.setattr(org_store, "get_org_role",
                         lambda org, sub: membres.get(sub) if org == ORG else None)
+    monkeypatch.setattr(org_store, "org_du_compte_de_service",
+                        lambda sub: ORG if sub == CLE else None)
+    # la seule ligne `org_members` : le compte de service de l'org n'en a pas
+    monkeypatch.setattr(journal, "role_de_membre",
+                        lambda org, sub: membres.get(sub) if org == ORG and sub != CLE
+                        else None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: sub in _PLATEFORME)
@@ -112,10 +123,11 @@ def _liste(*patients):
 # ── le registre ──────────────────────────────────────────────────────────────
 
 def test_le_registre_de_l_instance_ne_marque_que_les_outils_voulus():
-    """Second temps : le dossier patient Nextmotion est le seul outil marqué. Un outil
-    marqué de plus se décide et s'écrit ici, pas en silence."""
-    from oto_mcp.tools import nextmotion_dossier  # noqa: F401 — la marque est à l'import
-    assert marque.outils_marques() == frozenset({"nextmotion_dossier"})
+    """Les outils marqués : le dossier patient Nextmotion (membres, appel direct) et
+    l'identité d'un patient (réservée elle aussi). Un outil marqué de plus se décide et s'écrit
+    ici, pas en silence."""
+    from oto_mcp.tools import nextmotion_dossier, nextmotion_patient  # noqa: F401
+    assert marque.outils_marques() == frozenset({"nextmotion_dossier", "nextmotion_patient"})
 
 
 def test_le_registre_se_lit_a_chaque_appel():
@@ -162,22 +174,62 @@ def test_admis_pour_l_admin_de_l_org_de_l_appel(marques, identite):
         ADMIN, ORG, "u-admin@exemple.test", garde.SESSION_OAUTH)
 
 
-def test_refuse_a_un_membre_qui_n_administre_pas(marques, identite):
-    identite.sub = MEMBRE
-    with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
-    assert r.value.code == garde.ADMIN_SEULEMENT
-
-
-@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
-def test_aucun_passe_droit_plateforme(marques, identite, sub):
-    """Un admin plateforme, hors de l'org ou simple membre, n'est pas admin de l'org :
-    l'escalade de `roles` le dirait, la garde lit l'appartenance réelle."""
-    assert roles.is_org_admin(sub, ORG)     # ce que l'escalade dirait
+@pytest.mark.parametrize("sub", [MEMBRE, PLAT_MEMBRE])
+def test_admis_pour_un_simple_membre(marques, identite, sub):
+    """Tout membre de l'org de l'appel est servi, admin ou non ; un admin plateforme
+    l'est par son appartenance, jamais par son rôle plateforme."""
     identite.sub = sub
+    appel = asyncio.run(garde.avant(OUTIL, {"op": "visits"}, direct=True))
+    assert (appel.sub, appel.org_id) == (sub, ORG)
+
+
+def test_refuse_a_qui_n_est_pas_membre(marques, identite):
+    identite.sub = HORS
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
-    assert r.value.code == garde.ADMIN_SEULEMENT
+    assert r.value.code == garde.MEMBRE_SEULEMENT
+
+
+def test_aucun_passe_droit_plateforme(marques, identite):
+    """Un admin plateforme hors de l'org n'en est pas membre : l'escalade de `roles` le
+    dirait admin de l'org, la garde lit l'appartenance réelle."""
+    assert roles.is_org_admin(PLAT_HORS, ORG)     # ce que l'escalade dirait
+    identite.sub = PLAT_HORS
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.MEMBRE_SEULEMENT
+
+
+def test_refuse_le_compte_de_service_de_l_org(marques, identite, ecrit):
+    """La clé d'API de l'org : `get_org_role` la dit `org_member`, mais elle n'a pas de
+    ligne `org_members` et ne nomme personne — refusée, rien n'est écrit. Une personne
+    membre lit, et la ligne du journal la nomme."""
+    assert org_store.get_org_role(ORG, CLE) == roles.ORG_MEMBER   # ce que l'union dirait
+    identite.sub = CLE
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.MEMBRE_SEULEMENT
+    assert "members of the organization" in str(r.value) and CLE not in str(r.value)
+    assert ecrit == []
+    identite.sub = MEMBRE
+    asyncio.run(garde.apres(_admis(OUTIL, {"op": "visits"}), _liste("p1"), "c-1"))
+    ((ligne,),) = ecrit
+    assert (ligne["utilisateur_id"], ligne["courriel"]) == (MEMBRE, f"{MEMBRE}@exemple.test")
+
+
+@pytest.mark.parametrize("poser", ["set_view_user", "set_view_as_operator"])
+def test_refuse_en_voir_en_tant_que(marques, identite, poser):
+    """Un opérateur plateforme qui « voit en tant que » un membre : le sub de l'appel est
+    celui du membre, l'appel n'est pas le sien — refusé."""
+    from oto_mcp import session_org
+    identite.sub = MEMBRE
+    jeton = getattr(session_org, poser)(PLAT_HORS if poser.endswith("operator") else MEMBRE)
+    try:
+        with pytest.raises(garde.RefusLectureSensible) as r:
+            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    finally:
+        getattr(session_org, poser.replace("set_", "reset_"))(jeton)
+    assert r.value.code == garde.DIRECT_SEULEMENT
 
 
 def test_refuse_hors_appel_direct(marques, identite):
@@ -193,6 +245,31 @@ def test_refuse_a_un_agent_heberge(marques, identite, axes, travail):
     identite.axes, identite.travail = axes, travail
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.DIRECT_SEULEMENT
+
+
+@pytest.mark.parametrize("genre", ["org", "worker", "service", "tiers", "inconnu"])
+def test_refuse_un_jeton_qui_ne_nomme_personne(marques, identite, ecrit, genre):
+    """Seul le porteur d'une personne passe (session interactive, jeton `user`) : une clé
+    d'org, un worker, un service ou un genre inconnu sont refusés, même porté par le sub
+    d'un membre ; rien n'est écrit."""
+    identite.sub, identite.axes = MEMBRE, {"token_kind": genre}
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.DIRECT_SEULEMENT and ecrit == []
+
+
+@pytest.mark.parametrize("identite_de", ["platform_worker", "service_identity"])
+def test_refuse_une_identite_de_la_plateforme(marques, identite, identite_de):
+    import importlib
+    module = importlib.import_module(f"oto_mcp.auth.{identite_de}")
+    identite.sub = MEMBRE
+    module.set_current({"sub": MEMBRE})
+    try:
+        with pytest.raises(garde.RefusLectureSensible) as r:
+            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    finally:
+        module.set_current(None)
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
@@ -281,25 +358,25 @@ def test_mcp_direct_ecrit_avant_de_rendre(marques, identite, ecrit):
     assert ordre == [("connecteur", 0)] and len(ecrit) == 1 and len(ecrit[0]) == 2
 
 
-def test_mcp_direct_refuse_le_membre_sans_toucher_le_connecteur(marques, identite, ecrit):
-    identite.sub = MEMBRE
+def test_mcp_direct_refuse_qui_n_est_pas_membre_sans_toucher_le_connecteur(marques, identite,
+                                                                           ecrit):
+    identite.sub = HORS
 
     async def connecteur(ctx):
         raise AssertionError("le connecteur ne doit pas être appelé")
     with pytest.raises(McpError) as r:
         asyncio.run(_mw().on_call_tool(_contexte(OUTIL, {}), connecteur))
-    assert _code(r.value) == garde.ADMIN_SEULEMENT and ecrit == []
+    assert _code(r.value) == garde.MEMBRE_SEULEMENT and ecrit == []
 
 
-@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
-def test_mcp_direct_refuse_l_admin_plateforme(marques, identite, ecrit, sub):
-    identite.sub = sub
+def test_mcp_direct_refuse_l_admin_plateforme_hors_de_l_org(marques, identite, ecrit):
+    identite.sub = PLAT_HORS
 
     async def connecteur(ctx):
         raise AssertionError("le connecteur ne doit pas être appelé")
     with pytest.raises(McpError) as r:
         asyncio.run(_mw().on_call_tool(_contexte(OUTIL, {}), connecteur))
-    assert _code(r.value) == garde.ADMIN_SEULEMENT and ecrit == []
+    assert _code(r.value) == garde.MEMBRE_SEULEMENT and ecrit == []
 
 
 def test_mcp_direct_connecteur_en_echec_n_ecrit_rien(marques, identite, ecrit):
@@ -372,20 +449,20 @@ def test_oto_call_sert_l_admin_et_journalise(marques, cible, ecrit):
     assert issue.ok and len(ecrit) == 1 and [r["patient"] for r in ecrit[0]] == ["p1", "p2"]
 
 
-def test_oto_call_refuse_le_membre_avant_le_connecteur(marques, cible, identite, ecrit):
-    identite.sub = MEMBRE
+def test_oto_call_refuse_qui_n_est_pas_membre_avant_le_connecteur(marques, cible, identite,
+                                                                   ecrit):
+    identite.sub = HORS
     with pytest.raises(McpError) as r:
         cible(OUTIL, direct=True)
-    assert _code(r.value) == garde.ADMIN_SEULEMENT
+    assert _code(r.value) == garde.MEMBRE_SEULEMENT
     assert cible.appels == [] and ecrit == []
 
 
-@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
-def test_oto_call_refuse_l_admin_plateforme(marques, cible, identite, ecrit, sub):
-    identite.sub = sub
+def test_oto_call_refuse_l_admin_plateforme_hors_de_l_org(marques, cible, identite, ecrit):
+    identite.sub = PLAT_HORS
     with pytest.raises(McpError) as r:
         cible(OUTIL, direct=True)
-    assert _code(r.value) == garde.ADMIN_SEULEMENT
+    assert _code(r.value) == garde.MEMBRE_SEULEMENT
     assert cible.appels == [] and ecrit == []
 
 
@@ -436,20 +513,74 @@ def test_rest_sert_l_admin_et_journalise(marques, rest, ecrit):
     assert ecrit[0][0]["utilisateur_id"] == ADMIN
 
 
-def test_rest_refuse_le_membre(marques, rest, ecrit):
+@pytest.mark.parametrize("genre,journalise", [(None, "rest"), ("user", "user")])
+def test_rest_journalise_le_vrai_type_de_jeton(marques, rest, ecrit, genre, journalise):
+    jeton = hooks.poser_porteur_rest({"sub": MEMBRE, "token_kind": genre})
+    try:
+        assert rest(MEMBRE)["ok"]
+    finally:
+        hooks.retirer_porteur_rest(jeton)
+    assert ecrit[0][0]["token_kind"] == journalise
+
+
+@pytest.mark.parametrize("genre", ["org", "worker", "service", "delegation"])
+def test_rest_refuse_un_jeton_qui_ne_nomme_personne(marques, rest, ecrit, genre):
     from oto_mcp.capabilities._types import AuthzDenied
-    with pytest.raises(AuthzDenied) as r:
-        rest(MEMBRE)
-    assert (r.value.status, r.value.code) == (403, garde.ADMIN_SEULEMENT)
+    jeton = hooks.poser_porteur_rest({"sub": MEMBRE, "token_kind": genre})
+    try:
+        with pytest.raises(AuthzDenied):
+            rest(MEMBRE)
+    finally:
+        hooks.retirer_porteur_rest(jeton)
     assert rest.appels == [] and ecrit == []
 
 
-@pytest.mark.parametrize("sub", [PLAT_HORS, PLAT_MEMBRE])
-def test_rest_refuse_l_admin_plateforme(marques, rest, ecrit, sub):
+@pytest.mark.parametrize("genre,attendu", [("org", 403), ("tiers", 403), ("worker", 403),
+                                           ("user", 200), (None, 200)])
+def test_la_route_lit_le_porteur_publie_par_l_authentification(
+        monkeypatch, marques, identite, ecrit, genre, attendu):
+    """Par la vraie route (`POST /api/me/tools/{name}/call`, adaptateur compris) : le
+    porteur que l'authentification publie dans le scope décide, pas le sub."""
+    from _datastore_rest import call, stub_authz
+
+    from oto_mcp.capabilities import tools_me
+    stub_authz(monkeypatch, org_id=ORG)
+
+    async def fn(**kw):
+        return _liste("p1")
+
+    async def outil(name):
+        return SimpleNamespace(fn=fn)
+    monkeypatch.setattr(tools_me, "is_testable", lambda name: True)
+    monkeypatch.setattr(tools_me, "_tool_by_name", outil)
+    identite.sub = None
+    code, out = call("me.tools.call", path_params={"name": OUTIL}, body={}, sub=MEMBRE,
+                     principal={"sub": MEMBRE, "token_id": 1, "token_kind": genre})
+    assert code == attendu, out
+    if attendu == 403:
+        assert out["error"] == garde.DIRECT_SEULEMENT and ecrit == []
+    else:
+        assert ecrit[0][0]["token_kind"] == (genre or "rest")
+
+
+def test_rest_sert_un_simple_membre(marques, rest, ecrit):
+    out = rest(MEMBRE)
+    assert out["ok"] and ecrit[0][0]["utilisateur_id"] == MEMBRE
+
+
+def test_rest_refuse_qui_n_est_pas_membre(marques, rest, ecrit):
     from oto_mcp.capabilities._types import AuthzDenied
     with pytest.raises(AuthzDenied) as r:
-        rest(sub)
-    assert (r.value.status, r.value.code) == (403, garde.ADMIN_SEULEMENT)
+        rest(HORS)
+    assert (r.value.status, r.value.code) == (403, garde.MEMBRE_SEULEMENT)
+    assert rest.appels == [] and ecrit == []
+
+
+def test_rest_refuse_l_admin_plateforme_hors_de_l_org(marques, rest, ecrit):
+    from oto_mcp.capabilities._types import AuthzDenied
+    with pytest.raises(AuthzDenied) as r:
+        rest(PLAT_HORS)
+    assert (r.value.status, r.value.code) == (403, garde.MEMBRE_SEULEMENT)
     assert rest.appels == [] and ecrit == []
 
 
@@ -524,103 +655,68 @@ def test_ecrire_dans_un_tableau_via_un_outil_marque_est_refuse(marques):
     assert _code(r.value) == garde.DIRECT_SEULEMENT
 
 
-# ── le mode `ACCES_JOURNALISE` : ouvert à qui l'outil sert, chaque lecture journalisée ──
+# ── les outils marqués de l'instance : chacun tenu par les mêmes refus ────────
 
-OUTIL_OUVERT = "fictif_patient"
+from oto_mcp.tools import nextmotion_dossier, nextmotion_patient  # noqa: E402,F401
 
-
-@pytest.fixture
-def ouvert():
-    """Un outil marqué JOURNALISÉ : la réponse nomme le patient servi."""
-    marque.declarer(LectureSensible(
-        outil=OUTIL_OUVERT, connecteur="fictif", nature=lambda a: "patient",
-        servis=_servis_liste, acces=marque.ACCES_JOURNALISE))
-    yield
-    marque.retirer(OUTIL_OUVERT)
+#: Les outils que l'instance marque — lus dans le registre, jamais recopiés.
+MARQUES_INSTANCE = sorted(marque.outils_marques())
 
 
-def test_un_mode_d_acces_inconnu_est_refuse_a_la_declaration():
-    with pytest.raises(marque.DeclarationInvalide):
-        marque.declarer(LectureSensible(outil=OUTIL_OUVERT, connecteur="fictif",
-                                        nature=lambda a: "x", servis=lambda a, c: [],
-                                        acces="libre"))
-    assert not marque.est_marque(OUTIL_OUVERT)
+def test_toute_lecture_marquee_est_reservee():
+    assert len(MARQUES_INSTANCE) >= 2
+    assert all(marque.est_reservee(o) for o in MARQUES_INSTANCE)
 
 
-def test_le_mode_par_defaut_est_reserve(marques):
-    assert marque.marque_de(OUTIL).acces == marque.ACCES_ADMIN_DIRECT
-    assert marque.est_reservee(OUTIL)
-
-
-@pytest.mark.parametrize("direct", [True, False])
-def test_journalise_sert_un_simple_membre_direct_ou_non(ouvert, identite, ecrit, direct):
-    """Ni garde d'administrateur, ni garde d'appel direct : un membre, une recette ou
-    l'agent intégré sont servis — et journalisés comme un admin le serait."""
-    identite.sub = MEMBRE
-    appel = asyncio.run(garde.avant(OUTIL_OUVERT, {}, direct=direct))
-    asyncio.run(garde.apres(appel, _liste("p1", "p2"), "c-ouvert"))
-    (tx,) = ecrit
-    assert [(r["utilisateur_id"], r["patient"], r["outil"], r["nature"]) for r in tx] == [
-        (MEMBRE, "p1", OUTIL_OUVERT, "patient"), (MEMBRE, "p2", OUTIL_OUVERT, "patient")]
-
-
-def test_journalise_sert_un_agent_heberge_et_le_nomme(ouvert, identite, ecrit):
-    identite.axes, identite.travail = {"token_kind": "delegation"}, object()
-    asyncio.run(garde.apres(asyncio.run(garde.avant(OUTIL_OUVERT, {}, direct=True)),
-                            _liste("p1"), "c-agent"))
-    (tx,) = ecrit
-    assert tx[0]["token_kind"] == "delegation" and tx[0]["patient"] == "p1"
-
-
-def test_journalise_garde_l_ordre_journal_avant_rendu(ouvert, identite, monkeypatch):
-    monkeypatch.setattr(journal, "ecrire", lambda l: (_ for _ in ()).throw(OSError("pg")))
-    appel = asyncio.run(garde.avant(OUTIL_OUVERT, {}, direct=False))
+@pytest.mark.parametrize("outil", MARQUES_INSTANCE)
+def test_un_outil_de_l_instance_refuse_qui_n_est_pas_membre(outil, identite):
+    identite.sub = HORS
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.apres(appel, _liste("p1"), "c-x"))
-    assert r.value.code == garde.JOURNAL_EN_ECHEC
+        asyncio.run(garde.avant(outil, {}, direct=True))
+    assert r.value.code == garde.MEMBRE_SEULEMENT
 
 
-def test_journalise_sans_org_d_appel_ne_lit_rien(ouvert, identite, monkeypatch):
-    monkeypatch.setattr(access, "current_org", lambda sub: None)
+@pytest.mark.parametrize("outil", MARQUES_INSTANCE)
+def test_un_outil_de_l_instance_refuse_l_appel_indirect(outil, identite):
+    """Recette, fonction, cascade, agent intégré : `executer_cible` sans `direct`."""
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL_OUVERT, {}, direct=True))
-    assert r.value.code == garde.JOURNAL_EN_ECHEC
+        asyncio.run(garde.avant(outil, {}, direct=False))
+    assert r.value.code == garde.DIRECT_SEULEMENT
 
 
-def test_journalise_exige_encore_le_patient(identite):
-    marque.declarer(LectureSensible(
-        outil=OUTIL_OUVERT, connecteur="fictif", nature=lambda a: "patient",
-        servis=lambda a, c: [Servi(patient=None)], patient_exige="patient_id",
-        acces=marque.ACCES_JOURNALISE))
-    try:
-        with pytest.raises(garde.RefusLectureSensible) as r:
-            asyncio.run(garde.avant(OUTIL_OUVERT, {}, direct=False))
-        assert r.value.code == garde.PATIENT_REQUIS
-    finally:
-        marque.retirer(OUTIL_OUVERT)
+@pytest.mark.parametrize("outil", MARQUES_INSTANCE)
+@pytest.mark.parametrize("axes,travail", [({"token_kind": "delegation"}, None),
+                                          ({}, object())])
+def test_un_outil_de_l_instance_refuse_un_agent_heberge(outil, identite, axes, travail):
+    identite.axes, identite.travail = axes, travail
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(outil, {}, direct=True))
+    assert r.value.code == garde.DIRECT_SEULEMENT
 
 
-def test_journalise_par_executer_cible_hors_oto_call(ouvert, cible, identite, ecrit):
-    """Recette ou agent intégré (`direct=False`) : servi, et journalisé avant de rendre."""
-    identite.sub = MEMBRE
-    issue = cible(OUTIL_OUVERT, direct=False)
-    assert issue.ok and [r["patient"] for r in ecrit[0]] == ["p1", "p2"]
-
-
-def test_journalise_reste_servi_ou_il_l_etait(ouvert):
-    """Les exclusions de conservation ne valent que pour une marque réservée ; le journal
-    d'appels et Sentry, eux, se taisent pour toute marque."""
-    from oto_mcp import calllog
+@pytest.mark.parametrize("outil", MARQUES_INSTANCE)
+def test_un_outil_de_l_instance_n_est_garde_nulle_part(outil):
+    """Agent intégré, fil des runs, écriture dans un tableau : refusés."""
     from oto_mcp.capabilities import run_thread
+    from oto_mcp.capabilities._types import AuthzDenied
     from oto_mcp.capabilities.copilot import classement
     from oto_mcp.datastore import via
-    assert not marque.est_reservee(OUTIL_OUVERT)
-    assert not classement.interdit(OUTIL_OUVERT)
-    run_thread._refuser_lecture_sensible(
-        "tool", {"tool_calls": [{"name": OUTIL_OUVERT, "ok": True}]})
-    with pytest.raises(ValueError, match="needs a run"):
-        via.verifier(OUTIL_OUVERT)     # la suite ordinaire de `via`, pas le refus
-    assert "Jeanne" not in calllog.erreur_journalisable(OUTIL_OUVERT, RuntimeError("Jeanne"))
+    assert classement.interdit(outil)
+    with pytest.raises(AuthzDenied) as r:
+        run_thread._refuser_lecture_sensible("tool", {"tool_calls": [{"name": outil,
+                                                                      "ok": True}]})
+    assert r.value.code == "sensitive_read_not_kept"
+    with pytest.raises(McpError) as r:
+        via.verifier(outil)
+    assert _code(r.value) == garde.DIRECT_SEULEMENT
+
+
+@pytest.mark.parametrize("outil", MARQUES_INSTANCE)
+def test_l_erreur_d_un_outil_de_l_instance_est_tue(outil):
+    from oto_mcp import calllog
+    e = RuntimeError("dossier de Jeanne Exemple introuvable")
+    assert "Jeanne" not in calllog.erreur_journalisable(outil, e)
+    assert "Jeanne" not in calllog.erreur_journalisable("oto_call", e, {"name": outil})
 
 
 # ── l'ajout seul, lu dans le code ────────────────────────────────────────────
@@ -642,7 +738,8 @@ def test_ajout_seul():
                         "DELETE FROM lectures_sensibles")], trouves
     src = (racine / "db" / "lectures_sensibles.py").read_text(encoding="utf-8")
     assert src.count("DELETE FROM lectures_sensibles") == 1
-    assert "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation" in src
+    assert "DELETE FROM lectures_sensibles l WHERE" in src
+    assert journal.JOURS_DEFAUT == 365
 
 
 # ── la route de service : le rôle, puis la liste fermée d'orgs ───────────────

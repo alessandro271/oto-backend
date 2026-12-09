@@ -53,9 +53,10 @@ fin d'essai est la première à vouloir partir.
 
 ## Refus (avant le lien, et rejoués à la confirmation)
 
-`subscription_active` (un abonnement qui prélève : résilier d'abord), `operator_account`
-(un compte d'opérateur n'a que cette org), `tenant_admin_account` (un admin de tenant n'a
-que cette org), `no_owner` (aucun admin joignable), `already_erased`, `erasure_pending`.
+`operator_account` (un compte d'opérateur n'a que cette org), `tenant_admin_account` (un
+admin de tenant n'a que cette org), `no_owner` (aucun admin joignable), `already_erased`,
+`erasure_pending`. **Aucune garde d'abonnement** : le cœur ne connaît ni plan ni paiement ;
+résilier est l'affaire du back de l'exploitant (voir « Le commerce »).
 
 ## Le périmètre (`effacement/perimetre.py`)
 

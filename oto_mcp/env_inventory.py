@@ -171,10 +171,14 @@ _REQUISES: tuple[Variable, ...] = (
              "Les défauts des droits déclarés (ADR 0070 §7, #1066) : la valeur de chaque "
              "droit du catalogue pour qui n'en a aucun posé, en JSON — "
              '`{"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5, '
-             '"members_max": "unlimited", "platform_key:*": 0, "platform_key:<c>": n}` '
+             '"members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0, '
+             '"platform_key:<c>": n}` '
              "(oui/non = 1/0, nombre >= 0 ou `unlimited`, joker `platform_key:*` et "
              "surcharges par connecteur). Une clé du catalogue ni déclarée ni couverte "
-             "refuse le démarrage. `scripts/defauts_des_droits.py` imprime ceux de "
+             "refuse le démarrage — sauf un droit « fermé si non déclaré » "
+             "(`large_project_files`) : absent, il vaut 0 et le démarrage le dit au "
+             "journal ; une valeur invalide refuse toujours le démarrage. "
+             "`scripts/defauts_des_droits.py` imprime ceux de "
              "l'instance historique, dérivés du registre.",
              ("oto_mcp/access/entitlements.py:42", "oto_mcp/server.py:997")),
 )
@@ -321,12 +325,26 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/functions/isolement.py:135",)),
     Variable("OTO_FUNCTIONS_MAX_SIMULTANEES", Classe.REGLAGE, "4",
              "Exécutions SIMULTANÉES du bac à sable (fonctions et recettes-code) dans le "
-             "processus (`functions/places.py`), en plus d'une seule par compte. Au-delà : "
-             "429 `sandbox_busy` avec `Retry-After`, rien n'est lancé. Défaut 4 : 4 × 1 Go "
-             "(`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. PAR PROCESSUS : "
-             "pendant une bascule bleu/vert, les deux couleurs tournent et le plafond "
-             "effectif double. Pas un entier ≥ 1 : refus de démarrer.",
-             ("oto_mcp/functions/places.py:81",)),
+             "processus (`functions/places.py`). Une personne en tient au plus ce plafond moins "
+             "`OTO_FUNCTIONS_RESERVE` ; au-delà, la demande attend son tour "
+             "(`OTO_FUNCTIONS_ATTENTE_MAX_S`), ou 429 `sandbox_busy` avec `Retry-After`. "
+             "Défaut 4 : 4 × 1 Go (`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. "
+             "PAR PROCESSUS : pendant une bascule bleu/vert, les deux couleurs tournent et le "
+             "plafond effectif double. Pas un entier ≥ 1 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:139",)),
+    Variable("OTO_FUNCTIONS_RESERVE", Classe.REGLAGE, "1",
+             "Places du bac à sable qu'une personne laisse toujours aux autres "
+             "(`functions/places.py`) : il en tient au plus `OTO_FUNCTIONS_MAX_SIMULTANEES` "
+             "moins cette réserve (toutes orgs confondues), et au moins une. 0 = une personne peut prendre tout le "
+             "processus. Pas un entier ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:146",)),
+    Variable("OTO_FUNCTIONS_ATTENTE_MAX_S", Classe.REGLAGE, "0",
+             "Secondes qu'une demande d'exécution du bac à sable attend une place avant le "
+             "refus 429 `sandbox_busy` (`functions/places.py`) ; la place libérée va au compte "
+             "qui en tient le moins, puis au plus ancien ; file bornée (la part par personne, 2 × "
+             "le plafond au total). Défaut 0 = refus immédiat (le comportement servi), "
+             "l'attente s'allume instance par instance. Pas un nombre ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:159",)),
     Variable("OTO_ABONNEMENT_OUVERT_A_TOUS", Classe.REGLAGE, "",
              "Agents sur l'abonnement Claude de la personne : ouverts à TOUT compte "
              "de l'instance (`1`, `true`, `yes`, `on`). Absente, vide ou un non = "
@@ -592,8 +610,13 @@ _REGLAGES: tuple[Variable, ...] = (
              "Rétention (jours) des fils de run avant purge.",
              ("oto_mcp/maintenance.py:63",)),
     Variable("LOG_LEVEL", Classe.REGLAGE, "INFO",
-             "Niveau de log du process.",
+             "Niveau de log du process. Sous INFO, refusé hors préproduction "
+             "(`journal_erreurs.verifier_niveau`).",
              ("oto_mcp/server.py:887", "oto_mcp/cli.py:40")),
+    Variable("FASTMCP_LOG_LEVEL", Classe.REGLAGE, "INFO",
+             "Niveau de log de fastmcp, lu par la bibliothèque. Sous INFO, refusé hors "
+             "préproduction (`journal_erreurs.verifier_niveau`).",
+             ("oto_mcp/journal_erreurs.py:175",)),
     Variable("OTO_MCP_CLAIM_DEADLOCK_ATTEMPTS", Classe.REGLAGE, "3",
              "Nombre d'essais de `datastore_claim_next` sur `DeadlockDetected` "
              "(oto-backend#990, Sentry PYTHON-STARLETTE-8Z) — victime d'un cycle "
@@ -624,6 +647,29 @@ _REGLAGES: tuple[Variable, ...] = (
              "Plafond dur (octets) d'un contenu poussé par jeton de téléversement — "
              "25 Mo, distinct du plafond image S3.",
              ("oto_mcp/upload_tokens.py:67", "oto_mcp/upload_tokens.py:49")),
+    Variable("OTO_MCP_LARGE_UPLOAD_MAX_BYTES", Classe.REGLAGE, "10737418240",
+             "Plafond (octets) d'un GROS fichier de projet déposé par parties directement "
+             "au stockage (`large_uploads`) — 10 Gio (une heure de vidéo 4K), jamais "
+             "au-delà de 1 000 parties.",
+             ('oto_mcp/large_uploads.py:78',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_PART_BYTES", Classe.REGLAGE, "104857600",
+             "Taille (octets, arrondie au Mio) de chaque partie d'un gros fichier — "
+             "100 Mio, entre 5 Mio et 5 Gio (limites du stockage).",
+             ('oto_mcp/large_uploads.py:68',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_TTL_S", Classe.REGLAGE, "86400",
+             "Durée de vie (s) d'un lien de gros fichier — 24 h, au plus 24 h.",
+             ('oto_mcp/large_uploads.py:86',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_KEEP_DAYS", Classe.REGLAGE, "14",
+             "Jours de garde d'un gros fichier de projet après son dépôt, puis retrait "
+             "automatique (boucle fichiers_echus) — 14, entre 1 et 365.",
+             ('oto_mcp/large_uploads.py:94',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_ORG_MAX_OPEN", Classe.REGLAGE, "3",
+             "Dépôts de gros fichiers ouverts à la fois par org — 3, entre 1 et 100.",
+             ('oto_mcp/large_uploads.py:124',)),
+    Variable("OTO_MCP_LARGE_UPLOAD_ORG_MAX_BYTES", Classe.REGLAGE, "21474836480",
+             "Octets de gros fichiers non échus par org — 20 Gio (deux fichiers au "
+             "plafond), 1 Mio au moins.",
+             ('oto_mcp/large_uploads.py:131',)),
     Variable("OTO_PENNYLANE_FIRM_UPLOAD_MAX_BYTES", Classe.REGLAGE, "104857600",
              "Plafond (octets) d'un fichier relayé vers la GED Pennylane (cabinet) — "
              "100 Mo, PROVISOIRE : à relever après mesure de la limite de Pennylane. "
@@ -852,6 +898,9 @@ _REGLAGES: tuple[Variable, ...] = (
     Variable("OTO_FILE_EXTRACT_WORKER_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : worker d'extraction de fichiers.",
              ("oto_mcp/boucles_de_fond.py:157",)),
+    Variable("OTO_FILES_EXPIRY_ENABLED", Classe.REGLAGE, "1",
+             "Boucle de fond : retrait des fichiers de projet échus.",
+             ("oto_mcp/boucles_de_fond.py:197",)),
     Variable("OTO_RANK_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : backfill de classement.",
              ("oto_mcp/boucles_de_fond.py:161",)),
@@ -899,22 +948,21 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_BILLING_RUNNER_ENABLED", Classe.REGLAGE, "1",
-             "Boucle de fond : runner de facturation — AGIT sur un tiers "
-             "(prélèvement), donc lu aussi par `est_la_production()`.",
-             ("oto_mcp/boucles_de_fond.py:126",)),
-    Variable("OTO_BILLING_ENABLED", Classe.REGLAGE, "0",
-             "Expose la facturation (REST/MCP/dashboard/runner) — off par défaut.",
-             ("oto_mcp/billing.py:78",)),
-    Variable("OTO_FERME_URL", Classe.REQUISE, None,
-             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
-             "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
-             "échoue en 502 nommé ; rien d'autre n'en dépend.",
-             ("oto_mcp/ferme.py:45",)),
-    Variable("OTO_FERME_TOKEN", Classe.REQUISE, None,
+    Variable("OTO_FERME_URL", Classe.REGLAGE, "",
+             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc). "
+             "Absente : l'instance ne propose PAS l'abonnement personnel — `/api/me` rend "
+             "`claude_subscription: false`, et se connecter, prêter ou ouvrir son "
+             "abonnement, effacer son sandbox ou poser un agent sur un modèle `sub:` "
+             "refusent d'emblée en `subscription_not_offered`, sans appel réseau. "
+             "Posée, le jeton `OTO_FERME_TOKEN` est tiré avec elle ; une ferme posée mais "
+             "injoignable rend un 502 `farm_unavailable`.",
+             ("oto_mcp/ferme.py:56",)),
+    Variable("OTO_FERME_TOKEN", Classe.REGLAGE, "",
              "Le jeton de l'agent de la ferme (1Password « Ferme de Claude — jeton de "
-             "l agent »). Même sort que OTO_FERME_URL.",
-             ("oto_mcp/ferme.py:45",)),
+             "l agent »). Va avec OTO_FERME_URL : les deux ou aucune, l'une sans l'autre "
+             "lève. Secret conditionnel : le lanceur le tire dès que OTO_FERME_URL est "
+             "posée (`env_secrets.REQUIS_SI`), sans déclaration.",
+             ("oto_mcp/ferme.py:56",)),
     Variable("OTO_RUNNER_MENAGE_S", Classe.REGLAGE, "30",
              "Intervalle (s) du ménage de la file quand elle est vide ; dès qu'un travail "
              "est en vue, il passe à chaque sondage.",
@@ -1036,8 +1084,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "la route refuse toute livraison (`503 logto_webhook_not_configured`) — "
              "jamais une acceptation non signée.",
              ("oto_mcp/auth/revocation_mot_de_passe.py:80",)),
-    Variable("MOLLIE_API_KEY", Classe.REGLAGE, None,
-             "Clé Mollie plateforme (ADR 0043).", ("oto_mcp/mollie_client.py:58",)),
     Variable("OTO_MCP_S3_PUBLIC_BASE_URL", Classe.REGLAGE, None,
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",

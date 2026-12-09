@@ -1,9 +1,9 @@
-"""`nextmotion_dossier` — le dossier du patient, en lecture seule, pour les admins de l'org.
+"""`nextmotion_dossier` — le dossier du patient, en lecture seule, pour les membres de l'org.
 
 Ce que ce fichier verrouille :
 - le routage de chaque `op` vers la bonne lecture du client, et ses arguments ;
 - un argument requis manquant nommé, un argument que l'op n'emploie pas REFUSÉ ;
-- la garde admin DANS l'outil (défense en profondeur), posée avant tout appel au client ;
+- la garde d'appartenance DANS l'outil (défense en profondeur), posée avant tout appel au client ;
 - la déclaration de lecture sensible : l'outil est marqué, `nature` est l'op, et
   `servis` rend une entrée par enregistrement, son patient et `<genre>:<id>` ;
 - l'outil ne réécrit rien de ce que le client rend (la liste blanche est dans la lib).
@@ -29,9 +29,10 @@ def admin(monkeypatch):
     monkeypatch.setattr("oto_mcp.auth.hooks.current_user_sub_from_token", lambda: "sub-1")
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 7)
     monkeypatch.setattr(
-        "oto_mcp.org_store.get_org_role",
+        "oto_mcp.db.lectures_sensibles.role_de_membre",
         lambda org, sub: "org_admin" if state["admin"] and (org, sub) == (7, "sub-1")
         else ("org_member" if state.get("member") else None))
+    monkeypatch.setattr("oto_mcp.org_store.org_du_compte_de_service", lambda sub: None)
     # Un admin PLATEFORME passe `roles.is_org_admin` sur toute org : l'outil ne doit
     # jamais s'y fier.
     monkeypatch.setattr("oto_mcp.roles.is_org_admin", lambda sub, org: True)
@@ -118,9 +119,9 @@ def test_missing_or_unused_arguments_are_refused_before_any_call(client, kwargs,
     assert client.method_calls == []
 
 
-def test_a_non_admin_is_refused_before_any_call(client, admin):
+def test_a_non_member_is_refused_before_any_call(client, admin):
     admin["admin"] = False
-    with pytest.raises(McpError, match="admins only"):
+    with pytest.raises(McpError, match="members of the org"):
         _tool()(op="medical_history", patient_id=P)
     assert client.method_calls == []
 
@@ -128,21 +129,32 @@ def test_a_non_admin_is_refused_before_any_call(client, admin):
 def test_a_platform_admin_who_is_not_a_member_is_refused(client, admin):
     """`roles.is_org_admin` dit oui (escalade plateforme), l'appartenance dit non."""
     admin["admin"] = False
-    with pytest.raises(McpError, match="admins only"):
+    with pytest.raises(McpError, match="members of the org"):
         _tool()(op="visits", clinic_id=C, patient_id=P)
     assert client.method_calls == []
 
 
-def test_a_plain_member_is_refused(client, admin):
+@pytest.mark.parametrize("genre", ["delegation", "org", "worker", "service"])
+def test_a_call_that_names_no_person_is_refused_by_the_tool_itself(client, admin,
+                                                                   monkeypatch, genre):
+    """Defence in depth: even reached without the guard, the tool itself refuses a token
+    that names no person, before any call."""
+    monkeypatch.setattr("oto_mcp.auth.hooks.current_token_axes",
+                        lambda: {"token_kind": genre})
+    with pytest.raises(McpError):
+        _tool()(op="visits", clinic_id=C, patient_id=P)
+    assert client.method_calls == []
+
+
+def test_a_plain_member_is_served(client, admin):
     admin.update(admin=False, member=True)
-    with pytest.raises(McpError, match="admins only"):
-        _tool()(op="visits", clinic_id=C, patient_id=P)
-    assert client.method_calls == []
+    _tool()(op="visits", clinic_id=C, patient_id=P)
+    assert client.method_calls != []
 
 
 def test_a_call_without_an_org_is_refused(client, monkeypatch):
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: None)
-    with pytest.raises(McpError, match="admins only"):
+    with pytest.raises(McpError, match="members of the org"):
         _tool()(op="medical_history", patient_id=P)
     assert client.method_calls == []
 
@@ -313,7 +325,7 @@ def test_a_real_upstream_400_is_reported_without_its_body(monkeypatch, admin):
 
 @pytest.fixture
 def plateforme(monkeypatch, admin):
-    """Ce que la garde lit de l'appel : un admin de l'org 7, appel direct d'une personne."""
+    """Ce que la garde lit de l'appel : un membre de l'org 7, appel direct d'une personne."""
     from oto_mcp import db, verrou_org
     from oto_mcp.auth import hooks
 
@@ -345,9 +357,12 @@ _DEUX = {"count": 2, "next": None, "data": [
     {"id": X, "patient": {"id": P}, "note": "a"}, {"id": C, "patient": {"id": X}, "note": "b"}]}
 
 
-def test_end_to_end_one_log_line_per_patient_before_the_answer(monkeypatch, admin, plateforme):
+@pytest.mark.parametrize("role", [{"admin": True}, {"admin": False, "member": True}])
+def test_end_to_end_one_log_line_per_patient_before_the_answer(monkeypatch, admin, plateforme,
+                                                               role):
     from oto_mcp.db import lectures_sensibles as journal
 
+    admin.update(role)
     ecrit = []
     monkeypatch.setattr(journal, "ecrire", lambda lignes: ecrit.append(list(lignes)) or len(lignes))
     _vrai_client(monkeypatch, admin, _DEUX)
@@ -372,16 +387,16 @@ def test_end_to_end_a_failing_log_returns_nothing(monkeypatch, admin, plateforme
     assert "note" not in str(e.value) and P not in str(e.value)
 
 
-def test_end_to_end_a_member_is_refused_before_nextmotion(monkeypatch, admin, plateforme):
+def test_end_to_end_a_non_member_is_refused_before_nextmotion(monkeypatch, admin, plateforme):
     from oto_mcp.db import lectures_sensibles as journal
 
-    admin.update(admin=False, member=True)
+    admin.update(admin=False, member=False)
     monkeypatch.setattr(journal, "ecrire", lambda lignes: pytest.fail("rien à écrire"))
     monkeypatch.setattr("requests.Session.request",
                         lambda *a, **k: pytest.fail("Nextmotion ne doit pas être appelé"))
     with pytest.raises(Exception) as e:
         _par_le_serveur(op="medical_history", patient_id=P)
-    assert "admin" in str(e.value)
+    assert "sensitive_read_member_only" in str(e.value)
 
 
 def test_an_upstream_code_is_quoted_only_when_it_looks_like_one(client):

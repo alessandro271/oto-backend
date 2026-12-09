@@ -516,7 +516,7 @@ def editor_label(data_center: str) -> str:
 
 
 def tenant_app_key(slug: str) -> str:
-    """Clé d'app d'éditeur d'un TENANT (`tenant:tulina`) — jamais confondable avec une
+    """Clé d'app d'éditeur d'un TENANT (`tenant:<slug>`) — jamais confondable avec une
     région, aucune région ne portant ce préfixe."""
     return f"{TENANT_APP_PREFIX}{(slug or '').strip().lower()}"
 
@@ -712,6 +712,75 @@ def clear_dedicated_app(owner_type: str, owner_id: int, connector: str) -> bool:
     with _connect() as conn:
         return _delete(conn, PLATFORM, dedicated_app_label(owner_type, owner_id),
                        connector, "")
+
+
+# --- secret CLIENT d'une application Custom API ---------------------------------
+#
+# Une application Custom API en `oauth2_user` connaît le CLIENT inscrit pour oto au
+# serveur de connexion de l'API (`oauth_client_id`, non secret, sur l'application). Un
+# serveur qui n'accepte qu'un client CONFIDENTIEL exige aussi son secret à l'échange et
+# au renouvellement : il vit ICI, jamais dans la connexion de l'application (en clair)
+# ni sous une clé de l'application (la cascade la servirait comme credential d'appel).
+#
+# Même rangement que l'app dédiée de l'org (`app:org:<id>`, palier plateforme, que
+# `walk_cascade` ne propose pas au connecteur `api`), une ligne par APPLICATION :
+# `account` = `api_app:<id>` — jamais le compte d'une app dédiée (`''`), jamais lu par
+# `dedicated_apps`. Le blob porte, avec le secret, ce pour quoi il a été posé (`client_id`,
+# origines de l'API et du point de jeton) : `connectors/api_apps.secret_client` refuse
+# de l'envoyer ailleurs. Seuls l'échange et le renouvellement le lisent
+# (`auth/api_oauth.py`).
+#
+# ⚠️ Comme l'app dédiée, rangé au palier plateforme, il ne part pas avec un export de
+# périmètre de son org : l'admin le repose.
+
+API_APP_CLIENT_PREFIX = "api_app:"
+
+
+def _api_app_client_account(app_id: int) -> str:
+    return f"{API_APP_CLIENT_PREFIX}{int(app_id)}"
+
+
+def set_api_app_client(org_id: int, app_id: int, fields: dict,
+                       set_by: Optional[str] = None) -> None:
+    """Pose/rote le secret client de l'application `app_id` de l'org. `fields` =
+    `client_secret` + ce pour quoi il est posé (JSON explicite)."""
+    if not (fields.get("client_secret") or "").strip():
+        raise ValueError("client_secret requis")
+    with _connect() as conn:
+        _upsert(conn, PLATFORM, dedicated_app_label("org", org_id), "api",
+                _api_app_client_account(app_id), json.dumps(fields), set_by, None)
+
+
+def get_api_app_client(org_id: int, app_id: int) -> Optional[dict]:
+    """Le blob du secret client de l'application, ou None. Illisible = LÈVE
+    (`SecretUnpackError`) : un secret illisible n'est pas un secret absent."""
+    label, account = dedicated_app_label("org", org_id), _api_app_client_account(app_id)
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT secret_enc FROM connector_credentials "
+            "WHERE entity_type=%s AND entity_id=%s AND connector='api' AND account=%s",
+            (PLATFORM, label, account)).fetchone()
+    if not row:
+        return None
+    return _unpack_editor_app(_reveal(row, PLATFORM, label, "api", account) or "")
+
+
+def api_app_client_set(org_id: int, app_id: int) -> bool:
+    """Un secret client est posé pour l'application — sans déchiffrer."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM connector_credentials "
+            "WHERE entity_type=%s AND entity_id=%s AND connector='api' AND account=%s",
+            (PLATFORM, dedicated_app_label("org", org_id),
+             _api_app_client_account(app_id))).fetchone()
+    return row is not None
+
+
+def clear_api_app_client(org_id: int, app_id: int) -> bool:
+    """Retire le secret client de l'application (par `_delete`, comme l'app dédiée)."""
+    with _connect() as conn:
+        return _delete(conn, PLATFORM, dedicated_app_label("org", org_id), "api",
+                       _api_app_client_account(app_id))
 
 
 # --- secrets de l'application OAuth de l'INSTANCE --------------------------------

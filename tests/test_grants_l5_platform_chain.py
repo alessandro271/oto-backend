@@ -174,14 +174,15 @@ def test_group_scope_is_the_ACTIVE_team_and_only_one_of_his(monkeypatch):
 # Les connecteurs à `platform_key_open` — fait de PRODUIT, inchangé par la vague 2 :
 # basculer un connecteur sur la chaîne n'éteint pas son free-tier (celle décision-là
 # se prend connecteur par connecteur, mesure de rayon en main — fullenrich seul l'a eue).
-FREE_TIER_OTHERS = ("serper", "reddit", "sirene", "kaspr",
+FREE_TIER_OTHERS = ("serper", "hunter", "reddit", "sirene", "kaspr",
                     "unipile", "apollo", "serpapi", "searchapi",
                     "tavily")  # 26/08 : socle recherche web, ouvert sans quota (GO du partenaire)
 
 # Vague 2 (23/08) : chaînés SANS toucher leur flag — arêtes semées au boot, révocation
 # vraie, metering d'arête ; un appelant sans arête retombe sur le chemin ouvert.
-# `hunter` en est sorti le 29/11/2026 : plus de mode `platform`, plus de clé commune.
-WAVE2 = ("serper", "apollo", "serpapi", "kaspr", "reddit")
+# `hunter` en est sorti le 29/11/2026 et y est revenu le 30/11 : la clé commune Hunter
+# est un choix d'instance (présence d'une clé plateforme dans son coffre), pas du produit.
+WAVE2 = ("serper", "hunter", "apollo", "serpapi", "kaspr", "reddit")
 
 # Jamais chaînés, et pourquoi : unipile (mode plateforme gouverné par option comp +
 # comptes opérés, pas par share_down), searchapi/sirene (pas de clé plateforme posée).
@@ -241,14 +242,12 @@ def test_wave2_revocation_cuts_access_even_on_open_key(monkeypatch):
         assert access._platform_grant_meta("s", provider, None) is None, provider
 
 
-def test_only_fullenrich_and_hunter_lost_their_free_tier_flag():
-    """`platform_key_open` s'éteint pour fullenrich (12/08) et hunter (29/11/2026, plus de
-    clé commune du tout) — la vague 2 n'en a éteint aucun :
+def test_only_fullenrich_lost_its_free_tier_flag():
+    """`platform_key_open` s'éteint pour fullenrich seulement — vague 2 comprise :
     chaîner un connecteur n'éteint PAS son free-tier. Le flag survivant des neuf
     autres est un fait de produit — l'éteindre en passant serait couper un free-tier
     sans le décider (le rayon de fullenrich était mesuré nul, pas les leurs)."""
     assert providers.REGISTRY["fullenrich"].platform_key_open is False
-    assert providers.REGISTRY["hunter"].platform_key_open is False
     still_open = {n for n, c in providers.REGISTRY.items() if c.platform_key_open}
     assert still_open == set(FREE_TIER_OTHERS), sorted(still_open)
 

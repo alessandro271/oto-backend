@@ -16,6 +16,7 @@ create a token in GitHub (Settings → Developer settings → Personal access to
 - "the open tickets" → `github_issues(op="search", state="open")`
 - "open a ticket" → `github_issues(op="create", fields={"title": "…", "body": "…"})`
 - "open a PR on a fix" → `github_act(op="create_branch", branch="fix/x", ref="main")`, then `github_files(op="write", branch="fix/x", …)` — `branch` required, otherwise the commit lands on the default branch — then `github_pulls(op="create")`; an existing branch is refused (422), never moved
+- "commit this image" → `github_files(op="write", path="public/x/hero.png", source_url="https://…", message="…")` — `content` is text only; for a binary, pass the file's https URL (public host, ≤ 5 MB): the server downloads it and commits its bytes unchanged
 - "the PRs awaiting review" → `github_pulls(op="search", state="open")` then `op="reviews"` on a number
 - "what does this PR change?" → `github_pulls(op="files", number=…)`
 - "why did CI fail?" → `github_actions(op="runs", status="failure")` → `op="jobs"` → `op="logs"`

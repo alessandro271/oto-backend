@@ -503,7 +503,8 @@ async def _admettre_lecture_sensible(ctx: ResolvedCtx, inp: "ToolCallInput"):
     with auth_hooks.sub_override(ctx.sub):
         try:
             return await lectures_garde.avant(inp.name, _arguments_du_corps(inp),
-                                              direct=True, token_kind="rest")
+                                              direct=True,
+                                              token_kind=lectures_garde.type_rest())
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_rest(e) from None
 
@@ -517,7 +518,7 @@ async def _call(ctx: ResolvedCtx, inp: ToolCallInput) -> dict:
     `current_org`). L'erreur d'un outil est renvoyée EN DONNÉE (`ok:false`) —
     voir ce que renvoie l'outil (y compris son erreur) EST le but du test."""
     # Une LECTURE SENSIBLE (#2029) se juge AVANT tout le reste, comme sur les deux autres
-    # chemins : direct, administrateur de l'org de l'appel, patient désigné.
+    # chemins : direct, membre de l'org de l'appel, patient désigné.
     sensible = await _admettre_lecture_sensible(ctx, inp)
     if not is_testable(inp.name):
         raise AuthzDenied(403, f"not_testable:{inp.name}")

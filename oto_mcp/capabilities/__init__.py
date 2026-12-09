@@ -61,11 +61,6 @@ from . import me_legal  # noqa: F401 — me.legal.{get,accept} (gate d'acceptati
 from .datastore import schema_keys as _ds_schema_keys  # noqa: F401 — datastore.schema_keys (déclaration servie, oto#56)
 from . import legal_proof  # noqa: F401 — admin.legal_proof (la PREUVE d'acceptation, oto#42 lot 2)
 from . import tenant_legal_docs_admin  # noqa: F401 — admin.legal_docs.{list,set,delete} (override par tenant)
-# Abonnement par org (ADR 0043) — REST-only : subscribe/confirm/cancel (org_admin) + status.
-from . import billing  # noqa: F401 — billing.{plans,status,subscribe,confirm,cancel,payments}
-from . import billing_identity  # noqa: F401 — me.billing.identity.{get,set} (#486)
-from . import billing_identity_admin  # noqa: F401 — admin.orgs.billing_identity.{get,set} (#917)
-from . import billing_invoices  # noqa: F401 — me.billing.invoices.list (#488)
 # Guide & instructions d'org (ADR 0009) — CRUD guide + usage, membre + admin.
 import oto_mcp.capabilities.orgs.instructions  # noqa: F401 — org.{guide.*, instruction.*}
 # Bibliothèque publique de guides (marketplace) — list/get/publish/fork/unpublish.
@@ -156,6 +151,7 @@ from . import partages_procedure  # noqa: F401 — org.instruction.share.{get,wr
 # Console procédures (ADR 0047 B2) — oto_procedure (guide membre + bibliothèque publique).
 from . import procedure_console  # noqa: F401 — org.procedure.console
 from . import commentaires_procedure  # noqa: F401 — me.procedure.{comments,comment,delete_comment}
+from . import commentaires_doc  # noqa: F401 — me.doc.{comments,comment,delete_comment}
 # Console org/équipe (ADR 0047 B3) — oto_org, oto_org_settings, oto_group, oto_scheduled_emails.
 from . import org_console  # noqa: F401 — org.console + org.settings.console + group.console + org.scheduled_emails.console
 # Export du journal d'audit org-scopé (oto-backend#67) — REST-only, org_admin.
