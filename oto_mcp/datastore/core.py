@@ -319,6 +319,17 @@ class DatastorePg(SchemaOpsMixin, RegistreMixin, LectureMixin, EcritureMixin,
                 raise DatastoreReadOnly(datastore)
         return ns
 
+    def peut_lire(self, datastore: str) -> bool:
+        """Une LECTURE de ce tableau serait-elle servie à l'acteur, ici ? Le juge de toute
+        lecture (`_trouver` sans `write`), sans rien retenir de l'appel. Pour un appelant
+        qui doit savoir, AVANT de lire, si le store le servira (`apps_appel` : le lecteur
+        d'une app, qui ne passe au prêt que si le store le refuse)."""
+        try:
+            self._trouver(datastore)
+        except DatastoreNotFound:
+            return False
+        return True
+
     @staticmethod
     def _row_to_dict(row: dict, schema: Optional[dict] = None, *,
                      bail_echu: str = "taire", layers: str = dsl.DEFAUT,
