@@ -847,6 +847,11 @@ sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
 
 [[volet]]
+nom = "pipecorn (receveur des imports)"
+sources = ["oto_mcp/pipecorn_receiver.py"]
+tests = ["tests/**/test_pipecorn*.py"]
+
+[[volet]]
 nom = "carte de connexion d'un connecteur"
 # La face visuelle d'`oto_connector op=setup_link` : la carte « Connecter » (app Prefab).
 sources = ["oto_mcp/tools/connector_app.py"]

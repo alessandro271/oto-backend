@@ -87,6 +87,10 @@ _KNOWN: dict[str, str] = {
     # reveal qu'oto a commandé. Corps libre (la forme d'Apollo, pas la nôtre) et
     # aucun JWT : l'autorisation est le jeton du chemin, propre à une commande.
     "/api/receivers/apollo/phones/{token}": NATURE,
+    # Le RECEVEUR des imports de sociétés Pipecorn (08/12/2026) : Pipecorn EXIGE une
+    # `webhook_url` et y POSTe l'import ; oto le relit par `GET /lists/{id}`. La route
+    # accuse réception et ne garde rien — l'autorisation n'a rien à protéger.
+    "/api/receivers/pipecorn/accounts/{token}": NATURE,
     # --- Lien de DÉSINSCRIPTION d'une relance : un NAVIGATEUR suit un lien depuis un
     # webmail, sans en-tête d'auth, et reçoit une page HTML. Même nature qu'un
     # callback — et exiger une session la demanderait à celui-là même qui ne veut plus
