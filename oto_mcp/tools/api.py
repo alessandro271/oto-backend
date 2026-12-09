@@ -164,8 +164,8 @@ def _resolve():
             code=INVALID_PARAMS,
             message="`api` connector unavailable in local stdio (org credential required).",
         ))
-    from .api_ops import servie
-    return servie(access.resolve_credential("api", want="byo"))
+    from .api_ops import resolve_api, servie
+    return servie(resolve_api())
 
 
 def _require_doc_path(fields: dict) -> str:
@@ -202,7 +202,9 @@ def _client() -> HttpConnectorClient:
 
 def _client_of(rc) -> HttpConnectorClient:
     """The client of a resolved row (`_resolve()`), refusals translated — `_client()`
-    and the tools that need the row's fields too."""
+    and the tools that need the row's fields too. Never on an MCP server card."""
+    from .api_ops import refuse_mcp
+    refuse_mcp(rc)
     return client_from_fields(rc.fields, row=(rc.entity_type, str(rc.entity_id),
                                               rc.account or ""))
 

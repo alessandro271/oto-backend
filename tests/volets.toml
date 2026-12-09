@@ -65,6 +65,8 @@ tests = [
   # La surface d'outils servie, figée ; le lecteur des descriptions, qui sert les connecteurs inscrits.
   "tests/test_surface_outils_figee.py",
   "tests/test_decrits.py",
+  "tests/test_decrits_consentement.py",
+  "tests/test_decrits_carte_drive.py",
 ]
 
 [complete]
@@ -500,16 +502,11 @@ tests = [
 [[volet]]
 nom = "facturation"
 sources = [
-  "oto_mcp/billing*.py",
-  "oto_mcp/billing_invoices/**",
-  "oto_mcp/mollie_client.py",
-  "oto_mcp/capabilities/billing*.py",
   "oto_mcp/capabilities/service_commerce.py",
-  "oto_mcp/db/billing*.py",
+  "oto_mcp/db/billing.py",
   "oto_mcp/db/schema/billing.py",
-  "oto_mcp/api/billing.py",
 ]
-tests = ["tests/**/test_billing*.py", "tests/**/test_*factur*.py"]
+tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.py"]
 
 [[volet]]
 nom = "runner et automatisations"
@@ -529,6 +526,8 @@ sources = [
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
   "oto_mcp/tours_au_cout.py",
+  # Le tour d'un modèle Anthropic compté en jetons au journal (runner et agent intégré).
+  "oto_mcp/tours_en_jetons.py",
   # Où une org laisse tourner les modèles de ses agents (`orgs.allow_cn_models`).
   "oto_mcp/db/regions_de_modeles.py",
   # Les modèles qu'un admin a éteints pour les agents de l'org (`orgs.disabled_models`).
@@ -538,11 +537,10 @@ sources = [
   "oto_mcp/capabilities/runner_*.py",
   "oto_mcp/capabilities/run_thread.py",
   "oto_mcp/capabilities/automation.py",
-  "oto_mcp/capabilities/preset_agents.py",
   "oto_mcp/capabilities/me_abonnements.py",
   "oto_mcp/db/runner_*.py",
-  # Les partages d'org posés d'office sur les agents, et leur passage en lecture.
-  "oto_mcp/db/partages_office.py",
+  # Les partages d'agents posés d'office : leur compte à blanc, la révision du réglage d'org.
+  "oto_mcp/db/agents_sans_office.py",
   "oto_mcp/db/run_thread.py",
   "oto_mcp/db/user_subscriptions.py",
   "oto_mcp/db/org_subscription_*.py",
@@ -564,11 +562,11 @@ tests = [
   "tests/**/test_trigger*.py",
   "tests/**/test_time_saved.py",
   "tests/**/test_temps_gagne*.py",
-  "tests/**/test_preset_agents*.py",
   "tests/**/test_partage_agents*.py",
-  "tests/**/test_partages_office_en_lecture.py",
+  "tests/**/test_migration_20261201_agents_sans_office.py",
   "tests/**/test_partage_par_defaut.py",
   "tests/**/test_tours_au_cout*.py",
+  "tests/**/test_cle_partagee_anthropic*.py",
   "tests/**/test_regions_de_modeles*.py",
   "tests/api/test_regions_de_modeles_rest.py",
   "tests/**/test_modeles_eteints*.py",
@@ -714,9 +712,11 @@ sources = [
   "oto_mcp/capabilities/node_procedure_ref.py",
   "oto_mcp/db/partages_procedure.py",
   "oto_mcp/db/procedure_commentaires.py",
+  "oto_mcp/capabilities/commentaires_doc.py",
+  "oto_mcp/db/doc_commentaires.py",
   "oto_mcp/db/schema/procedures.py",
 ]
-tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py"]
+tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py", "tests/**/test_commentaires_doc.py"]
 
 [[volet]]
 nom = "projets"
@@ -757,6 +757,8 @@ sources = [
   "oto_mcp/media_store.py",
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
+  "oto_mcp/large_uploads.py",
+  "oto_mcp/fichiers_echus.py",
   "oto_mcp/capabilities/uploads.py",
   "oto_mcp/api/uploads.py",
   "oto_mcp/api/upload_page.py",
@@ -767,7 +769,9 @@ sources = [
   "oto_mcp/formula_backfill_worker.py",
 ]
 tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
-         "tests/test_transit.py"]
+         "tests/test_transit.py", "tests/test_large_uploads.py",
+         "tests/test_migration_20261202_file_expiry.py",
+         "tests/test_migration_20261202_large_upload_slots.py"]
 
 [[volet]]
 nom = "recherche"
@@ -789,6 +793,7 @@ tests = ["tests/**/test_search*.py", "tests/**/test_recherche*.py", "tests/**/te
 nom = "journal et suivi"
 sources = [
   "oto_mcp/journal_secrets.py",
+  "oto_mcp/journal_erreurs.py",
   "oto_mcp/capabilities/monitoring.py",
   "oto_mcp/capabilities/org_monitoring.py",
   "oto_mcp/capabilities/audit_log.py",
@@ -866,3 +871,16 @@ nom = "waterfalls"
 sources = ["oto_mcp/waterfall/**", "oto_mcp/tools/waterfall.py",
            "oto_mcp/tools/waterfall_lignes.py"]
 tests = ["tests/**/test_waterfall*.py"]
+
+[[volet]]
+nom = "lectures sensibles"
+# Un outil marqué lecture sensible (#2029) : la marque, la garde à l'appel, le journal en
+# ajout seul et sa route de service. Les trois chemins qui l'appellent (`tools/meta.py`,
+# `capabilities/tools_me.py`, le middleware) sont dans leurs propres volets.
+sources = [
+  "oto_mcp/lectures_sensibles/**",
+  "oto_mcp/capabilities/lectures_sensibles.py",
+  "oto_mcp/db/lectures_sensibles.py",
+  "oto_mcp/db/schema/lectures_sensibles.py",
+]
+tests = ["tests/**/test_lectures_sensibles*.py"]

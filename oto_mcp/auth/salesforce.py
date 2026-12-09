@@ -226,8 +226,8 @@ def build_auth_url(sub: str, scope: str = "member", return_app: Optional[str] = 
             from .. import detenteurs  # WHO can, named to a member (oto#108)
             raise PermissionError(
                 "Only an org_admin can connect Salesforce on behalf of the whole org."
-                + detenteurs.phrase("Ses administrateurs, à qui le demander",
-                                    detenteurs.admins_de_l_org(sub, org_id))
+                + detenteurs.phrase("Administrators of this org, to ask",
+                                    detenteurs.admins_de_l_org(sub, org_id), langue="en")
             )
     elif scope == "group":
         from .. import roles
@@ -236,8 +236,9 @@ def build_auth_url(sub: str, scope: str = "member", return_app: Optional[str] = 
             from .. import detenteurs  # WHO can, named to a member (oto#108)
             raise PermissionError(
                 "Only a team lead can connect Salesforce on behalf of the whole team."
-                + detenteurs.phrase("Chefs de cette équipe",
-                                    detenteurs.chefs_de_l_equipe(sub, group_id, org_id))
+                + detenteurs.phrase("Team leads, to ask",
+                                    detenteurs.chefs_de_l_equipe(sub, group_id, org_id),
+                                    langue="en")
             )
     # The application is looked up IN CASCADE (see `_entites_montantes`): a member
     # consents with their org's application without ever knowing its credentials.

@@ -6,7 +6,8 @@ mounted on an adapter, no network): the pair and its schemas, the call with the 
 `strip` and `projection`, the pages, the probe, the effects and batches derived (`effect: send` and `destroy`
 included), recipes and the call log, the inscription that changes nothing else; then the real Search Console
 description, its service account key and its probe; then the real SE Ranking description, a key and its act side;
-then the real Demodesk description, read only.
+then the real Demodesk description, read only; then the real Metricool description, a token and its act side; then
+the real Alma description, read only, one merchant key per named account of the org.
 """
 from __future__ import annotations
 
@@ -277,7 +278,9 @@ def test_a_sensitive_function_without_effect_is_refused_at_mount():
      "connector.settings: api_key is also a credential field"),
     (lambda d: d["connector"]["credential"].append({"name": "secret", "label": "S", "secret": True}),
      "the credential is not one secret of the account"),
-    (lambda d: d["connector"].update(auth={"kind": "oauth2_user"}), "the credential is not one secret"),
+    # A consent is served since 04/12/2026 (`tests/test_decrits_consentement.py`), but no account types in a key.
+    (lambda d: d["connector"].update(auth={"kind": "oauth2_user"}),
+     r"a consent whose account holds credential fields \(api_key\)"),
     (lambda d: d["connector"].update(auth={"kind": "basic", "username": "api_key", "password": "api_key"}),
      "the credential is not one secret"),
 ])
@@ -299,7 +302,7 @@ def test_a_tool_declared_by_hand_and_by_its_description_raises():
 @pytest.fixture
 def inscrit(monkeypatch):
     """`essai` inscribed as the registry would (`_decrit`), the caches of the index reset around."""
-    entree = type("Entree", (), {"name": "essai", "decrit": True})()
+    entree = type("Entree", (), {"name": "essai", "decrit": True, "fonctions_servies": ()})()
     monkeypatch.setattr(descriptions, "inscrits", lambda: (entree,))
     monkeypatch.setattr(descriptions, "charger", lambda nom: essai.description())
     descriptions.classes_des_outils.cache_clear()
@@ -757,6 +760,56 @@ def test_instantly_move_leads_answers_its_job_projected(prospection, vendeur):
     assert envoi["body"]["limit"] == 25 and len(vendeur.requests) == 1
 
 
+# --- Metricool: one user token, the planner on the act side, closed until opened ------------------------------------
+
+_METRICOOL_LIT = ["get_account", "list_brands", "list_scheduled_posts", "get_scheduled_post", "prepare_media",
+                  "get_best_times", "get_metric_timeline", "get_metric_total", "list_instagram_posts",
+                  "list_linkedin_posts"]
+_METRICOOL_AGIT = ["create_scheduled_post", "reschedule_post", "delete_scheduled_post"]
+
+
+@pytest.fixture
+def metricool(vendeur, monkeypatch):
+    """The real description mounted as the registry inscribes it, the caller's token by `resolve_api_key`."""
+    monkeypatch.setattr(decrits.access, "resolve_api_key", lambda nom, *a, **k: (f"key-of-{nom}", False))
+    yield {t.name: t for t in decrits.monter(FastMCP("metricool"), "metricool", descriptions.charger("metricool"))}
+    connector_verify._REGISTRY.pop("metricool", None)
+    connector_verify._COUVERTURE.pop("metricool", None)
+
+
+def test_metricool_is_inscribed_with_the_customers_token():
+    c = providers.REGISTRY["metricool"]
+    assert (c.namespaces, c.auth_modes, c.secret_kind, c.keyed, c.decrit) == (
+        ("metricool",), frozenset({"byo_user", "byo_org"}), "api_key", True, True)
+    assert [f.name for f in c.credential_fields] == ["key"]
+    assert descriptions.refus_de_montage(descriptions.charger("metricool")) == []
+    assert "metricool" not in providers.DEFAULT_ACTIVE_CONNECTORS
+
+
+def test_metricool_what_goes_out_to_the_public_is_on_the_act_side(metricool):
+    """Scheduling or rescheduling a post publishes it at its date (`send`); deleting one is `destroy`. Copying a media
+    into Metricool's storage stays on the read side (`act: false`)."""
+    assert set(metricool) == {"metricool", "metricool_act"}
+    assert metricool["metricool"].parameters["properties"]["op"]["enum"] == _METRICOOL_LIT
+    assert metricool["metricool_act"].parameters["properties"]["op"]["enum"] == _METRICOOL_AGIT
+    assert (metricool["metricool"].annotations, metricool["metricool_act"].annotations) == (SIMULATION, ACTE)
+    assert effets.EFFETS["metricool_act"] == {"envoyer": "create_scheduled_post reschedule_post",
+                                              "detruire": "delete_scheduled_post"}
+
+
+def test_metricool_calls_with_the_token_header_and_strips_the_creator(metricool, vendeur):
+    vendeur.answers.append((200, {"data": [{"id": 98765, "text": "Our guide", "creatorUserMail": "someone@example.com",
+                                            "postApprovalData": {"approvalStatus": "PENDING"}}]}))
+    rendu = _appel(metricool["metricool"], op="list_scheduled_posts", user_id=1234567, blog_id=7654321,
+                   start="2026-12-01T00:00:00", end="2026-12-31T23:59:59", timezone="Europe/Paris")
+    assert rendu == {"data": [{"id": 98765, "text": "Our guide"}]}
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("GET", "https://app.metricool.com/api/v2/scheduler/posts")
+    assert dict(envoi["query"]) == {"userId": "1234567", "blogId": "7654321", "start": "2026-12-01T00:00:00",
+                                    "end": "2026-12-31T23:59:59", "timezone": "Europe/Paris"}
+    assert envoi["headers"]["x-mc-auth"] == "key-of-metricool"
+
+
 # --- a login and a password, and the platform key (11/11/2026) ------------------------------------------------------
 
 
@@ -1098,6 +1151,77 @@ def test_demodesk_probe_reads_who_the_key_is(demodesk, vendeur):
     envoi = essai.envoyee(vendeur.requests[-1])
     assert (envoi["url"], envoi["headers"]["authorization"]) == ("https://demodesk.com/api/v2/me", "Bearer k")
     vendeur.answers.append((401, {"error": {"message": "Invalid"}}))
+    with pytest.raises(connector_verify.NonAutorise):
+        sonde({"key": "k"}, {})
+
+
+# --- Alma: one merchant key per named account of the org, read only, closed until opened ----------------------------
+
+_ALMA_LIT = ["list_payments", "get_payment", "list_balance_transactions"]
+
+
+@pytest.fixture
+def alma(vendeur, monkeypatch):
+    """The real description mounted as the registry inscribes it, the org's key resolved by `resolve_api_key`."""
+    monkeypatch.setattr(decrits.access, "resolve_api_key", lambda nom, *a, **k: (f"key-of-{nom}", False))
+    yield {t.name: t for t in decrits.monter(FastMCP("alma"), "alma", descriptions.charger("alma"))}
+    connector_verify._REGISTRY.pop("alma", None)
+    connector_verify._COUVERTURE.pop("alma", None)
+
+
+def test_alma_is_inscribed_at_the_org_tier_with_named_accounts():
+    """`byo_org` only, no platform key; a single stored key, hence multi-account by derivation (one named account per
+    merchant account), served as such on its card. Closed by default."""
+    c = providers.REGISTRY["alma"]
+    assert (c.namespaces, c.auth_modes, c.secret_kind, c.keyed, c.decrit) == (
+        ("alma",), frozenset({"byo_org"}), "api_key", True, True)
+    assert [(f.name, f.secret) for f in c.secret_fields] == [("key", True)]
+    assert descriptions.refus_de_montage(descriptions.charger("alma")) == []
+    assert (c.cardinality, c.auth_multi_account, c.auth["cardinality"]) == ("", True, "multi_account")
+    assert providers.is_org_shareable("alma") and not providers.is_byo_user("alma")
+    assert providers.org_secret_meta("alma", None) == (None, None)
+    assert "alma" not in providers.DEFAULT_ACTIVE_CONNECTORS
+
+
+def test_alma_serves_one_reading_tool_and_no_act(alma):
+    assert set(alma) == {"alma"}
+    assert alma["alma"].parameters["properties"]["op"]["enum"] == _ALMA_LIT
+    assert alma["alma"].annotations == LECTURE
+    assert "alma_act" not in effets.EFFETS
+    assert effets_recette.classer("alma", "list_payments") == "lire"
+
+
+def test_alma_lists_payments_with_its_auth_header_and_strips_the_customer(alma, vendeur):
+    vendeur.answers.append((200, {"data": [{
+        "id": "payment_0", "purchase_amount": 120000, "kind": "P3X",
+        "customer": {"first_name": "Jane", "email": "jane@example.test"},
+        "billing_address": {"line1": "1 rue de Test"}, "seller": {"email": "seller@example.test"},
+        "custom_data": {"invoice": "inv-0"}, "url": "https://pay.example.test/payment_0",
+        "orders": [{"id": "order_0", "merchant_reference": "inv-0", "customer_url": "https://shop.example.test/o/0"}],
+    }], "has_more": False}))
+    rendu = _appel(alma["alma"], op="list_payments", created_after=1790805600, state="paid", limit=100)
+    assert "example.test" not in json.dumps(rendu)
+    assert rendu["items"] == [{"id": "payment_0", "purchase_amount": 120000, "kind": "P3X",
+                               "orders": [{"id": "order_0", "merchant_reference": "inv-0"}]}]
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("GET", "https://api.getalma.eu/v1/payments")
+    assert dict(envoi["query"]) == {"created_after": "1790805600", "state": "paid", "limit": "100"}
+    assert envoi["headers"]["authorization"] == "Alma-Auth key-of-alma"
+
+
+def test_alma_names_a_refused_key(alma, vendeur):
+    e = _refus(alma["alma"], vendeur, (401, {"error": "unauthorized"}), op="get_payment",
+               payment_id="payment_11aaaa")
+    assert e.code == "key_refused" and error_taxonomy.credential_rejected_in_chain(e)
+
+
+def test_alma_probe_lists_the_latest_payments(alma, vendeur):
+    sonde = connector_verify.probe_for("alma")
+    vendeur.answers.append((200, {"data": [], "has_more": False}))
+    sonde({"key": "k"}, {})
+    envoi = essai.envoyee(vendeur.requests[-1])
+    assert (envoi["url"], envoi["headers"]["authorization"]) == ("https://api.getalma.eu/v1/payments", "Alma-Auth k")
+    vendeur.answers.append((401, {}))
     with pytest.raises(connector_verify.NonAutorise):
         sonde({"key": "k"}, {})
 

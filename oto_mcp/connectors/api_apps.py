@@ -24,7 +24,9 @@ et un outil sans clé d'org ne pouvait pas exister. L'application sépare les de
   ses secrets, la connexion de l'application, sa définition. Une clé liée dont
   l'application a été retirée, ou dont l'adresse ou le mode ont changé depuis la pose,
   REFUSE en le nommant (`api_app_removed`, `api_app_key_stale`) : son secret ne part
-  jamais vers un hôte pour lequel personne ne l'a posé.
+  jamais vers un hôte pour lequel personne ne l'a posé. En `oauth2_user`, la connexion
+  d'un membre vaut pour le client et le point de jeton de sa connexion : un autre client
+  la rend périmée de même, et le membre est invité à se reconnecter.
 
 Qui accède à une application = qui détient une clé qui se résout pour lui : sa clé
 personnelle, la clé de son équipe ACTIVE, la clé de l'org. Pas d'autre liste d'accès ici
@@ -34,12 +36,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from .. import credentials_store, custom_ops, custom_ops_definition, egress, group_store
 from ..db import api_apps as store
 from ..providers import api as api_card
+from . import health as connector_health
 
 logger = logging.getLogger(__name__)
 
@@ -352,12 +355,36 @@ def destination(conn: dict) -> tuple:
     """Tout ce qui décide OÙ partent les secrets d'une clé, pour une connexion donnée :
     l'origine de `base_url`, le mode, l'origine de `token_url` (oauth2 : le secret client
     y est posté) et les étapes de connexion (session, visitor : leurs hôtes reçoivent le
-    mot de passe ou les cookies). Deux connexions de même destination servent la même clé ;
-    sinon la clé posée pour l'une ne part pas vers l'autre."""
+    mot de passe ou les cookies). En `oauth2_user`, aussi le client (`oauth_client_id`)
+    et le point de jeton ENTIER : le jeton de renouvellement d'un membre a été émis pour
+    CE client par CE serveur, et ne vaut pas pour un autre — l'envoyer avec un autre
+    client échoue à chaque appel. Deux connexions de même destination servent la même
+    clé ; sinon la clé posée pour l'une ne part pas vers l'autre. Le secret client n'en
+    est pas : le faire tourner ne périme aucune connexion."""
     mode = (conn.get("auth_mode") or "").strip()
     return (_origine(conn.get("base_url", "")), mode,
             _origine(conn.get("token_url", "")) if mode in ("oauth2", OAUTH_USER) else "",
-            (conn.get("session") or "") if mode in ("session", "visitor") else "")
+            (conn.get("session") or "") if mode in ("session", "visitor") else "",
+            ((conn.get("oauth_client_id") or "").strip(),
+             _point_de_jeton(conn.get("token_url") or "")) if mode == OAUTH_USER else ())
+
+
+def inviter_a_reconnecter(account: str) -> str:
+    """Ce qu'un membre fait quand sa connexion `oauth2_user` ne sert plus."""
+    return (f"click « Connect » again on the Custom API app « {account} » "
+            "(your connectors page)")
+
+
+def raison_perimee(app: dict) -> str:
+    """Pourquoi une clé liée à `app` ne sert plus depuis que sa destination a changé —
+    la marque posée sur chacune (`health_reason`), lue par la liste du membre."""
+    conn = app.get("connection") or {}
+    if (conn.get("auth_mode") or "") == OAUTH_USER:
+        return ("The app's sign-in (client or sign-in server) changed since this "
+                f"connection was made: {inviter_a_reconnecter(app['account'])}.")
+    return (f"The app `{app['account']}` now sends its keys to "
+            f"{_origine(conn.get('base_url', ''))} (`{conn.get('auth_mode')}` mode): set "
+            "the key again on the app's card.")
 
 
 def servie(rc) -> CleServie:
@@ -375,6 +402,15 @@ def servie(rc) -> CleServie:
     fields = rc.fields
     conn = app["connection"] or {}
     if destination(fields) != destination(conn):
+        # The member's list reads this mark (`acces_par_app`). The change of the app
+        # marks every key it makes stale; this marks one made stale before that existed.
+        connector_health.mark_rejected(et, eid, CONNECTOR, account, raison_perimee(app))
+        if (conn.get("auth_mode") or "") == OAUTH_USER and \
+                (fields.get("auth_mode") or "") == OAUTH_USER:
+            raise AppRefused(409, "api_app_key_stale", (
+                f"the app `{account}` now signs its members in with another client or "
+                "sign-in server than the one this connection was made with: it is not "
+                f"used — {inviter_a_reconnecter(account)}."))
         raise AppRefused(409, "api_app_key_stale", (
             f"the app `{account}` now sends its keys to "
             f"{_origine(conn.get('base_url', ''))} (`{conn.get('auth_mode')}` mode), and "
@@ -384,6 +420,115 @@ def servie(rc) -> CleServie:
     merged = {**{k: v for k, v in fields.items() if k not in CONNECTION_FIELDS},
               **{k: v for k, v in conn.items() if k in CONNECTION_FIELDS}}
     return CleServie(et, eid, account, merged, app)
+
+
+# ── Le secret CLIENT d'une application `oauth2_user` ───────────────────────────────
+#
+# Un serveur de connexion qui n'accepte qu'un client CONFIDENTIEL refuse l'échange d'un
+# client public (`invalid_client`). L'admin pose alors, avec `oauth_client_id`, le secret
+# de ce client : rangé au coffre hors cascade (`credentials_store.set_api_app_client`),
+# avec ce pour quoi il a été posé — le client, l'origine de l'API, celle du point de
+# jeton quand elle était connue. Il ne part QUE vers ce point de jeton-là : une
+# application dont le client ou une origine a changé depuis le refuse en le nommant
+# (`api_app_client_secret_stale`), et un admin qui change l'un d'eux sans reposer le
+# secret le retire (`secret_client_perime`).
+
+def _point_de_jeton(url: str) -> str:
+    """Le point de jeton tel qu'il est lié au secret : l'URL ENTIÈRE (origine + chemin,
+    sans `/` final ni requête) — un même hôte sert plusieurs serveurs (un tenant, un
+    realm par chemin), et le secret de l'un ne part pas vers l'autre."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    return _origine(url) + urlsplit(url).path.rstrip("/")
+
+
+def _lien_du_secret(conn: dict) -> dict:
+    return {"client_id": (conn.get("oauth_client_id") or "").strip(),
+            "base_origin": _origine(conn.get("base_url", "")),
+            "token_endpoint": _point_de_jeton(conn.get("token_url") or "")}
+
+
+def exiger_secret_client_admissible(conn: dict) -> None:
+    """`AppRefused` quand cette connexion ne peut pas recevoir de secret client."""
+    if (conn.get("auth_mode") or "") != OAUTH_USER:
+        raise AppRefused(400, "invalid_app_connection", (
+            "`oauth_client_secret` serves only an app in `oauth2_user` mode (its "
+            "members' sign-in): other modes hold their secrets in their keys."))
+    if not (conn.get("oauth_client_id") or "").strip():
+        raise AppRefused(400, "invalid_app_connection", (
+            "`oauth_client_secret` goes with the client it belongs to: set "
+            "`oauth_client_id` too."))
+
+
+def poser_secret_client(app: dict, secret: str, by: Optional[str]) -> None:
+    """Pose le secret client de l'application, lié à sa connexion ACTUELLE."""
+    conn = app.get("connection") or {}
+    exiger_secret_client_admissible(conn)
+    lien = _lien_du_secret(conn)
+    credentials_store.set_api_app_client(int(app["org_id"]), int(app["id"]),
+                                         {"client_secret": secret.strip(), **lien},
+                                         set_by=by)
+
+
+def retirer_secret_client(app: dict) -> bool:
+    return credentials_store.clear_api_app_client(int(app["org_id"]), int(app["id"]))
+
+
+def secret_client_pose(app: dict) -> bool:
+    return credentials_store.api_app_client_set(int(app["org_id"]), int(app["id"]))
+
+
+def secret_client_perime(avant: dict, apres: dict) -> bool:
+    """Après un changement de la connexion par un ADMIN : le secret posé pour `avant`
+    n'appartient plus à `apres` (autre mode, autre client, autre API, autre point de
+    jeton — y compris un point de jeton SAISI là où il n'y en avait pas : seule la
+    découverte peut remplir un point vide sans retirer le secret, `lier_au_point_decouvert`)."""
+    if (apres.get("auth_mode") or "") != OAUTH_USER:
+        return True
+    return _lien_du_secret(avant) != _lien_du_secret(apres)
+
+
+def lier_au_point_decouvert(app: dict) -> None:
+    """Après la découverte MCP (`auth/mcp_discovery.complete_app`) : un secret posé
+    quand le point de jeton n'était pas encore connu est lié au point découvert — tenu à
+    l'origine de l'émetteur que le serveur annonce — et à lui seul désormais."""
+    blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    if not blob or blob.get("token_endpoint"):
+        return
+    lien = _lien_du_secret(app.get("connection") or {})
+    if not lien["token_endpoint"] or blob.get("client_id") != lien["client_id"] or \
+            blob.get("base_origin") != lien["base_origin"]:
+        return
+    credentials_store.set_api_app_client(int(app["org_id"]), int(app["id"]),
+                                         {**blob, **lien}, set_by=None)
+
+
+def secret_client(app: dict, *, envoi: Optional[dict] = None) -> Optional[str]:
+    """Le secret client à envoyer au point de jeton de l'application, None quand aucun
+    n'est posé (client public). `AppRefused` (`api_app_client_secret_stale`) quand il a
+    été posé pour un autre client ou une autre destination : il ne part pas. `envoi` =
+    ce qui part RÉELLEMENT (`oauth_client_id`, `token_url`), jugé à la place de la
+    connexion de l'application pour ces champs."""
+    try:
+        blob = credentials_store.get_api_app_client(int(app["org_id"]), int(app["id"]))
+    except credentials_store.SecretUnpackError:
+        raise AppRefused(409, "api_app_client_secret_unreadable", (
+            f"The client secret of the Custom API app `{app.get('account')}` cannot be "
+            "read: an org admin sets it again on the app."))
+    if not blob or not (blob.get("client_secret") or "").strip():
+        return None
+    courant = _lien_du_secret({**(app.get("connection") or {}), **(envoi or {})})
+    # A secret set before an MCP server's discovery has no endpoint yet: it is bound at
+    # discovery (`lier_au_point_decouvert`); until then it is NOT sent.
+    if (blob.get("client_id") != courant["client_id"]
+            or blob.get("base_origin") != courant["base_origin"]
+            or (blob.get("token_endpoint") or "") != courant["token_endpoint"]):
+        raise AppRefused(409, "api_app_client_secret_stale", (
+            f"The client secret of the Custom API app `{app.get('account')}` was set "
+            "for another client or sign-in server: it is not sent. An org admin sets it "
+            "again on the app."))
+    return blob["client_secret"]
 
 
 def definition(app: dict) -> dict:
@@ -417,15 +562,36 @@ def candidates(org_id: int, sub: Optional[str],
     return out
 
 
+#: L'état connu de la clé qui sert (`Acces.health`) : elle va bien, elle est marquée
+#: refusée (grant mort, client refusé, destination changée, sonde en échec — à reposer ou
+#: à reconnecter), ou son compte est à sec.
+SANTE_OK, SANTE_REJETEE, SANTE_A_SEC = "ok", "rejected", "no_quota"
+
+
 @dataclass(frozen=True)
 class Acces:
     """Ce qui servirait `sub` pour une application. `access` = le palier de SA clé liée
     qui la servirait (None = aucune). `masked_by` = le palier d'une clé du MÊME nom qui
     gagne la cascade sans être une clé de cette application (une carte non liée, ou la
     clé d'une application retirée) : c'est elle qui sert, pas l'application — `access`
-    est alors None, quoi que portent les paliers en dessous."""
+    est alors None, quoi que portent les paliers en dessous. `health` = l'état CONNU de
+    cette clé (`SANTE_*`, lu dans sa marque de santé, sans appel réseau ; None sans
+    clé), `issue` = la raison de la marque quand elle ne va pas."""
     access: Optional[str] = None
     masked_by: Optional[str] = None
+    health: Optional[str] = None
+    issue: Optional[str] = None
+
+
+def _sante(r: dict) -> tuple[str, Optional[str]]:
+    """`(health, issue)` d'une ligne de `store.cles_de` — même lecture que
+    `credentials_store.credential_health` : une marque sans motif reste une marque."""
+    if r.get("health_ko") != "true":
+        return SANTE_OK, None
+    why = r.get("health_reason") or "Rejected at the last check (reason not kept)."
+    if r.get("health_verdict") == credentials_store.NO_QUOTA_VERDICT:
+        return SANTE_A_SEC, why
+    return SANTE_REJETEE, why
 
 
 def acces_par_app(org_id: int, sub: Optional[str], group_id: Optional[int],
@@ -447,8 +613,11 @@ def acces_par_app(org_id: int, sub: Optional[str], group_id: Optional[int],
             out[int(a["id"])] = Acces()
             continue
         niveau = "member" if r["entity_type"] == credentials_store.MEMBER else r["entity_type"]
-        out[int(a["id"])] = (Acces(access=niveau) if r["app_id"] == int(a["id"])
-                             else Acces(masked_by=niveau))
+        if r["app_id"] == int(a["id"]):
+            sante, raison = _sante(r)
+            out[int(a["id"])] = Acces(access=niveau, health=sante, issue=raison)
+        else:
+            out[int(a["id"])] = Acces(masked_by=niveau)
     return out
 
 
@@ -463,7 +632,16 @@ def resume(app: dict, *, access: Optional[str], masked_by: Optional[str] = None)
     return {"account": app["account"], "label": d["label"],
             "description": d["description"], "logo_domain": d["logo_domain"],
             "actions_count": len(d["operations"]), "scope": "app", "access": access,
-            "masked_by": masked_by, "operations": d["operations"]}
+            "masked_by": masked_by, "operations": d["operations"],
+            **({"protocol": "mcp"}
+               if (app.get("connection") or {}).get("protocol") == "mcp" else {})}
+
+
+def sante_d_acces(servi: Acces) -> dict:
+    """Ce qu'une vue d'application dit de l'état CONNU de la clé qui sert le membre :
+    `access_health` (`SANTE_*`, None sans clé) et `access_issue` (la raison de la
+    marque)."""
+    return {"access_health": servi.health, "access_issue": servi.issue}
 
 
 def equipe_active(sub: str, org_id: int) -> Optional[int]:
@@ -483,11 +661,13 @@ def equipe_active(sub: str, org_id: int) -> Optional[int]:
 
 
 def pour_membre(org_id: int, sub: Optional[str],
-                group_id: Optional[int] = None) -> list[dict]:
+                group_id: Optional[int] = None, *,
+                avec: Optional[Callable[[dict], dict]] = None) -> list[dict]:
     """Les applications de l'org vues par `sub` : chacune avec le palier de la clé qui
     le servirait (`access`, None = pas de clé pour lui) et, quand une clé du même nom
     qui n'est pas la sienne sert à sa place, son palier (`masked_by`). `group_id` = son
-    équipe ACTIVE, lue ici quand elle n'est pas donnée. Fail-open, journalisé : une liste
+    équipe ACTIVE, lue ici quand elle n'est pas donnée. `avec(app)` = des champs de plus
+    par application, tirés de l'application déjà lue. Fail-open, journalisé : une liste
     qui tombe ne doit pas emporter celle des connecteurs d'avant."""
     try:
         apps = store.lister(org_id)
@@ -496,8 +676,10 @@ def pour_membre(org_id: int, sub: Optional[str],
         if group_id is None and sub:
             group_id = equipe_active(sub, org_id)
         servies = acces_par_app(org_id, sub, group_id, apps)
-        return [resume(a, access=servies[int(a["id"])].access,
-                       masked_by=servies[int(a["id"])].masked_by) for a in apps]
+        return [{**resume(a, access=servies[int(a["id"])].access,
+                          masked_by=servies[int(a["id"])].masked_by),
+                 **sante_d_acces(servies[int(a["id"])]), **(avec(a) if avec else {})}
+                for a in apps]
     except Exception:
         logger.warning("api_apps : applications de l'org %s illisibles (omises)", org_id,
                        exc_info=True)

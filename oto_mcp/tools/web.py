@@ -549,6 +549,10 @@ def register(mcp: FastMCP) -> None:
         image over 3 MB, an SVG, or an answer that is not an image (format read
         from the bytes, not from the Content-Type) — for a page, use `web_read`.
 
+        This only SHOWS the image to you. To KEEP it, for an app page or an
+        email to show: `oto_import(source={"kind": "url", "url": url},
+        target="image")` stores it and returns its public permanent URL.
+
         Args:
             url: absolute public URL (http/https) of the image itself.
         """

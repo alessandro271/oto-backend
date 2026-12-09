@@ -856,11 +856,12 @@ contrôles se font par noms ou par code retour. Sur la box, en root. `<r>` = `pr
    peut ÉCRIRE dans le Secret Manager (la clé de la box est en lecture) : `scw secret secret
    create name=<NOM> path=<c> project-id=<projet> region=fr-par`, puis `scw secret version create`
    avec la valeur lue d'un fichier 0600 supprimé aussitôt (`scw secret version create --help`
-   pour la syntaxe ; jamais la valeur en argument visible). Requis (les huit de
+   pour la syntaxe ; jamais la valeur en argument visible). Requis (ceux de
    `env_secrets.secrets_requis()`, à vérifier contre le tag) : `DATABASE_URL`,
    `OTO_MCP_S3_ACCESS_KEY`, `OTO_MCP_S3_SECRET_KEY`, `OTO_MCP_MASTER_KEY`,
-   `OTO_MCP_OAUTH_STATE_SECRET`, `GOOGLE_WORKSPACE_CLIENT_SECRET`, `FOD_API_TOKEN`,
-   `OTO_FERME_TOKEN`, puis les facultatifs de l'étape 4. Origine des valeurs : le `.env` du rôle,
+   `OTO_MCP_OAUTH_STATE_SECRET`, `GOOGLE_WORKSPACE_CLIENT_SECRET`, `FOD_API_TOKEN` ;
+   `OTO_FERME_TOKEN` si le rôle pose `OTO_FERME_URL` (secret conditionnel,
+   `env_secrets.REQUIS_SI` : tiré sans déclaration) ; puis les facultatifs de l'étape 4. Origine des valeurs : le `.env` du rôle,
    sauf `OTO_MCP_MASTER_KEY` et le secret Mollie, lus une dernière fois dans leurs anciens
    secrets. ⚠️ **La base est partagée** : `DATABASE_URL` et `OTO_MCP_MASTER_KEY` ont la
    MÊME valeur sous `/prod` et `/preprod` — les autres peuvent différer (Mollie : live/test).

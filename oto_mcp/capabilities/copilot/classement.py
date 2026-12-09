@@ -110,7 +110,12 @@ def cible(name: str, args: Optional[dict]) -> tuple[str, dict]:
 
 
 def interdit(target: str) -> bool:
-    return bool(_INTERDITS.match(target or ""))
+    """Never from the in-app agent: `_INTERDITS`, and every tool marked RESERVED
+    sensitive read (#2029) — derived from the marks' registry, never copied: its
+    conversation keeps tool results for days (`copilot_threads`), and a reserved read
+    keeps nothing."""
+    from ...lectures_sensibles import marque
+    return bool(_INTERDITS.match(target or "")) or marque.est_reservee(target)
 
 
 def classer(target: str, args: dict, annotations=None) -> str:
