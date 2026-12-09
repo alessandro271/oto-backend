@@ -23,8 +23,11 @@ class FauxS3Versionne:
         self.panne_apres_depot = False
         self.depot_rate = False
         # Refus du stockage, par droit (`DeleteObject` : suppression sans versionId ;
-        # `DeleteObjectVersion` : par versionId) : le nombre de refus à venir.
+        # `DeleteObjectVersion` : par versionId ; `GetObject` ; `HeadObject` : le 403
+        # d'un HEAD sans droit de lister) : le nombre de refus à venir.
         self.refus: dict[str, int] = {}
+        # Entrées par page de `list_object_versions` (`None` : une seule page).
+        self.par_page: int | None = None
 
     def _refuser(self, droit: str) -> None:
         if self.refus.get(droit):
@@ -69,9 +72,11 @@ class FauxS3Versionne:
         raise ClientError({"Error": {"Code": "NoSuchVersion"}}, "GetObject")
 
     def get_object(self, Bucket, Key, VersionId=None):  # noqa: N803
+        self._refuser("GetObject")
         return {"Body": io.BytesIO(self._version(Key, VersionId))}
 
     def head_object(self, Bucket, Key, VersionId=None):  # noqa: N803
+        self._refuser("HeadObject")
         self._version(Key, VersionId)
         return {}
 
@@ -98,6 +103,8 @@ class FauxS3Versionne:
                 tout = [({"Key": k, "VersionId": vid, "IsLatest": i == len(l) - 1}, d)
                         for k, l in sorted(faux.versions.items()) if k.startswith(Prefix)
                         for i, (vid, d) in enumerate(l)]
-                return [{"Versions": [{**v, "Size": len(d)} for v, d in tout if d is not None],
-                         "DeleteMarkers": [v for v, d in tout if d is None]}]
+                n = faux.par_page or max(len(tout), 1)
+                return [{"Versions": [{**v, "Size": len(d)} for v, d in page if d is not None],
+                         "DeleteMarkers": [v for v, d in page if d is None]}
+                        for page in (tout[i:i + n] for i in range(0, max(len(tout), 1), n))]
         return _P()

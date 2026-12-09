@@ -307,7 +307,7 @@ def test_seau_versionne_une_version_qui_reste_leve_nommee(conn):
                                   ["2", "t", "voisin", "7", "t", "{}"]]))
     conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
                  "('2026-08', %s, 2)", (origine,))
-    with pytest.raises(archives.ArchiveNonReecrite, match="version ou marqueur"):
+    with pytest.raises(archives.ArchiveNonReecrite, match="objet ou version"):
         archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
                           depuis_mois="2026-01")
 
@@ -322,12 +322,19 @@ def test_la_sonde_ne_laisse_rien(statut):
     assert seau.versions == {}
 
 
-@pytest.mark.parametrize("statut,droit", [("Enabled", "DeleteObject"),
-                                          ("Enabled", "DeleteObjectVersion"),
-                                          (None, "DeleteObject")])
-def test_la_sonde_nomme_le_droit_refuse(statut, droit):
+@pytest.mark.parametrize("statut,refus,droit", [
+    ("Enabled", "DeleteObject", "DeleteObject"),
+    ("Enabled", "DeleteObjectVersion", "DeleteObjectVersion"),
+    ("Enabled", "GetObject", "GetObject"),
+    (None, "DeleteObject", "DeleteObject"),
+    (None, "GetObject", "GetObject"),
+    # Seau non versionné : le contrôle final est un HEAD sur une clé absente, qui rend
+    # 403 sans le droit de lister.
+    (None, "HeadObject", "ListBucket"),
+])
+def test_la_sonde_nomme_le_droit_refuse(statut, refus, droit):
     seau = FauxS3Versionne(statut)
-    seau.refus[droit] = 1
+    seau.refus[refus] = 1
     with pytest.raises(archives.DroitManquant, match=f"droit {droit} manquant"):
         archives.sonder(seau, "seau", 9)
 
@@ -340,3 +347,67 @@ def test_la_sonde_vise_le_prefixe_des_archives():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert (archives.PREFIXE, archives.LOCK_KEY) == (mod.S3_PREFIX, mod.LOCK_KEY)
+
+
+def test_le_premier_effacement_reprend_sous_le_suffixe_d_un_second(conn):
+    """A (5) réécrit le mois, sa suppression est coupée ; B (9) empile son suffixe, retire
+    SON origine, puis s'arrête sur celle de A. A reprend : son id est dans la chaîne, plus
+    au plus proche — il retire son origine ; B finit ensuite."""
+    seau = SeauQuiRefuseUneSuppression()
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    apres_5 = "journal/tool_calls/2026-08.effacement-5.csv.gz"
+    apres_9 = "journal/tool_calls/2026-08.effacement-5.effacement-9.csv.gz"
+    seau.objets[origine] = _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                     ["2", "t", "y", "77", "t", "{}"],
+                                     ["3", "t", "voisin", "7", "t", "{}"]])
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 3)", (origine,))
+    with pytest.raises(_Refus):
+        archives.reecrire(conn, seau, "seau", id_effacement=5, org_id=ORG, partants=(),
+                          depuis_mois="2026-01")
+    with pytest.raises(archives.ArchiveNonReecrite, match=r"2026-08\.csv\.gz \(remplacé par "
+                                                          r"l'effacement 5\)"):
+        archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=77, partants=(),
+                          depuis_mois="2026-01")
+    assert sorted(seau.objets) == [origine, apres_9]
+    archives.reecrire(conn, seau, "seau", id_effacement=5, org_id=ORG, partants=(),
+                      depuis_mois="2026-01")
+    archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=77, partants=(),
+                      depuis_mois="2026-01")
+    assert sorted(seau.objets) == [apres_9]
+    assert [r[0] for r in _relire(seau, apres_9)] == ["3"]
+    assert apres_5 not in seau.objets
+
+
+def test_seau_versionne_un_marqueur_sans_version_ne_bloque_pas_un_marqueur_sur_version_si(conn):
+    """L'origine laissée par un effacement antérieur : un marqueur SANS version ne porte
+    rien et ne bloque pas ; un marqueur posé sur une version, lisible par son versionId,
+    arrête l'effacement en cours, nommé."""
+    origine = "journal/tool_calls/2026-08.csv.gz"
+    apres_9 = "journal/tool_calls/2026-08.effacement-9.csv.gz"
+    seau = FauxS3Versionne("Enabled")
+    seau.poser(apres_9, _archive([["3", "t", "voisin", "7", "t", "{}"]]))
+    seau.poser(origine, None)                                       # marqueur seul
+    conn.execute("INSERT INTO journal_archives (mois, cle, lignes) VALUES "
+                 "('2026-08', %s, 1)", (apres_9,))
+    archives.reecrire(conn, seau, "seau", id_effacement=11, org_id=77, partants=(),
+                      depuis_mois="2026-01")
+    seau.poser(origine, _archive([["1", "t", "x", str(ORG), "t", "{}"],
+                                  ["3", "t", "voisin", "7", "t", "{}"]]))
+    seau.poser(origine, None)                                       # marqueur sur version
+    with pytest.raises(archives.ArchiveNonReecrite, match=r"effacement 9"):
+        archives.reecrire(conn, seau, "seau", id_effacement=11, org_id=77, partants=(),
+                          depuis_mois="2026-01")
+    assert len(seau.versions[origine]) == 3                         # rien n'est retiré
+
+
+def test_seau_versionne_le_retrait_traverse_les_pages_pour_la_seule_cle_exacte(conn):
+    seau, origine = _versionne_avec(conn, [["1", "t", "x", str(ORG), "t", "{}"],
+                                           ["2", "t", "voisin", "7", "t", "{}"]])
+    seau.poser(origine, seau.versions[origine][0][1])               # une 2e version
+    voisine = origine + ".partiel"                                  # même préfixe
+    seau.poser(voisine, b"autre")
+    seau.par_page = 1
+    archives.reecrire(conn, seau, "seau", id_effacement=9, org_id=ORG, partants=(),
+                      depuis_mois="2026-01")
+    assert sorted(seau.versions) == [voisine, "journal/tool_calls/2026-08.effacement-9.csv.gz"]

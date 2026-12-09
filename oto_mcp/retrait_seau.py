@@ -6,7 +6,9 @@ Sur un seau à gestion de versions (`Enabled`, ou `Suspended` après l'avoir ét
 `delete_object` sans versionId ne pose qu'un marqueur de suppression : la clé ne se lit
 plus (`head_object` rend 404), mais chaque version reste lisible par son versionId.
 Retirer, c'est alors supprimer chaque version ET chaque marqueur par son versionId ; et
-vérifier qu'il n'en reste rien, c'est lister les versions, pas interroger la clé.
+vérifier qu'il n'en reste rien, c'est lister les versions, pas interroger la clé. Un
+marqueur seul (aucune version sous lui) ne porte aucune donnée : il ne compte pas comme
+un reste.
 
 Le client et le seau sont toujours fournis par l'appelant : ce module ne lit aucune
 configuration.
@@ -67,9 +69,9 @@ def retirer(s3, seau: str, statut: str | None, cle: str) -> None:
 
 
 def reste(s3, seau: str, statut: str | None, cle: str) -> bool:
-    """Reste-t-il quelque chose de `cle` : sur un seau versionné, une version ou un
-    marqueur ; sinon, l'objet."""
+    """Reste-t-il une DONNÉE de `cle` : sur un seau versionné, une version (lisible par
+    son versionId, même sous un marqueur) ; sinon, l'objet. Un marqueur sans aucune
+    version ne porte rien : il ne compte pas."""
     if versionne(statut):
-        vs, marqueurs = versions(s3, seau, cle)
-        return bool(vs or marqueurs)
+        return bool(versions(s3, seau, cle)[0])
     return present(s3, seau, cle)

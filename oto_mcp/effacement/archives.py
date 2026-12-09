@@ -25,8 +25,9 @@ chaque version et chaque marqueur est donc supprimé par son versionId.
 
 L'étape n'est faite que si RIEN d'un objet d'origine ne reste : avant de rendre, chaque
 clé d'origine des mois réécrits (la chaîne entière, quand plusieurs effacements ont touché
-le même mois) est contrôlée — ni objet, ni version, ni marqueur. Celle de cet effacement
-est retirée ci-dessus ; celle d'un effacement ANTÉRIEUR n'est pas la sienne à retirer :
+le même mois) est contrôlée — ni objet, ni version (un marqueur sans aucune version ne
+porte aucune donnée). Celle de cet effacement est retirée ci-dessus, même quand un
+effacement suivant a empilé son suffixe par-dessus ; celle d'un effacement ANTÉRIEUR n'est pas la sienne à retirer :
 elle lève, nommée. Elle porte pourtant les lignes de l'org (une archive réécrite ne fait
 que retirer) : se dire fait en la laissant serait faux.
 
@@ -174,11 +175,12 @@ def reecrire(conn, s3, seau: str, *, id_effacement: int, org_id: int,
 def _un_mois(conn, s3, seau, statut: str | None, m: dict, id_effacement: int,
              org_id: int, partants: set[str]) -> int:
     ancienne, neuve = m["cle"], cle_neuve(m["cle"], id_effacement)
-    proche = origines(ancienne)[:1]
-    if proche and proche[0][0] == id_effacement:
-        # Déjà réécrit par CET effacement ; la suppression de l'ancien objet a pu être
-        # coupée après le repointage du registre : elle se rejoue ici.
-        origine = proche[0][1]
+    a_moi = [cle for id_eff, cle in origines(ancienne) if id_eff == id_effacement]
+    if a_moi:
+        # Déjà réécrit par CET effacement — un effacement suivant a pu empiler son suffixe
+        # depuis : on cherche dans TOUTE la chaîne. La suppression de l'ancien objet a pu
+        # être coupée après le repointage du registre : elle se rejoue ici.
+        origine = a_moi[0]
         if retrait_seau.reste(s3, seau, statut, origine):
             retrait_seau.retirer(s3, seau, statut, origine)
             _log.info("effacement %s : archive %s, ancien objet %s retiré à la reprise",
@@ -222,7 +224,7 @@ def _un_mois(conn, s3, seau, statut: str | None, m: dict, id_effacement: int,
 
 def _aucune_origine_restante(conn, s3, seau, statut: str | None, depuis_mois: str) -> None:
     """Lève s'il reste quelque chose d'un objet d'origine d'un mois réécrit (l'objet, ou
-    sur un seau versionné une version ou un marqueur) : il porte des lignes que la
+    sur un seau versionné une version, même sous un marqueur) : il porte des lignes que la
     réécriture a retirées, cité par aucun registre."""
     restes = []
     for m in conn.execute("SELECT mois, cle FROM journal_archives WHERE mois >= %s "
@@ -232,16 +234,18 @@ def _aucune_origine_restante(conn, s3, seau, statut: str | None, depuis_mois: st
                 restes.append(f"{m['mois']} : {cle} (remplacé par l'effacement {id_eff})")
     if restes:
         raise ArchiveNonReecrite(
-            f"objet(s) d'origine encore dans le seau (versionnement {statut!r} : objet, "
-            "version ou marqueur), hors registre — l'effacement n'est pas fait tant "
+            f"objet(s) d'origine encore dans le seau (versionnement {statut!r} : objet "
+            "ou version), hors registre — l'effacement n'est pas fait tant "
             "qu'ils restent : " + " ; ".join(restes))
 
 
 def sonder(s3, seau: str, id_effacement: int) -> dict:
-    """Éprouve les droits de suppression de la clé du stockage, AVANT tout geste
-    irréversible : un objet témoin est déposé sous le préfixe des archives, supprimé, puis
-    — seau versionné — ses versions et marqueurs le sont par leur versionId, et rien ne
-    doit en rester. Un refus lève `DroitManquant`, qui nomme le droit en cause : sans lui,
+    """Éprouve les droits de la clé du stockage dont l'effacement a besoin, AVANT tout
+    geste irréversible : un objet témoin est déposé sous le préfixe des archives, relu
+    (`_filtrer` lit les archives), supprimé, puis — seau versionné — ses versions et
+    marqueurs le sont par leur versionId, et rien ne doit en rester. Sur un seau non
+    versionné, ce dernier contrôle est un HEAD sur une clé absente : sans le droit de
+    lister, le stockage rend 403 et non 404. Un refus lève `DroitManquant`, qui nomme le droit en cause : sans lui,
     la purge de la base partirait et l'effacement resterait bloqué à mi-chemin, l'org
     effacée en base et ses archives intactes."""
     # Une clé par effacement, la même à chaque passage : une sonde refusée laisse son
@@ -260,6 +264,7 @@ def sonder(s3, seau: str, id_effacement: int) -> dict:
     statut = geste("GetBucketVersioning",
                    lambda: retrait_seau.statut_versionnement(s3, seau))
     geste("PutObject", lambda: s3.put_object(Bucket=seau, Key=temoin, Body=b""))
+    geste("GetObject", lambda: s3.get_object(Bucket=seau, Key=temoin)["Body"].read())
     geste("DeleteObject", lambda: s3.delete_object(Bucket=seau, Key=temoin))
     versionne = retrait_seau.versionne(statut)
     if versionne:
@@ -268,7 +273,8 @@ def sonder(s3, seau: str, id_effacement: int) -> dict:
         for v in vs + marqueurs:
             geste("DeleteObjectVersion", lambda v=v: s3.delete_object(
                 Bucket=seau, Key=temoin, VersionId=v["VersionId"]))
-    if retrait_seau.reste(s3, seau, statut, temoin):
+    if geste("ListBucketVersions" if versionne else "ListBucket",
+             lambda: retrait_seau.reste(s3, seau, statut, temoin)):
         raise DroitManquant(f"s3://{seau}/{temoin} : il en reste quelque chose après "
                             f"suppression (versionnement {statut!r}) — l'effacement "
                             "s'arrête avant la purge de la base")

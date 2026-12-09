@@ -20,7 +20,7 @@ class EtapeExterneEchouee(RuntimeError):
 def supprimer_objets(cles: set[str]) -> int:
     """Retire chaque objet du stockage POUR DE BON — sur un seau versionné, chacune de
     ses versions et chacun de ses marqueurs (`retrait_seau`) —, puis vérifie qu'il n'en
-    reste rien. Lève au premier refus ou au premier reste (rien n'est tu) : le reçu ne
+    reste aucune donnée. Lève au premier refus ou au premier reste (rien n'est tu) : le reçu ne
     compte « supprimé » que ce qui n'est plus nulle part dans le seau."""
     if not cles:
         return 0
