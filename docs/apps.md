@@ -397,8 +397,10 @@ et `batch`, un lot de lectures (plus bas).
   session. Le lecteur est jugé en exécutant POUR LUI les capacités existantes (lignes,
   agrégat). Auteur inconnu ou qui a perdu l'accès : 403 `app_author_unknown` /
   `app_author_lost_access` ; tableau sorti de l'org du projet depuis l'écriture :
-  403 `table_outside_project_org`. Un lecteur sans accès propre au tableau
-  (`ownership.can_access`, jugé avant le store) le lit si l'app le lui PRÊTE
+  403 `table_outside_project_org`. Un lecteur sans accès propre au tableau (jugé
+  avant le store, COMME le store : `ownership.can_access`, et pour lire la résolution du
+  store dans l'org consultée, qui couvre les partages reçus par toutes les équipes de
+  l'org pour son admin et l'org consultée par un superadmin) le lit si l'app le lui PRÊTE
   (§ ci-dessous), sinon 403 `app_author_not_lending`, dont le message dit pourquoi —
   l'écran hôte le montre tel quel (préfixe `app_author_`).
 - **Borné au manifeste, côté serveur** : projection aux champs déclarés (plus `_id`,

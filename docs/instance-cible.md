@@ -905,7 +905,7 @@ contrôles se font par noms ou par code retour. Sur la box, en root. `<r>` = `pr
     l'`ExecStart` par
     `ExecStart=/opt/<arbre>-%i/.venv/bin/python /opt/<arbre>-%i/deploy/lanceur_secrets.py`
     (`<arbre>` = `oto-mcp` ou `oto-mcp-canari`). Reporter le même changement dans le miroir de
-    `/data/infra/scripts/oto-backend-bluegreen/`.
+    la doc d'infra (privée).
 12. **Copies de `/opt/deploy/`** depuis le tag (`/root/lanceur-essai/deploy/`) : la bibliothèque
     `oto-mcp-bluegreen.sh`, le wrapper du rôle, `oto-mcp-drain.sh`. Le wrapper du dépôt déclare
     `BG_LANCEUR=versionne` : il se pose tel quel. Contrôle : `grep -v '^#' <fichier> | sha256sum`

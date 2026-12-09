@@ -475,7 +475,7 @@ linkedin_aiark_person	export mobile reverse	9adfa3fdba15ff01
 linkedin_aiark_search	companies people	8d64f7af4c55bafc
 linkedin_unipile	attendees contacts list read	c8bc5859a80c9c16
 linkedin_unipile_account	contracts inmail_balance limits select status	709d30bcaab7a0a1
-linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite publish_post react_message react_post send update update_member	186b84892a2e2589
+linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite invite_to_follow_page publish_post react_message react_post send update update_member	8973c56ffe21e101
 linkedin_unipile_facets	-	388aab50d10d9796
 linkedin_unipile_job	applicant applicants posting postings projects	919926efcfcfd869
 linkedin_unipile_network	invitations relations	78a95706ef3b4b7e
@@ -730,7 +730,7 @@ phantombuster_get_agent	-	ef021fb0626cc983
 phantombuster_get_container	-	d900635d07049ed7
 phantombuster_launch_agent	-	7efac513cae85503
 phantombuster_list_containers	-	19046b8b7a940da8
-pipecorn	account company credits enrich jobs person result stack	f7fe5da3f457dd6e
+pipecorn	account companies companies_preview companies_result company credits enrich jobs people people_preview people_result person result stack	1a40299d6a8d9792
 pipedrive_lead	create list	6b2132020484ef40
 pipedrive_note	create list	6c24afb0f03b5eef
 pipedrive_record	create delete fields get list update	4eddcb29af15677e

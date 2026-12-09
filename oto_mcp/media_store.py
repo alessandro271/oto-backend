@@ -9,7 +9,7 @@ DB (colonnes `users.avatar_url` / `orgs.logo_url`), jamais dans le coffre chiffr
 Config 100% par env de process :
 - `OTO_MCP_S3_ENDPOINT`         ex. https://s3.fr-par.scw.cloud
 - `OTO_MCP_S3_REGION`           défaut "fr-par"
-- `OTO_MCP_S3_BUCKET`           ex. oto-media
+- `OTO_MCP_S3_BUCKET`           ex. <seau>
 - `OTO_MCP_S3_ACCESS_KEY` / `OTO_MCP_S3_SECRET_KEY`  clé API Scaleway (Object Storage)
 - `OTO_MCP_S3_PUBLIC_BASE_URL`  (optionnel) base publique/CDN ; sinon dérivée virtual-hosted
 - `OTO_MCP_S3_MAX_IMAGE_BYTES`  (optionnel) défaut 2 Mo
