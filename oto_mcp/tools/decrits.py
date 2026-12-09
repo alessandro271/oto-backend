@@ -14,6 +14,17 @@ connector. What the description derives (pair, effects, batches, personal argume
 - The credential is the caller's, resolved at each call: a key by `access.resolve_api_key`, a service account's JSON
   key file by `access.resolve_credential_fields`, a login and a password (`basic`) by `access.resolve_credential`.
   It is given to the engine under the description's field names; the engine reads no secret anywhere else.
+- A person's consent (`oauth2_user`, 04/12/2026) signs with the access token of the caller's Google account under
+  the oto 1 service card the registry entry names (`Connector.google_service`): `auth/google.credentials_for(sub,
+  account, service=<card>)` chooses the account as every Google tool does (`account`, or the axis `_account=`, one
+  choice; the project's pin; the single account; the default one), refreshes the token, and refuses by name an
+  account missing or that has not authorized the card. Its `.token` goes to the engine (`token=`), never logged.
+  The card must be active for the org and team of the call (`activation_gate.refus_de_la_carte_pretee`, named
+  refusal before anything else). Both tools take `account`; the card's scopes must cover every level the
+  description declares (refused at mount), and every address it declares must be Google's own (refused at mount),
+  and the scopes the account actually granted must cover the level of the call (`access_level_not_granted`). The
+  consent stays the card's: never the description's `authorize_url`, never a scope of its own. No probe is
+  registered: the account's health is the card's.
 - A connector with mode `platform` resolves the shared key as any shared key resolves (closed or open, grants, quota:
   the registry entry and the cascade decide, never this module). The probe function reads the account itself: on the
   shared key it is the platform's account, refused.
@@ -49,7 +60,8 @@ from pydantic import PrivateAttr
 from oto.connectors import cost, engine, serve
 
 from .. import access, session_org
-from ..connectors import access_level_gate, descriptions
+from ..auth import google as google_oauth
+from ..connectors import access_level_gate, activation_gate, descriptions
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 from .lecture import ACTE, LECTURE, SIMULATION
@@ -131,24 +143,57 @@ def _refus_de_forme(outil: str, f: dict, erreur) -> str:
 # --- serving one connector ---------------------------------------------------------------------------------------
 
 class Servi:
-    """One served connector: its description, the vault field of its credential, and the calls of its functions."""
+    """One served connector: its description, the vault field of its credential (or the Google service card whose
+    consent it borrows), and the calls of its functions."""
 
-    def __init__(self, nom: str, description: dict):
+    def __init__(self, nom: str, description: dict, service: str = ""):
         self.nom = nom
         self.description = description
+        self.consentement = descriptions.consentement(description)
         self.champs = tuple(c["name"] for c in descriptions.champs_du_compte(description))
         self.basique = descriptions.identifiant_et_mot_de_passe(description)
-        self.champ = self.champs[0]
-        self.coffre = None if self.basique else descriptions.champ_du_coffre(description)
+        self.champ = self.champs[0] if self.champs else None
+        self.coffre = (None if self.basique or self.consentement
+                       else descriptions.champ_du_coffre(description))
+        self.service = _carte_du_consentement(nom, description, service)
         self.plateforme = "platform" in description["connector"]["modes"]
         self.sonde = (description["connector"].get("probe") or {}).get("function")
         self.fonctions = {f["name"]: f for f in description["functions"]}
         self.a_niveaux = "access_levels" in description["connector"]["auth"]
         self.validateurs = {n: Draft202012Validator(f["input"]) for n, f in self.fonctions.items()}
 
-    def _credential_de_l_appelant(self) -> tuple[dict, bool]:
-        """`(credential for the engine, on the platform key)`, resolved as the vault keeps it: a key, a service
-        account's JSON key file, or a login and a password (both fields, under the description's names)."""
+    def _credential_de_l_appelant(self, account: Optional[str] = None,
+                                  niveau: Optional[str] = None) -> tuple[dict, bool, Optional[str]]:
+        """`(credential for the engine, on the platform key, access token)`, resolved as the vault keeps it: a key, a
+        service account's JSON key file, or a login and a password (both fields, under the description's names); for
+        a consent, no field and the access token of the account (`_jeton_du_consentement`)."""
+        if self.consentement:
+            return {}, False, self._jeton_du_consentement(account, niveau)
+        return (*self._credential_d_un_compte(), None)
+
+    def _jeton_du_consentement(self, account: Optional[str], niveau: Optional[str]) -> str:
+        """The access token of the caller's Google account under the card (`credentials_for`: the account chosen as
+        every Google tool chooses it, refreshed, refused by name when missing or when it has not authorized the card);
+        refused (`access_level_not_granted`) when the scopes it granted do not cover the level of the call."""
+        sub = access.current_user_sub_or_raise()
+        if (coupee := activation_gate.refus_de_la_carte_pretee(self.nom, self.service, sub)) is not None:
+            raise McpError(coupee)
+        try:
+            creds = google_oauth.credentials_for(sub, account=account, service=self.service)
+        except RuntimeError as e:
+            raise _invalide(str(e)) from None
+        if niveau is not None and descriptions.niveaux_non_couverts(
+                _au_niveau(self.description, niveau), creds.scopes or (), google_oauth.SCOPE_IMPLIES):
+            carte = google_oauth.SERVICE_LABELS.get(self.service, self.service)
+            exige = self.description["connector"]["auth"]["access_levels"][niveau]["scopes"]
+            raise RefusNomme(engine.Refused(
+                "access_level_not_granted",
+                f"The Google account of this call authorized {carte} without what the access level `{niveau}` of "
+                f"{self.description['connector']['label']} needs ({', '.join(exige)}). {self._geste_du_niveau()} "
+                f"Or the account authorizes {carte} again from its card."))
+        return creds.token
+
+    def _credential_d_un_compte(self) -> tuple[dict, bool]:
         if descriptions.compte_de_service(self.description):
             return {self.champ: access.resolve_credential_fields(self.nom)[self.coffre]}, False
         if self.basique:
@@ -173,7 +218,8 @@ class Servi:
 
     def valider(self, outil: str, ops: list[str], arguments: dict) -> tuple[dict, dict]:
         """`(function, its arguments)` of a call of `outil`, refused (`INVALID_PARAMS`) when its op is not one of the
-        tool's or its arguments do not match the op's schema."""
+        tool's or its arguments do not match the op's schema. A consent's `account` is not the function's: the
+        caller takes it out first (`compte_de_l_appel`)."""
         args = dict(arguments)
         op = args.pop("op", None)
         if op not in ops:
@@ -183,17 +229,19 @@ class Servi:
             raise _invalide(_refus_de_forme(outil, self.fonctions[op], erreur))
         return self.fonctions[op], args
 
-    def appeler(self, f: dict, args: dict) -> dict:
-        """Call the function by the engine with the caller's credential: every page read, the refusal named, the
-        quantity noted, the answer shaped (`serve.result`)."""
-        credential, sur_plateforme = self._credential_de_l_appelant()
+    def appeler(self, f: dict, args: dict, account: Optional[str] = None) -> dict:
+        """Call the function by the engine with the caller's credential (for a consent, the token of `account`, or of
+        the account the cascade chooses): every page read, the refusal named, the quantity noted, the answer shaped
+        (`serve.result`)."""
+        niveau = access_level_gate.level_of_the_call(self.nom) if self.a_niveaux else None
+        credential, sur_plateforme, jeton = self._credential_de_l_appelant(account, niveau)
         if sur_plateforme and f["name"] == self.sonde:
             raise _invalide(f"op `{f['name']}` reads the {self.description['connector']['label']} account itself; "
                             "this call runs on the shared platform key, whose account is the platform's. "
                             "Nothing was done.")
-        niveau = access_level_gate.level_of_the_call(self.nom) if self.a_niveaux else None
         try:
-            pages = engine.execute(self.description, f["name"], args, credential=credential, access_level=niveau)
+            pages = engine.execute(self.description, f["name"], args, credential=credential, access_level=niveau,
+                                   token=jeton)
         except engine.UnknownAccessLevel as e:
             raise RefusNomme(engine.Refused("unknown_access_level", f"{e} {self._geste_du_niveau()}")) from e
         except engine.Refused as refus:
@@ -242,6 +290,51 @@ class Servi:
         return {"quota": {"restant": solde["value"], "unite": solde["unit"], "seuil": solde["min"]}}
 
 
+def _carte_du_consentement(nom: str, description: dict, service: str) -> str:
+    """The Google service card a consent borrows, checked: one of `auth/google.SERVICE_SCOPES`, whose scopes (with the
+    identity scopes every consent asks for) cover every level the description declares, by the description's
+    `scope_implies` and oto 1's `SCOPE_IMPLIES` (a level the card can never grant would refuse every call). `""` for any
+    other description, which borrows no card. `DescriptionNonServie` otherwise, at mount."""
+    if not descriptions.consentement(description):
+        if service:
+            raise descriptions.DescriptionNonServie(f"{nom}: only a consent (oauth2_user) borrows a Google service "
+                                                    f"card, not {service!r}")
+        return ""
+    if service not in google_oauth.SERVICE_SCOPES:
+        raise descriptions.DescriptionNonServie(
+            f"{nom}: a consent (oauth2_user) borrows one of the Google service cards "
+            f"({', '.join(google_oauth.SERVICES)}), not {service!r}")
+    # Every consent of a card asks for the identity scopes too (`auth/google.scopes_for`): a level that names them
+    # (`openid`, `email`) is covered by any grant of the card.
+    jamais = descriptions.niveaux_non_couverts(
+        description, google_oauth.IDENTITY_SCOPES + google_oauth.SERVICE_SCOPES[service], google_oauth.SCOPE_IMPLIES)
+    if jamais:
+        raise descriptions.DescriptionNonServie(
+            f"{nom}: the scopes of the card {service!r} never cover the access level(s) {', '.join(jamais)}")
+    return service
+
+
+def _au_niveau(description: dict, niveau: str) -> dict:
+    """The description as one level sees it: its other levels gone (what `niveaux_non_couverts` judges)."""
+    auth = description["connector"]["auth"]
+    return {"connector": {**description["connector"],
+                          "auth": {**auth, "access_levels": {niveau: auth["access_levels"][niveau]}}}}
+
+
+def compte_de_l_appel(servi: Servi, arguments: dict) -> tuple[dict, Optional[str]]:
+    """`(the call's arguments, the account it names)`: a consent's `account` taken out of the arguments, `None` for any
+    other connector, whose arguments are left whole."""
+    if not servi.consentement:
+        return arguments, None
+    args = dict(arguments)
+    return args, args.pop(descriptions.PARAMETRE_DE_COMPTE, None) or None
+
+
+def _schema_du_compte() -> dict:
+    return {"type": "string",
+            "description": "Email of the Google account to use — same choice as `_account`."}
+
+
 def _masques(f: dict, args: dict) -> list[str]:
     """The texts of the personal arguments of a call, longest first: replaced in a message the engine raises."""
     noms = descriptions.noms_personnels(f["input"])
@@ -282,8 +375,11 @@ class OutilDecrit(Tool):
     def monte(cls, servi: Servi, outil: str, fonctions: list[dict], note: str = "") -> "OutilDecrit":
         ns = descriptions.espace(servi.description)
         annotations = (ACTE if outil != ns else SIMULATION if descriptions.lecteur_simule(fonctions) else LECTURE)
+        parametres = schema_union(fonctions)
+        if servi.consentement:
+            parametres["properties"][descriptions.PARAMETRE_DE_COMPTE] = _schema_du_compte()
         tool = cls(name=outil, description=texte_de_l_outil(servi.description, outil, fonctions, note),
-                   parameters=schema_union(fonctions), annotations=annotations)
+                   parameters=parametres, annotations=annotations)
         tool._servi = servi
         tool._ops = [f["name"] for f in fonctions]
         return tool
@@ -298,21 +394,23 @@ class OutilDecrit(Tool):
         return [self._servi.fonctions[op] for op in self._ops]
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        arguments, account = compte_de_l_appel(self._servi, arguments)
         f, args = self._servi.valider(self.name, self._ops, arguments)
-        return self.convert_result(await asyncio.to_thread(self._servi.appeler, f, args))
+        return self.convert_result(await asyncio.to_thread(self._servi.appeler, f, args, account))
 
 
-def monter(mcp: FastMCP, nom: str, description: dict, note: str = "") -> tuple[OutilDecrit, ...]:
+def monter(mcp: FastMCP, nom: str, description: dict, note: str = "", service: str = "") -> tuple[OutilDecrit, ...]:
     """Mount the pair of one described connector and register its probe; refuse, before mounting anything, a
-    description the reader cannot serve. `note`: the platform's sentence for the read tool (`Connector.tool_note`)."""
+    description the reader cannot serve. `note`: the platform's sentence for the read tool (`Connector.tool_note`);
+    `service`: the Google service card a consent borrows (`Connector.google_service`)."""
     descriptions.verifier(description)
-    servi = Servi(nom, description)
+    servi = Servi(nom, description, service)
     montes = tuple(OutilDecrit.monte(servi, outil, fonctions, note)
                    for outil, fonctions in descriptions.outils(description).items())
     for outil in montes:
         mcp.add_tool(outil)
     sonde = description["connector"].get("probe")
-    if sonde is not None:
+    if sonde is not None and not servi.consentement:
         couvre = connector_verify.AUTH_QUOTA if "balance" in sonde else connector_verify.AUTH
         connector_verify.register(nom, servi.sonder, couvre=couvre)
     return montes
@@ -321,4 +419,4 @@ def monter(mcp: FastMCP, nom: str, description: dict, note: str = "") -> tuple[O
 def register(mcp: FastMCP) -> None:
     """Mount every inscribed connector (`providers._model._decrit`)."""
     for c in descriptions.inscrits():
-        monter(mcp, c.name, descriptions.charger(c.name), c.tool_note)
+        monter(mcp, c.name, descriptions.servie(c), c.tool_note, c.google_service)

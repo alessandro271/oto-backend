@@ -71,6 +71,7 @@ A **single trunk**, `main`, and no long-lived release branches.
 | connector | default daily cap, per user |
 |---|---|
 | `apollo` | 20 |
+| `hunter` | 5 |
 | `kaspr` | 5 |
 | `reddit` | 100 |
 | `serper` | 200 |
@@ -149,7 +150,7 @@ The maintained list is the trust center: **<https://trust.oto.cx>**. It currentl
 ## 9. Development practices
 
 - **Pull requests are required** on `main`; direct pushes, force-pushes and branch deletion are blocked.
-- **A green `test` check is required to merge**, and both deploy jobs depend on it, so a red test blocks the merge *and* the deployment. CI runs the full `pytest` suite plus a compile pass on Python 3.10 — the interpreter that actually runs in production, which is older and stricter than the one the suite runs on.
+- **A green `test` check is required to merge**, and both deploy jobs depend on it, so a red test blocks the merge *and* the deployment. CI runs the full `pytest` suite plus a compile pass on the Python floor declared by `requires-python` (3.12) — the interpreter that actually runs in production.
 - **Silence lint** (`scripts/lint_silences.py`, exercised by `tests/test_no_silent_except.py`): a broad `except` must re-raise, log, or return a *named* refusal. The only escape hatch is `# noqa: SILENT — <reason>`, and the reason is mandatory. The rule exists because a silent fail-open combined with stubbed tests once hid a broken authorization function; the ten most dangerous sites were fixed on 2026-08-27, and the remaining annotated ones are declared debt, not a permit.
 - **Structural tripwires** guard the properties this document describes — the organization seam, the credential scope, redaction and middleware order, blocking I/O in the single event loop, and the reserved call-context argument names.
 - **Dependencies** are updated weekly by Dependabot. `oto-core` is pinned to an exact git tag and bumped by hand, so a deployed version is a reproducible coordinate.

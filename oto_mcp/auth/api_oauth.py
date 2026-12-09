@@ -7,10 +7,14 @@ client-credentials client. An internal API that applies rights per user (a CRM w
 sales only see their accounts) could only be reached as an admin, or not at all. Here:
 
 1. an org admin creates the app in `oauth2_user` mode (`connectors/api_apps.py`): the
-   API's base URL, its sign-in server's authorization and token endpoints, the PUBLIC
-   client registered for oto there (no secret: native / SPA client type, PKCE), the
-   scopes and, when the server issues API tokens per resource, the resource indicator
-   (RFC 8707). Nothing secret lives on the app;
+   API's base URL, its sign-in server's authorization and token endpoints, the client
+   registered for oto there, the scopes and, when the server issues API tokens per
+   resource, the resource indicator (RFC 8707). Nothing secret lives on the app. The
+   client is PUBLIC (native / SPA type: PKCE, no secret) — or CONFIDENTIAL, when the
+   server only accepts that: its secret is then set by an admin and kept in the vault
+   apart from the app, bound to the client and the sign-in server it was set for
+   (`connectors/api_apps.secret_client`), and sent with PKCE, in HTTP Basic, at the
+   exchange and at every renewal — never to another token endpoint;
 2. a member clicks "Connect" on the app's card (`custom_api.apps.connect`): the browser
    goes to the sign-in server with a signed, single-use `state` carrying the person, the
    org, the app and the PKCE verifier — sealed, readable by this server only;
@@ -35,26 +39,31 @@ never holds a database lock); calls of one process for one row are serialised in
 so they share one renewal. Only the write of a rotated refresh token takes the advisory
 lock on the vault ROW, re-reads it and writes only if the row still holds the refresh
 token the request was made with — a token changed meanwhile (a reconnection, another
-process's renewal) is kept, never overwritten. A dead grant (`invalid_grant`) is
-re-checked against the row before it marks anything — a refresh token that changed
-meanwhile is a reconnection, retried once. A dead grant MARKS the row (`health_ko`),
-never purges it; any other refusal (client unknown, server error) marks nothing. The
-access token never goes to the database: a process cache keyed by the hash of the row
-and its refresh token.
+process's renewal) is kept, never overwritten. A dead grant (`invalid_grant`) or a
+refused client (`invalid_client`: the refresh token was issued to a client the server no
+longer accepts for it) is re-checked against the row before it marks anything — a
+refresh token that changed meanwhile is a reconnection, retried once. Either MARKS the
+row (`health_ko`) and asks the member to connect again, never purges it — a client
+refused because an admin mistyped the app's secret clears on the next successful
+renewal, once corrected. Any other refusal (malformed request, server error) marks
+nothing. The access token never goes to the database: a process cache keyed by the hash
+of the row and its refresh token.
 
 Every request goes out on a session pinned by the egress guard (`egress_transport`).
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 
@@ -90,11 +99,14 @@ class ApiOAuthRefused(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code, self.message = code, message
+        # The same refusal for a PERSON's screen, when it quotes the sign-in server
+        # (unfenced); None = `message` says it already.
+        self.ecran: Optional[str] = None
 
 
 def _reconnecter(account: str) -> str:
-    return (f"click « Connect » again on the Custom API app « {account} » "
-            "(your connectors page)")
+    from ..connectors import api_apps
+    return api_apps.inviter_a_reconnecter(account)
 
 
 # --- the app's sign-in coordinates -------------------------------------------
@@ -196,6 +208,8 @@ def authorize_url(app: dict, sub: str, return_app: str = "") -> str:
     if c["resource"]:
         params["resource"] = c["resource"]
     sep = "&" if urlsplit(c["authorize_url"]).query else "?"
+    logger.info("custom api: connexion démarrée (app #%s, org=%s, sub=%s, hôte=%s)",
+                app["id"], app["org_id"], sub, urlsplit(c["authorize_url"]).hostname)
     return f"{c['authorize_url']}{sep}{urlencode(params)}"
 
 
@@ -266,15 +280,53 @@ def _session(titulaire: tuple) -> requests.Session:
                                     titulaire=titulaire)
 
 
-def _detail_d_erreur(body, status: int) -> str:
-    """The sign-in server's `error` and `error_description`, bounded and fenced: its
-    words, never ours."""
+#: What RFC 6749 §5.2 allows in `error` / `error_description`: printable ASCII but `"`
+#: and `\`. Anything else in the server's answer is dropped before it is shown.
+_HORS_RFC_6749 = re.compile(r'[^\x20-\x21\x23-\x5b\x5d-\x7e]')
+#: What we sent that is secret: never shown back, even when the server echoes it.
+_ENVOIS_SECRETS = ("code", "code_verifier", "refresh_token")
+_MASQUE = "[redacted]"
+#: From this length a sent value is removed wherever it appears; a shorter one only
+#: where it stands alone.
+_MASQUE_PARTOUT = 6
+
+
+def _envoyes(data: dict, client_secret: Optional[str]) -> tuple[str, ...]:
+    """The exact secret values a token request sends (code, verifier, refresh token,
+    client secret) — what `_detail_brut` removes from the server's answer."""
+    vals = [str(data.get(k) or "") for k in _ENVOIS_SECRETS] + [client_secret or ""]
+    return tuple(v for v in vals if v)
+
+
+def _detail_brut(body, status: int, envoyes: tuple = ()) -> str:
+    """The sign-in server's `error` and `error_description`, bounded, NOT fenced: for a
+    person's screen (`exchange_and_persist`), never for an agent's context. One line,
+    the RFC 6749 §5.2 character set only, and every secret value we sent (`envoyes`:
+    as sent, as filtered, as percent-encoded in a Basic header) removed — a server that
+    echoes the request never shows it back."""
     if not isinstance(body, dict):
         return f"HTTP {status}"
     detail = " : ".join(str(v).strip() for v in (
         body.get("error") or f"HTTP {status}", body.get("error_description")) if v)
+    detail = _HORS_RFC_6749.sub("", " ".join(detail.split()))
+    formes = {f for v in envoyes for f in (v, _HORS_RFC_6749.sub("", v), quote(v, safe=""))
+              if f}
+    for f in sorted(formes, key=len, reverse=True):
+        if len(f) >= _MASQUE_PARTOUT:
+            detail = detail.replace(f, _MASQUE)
+        else:   # too short to hunt inside words (`c` in « client »): only as a token
+            detail = re.sub(rf"(?<![\w.~-]){re.escape(f)}(?![\w.~-])", _MASQUE, detail)
     if len(detail) > _MAX_ERREUR:
         detail = detail[:_MAX_ERREUR] + "…"
+    return detail
+
+
+def _detail_d_erreur(body, status: int, envoyes: tuple = ()) -> str:
+    """The sign-in server's `error` and `error_description`, bounded and fenced: its
+    words, never ours."""
+    if not isinstance(body, dict):
+        return f"HTTP {status}"
+    detail = _detail_brut(body, status, envoyes)
     return cloture("sign-in-server-error", detail,
                    origine="Error written by the sign-in server", lecture="a diagnostic")
 
@@ -288,8 +340,36 @@ def _titulaire_du_jeton(app: Optional[dict], ligne: Optional[tuple]) -> tuple:
     return egress.titulaire_de(*(ligne or (None, None))[:2])
 
 
+def _authentifier(data: dict, client_secret: Optional[str]) -> dict:
+    """The token request's headers — and, for a CONFIDENTIAL client (a secret set on
+    the app), its authentication: HTTP Basic (`client_secret_basic`, RFC 6749 §2.3.1, the
+    method every server must accept), the client then out of the body. A public client
+    (no secret) identifies itself by `client_id` in the body, as before. One method,
+    never a retry with another: a code is single-use."""
+    headers = {"Accept": "application/json"}
+    if client_secret:
+        cid = data.pop("client_id")
+        paire = f"{quote(cid, safe='')}:{quote(client_secret, safe='')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(paire.encode()).decode()
+    return headers
+
+
+def _secret_client(app: Optional[dict], c: dict) -> Optional[str]:
+    """The app's client secret, None for a public client (or a key with no app);
+    `ApiOAuthRefused` when it was set for another client or sign-in server than the
+    ones this request goes to (`c`: the coordinates actually sent)."""
+    from ..connectors import api_apps
+    if not app:
+        return None
+    try:
+        return api_apps.secret_client(app, envoi={"oauth_client_id": c["oauth_client_id"],
+                                                  "token_url": c["token_url"]})
+    except api_apps.AppRefused as e:
+        raise ApiOAuthRefused(e.code, e.message) from None
+
+
 def _token_request(token_url: str, data: dict, *, annoncee: bool,
-                   titulaire: tuple) -> dict:
+                   titulaire: tuple, client_secret: Optional[str] = None) -> dict:
     """POST form to the token endpoint; refusals built by us (never `raise_for_status`,
     whose message carries the URL). The token URL is the final address: a redirect is
     refused, never followed, and the answer read is bounded. `annoncee` = the remote
@@ -303,10 +383,13 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
     except egress.EgressRefused as e:
         raise oauth_flow.OAuthExchangeRefused(str(e)) from None
     host = urlsplit(token_url).hostname or "?"
+    data = dict(data)
+    envoyes = _envoyes(data, client_secret)
+    headers = _authentifier(data, client_secret)
     try:
         r = _session(titulaire).post(token_url, data=data, timeout=_TIMEOUT,
                                     allow_redirects=False, stream=True,
-                                    headers={"Accept": "application/json"})
+                                    headers=headers)
     except egress.EgressRefused as e:
         raise oauth_flow.OAuthExchangeRefused(str(e)) from None
     except requests.RequestException as e:
@@ -325,9 +408,12 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
         raise oauth_flow.OAuthExchangeRefused(
             f"Unreadable answer from the sign-in server ({host}, HTTP {r.status_code}).")
     if r.status_code >= 400 or (isinstance(body, dict) and "error" in body):
-        detail = _detail_d_erreur(body, r.status_code)
+        detail = _detail_d_erreur(body, r.status_code, envoyes)
         e = oauth_flow.OAuthExchangeRefused(f"The sign-in server ({host}) refused:{detail}")
         e.status_code, e.body_text = r.status_code, texte  # type: ignore[attr-defined]
+        # The same refusal unfenced, for the person's screen (`exchange_and_persist`).
+        e.ecran = (f"The sign-in server ({host}) refused: "  # type: ignore[attr-defined]
+                   f"{_detail_brut(body, r.status_code, envoyes)}")
         raise e
     if not isinstance(body, dict) or not body.get("access_token"):
         raise oauth_flow.OAuthExchangeRefused(
@@ -393,6 +479,7 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
             "you were signing in. Start the connection again from its card.")
     c = _coordonnees(app.get("connection") or {})
     verifier_iss(app.get("connection") or {}, iss)
+    secret = _secret_client(app, c)
     data = {"grant_type": "authorization_code", "code": code,
             "redirect_uri": redirect(), "client_id": c["oauth_client_id"],
             "code_verifier": d["v"]}
@@ -400,8 +487,26 @@ def exchange_and_persist(d: dict, code: str, *, iss: Optional[str] = None) -> di
         data["resource"] = c["resource"]
     # The token URL is the APP's, set by an admin of its org: the named exceptions
     # that name that org apply (`_titulaire_du_jeton`).
-    tokens = _token_request(c["token_url"], data, annoncee=_annoncee(app, c["token_url"]),
-                            titulaire=_titulaire_du_jeton(app, None))
+    try:
+        tokens = _token_request(c["token_url"], data,
+                                annoncee=_annoncee(app, c["token_url"]),
+                                titulaire=_titulaire_du_jeton(app, None),
+                                client_secret=secret)
+    except oauth_flow.OAuthExchangeRefused as e:
+        # The sign-in server's refusal, SAID to the person (it is what an admin fixes:
+        # `invalid_client`, a redirect URI not allowed…) instead of the generic
+        # `exchange_failed` text. Same code, so every client keeps working. The text
+        # is built by `_token_request` from the server's `error` / `error_description`
+        # and the host: never the code, the verifier or the client secret.
+        logger.info("api oauth: exchange refused (org=%s app=%s): %s",
+                    d["org"], d["api_app"], type(e).__name__)
+        # `ecran`: the server's own words, unfenced (a person reads them); our own
+        # refusals (egress, redirect, unreadable answer) carry no such text and are
+        # said as they are.
+        dit = getattr(e, "ecran", None) or str(e)
+        raise oauth_flow.CompletionRefused(
+            502, "exchange_failed", f"The connection did not complete. {dit}",
+            details={"provider_error": dit}) from None
     rt = tokens.get("refresh_token")
     if not rt:
         raise oauth_flow.CompletionRefused(
@@ -457,6 +562,7 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
         return deja   # renewed by the call we waited for
     app = _app_de_la_ligne(row)
     c = _coordonnees(fields, (app or {}).get("connection"))
+    secret = _secret_client(app, c)
     data = {"grant_type": "refresh_token", "refresh_token": rt,
             "client_id": c["oauth_client_id"]}
     if c["resource"]:
@@ -464,16 +570,22 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
     refus = None
     # The request goes out with NO transaction open: only the write below locks.
     try:
-        tokens = _token_request(c["token_url"], data,
-                                annoncee=_annoncee(app, c["token_url"]),
-                                titulaire=_titulaire_du_jeton(app, ligne))
+        tokens = _demande_de_renouvellement(c["token_url"], data,
+                                            annoncee=_annoncee(app, c["token_url"]),
+                                            titulaire=_titulaire_du_jeton(app, ligne),
+                                            client_secret=secret)
+    except ClientRefuse as e:
+        refus = e
     except oauth_flow.OAuthExchangeRefused as e:
         if not oauth_flow.grant_is_dead(getattr(e, "status_code", 0),
                                         getattr(e, "body_text", "")):
-            raise ApiOAuthRefused(
-                "api_oauth_renewal_refused",
-                f"{e} The access could not be renewed; if it persists, an org admin "
-                "checks the app's sign-in settings.") from e
+            suite = (" The access could not be renewed; if it persists, an org admin "
+                     "checks the app's sign-in settings.")
+            refuse = ApiOAuthRefused("api_oauth_renewal_refused", f"{e}{suite}")
+            # For a person's screen (`custom_api.apps.test`): the server's words unfenced.
+            dit = (getattr(e, "ecran", None) or str(e)).rstrip()
+            refuse.ecran = f"{dit}{'' if dit.endswith('.') else '.'}{suite}"
+            raise refuse from e
         refus = e
     if refus is None:
         nouveau = tokens.get("refresh_token") or rt
@@ -500,10 +612,41 @@ def _renouveler_seul(ligne: tuple, fields: dict, *, reprise: bool) -> str:
         now = credentials_store.unpack_secret(CONNECTOR, _lire(ligne)["secret"])
         if now.get("refresh_token") != rt:
             return _renouveler_seul(ligne, fields, reprise=True)
-    message = (f"The sign-in server no longer accepts this connection (expired or "
-               f"revoked): {_reconnecter(ligne[2])}.")
+    if not isinstance(refus, ClientRefuse):
+        message = (f"The sign-in server no longer accepts this connection (expired or "
+                   f"revoked): {_reconnecter(ligne[2])}.")
+    else:
+        message = ("The sign-in server refuses the client this connection was made with "
+                   f"(`invalid_client`): {_reconnecter(ligne[2])}. If it persists after "
+                   "connecting again, an org admin checks the app's client ID and client "
+                   "secret.")
+    logger.info("custom api: connexion refusée au renouvellement, marquée (app #%s, "
+                "titulaire=%s)", (app or {}).get("id"), ligne[1])
     connector_health.mark_rejected(ligne[0], ligne[1], CONNECTOR, ligne[2], message)
     raise ApiOAuthRefused("api_oauth_reconnect", message) from refus
+
+
+class ClientRefuse(oauth_flow.OAuthExchangeRefused):
+    """The sign-in server refused the CLIENT at a renewal (`invalid_client`, RFC 6749
+    §5.2): the member's refresh token was issued to a client the server no longer
+    accepts for it (the app's client changed). Here — unlike `flow.grant_is_dead`'s
+    callers, which purge — it only MARKS the row, like a dead grant: connecting again is
+    what repairs it."""
+
+
+def _demande_de_renouvellement(token_url: str, data: dict, **k) -> dict:
+    """`_token_request` for a renewal: an `invalid_client` refusal comes back as
+    `ClientRefuse` (same message, status and body), any other as it is."""
+    try:
+        return _token_request(token_url, data, **k)
+    except oauth_flow.OAuthExchangeRefused as e:
+        corps = getattr(e, "body_text", "") or ""
+        if "invalid_client" not in corps.lower():
+            raise
+        refus = ClientRefuse(str(e))
+        refus.status_code, refus.body_text = (  # type: ignore[attr-defined]
+            getattr(e, "status_code", 0), corps)
+        raise refus from e
 
 
 def access_token_for(ligne: tuple, fields: dict) -> str:

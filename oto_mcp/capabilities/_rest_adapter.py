@@ -31,6 +31,7 @@ from starlette.routing import Route
 logger = logging.getLogger(__name__)
 
 from .. import client_trace, deprecations, geste
+from ..auth import hooks as auth_hooks
 from ..datastore.errors import (CODE_TABLEAU_PAR_NOM, est_un_nom_de_tableau,
                                refus_tableau_par_nom)
 from ..json_body import InvalidJsonBody, read_json_body
@@ -270,6 +271,9 @@ def _make_handler(cap: Capability, binding, verifier, authenticate, json_respons
         # (un `authenticate` de test), rien n'est posé : l'écriture dira `system`.
         principal = request.scope.get(_CLE_PRINCIPAL)
         jeton_geste = None
+        # Le TYPE de ce porteur, pour qui doit juger qu'une personne appelle (la garde
+        # des lectures sensibles) : le jeton REST n'est pas celui de fastmcp.
+        jeton_porteur = auth_hooks.poser_porteur_rest(principal)
         if principal:
             jeton_geste = geste.poser(geste.source_rest(principal.get("token_kind")),
                                       principal.get("sub"))
@@ -348,6 +352,7 @@ def _make_handler(cap: Capability, binding, verifier, authenticate, json_respons
                 reset(jeton)
             if jeton_geste is not None:
                 geste.retirer(jeton_geste)
+            auth_hooks.retirer_porteur_rest(jeton_porteur)
             client_trace.reset(jeton_client)
         if isinstance(result, NotModified):
             # 304 : **sans corps**, c'est la spec et c'est tout l'intérêt — le client

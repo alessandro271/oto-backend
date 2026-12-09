@@ -23,6 +23,7 @@ import types
 from unittest.mock import MagicMock
 
 import pytest
+from oto.tools.microsoft import scopes as _VRAIS_SCOPES
 from oto_mcp.file_source import DEFAULT_MAX_BYTES
 from oto_mcp.mcp_errors import McpError
 
@@ -216,3 +217,60 @@ def test_depot_sharepoint_piece_trop_grosse_refusee_avant_lecture(graph):
                                    "attachment_id": "a1"})
     assert mail.get_attachment_content.call_args.kwargs == {"max_bytes": X._UPLOAD_MAX}
     files.upload.assert_not_called()
+
+
+# --- une pièce lue dans une boîte partagée ou déléguée ----------------------------
+
+@pytest.fixture
+def palier(graph, monkeypatch):
+    """Le palier se lit avec les VRAIS scopes de la lib (`auth/microsoft.admin_scopes`),
+    absents du cœur moqué."""
+    monkeypatch.setattr(sys.modules["oto.tools.microsoft"], "scopes", _VRAIS_SCOPES,
+                        raising=False)
+    return graph
+
+
+def test_source_outlook_relit_la_boite_partagee(palier, monkeypatch):
+    """La source rendue par `outlook(op="attachment", mailbox=…)` porte `mailbox` : le
+    dépôt relit la pièce DANS cette boîte (sous le palier `Mail.Read.Shared`), jamais
+    dans celle de la personne."""
+    from oto.tools.microsoft import AttachmentContent
+
+    mail, _ = palier
+    mail.get_attachment_content.side_effect = None
+    mail.get_attachment_content.return_value = AttachmentContent(
+        name="arret.pdf", content_type="application/pdf", content=b"%PDF")
+    monkeypatch.setattr("oto_mcp.auth.microsoft.resolve_account",
+                        lambda sub, service, account=None: (
+                            object(), {"scopes": "Mail.ReadWrite Mail.Read.Shared"}))
+    rf = _resolve({"kind": "outlook", "message_id": "m1", "attachment_id": "a1",
+                   "mailbox": "contact@contoso.example"})
+    assert rf.data == b"%PDF"
+    mail.get_attachment_content.assert_called_once_with(
+        "m1", "a1", max_bytes=DEFAULT_MAX_BYTES, mailbox="contact@contoso.example")
+
+
+def test_source_outlook_boite_partagee_sans_palier_refus_avec_le_lien(palier, monkeypatch):
+    from oto_mcp.file_source import FileSourceError
+
+    mail, _ = palier
+    monkeypatch.setattr("oto_mcp.auth.microsoft.resolve_account",
+                        lambda sub, service, account=None: (object(),
+                                                            {"scopes": "Mail.ReadWrite"}))
+    monkeypatch.setattr("oto_mcp.auth.microsoft.admin_consent_url",
+                        lambda *a, **k: "https://login.example/adminconsent?x=1")
+    monkeypatch.setattr("oto_mcp.auth.microsoft.access_token_for",
+                        lambda sub, service, account=None, renew=False: "AT")
+    with pytest.raises(FileSourceError, match="source outlook : Reading a shared"):
+        _resolve({"kind": "outlook", "message_id": "m1", "attachment_id": "a1",
+                  "mailbox": "contact@contoso.example"})
+    mail.get_attachment_content.assert_not_called()
+
+
+def test_source_outlook_boite_mal_formee(graph):
+    from oto_mcp.file_source import FileSourceError
+
+    with pytest.raises(FileSourceError, match="`mailbox`"):
+        _resolve({"kind": "outlook", "message_id": "m1", "attachment_id": "a1",
+                  "mailbox": " "})
+    assert graph[0].jetons == []

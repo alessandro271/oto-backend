@@ -81,7 +81,10 @@ COMMON one (`access/prets.py`), Microsoft its first user.
 oto's permissions for their whole directory (state of a dedicated audience, valid
 seven days), served by the capability `me.microsoft_admin_consent`
 (`POST /api/me/connectors/microsoft/admin-consent`, tool `microsoft_admin_consent`). Its
-return writes nothing (`api/microsoft._retour_approbation`).
+return writes nothing (`api/microsoft._retour_approbation`). The link also carries each
+service's TIER that no card requests (`admin_scopes`: Teams' channel reading, said on
+its card; Outlook's shared mailboxes, on demand only), seen in `meta.scopes` at the next
+renewal.
 
 ⚠️ The coordinates of oto's Microsoft application (multi-tenant, registered in the
 operator's directory) are set by the operator under the connector `microsoft`:
@@ -141,8 +144,30 @@ ADMIN_ONLY_SERVICES: frozenset[str] = frozenset({"entra"})
 #: A service's ADMINISTRATOR tier: the lib's scopes that no card requests at connection
 #: (only a tenant administrator can grant them, `admin_consent_url`), what they open,
 #: checked at use by the service's tools (`has_scopes`). Teams: reading channel messages.
+#: The card SAYS when it is missing (`_etape_manquante_for`): the gesture is part of the
+#: service's ordinary use.
 SERVICE_ADMIN_TIER: dict[str, tuple[str, str]] = {
     "teams": ("TEAMS_ADMIN", "reading channel messages"),
+}
+#: A service's ON-DEMAND tier: the same mechanics as `SERVICE_ADMIN_TIER` (in the approval
+#: link, kept by every renewal, checked at use), but the card NEVER mentions it — a
+#: gesture few accounts need, which would otherwise be a standing "approval required"
+#: on every card. Never in `scopes_for` either: a directory that has already approved
+#: the service would send every person back to their administrator at the next
+#: connection, and `services_granted` would stop recognizing the accounts already
+#: connected. Outlook: reading a shared or delegated mailbox (`MAIL_SHARED`).
+SERVICE_ON_DEMAND_TIER: dict[str, tuple[str, str]] = {
+    "outlook": ("MAIL_SHARED", "reading a shared or delegated mailbox"),
+}
+_TIERS: dict[str, tuple[str, str]] = {**SERVICE_ADMIN_TIER, **SERVICE_ON_DEMAND_TIER}
+#: What a service adds to the refusal of an account the call NAMES and that is none of
+#: the person's (`access.CompteIntrouvable`, `resolve_account`), `{account}` the name
+#: given. Outlook: an address that is not a connected account is often a shared or
+#: delegated mailbox — read with `mailbox`, never connected as an account.
+SERVICE_UNKNOWN_ACCOUNT_HINT: dict[str, str] = {
+    "outlook": ("If `{account}` is a shared or delegated mailbox the person was given "
+                "access to in Exchange, read it with `mailbox=\"{account}\"` (read "
+                "only) instead of `_account`."),
 }
 
 _AUD = "microsoft"
@@ -248,11 +273,18 @@ def has_scopes(meta: dict, scopes: tuple[str, ...]) -> bool:
 
 
 def admin_scopes(service: str) -> tuple[str, ...]:
-    """The lib's scopes of `service`'s administrator tier — none for a service that
-    has no such tier."""
-    if service not in SERVICE_ADMIN_TIER:
+    """The lib's scopes of `service`'s administrator tier, signalled
+    (`SERVICE_ADMIN_TIER`) or on demand (`SERVICE_ON_DEMAND_TIER`) — none for a
+    service that has no such tier."""
+    if service not in _TIERS:
         return ()
-    return tuple(getattr(_scopes(), SERVICE_ADMIN_TIER[service][0]))
+    return tuple(getattr(_scopes(), _TIERS[service][0]))
+
+
+def admin_tier_gesture(service: str) -> str:
+    """What `service`'s administrator tier opens (« reading channel messages ») — the
+    words of a refusal at use. Raises `KeyError` for a service without a tier."""
+    return _TIERS[service][1]
 
 
 def _union(ancien, nouveau) -> str:
@@ -534,7 +566,8 @@ def admin_consent_url(sub: str, services: tuple[str, ...], tenant: Optional[str]
                       return_app: str = "", connector: Optional[str] = None) -> str:
     """The link a client's ADMINISTRATOR opens to approve, for their whole directory,
     the permissions of `services`, their administrator tier included (`admin_scopes`:
-    Teams' `TEAMS_ADMIN`, which reading channel messages needs). Nobody's token comes
+    Teams' `TEAMS_ADMIN`, which reading channel messages needs; Outlook's `MAIL_SHARED`,
+    which reading a shared or delegated mailbox needs). Nobody's token comes
     out of it: each person still connects from the card afterwards. `tenant` (normalized): the client's directory;
     without it, the administrator's own. `connector`: the card the answer returns to
     (default: the first service). Valid seven days (`ADMIN_LINK_TTL`)."""
@@ -577,7 +610,9 @@ def admin_approval(sub: str, services: Optional[list[str]] = None,
                    connector: Optional[str] = None) -> dict:
     """The administrator's approval link, as the card serves it: `{url, services,
     tenant, expires_at}`. `services` defaults to the service of the card `connector`
-    (`_services_par_defaut`); `connector` is the card the answer returns to (the
+    (`_services_par_defaut`), its administrator tier included (`admin_scopes`: asked from
+    the Outlook card, the link also approves reading shared or delegated mailboxes);
+    `connector` is the card the answer returns to (the
     SharePoint card when none is named); `tenant` is
     what the person typed (domain, directory ID, SharePoint address — `normalize_tenant`),
     `organizations` when empty. Raises `ValueError` (unknown service, card or directory),
@@ -861,6 +896,23 @@ def _lent_for_call(sub: str, service: str, account: Optional[str]):
         session_org.reset_call_instance(jeton)
 
 
+def _with_unknown_account_hint(e: Exception, service: str) -> Exception:
+    """`e`, or — an unknown NAMED account (`access.CompteIntrouvable`) on a service that
+    declares a hint (`SERVICE_UNKNOWN_ACCOUNT_HINT`) — the same refusal, same class and
+    same account, its message followed by that hint. The common resolution words the
+    refusal for every connector; the service adds what only it knows."""
+    from mcp.types import ErrorData
+
+    from .. import access
+
+    indice = SERVICE_UNKNOWN_ACCOUNT_HINT.get(service)
+    if indice is None or not isinstance(e, access.CompteIntrouvable):
+        return e
+    return access.CompteIntrouvable(ErrorData(
+        code=e.error.code, message=f"{e.error.message} {indice.format(account=e.account)}",
+        data=e.error.data), e.account)
+
+
 def resolve_account(sub: str, service: str, account: Optional[str] = None):
     """`(ResolvedCredential, meta)` of the account a call to `service` designates.
 
@@ -872,7 +924,9 @@ def resolve_account(sub: str, service: str, account: Optional[str] = None):
     The person's OWN accounts first, then those of her active team, then of her org (the
     cascade's rungs, unnamed); when they resolve nothing (none, or the named account is
     none of theirs), an account LENT by a peer — only the one the call NAMES
-    (`_lent_for_call`), the single judge of Microsoft loans (`prets.RESOLVEUR_PROPRE`)."""
+    (`_lent_for_call`), the single judge of Microsoft loans (`prets.RESOLVEUR_PROPRE`).
+    A named account found nowhere is refused with the service's hint, if it has one
+    (`_with_unknown_account_hint`)."""
     from .. import access  # lazy: avoids any import cycle at boot
 
     if service not in SERVICE_SCOPES:
@@ -880,10 +934,10 @@ def resolve_account(sub: str, service: str, account: Optional[str] = None):
     try:
         rc = access.resolve_credential(service, want="byo", sub=sub,
                                        account=account or None)
-    except (access.CredentialUnavailable, access.CompteIntrouvable):
+    except (access.CredentialUnavailable, access.CompteIntrouvable) as e:
         rc = _lent_for_call(sub, service, account)
         if rc is None:
-            raise
+            raise _with_unknown_account_hint(e, service)
     meta = next((a.get("meta") or {} for a in credentials_store.list_accounts(
         rc.entity_type, rc.entity_id, CONNECTOR) if a["account"] == (rc.account or "")),
         None)
@@ -1058,6 +1112,8 @@ def _etape_manquante_for(service: Optional[str]):
         morts = _morts(comptes)
         if morts:
             return f"Sign-in expired for {', '.join(c['account'] for c in morts)} — reconnect"
+        # The SIGNALLED tier only: an on-demand one (`SERVICE_ON_DEMAND_TIER`) is said
+        # by the refusal of the read that needs it, never by the card.
         if service in SERVICE_ADMIN_TIER:
             tier = admin_scopes(service)
             sans = [c["account"] for c in comptes

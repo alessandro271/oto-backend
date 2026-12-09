@@ -4,7 +4,7 @@ Une seule aujourd'hui : `POST /api/receivers/apollo/phones/{token}`, où Apollo 
 les téléphones d'un reveal (`apollo_receiver.py` décide, cette route adapte).
 
 Écrite à la main, hors de la couche capacité, pour la raison du webhook des agents
-(`api/hooks.py`) et de celui de Mollie (`api/billing.py`) : le corps est du JSON LIBRE,
+(`api/hooks.py`) : le corps est du JSON LIBRE,
 que l'adaptateur de capacité refuserait champ par champ (`unknown_fields`), et
 l'appelant n'a pas de JWT. **L'autorisation EST le jeton du chemin** — 256 bits,
 propre à une commande, jamais stocké en clair, et masqué dans le journal comme tout

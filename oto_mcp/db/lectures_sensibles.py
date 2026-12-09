@@ -70,6 +70,8 @@ DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = (
 #: La durée de conservation la plus courte que la plateforme peut poser.
 JOURS_MIN = 180
 JOURS_MAX = 3650
+#: La durée appliquée à une org qui n'en a pas de posée : un an.
+JOURS_DEFAUT = 365
 
 
 def poser_ajout_seul(conn) -> bool:
@@ -112,6 +114,16 @@ def annoncer_ecriture(conn) -> None:
     identifiant de transaction ne doit être attribué (le lecteur en dépend ; un
     `SET LOCAL` n'en attribue pas)."""
     conn.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", VERROU_ECRITURE)
+
+
+def role_de_membre(org_id: int, sub: str) -> Optional[str]:
+    """Le rôle de `sub` dans l'org par sa SEULE ligne `org_members`, ou None : la garde
+    d'une lecture sensible n'admet qu'une personne membre, quoi qu'on ajoute un jour à
+    `org_store.get_org_role` (qui y joint déjà le compte de service de l'org)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT org_role FROM org_members WHERE org_id = %s AND sub = %s",
+                           (org_id, sub)).fetchone()
+        return row["org_role"] if row else None
 
 
 def ecrire(lignes: list[dict]) -> int:
@@ -187,7 +199,7 @@ def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
 # ── conservation : la durée posée par la plateforme pour chaque org ─────────────
 
 def conservation(org_id: int) -> Optional[dict]:
-    """`{jours, pose_le, pose_par}` posé par l'org, ou None (rien n'est purgé)."""
+    """`{jours, pose_le, pose_par}` posé pour l'org, ou None (`JOURS_DEFAUT` s'applique)."""
     with _connect() as conn:
         return conn.execute(
             "SELECT jours, pose_le, pose_par FROM lectures_sensibles_conservation "
@@ -210,24 +222,26 @@ def poser_conservation(org_id: int, jours: int, pose_par: str) -> dict:
     return {**r, "avant": avant["jours"] if avant else None}
 
 
-_ECHUE = ("l.org_id = c.org_id AND l.lu_le < now() - make_interval(days => c.jours)")
+#: Une ligne échue : plus ancienne que la durée posée pour son org, ou que
+#: `JOURS_DEFAUT` quand l'org n'en a pas.
+_ECHUE = ("l.lu_le < now() - make_interval(days => COALESCE((SELECT c.jours FROM "
+          "lectures_sensibles_conservation c WHERE c.org_id = l.org_id), %s))")
 
 
 def compter_purgeables() -> int:
     with _connect() as conn:
         return int(conn.execute(
-            "SELECT count(*) AS n FROM lectures_sensibles l "
-            f"JOIN lectures_sensibles_conservation c ON {_ECHUE}").fetchone()["n"])
+            f"SELECT count(*) AS n FROM lectures_sensibles l WHERE {_ECHUE}",
+            (JOURS_DEFAUT,)).fetchone()["n"])
 
 
 def purger() -> int:
     """La SEULE suppression du journal : les lignes plus anciennes que la durée posée
-    pour leur org. Une org sans durée posée ne perd rien."""
+    pour leur org, ou qu'un an (`JOURS_DEFAUT`) quand l'org n'en a pas de posée."""
     with _connect() as conn:
         with conn.transaction():
             # Le seul DELETE que le déclencheur d'ajout seul laisse passer : drapeau LOCAL
             # à cette transaction, rien d'autre ne le pose.
             conn.execute("SELECT set_config(%s, 'on', true)", (DRAPEAU_PURGE,))
             return conn.execute(
-                "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation c "
-                f"WHERE {_ECHUE}").rowcount
+                f"DELETE FROM lectures_sensibles l WHERE {_ECHUE}", (JOURS_DEFAUT,)).rowcount

@@ -502,7 +502,6 @@ _SORTIES_ADMISES = {
     ("oto_mcp/fod/http.py", "httpx"): "service de données déclaré par l'opérateur",
     ("oto_mcp/fod/juris.py", "httpx"): "service de données déclaré par l'opérateur",
     ("oto_mcp/fod/loi.py", "httpx"): "service de données déclaré par l'opérateur",
-    ("oto_mcp/mollie_client.py", "httpx"): "hôte fixe du prestataire de paiement",
     ("oto_mcp/tools/fr.py", "requests"): "hôte fixe du registre public des entreprises",
     ("oto_mcp/tools/fullenrich.py", "requests"): "hôte fixe de l'API FullEnrich",
     ("oto_mcp/tools/jev.py", "requests"): "hôte fixe de la passerelle de modèles",
