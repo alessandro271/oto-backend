@@ -71,7 +71,7 @@ def register(mcp: FastMCP) -> None:
         return GoCardlessClient(api_key=key)
 
     @mcp.tool()
-    def gocardless_creditors() -> list:
+    def gocardless_creditors() -> list[object]:
         """GoCardless merchant accounts (collecting account)."""
         return _client().list_creditors()
 
@@ -82,7 +82,7 @@ def register(mcp: FastMCP) -> None:
         mandate: Optional[str] = None,
         customer: Optional[str] = None,
         since: Optional[str] = None,
-    ) -> list:
+    ) -> list[object]:
         """List of direct debits (1 page).
 
         Args:
@@ -153,7 +153,7 @@ def register(mcp: FastMCP) -> None:
         mandate: Optional[str] = None,
         action: Optional[str] = None,
         limit: int = 50,
-    ) -> list:
+    ) -> list[object]:
         """Events timeline. Failure reason: action='failed' on a payment."""
         return _client().list_events(
             payment=payment, mandate=mandate, action=action, limit=limit,
@@ -179,7 +179,7 @@ def register(mcp: FastMCP) -> None:
     def gocardless_failed(
         since: Optional[str] = None,
         limit: int = 200,
-    ) -> list:
+    ) -> list[object]:
         """Rejected direct debits, enriched, in a single call.
 
         Returns one row per failure with customer (name/email), amount,
