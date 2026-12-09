@@ -36,7 +36,7 @@ from ..connectors import api_operations as store
 from ..db import api_apps as api_apps_store
 from . import api as api_tool
 from .api_ops import (_auth_header, _bad, _definition, _org_connectors, _require_admin,
-                       _resolved, _sub, refuse_foreign)
+                       _resolved, _sub, refuse_foreign, refuse_mcp)
 from .lecture import ACTE
 
 #: What each op reads; any other argument given is refused by name.
@@ -120,6 +120,9 @@ def _action(sub: str, operation: Optional[str]):
         raise _bad("`api_act(op=\"call\")` needs `operation` — the action's name, "
                    "from `api(op=\"list\")`.")
     rc = _resolved(_account_for(sub, operation))
+    # Before `find`: an MCP server has no saved action, so "no action … available:
+    # none yet" would hide the way to its tools — for the call and for `action_jugee`.
+    refuse_mcp(rc)
     d = _definition(rc)
     found = custom_ops.find(d["operations"], operation)
     if found is None:
@@ -162,6 +165,7 @@ def _request(method: Optional[str], path: Optional[str], params: Optional[dict],
     if errs:
         raise _bad("; ".join(errs))
     rc = _resolved()
+    refuse_mcp(rc)
     api_tool.refuse_write(rc.fields, verb)
     plan = {"method": verb, "path": path, "query": params or {}, "body": body}
     if dry_run:

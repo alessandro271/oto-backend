@@ -114,6 +114,10 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.embeddings.EMBED_FILE,    # file d'indexation : réservations, échecs, tokens du jour
     schema.users.EMPREINTES_2FA,     # empreinte des facteurs de double authentification d'un compte
     schema.users.REVOCATIONS_COMPTES,  # instant avant lequel les jetons d'un compte sont refusés
+    schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
+    schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
+    schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
+    schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)
