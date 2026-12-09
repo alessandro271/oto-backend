@@ -111,15 +111,16 @@ MODELES: tuple[Modele, ...] = (
     # d'environnement du worker (celle du serveur GPU), sans mesure ni refacturation —
     # l'instance paie sa machine à l'heure, pas au jeton. Famille PRIVÉE
     # (`FAMILLES_PRIVEES`) : absente du catalogue des orgs qu'aucun worker de la famille
-    # ne sert, ce qui la réserve aux orgs nommées par `OTO_RUNNER_ORGS` de ce worker.
-    # Plafond de complétion : le modèle raisonne, et ce raisonnement partage le plafond
-    # avec la réponse (au banc, ~750 jetons de réflexion par réponse courte).
-    # `effort="none"` : sans lui, le serveur applique le défaut du modèle (niveau 0,9 :
-    # il raisonne longuement, ~750 jetons par réponse courte) ; le runner envoie
-    # `reasoning_effort` tel quel à un hôte qui n'est pas un routeur, `none` compris
-    # (vérifié par le rendu du gabarit du serveur llama.cpp). L'adaptateur interne a
-    # été entraîné à ce niveau.
-    Modele("thinkingmachines/inkling-2-mini:self-hosted", "Inkling 2 Mini (GPU de l'instance)",
+    # ne sert, et son worker nomme toujours les orgs qu'il sert (`org_ids`).
+    # Le serveur sert le modèle sous CET id : le runner l'envoie tel quel en `model`
+    # (llama.cpp en mono-modèle l'ignore, vLLM le refuse s'il diffère de
+    # `--served-model-name`).
+    # `effort="none"` : sans lui, le serveur applique le défaut du modèle (niveau 0,9), qui
+    # raisonne longuement — au banc, ~750 jetons de réflexion par réponse courte, pris sur
+    # le plafond de complétion qu'ils partagent avec la réponse. Le runner envoie
+    # `reasoning_effort` tel quel à un hôte qui n'est pas un routeur, `none` compris :
+    # vérifié au rendu du gabarit de llama.cpp seulement, pas sur vLLM.
+    Modele("thinkingmachines/inkling-2-mini:self-hosted", "Inkling 2 Mini (self-hosted)",
            "self_hosted", effort="none", max_output_tokens=8192),
     # ⚠️ L'ABONNEMENT de la personne (OTO-130), pas une clé : ces travaux tournent
     # dans SON sandbox, sur le programme Claude Code officiel où elle s'est
@@ -148,6 +149,10 @@ FAMILLES = frozenset(m.family for m in MODELES)
 #: (`OTO_RUNNER_ORGS`) pour un essai ; sans ce filtre, toutes les autres verraient un
 #: modèle « non servi » qu'elles ne pourront jamais choisir.
 FAMILLES_PRIVEES = frozenset({"self_hosted"})
+#: Les ids que tout refus peut NOMMER (`invalid_model`, `model_required`, `unknown_model`) :
+#: le catalogue hors familles privées. Un refus est servi à toutes les orgs ; y lister un
+#: modèle privé l'annoncerait là où il ne sera jamais servi.
+IDS_PUBLICS = tuple(m.id for m in MODELES if m.family not in FAMILLES_PRIVEES)
 
 
 #: Les familles servies par l'abonnement PERSONNEL de quelqu'un. La convention de
@@ -191,7 +196,7 @@ HOTES: dict[str, tuple[str, str]] = {
     "parasail": ("Parasail", "us"),
     "gmicloud": ("GMI Cloud", "us"),
     #: Le GPU que l'instance fait tourner elle-même, dans sa région européenne.
-    "self_hosted": ("GPU de l'instance", "eu"),
+    "self_hosted": ("Self-hosted", "eu"),
 }
 #: Qui a CONSTRUIT le modèle, et son pays (ISO) — distinct d'où il tourne : un modèle
 #: chinois peut tourner aux États-Unis. Clé : la famille, ou le préfixe de l'id
