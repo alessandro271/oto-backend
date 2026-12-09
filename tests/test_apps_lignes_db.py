@@ -491,3 +491,144 @@ def test_op_roles_dit_a_l_ecran_ce_que_chaque_role_borne(monde):
     assert par_role["contact"]["rows"] == {"fiches": {"contact_email": "$email"}}
     assert par_role["free"]["rows"] is None
     assert out["tables"] == {"fiches": str(m["ns_id"])}
+
+
+# ── Plusieurs partages : rôle, périmètre et accès par l'app sur le même ensemble ─
+
+def _membre_d_un_partage(m, principal_type):
+    """Un nouveau lecteur `p4`, dans SA propre org, qui tient l'app par un partage
+    d'ORG (son org) ou d'ÉQUIPE : accès par l'app et périmètre (P-2) posés sur CE
+    partage-là, aucun sur lui en personne."""
+    from oto_mcp import db, group_store, org_store
+    p4 = f"p4_{uuid.uuid4().hex[:6]}"
+    db.upsert_user(p4, email=f"{p4}@example.test")
+    org4 = org_store.create_org(f"org_{p4}", created_by=p4)
+    org_store.add_org_member(org4, p4, "org_member")
+    m["orgs"][p4] = org4
+    if principal_type == "org":
+        pid = str(org4)
+    else:
+        pid = str(group_store.create_group(org4, f"eq_{p4}", created_by=p4))
+        group_store.add_group_member(int(pid), p4)
+    db.grant_resource("app", str(m["app"]), principal_type, pid, role="contributor",
+                      granted_by=m["auteur"])
+    _apps(m, m["auteur"], op="grant_through_app", principal_type=principal_type,
+          principal_id=pid)
+    _apps(m, m["auteur"], op="set_scope", principal_type=principal_type, principal_id=pid,
+          scope={"fiches": {"partner_id": "P-2"}})
+    return p4
+
+
+@pytest.mark.parametrize("principal_type", ["org", "group"])
+def test_un_partage_nominatif_sans_perimetre_n_ouvre_pas_l_acces_du_partage_large(
+        monde, principal_type):
+    """L'accès par l'app ouvert sur le partage d'org (ou d'équipe) qui porte le
+    périmètre ne sert pas le partage nominatif retenu, qui n'en porte aucun : sans quoi
+    le lecteur lirait toutes les lignes."""
+    from oto_mcp import db
+    m = monde
+    p4 = _membre_d_un_partage(m, principal_type)
+    assert _noms(m, p4) == ["Beta"]
+    db.grant_resource("app", str(m["app"]), "user", p4, role="contributor",
+                      granted_by=m["auteur"])
+    e = _refus(_lire, m, p4)
+    assert e.status == 403
+    # Le partage nominatif ouvert à son tour, sans périmètre : c'est lui qui dit ce
+    # qu'il voit — rôle partner, `$share` sans valeur sur ce partage : rien.
+    _apps(m, m["auteur"], op="grant_through_app", principal_type="user", principal_id=p4)
+    assert _noms(m, p4) == []
+    _apps(m, m["auteur"], op="set_scope", principal_type="user", principal_id=p4,
+          scope={"fiches": {"partner_id": "P-1"}})
+    assert _noms(m, p4) == ["Alpha"]
+
+
+# ── Un partage Edit ou Manage ne prend ni périmètre ni accès par l'app ───────────
+
+def test_un_perimetre_ne_se_pose_pas_sur_un_partage_editeur(monde):
+    from oto_mcp import db
+    m = monde
+    db.grant_resource("app", str(m["app"]), "user", m["p3"], role="editor",
+                      granted_by=m["auteur"])
+    e = _refus(_apps, m, m["auteur"], op="set_scope", principal_type="user",
+               principal_id=m["p3"], scope={"fiches": {"partner_id": "P-1"}})
+    assert (e.status, e.code) == (400, "editor_share")
+    # Le retirer reste permis (rien ne s'ouvre).
+    _apps(m, m["auteur"], op="set_scope", principal_type="user", principal_id=m["p3"])
+
+
+# ── Gardes nommées ───────────────────────────────────────────────────────────────
+
+def test_un_champ_du_perimetre_ne_se_change_pas(monde):
+    m = monde
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
+          role="free")
+    _apps(m, m["auteur"], op="set_scope", principal_type="user", principal_id=m["p3"],
+          scope={"fiches": {"status": "open"}})
+    g = m["lignes"]["Gamma"]
+    e = _refus(_consentir, m, m["p3"], action="write_cell", table="fiches", row_id=g["_id"],
+               field="status", value="won", expected_revision=g["_revision"])
+    assert (e.status, e.code) == (403, "row_scope_field")
+
+
+@pytest.mark.parametrize("op", ["set_role", "set_scope", "grant_through_app",
+                                "revoke_through_app"])
+def test_sans_principal_refuse(monde, op):
+    m = monde
+    e = _refus(_apps, m, m["auteur"], op=op)
+    assert (e.status, e.code) == (400, "missing_principal")
+    e = _refus(_apps, m, m["auteur"], op=op, principal_type="user")
+    assert e.code == "missing_principal"
+
+
+# ── Rôle + périmètre + prêt (`op=act_as`) : le prêt ne lit jamais plus de lignes ──
+
+def test_le_pret_ne_lit_jamais_plus_de_lignes_que_le_perimetre(monde):
+    """Le lecteur n'a ni partage du tableau ni accès par l'app : seul le prêt de
+    l'auteur le sert. Son rôle et son périmètre bornent pourtant tout ce que le prêt
+    lit, écrit et ajoute — le prêt change QUI lit, jamais QUELLES lignes."""
+    from oto_mcp import db
+    m = monde
+    # Un tableau se prête déclaré AVEC sa liste de champs.
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET manifest = jsonb_set(manifest, '{tables,fiches,fields}', "
+                     "'[\"name\", \"partner_id\", \"status\"]'::jsonb) WHERE id = %s",
+                     (m["app"],))
+    for p in ("p1", "p2", "p3"):
+        _apps(m, m["auteur"], op="revoke_through_app", principal_type="user",
+              principal_id=m[p])
+    e = _refus(_lire, m, m["p1"])
+    assert e.code == "app_author_not_lending"
+    db.apps.poser_apps_act_as(m["org"], True)
+    rev = _apps(m, m["auteur"], op="get")["app"]["rev"]
+    vu = _apps(m, m["auteur"], op="act_as", enabled=True, expected_rev=rev)["app"]
+    assert vu["acts_as"]["tables"] == {"fiches": None}
+    # Lire : sa fiche seule, partout (lignes, agrégat, lot, filtre de l'app).
+    assert _noms(m, m["p1"]) == ["Alpha"]
+    assert _noms(m, m["p2"]) == ["Beta"]
+    assert _noms(m, m["p3"]) == []                     # `$share` sans valeur : rien
+    assert _noms(m, m["p1"], options={"filter": {"partner_id": "P-2"}}) == []
+    groupes = _appel(m, m["p1"], action="read_aggregate", table="fiches")["groups"]
+    assert sum(g.get("count", 0) for g in groupes) == 1
+    lot = _appel(m, m["p1"], action="batch", reads=[
+        {"id": "a", "action": "read_rows", "table": "fiches"}])["results"][0]
+    assert [x["name"] for x in lot["rows"]] == ["Alpha"]
+    # Écrire la fiche du voisin : la ligne absente, comme sans prêt.
+    b = m["lignes"]["Beta"]
+    e = _refus(_consentir, m, m["p1"], action="write_cell", table="fiches", row_id=b["_id"],
+               field="status", value="won", expected_revision=b["_revision"])
+    assert (e.status, e.code) == (404, "row_not_found")
+    # La sienne : écrite avec les droits prêtés.
+    a = m["lignes"]["Alpha"]
+    out = _geste(m, m["p1"], action="write_cell", table="fiches", row_id=a["_id"],
+                 field="status", value="won", expected_revision=a["_revision"])
+    assert out["row"]["status"] == "won" and out["through_app"] is True
+    # Ajouter : la ligne naît dans son périmètre, quoi que l'app envoie.
+    out = _geste(m, m["p1"], action="add_row", table="fiches",
+                 values={"name": "Delta", "partner_id": "P-2"})
+    assert out["row"]["partner_id"] == "P-1"
+    assert _noms(m, m["p1"]) == ["Alpha", "Delta"]
+    assert _noms(m, m["p2"]) == ["Beta"]
+    # Un rôle sans `rows` ni périmètre posé, par le même prêt : tout ce que l'app déclare.
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
+          role="free")
+    assert _noms(m, m["p3"]) == ["Alpha", "Beta", "Delta", "Gamma"]

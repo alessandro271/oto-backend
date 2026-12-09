@@ -60,6 +60,8 @@ MAX_HTML = 1_000_000
 MAX_TITLE = 200
 MAX_PROJECTS = 200
 _THUMB_KEYS = {"image", "color", "emoji", "design"}
+# Les rôles de partage qui MODIFIENT l'app (plan contenu `write`, `db/datastore_ns.py`).
+_ROLES_EDITEURS = frozenset({"editor", "manager"})
 _ECRITURES = frozenset({"create", "update", "patch", "archive", "unarchive", "restore",
                         "file", "unfile", "publish", "delete_draft", "set_drafts",
                         "act_as", "set_role", "set_scope", "grant_through_app",
@@ -837,15 +839,14 @@ def _lectures(sub: str, inp: AppInput) -> dict:
         ns_ids = sorted({int(t) for t in inp.tables})
         _require(all(gere(n) for n in ns_ids), "forbidden",
                  "Only who can share these tables reads who read them.", 403)
-        return {"reads": [_ligne_lue(r) for r in db.apps.reads_of_tables(ns_ids, jours)]}
+        lignes = db.apps.reads_of_tables(ns_ids, jours)
+        titres = _apps_lisibles(sub, lignes)
+        return {"reads": [_ligne_lue(r, titres=titres) for r in lignes]}
     app = db.apps.get(int(inp.app_id))
     if app is not None and ownership.can_govern(sub, APP_RTYPE, str(app["id"])):
         org_suspension.exiger(org_de_l_app(app))
         decl = app.get("manifest", {}).get("tables") or {}
-        ns_ids = None
-        if inp.tables:
-            ns_ids = sorted({int(decl[t]["table"]) if t in decl else int(t)
-                             for t in inp.tables if t in decl or str(t).isdigit()})
+        ns_ids = sorted(set(_numeros_de_tableaux(decl, inp.tables))) if inp.tables else None
         alias = {str(t.get("table")): a for a, t in decl.items() if isinstance(t, dict)}
         return {"reads": [_ligne_lue(r, alias) for r in
                           db.apps.reads_of_app(int(app["id"]), jours, ns_ids)]}
@@ -866,11 +867,34 @@ def _lectures(sub: str, inp: AppInput) -> dict:
                  f"App {inp.app_id} doesn't exist or isn't shared with you.", 404)
         raise AuthzDenied(403, "forbidden", "Only who manages this app, or the tables it "
                           "reads, reads its journal.")
-    return {"reads": [_ligne_lue(r) for r in lignes if int(r["ns_id"]) in gouvernes]}
+    # Jugé APRÈS les refus ci-dessus : à qui ne gouverne rien, le même refus qu'avant.
+    _require(all(str(t).isdigit() for t in inp.tables or ()), "undeclared_table",
+             "Without managing the app, name its tables by number in `tables`.")
+    lues = [r for r in lignes if int(r["ns_id"]) in gouvernes]
+    titres = _apps_lisibles(sub, lues)
+    return {"reads": [_ligne_lue(r, titres=titres) for r in lues]}
 
 
-def _ligne_lue(r: dict, alias: Optional[dict] = None) -> dict:
-    return {"app_id": r["app_id"], "app_title": r["app_title"],
+def _apps_lisibles(sub: str, lignes: list[dict]) -> set[int]:
+    """Les apps de ces lignes du journal que `sub` lit : leur titre se dit à lui seul —
+    le gérant d'un tableau qui ne lit pas une app voit qu'elle l'a lu, pas son nom."""
+    return {a for a in {int(r["app_id"]) for r in lignes} if _can(sub, a, "read")}
+
+
+def _numeros_de_tableaux(decl: dict, noms: list) -> list[int]:
+    """Des tableaux nommés par l'app (`decl`, son manifeste) ou par numéro ; un nom que
+    l'app ne déclare pas est refusé, jamais ignoré."""
+    inconnus = [str(t) for t in noms if t not in decl and not str(t).isdigit()]
+    _require(not inconnus, "undeclared_table",
+             f"This app declares no table named {', '.join(inconnus)}.")
+    return [int(decl[t]["table"]) if t in decl else int(t) for t in noms]
+
+
+def _ligne_lue(r: dict, alias: Optional[dict] = None,
+               titres: Optional[set[int]] = None) -> dict:
+    return {"app_id": r["app_id"],
+            "app_title": (r["app_title"] if titres is None or int(r["app_id"]) in titres
+                          else None),
             "table_id": str(r["ns_id"]), "table_name": r["table_name"],
             **({"table": alias.get(str(r["ns_id"]))} if alias is not None else {}),
             "sub": r["sub"], "email": r["email"], "access": r["access"],
@@ -910,14 +934,23 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
     if inp.op in ("set_role", "set_scope", "grant_through_app", "revoke_through_app"):
         _require(inp.principal_type is not None and bool(inp.principal_id), "missing_principal",
                  "`principal_type` and `principal_id` name who the app is shared with.")
+    if inp.op == "grant_through_app" or (inp.op == "set_scope" and inp.scope):
+        # Qui MODIFIE l'app (Edit, Manage) n'est borné ni par un rôle ni par un
+        # périmètre, et l'app ne lui ouvre aucun tableau (`apps_appel._ouvre_par_l_app`) :
+        # le poser sur son partage ne vaudrait rien — refusé plutôt qu'ignoré.
+        partage = next((g for g in db.apps.app_role_grants(str(row["id"]))
+                        if (g["principal_type"], g["principal_id"])
+                        == (inp.principal_type, str(inp.principal_id))), None)
+        _require(partage is None or partage["role"] not in _ROLES_EDITEURS, "editor_share",
+                 "They can change this app (Edit or Manage): a scope or access through "
+                 "the app wouldn't bound them. Share the tables with them, or share the "
+                 "app with them as View or Use.")
     if inp.op in ("grant_through_app", "revoke_through_app"):
         vivants = {(g["principal_type"], g["principal_id"])
                    for g in db.apps.app_role_grants(str(row["id"]))}
         if inp.op == "revoke_through_app" and inp.tables:
             # Des tableaux nommés (noms de l'app, ou numéros) : ceux-là seulement.
-            decl = manifest.get("tables") or {}
-            ns = [int(decl[t]["table"]) if t in decl else int(t) for t in inp.tables
-                  if t in decl or str(t).isdigit()]
+            ns = _numeros_de_tableaux(manifest.get("tables") or {}, inp.tables)
             db.apps.revoke_through_app_tables(int(row["id"]), inp.principal_type,
                                               str(inp.principal_id), ns)
         elif inp.op == "revoke_through_app":

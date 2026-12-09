@@ -329,3 +329,52 @@ def test_une_section_nommee_dans_le_commun_avertit():
     w = _S.noms_dans_le_commun(_ROLES, '<script data-oto-section="*">'
                                        'if (access.sections.includes("admin")) secret()</script>')
     assert w and "admin" in w[0]
+
+
+# ── Le mode strict découpe comme le navigateur, du côté sûr ──────────────────────
+
+@pytest.mark.parametrize("html", [
+    # Un `-->` caché dans une valeur d'attribut d'une balise lue DANS un commentaire :
+    # pour le navigateur, le commentaire finit là, et le script qui suit est vivant.
+    '<!-- <a title="--> <script>go()</script> ">',
+    '<!--> <script>go()</script>',
+    '<!---> <script>go()</script>',
+    '<!-- x --!> <script>go()</script>',
+    '<? <a title="?>"> <script>go()</script>',
+    # Le texte « brut » qui n'en est pas un : auto-fermé en SVG, ignoré dans un select.
+    '<svg><style data-oto-section="*"/></svg><script>go()</script><style></style>',
+    '<select><style data-oto-section="*"></select><script>go()</script></style>',
+])
+def test_strict_ne_se_laisse_pas_avaler_un_script(html):
+    assert any("<script>" in x for x in _S.non_classes(html)), html
+
+
+def test_strict_ne_lit_pas_un_commentaire_comme_du_balisage():
+    assert _S.non_classes('<!-- <script>go()</script> -->') == []
+
+
+@pytest.mark.parametrize("html", [
+    '<iframe srcdoc="&lt;script&gt;go()&lt;/script&gt;"></iframe>',
+    '<a href="javascript:go()">x</a>',
+    '<a href=" JaVa&#x09;Script:go()">x</a>',
+    '<form action="javascript:go()"></form>',
+])
+def test_srcdoc_et_javascript_non_classes_sont_nommes(html):
+    assert _S.non_classes(html), html
+    marque = html.replace(">", ' data-oto-section="*">', 1)
+    assert _S.non_classes(marque) == [], marque
+
+
+@pytest.mark.parametrize("typ", ["text/x-mustache", "text/x-handlebars-template",
+                                 "text/template", "text/html", "application/json"])
+def test_un_script_qui_n_est_pas_du_js_est_relu(typ):
+    html = (f'<script type="{typ}" data-oto-section="*">'
+            '<div data-oto-section="admin">secret</div></script>')
+    assert "secret" not in retirer(html, [])
+    assert "secret" in retirer(html, ["admin"])
+
+
+@pytest.mark.parametrize("typ", ["", "text/javascript", "module", "TEXT/JavaScript"])
+def test_un_script_js_n_est_pas_relu(typ):
+    html = f'<script type="{typ}">var t = \'<div data-oto-section="admin">x</div>\';</script>'
+    assert retirer(html, []) == html

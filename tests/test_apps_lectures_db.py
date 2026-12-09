@@ -282,3 +282,32 @@ def test_la_purge_retire_au_dela_de_180_jours(monde):
     assert set(_journal(m)) == {(m["partenaire"], "app"), (m["auteur"], "own")}
     assert maintenance.app_reads()["purged"] >= 1
     assert set(_journal(m)) == {(m["partenaire"], "app")}
+
+
+def test_le_gerant_du_tableau_qui_ne_lit_pas_l_app_n_en_voit_pas_le_titre(monde):
+    """Il voit qu'une app a lu son tableau, et qui — pas le nom d'une app qu'il ne lit pas."""
+    from oto_mcp import db
+    m = monde
+    _lire(m, m["partenaire"])
+    g = _nouveau("gt")
+    db.grant_resource("datastore_namespace", str(m["ns_id"]), "user", g, role="manager",
+                      granted_by=m["auteur"])
+    for out in (_apps(m, g, op="reads")["reads"],
+                _apps(m, g, op="reads", app_id=None, tables=[str(m["ns_id"])])["reads"]):
+        assert [(r["app_id"], r["app_title"]) for r in out] == [(m["app"], None)]
+    # Le gérant de l'app, qui la lit, en voit le titre.
+    assert {r["app_title"] for r in _apps(m, m["auteur"], op="reads")["reads"]} \
+        == {db.apps.get(m["app"])["title"]}
+
+
+def test_un_nom_de_tableau_inconnu_est_refuse(monde):
+    m = monde
+    _lire(m, m["partenaire"])
+    e = _refus(_apps, m, m["auteur"], op="reads", tables=["fiches", "inconnu"])
+    assert (e.status, e.code) == (400, "undeclared_table")
+    assert _apps(m, m["auteur"], op="reads", tables=["fiches"])["reads"]
+    e = _refus(_apps, m, m["auteur"], op="revoke_through_app", principal_type="user",
+               principal_id=m["partenaire"], tables=["inconnu"])
+    assert (e.status, e.code) == (400, "undeclared_table")
+    # Rien n'a été retiré : il lit toujours par l'app.
+    assert _lire(m, m["partenaire"])["rows"]

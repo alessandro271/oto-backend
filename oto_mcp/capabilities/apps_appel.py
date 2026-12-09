@@ -361,8 +361,9 @@ def _au_role(sub: str, app: dict, as_role: Optional[str]) -> dict:
         if as_role not in (manifest.get("roles") or {}):
             raise _refus(400, "unknown_role", f"This app declares no role “{as_role}”.")
         # L'éditeur qui ESSAIE un rôle n'a pas de partage retenu : `$email` se résout
-        # sur SA propre adresse vérifiée, `$share` ne trouve rien (aucune ligne).
-        choix = {"editeur": False, "role": as_role, "portees": []}
+        # sur SA propre adresse vérifiée, `$share` ne trouve rien (aucune ligne), et
+        # l'app ne lui ouvre aucun tableau.
+        choix = {"editeur": False, "role": as_role, "portees": [], "partages": []}
     else:
         choix = apps_roles.choix_du_lecteur(sub, app)
     role = choix["role"]
@@ -372,7 +373,7 @@ def _au_role(sub: str, app: dict, as_role: Optional[str]) -> dict:
     lignes = ({} if choix["editeur"] else apps_roles.lignes_du_lecteur(
         manifest, role, choix["portees"], lambda: _email_verifie(sub)))
     return {**app, "manifest": apps_roles.resserrer(manifest, role), "app_role": role,
-            "row_scope": lignes}
+            "row_scope": lignes, "partages_retenus": choix["partages"]}
 
 
 def _email_verifie(sub: str) -> Optional[str]:
@@ -1273,25 +1274,40 @@ def _appel(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
         return out
 
 
+def _ouvre_par_l_app(sub: str, app: dict) -> bool:
+    """L'app peut-elle ouvrir un tableau à `sub` : il en tient un partage RETENU
+    (`apps_roles.choix_du_lecteur`, celui qui donne son rôle et son périmètre) et il ne
+    la modifie pas. Un éditeur n'est borné ni par un rôle ni par un périmètre : l'app
+    ne lui ouvre rien, il lit par ses propres partages (`docs/apps.md` § Accès par
+    l'app)."""
+    return bool(app.get("partages_retenus")) and not ownership.can_access(
+        sub, APP_RTYPE, str(app["id"]), "write")
+
+
 def _par_l_app(sub: str, app: dict):
     """La portée de l'accès PAR L'APP (`datastore/par_l_app.py`) pour cet appel : les
-    seuls tableaux du manifeste resserré au rôle du lecteur, au droit que l'un de ses
-    principals y tient par CETTE app (`app_table_access`, tant qu'il tient un partage
-    vivant de l'app) — en écriture seulement si l'app y écrit (`set` ou `add`). Lu une
-    fois par tableau et par appel."""
+    seuls tableaux du manifeste resserré au rôle du lecteur, au droit que tient par
+    CETTE app (`app_table_access`, tant qu'il est un partage vivant de l'app) l'un des
+    partages RETENUS pour son rôle et son périmètre (`_ouvre_par_l_app`) — en écriture
+    seulement si l'app y écrit (`set` ou `add`). Lu une fois par tableau et par appel."""
     from ..datastore import par_l_app
 
     tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()
               if isinstance(t, dict)}
     vus: dict[str, Optional[str]] = {}
+    ouvre: list[bool] = []
 
     def droit(ns: str) -> Optional[str]:
         # Paresseux : un appel que le lecteur sert seul ne lit rien de plus.
         if ns not in tables:
             return None
+        if not ouvre:
+            ouvre.append(_ouvre_par_l_app(sub, app))
+        if not ouvre[0]:
+            return None
         if ns not in vus:
-            principaux = list(ownership.accessor_scope(sub).principal_pairs())
-            d = db.apps.through_app_access(int(app["id"]), int(ns), principaux)
+            d = db.apps.through_app_access(int(app["id"]), int(ns),
+                                           app["partages_retenus"])
             # Le manifeste et ses rôles sont la SEULE frontière d'un lecteur par l'app :
             # elle ne vaut que tant que leur auteur (le dernier à les avoir écrits,
             # `updated_by`, ou `draft_by` pour l'aperçu) peut PARTAGER ce tableau. Un
@@ -1319,8 +1335,10 @@ def _droit_du_run(sub: str, ns: str) -> Optional[str]:
     pas par `set` / `add`), seulement d'un tableau que le rôle ouvre ENTIER (sans liste
     de champs) — sinon l'agent verrait des champs que son lanceur ne voit pas —, et
     JAMAIS d'un tableau où le lanceur a un périmètre de lignes (il verrait les lignes
-    des autres)."""
-    from .. import verrou_org
+    des autres). Comme l'appel aussi (`_app_pour`, `_table`) : l'org de l'app n'est pas
+    suspendue, et le tableau vit toujours dans cette org (un tableau transféré ailleurs
+    ne se lit plus par elle)."""
+    from .. import org_suspension, verrou_org
 
     v = verrou_org.travail_de_la_requete()
     if v is None or v.job_id is None or v.sub != sub:
@@ -1332,7 +1350,12 @@ def _droit_du_run(sub: str, ns: str) -> Optional[str]:
     if (app is None or app.get("archived_at") is not None or not app.get("updated_by")
             or not ownership.can_access(sub, APP_RTYPE, str(app_id), "read")):
         return None
+    org = org_de_l_app(app)
+    if org_suspension.etat(org) is not None or not tableau_de_l_org(str(ns), org):
+        return None
     app = _au_role(sub, app, None)
+    if not _ouvre_par_l_app(sub, app):
+        return None
     t = next((t for t in (app["manifest"].get("tables") or {}).values()
               if isinstance(t, dict) and str(t.get("table")) == str(ns)), None)
     if t is None or t.get("fields") is not None:
@@ -1343,8 +1366,7 @@ def _droit_du_run(sub: str, ns: str) -> Optional[str]:
         return None
     if not ownership.can_govern(app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, str(ns)):
         return None
-    d = db.apps.through_app_access(int(app_id), int(ns),
-                                   list(ownership.accessor_scope(sub).principal_pairs()))
+    d = db.apps.through_app_access(int(app_id), int(ns), app["partages_retenus"])
     return "read" if d else None
 
 

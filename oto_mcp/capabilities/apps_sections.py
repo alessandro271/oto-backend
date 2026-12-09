@@ -31,8 +31,9 @@ un défaut d'affichage ; retirer trop peu serait une fuite.
 **Ce qui n'est PAS protégé** : le JavaScript et les données hors d'un élément marqué
 (une constante dans un `<script>` non marqué, un gabarit HTML construit en JS, le CSS)
 — le texte d'un script n'est jamais lu comme du balisage. Le contenu d'un `noscript`,
-`noembed`, `noframes`, `iframe` et d'un `<script type="text/template|…html…">` est,
-lui, relu (un niveau) et ses éléments marqués retirés.
+`noembed`, `noframes`, `iframe` et d'un `<script>` qui n'est pas du JavaScript (un `type`
+qui n'en est pas un : `text/template`, `text/x-mustache`, `text/html`…) est, lui, relu
+(un niveau) et ses éléments marqués retirés.
 """
 from __future__ import annotations
 
@@ -61,6 +62,23 @@ BRUTS = frozenset({"script", "style", "textarea", "title", "xmp", "iframe", "noe
                    "noframes", "noscript", "plaintext"})
 # Contenu jamais exécuté comme du JS : relu, un niveau, pour ses propres marques.
 _RELUS = frozenset({"noscript", "noembed", "noframes", "iframe"})
+# Les `type` qui font d'un `<script>` du JavaScript (HTML, « JavaScript MIME type »), et
+# `module`. Tout autre `type` est un BLOC DE DONNÉES, jamais exécuté : un gabarit
+# (`text/template`, `text/x-mustache`, `text/x-handlebars-template`…) que le JS de l'app
+# insère ensuite dans la page — relu comme du balisage.
+_TYPES_JS = frozenset({
+    "", "module", "application/ecmascript", "application/javascript",
+    "application/x-ecmascript", "application/x-javascript", "text/ecmascript",
+    "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+    "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript",
+    "text/livescript", "text/x-ecmascript", "text/x-javascript"})
+
+
+def _bloc_de_donnees(typ: str) -> bool:
+    """Un `<script type=…>` qui n'est pas exécuté (`typ` déjà en minuscules ASCII)."""
+    return typ.strip("\t\n\f\r ").split(";")[0].strip() not in _TYPES_JS
+
+
 # La portée du navigateur (« has an element in scope ») : une fermeture ne traverse
 # pas ces éléments ouverts au-dessus d'elle — elle est ignorée. Pris au large : ignorer
 # à tort retire trop, jamais trop peu.
@@ -376,7 +394,7 @@ def _parcourir(s: str, ouvre: Optional[Callable[[list[list[str]]], bool]],
         elif brut and not relu and fin_contenu is not None and ouvre is not None:
             # Un contenu jamais exécuté comme du JS : relu pour ses propres marques.
             typ = next((_bas(v) for k, v in attrs if k == "type"), "")
-            if nom in _RELUS or (nom == "script" and ("template" in typ or "html" in typ)):
+            if nom in _RELUS or (nom == "script" and _bloc_de_donnees(typ)):
                 bout = fin_contenu if fin_contenu >= 0 else n
                 dedans = s[fin:bout]
                 if _MARQUE.search(dedans):
@@ -480,7 +498,6 @@ def avertissements(manifest: dict, html: Optional[str]) -> list[str]:
 #: La section COMMUNE : toujours servie, à tous les rôles. Réservée (aucun rôle ne la
 #: déclare, `apps_roles.forme`).
 COMMUN = "*"
-_TOUTE_BALISE = re.compile(r"<[a-zA-Z][^\t\n\f\r />]*")
 
 
 def strict(manifest: Optional[dict]) -> bool:
@@ -497,43 +514,117 @@ def _commun(attrs: list[tuple[str, str]]) -> bool:
     return bool(occ) and all(COMMUN in x for x in occ)
 
 
+def _url_javascript(v: str) -> bool:
+    """Une valeur d'attribut qui est une URL `javascript:` telle que le navigateur la lit :
+    entités décodées, blancs et caractères de contrôle retirés, sans casse."""
+    return re.sub(r"[\x00-\x20]", "", _html.unescape(v)).lower().startswith("javascript:")
+
+
 def non_classes(html: Optional[str]) -> list[str]:
-    """Ce qui partirait chez TOUT lecteur sans être classé : chaque `<script>` / `<style>`
-    et chaque balise à gestionnaire `on…=` hors de tout élément marqué d'une section,
-    qui ne porte pas `data-oto-section="*"`. Lu sur ce qui RESTE une fois retirés tous
-    les éléments marqués d'une section (le commun gardé). Pris au large : un faux
-    positif refuse (l'auteur reclasse), un oubli fuirait."""
+    """Ce qui partirait chez TOUT lecteur sans être classé : chaque `<script>` / `<style>`,
+    chaque balise à gestionnaire `on…=`, à `srcdoc` (une page entière, scripts compris) ou
+    à URL `javascript:`, hors de tout élément marqué d'une section, qui ne porte pas
+    `data-oto-section="*"`. Lu sur ce qui RESTE une fois retirés tous les éléments
+    marqués d'une section (le commun gardé).
+
+    Le découpage suit celui du navigateur du côté sûr : un commentaire finit où il finit
+    pour lui (`-->`, `--!>`, `<!-->`, `<!--->`) — jamais une balise lue DANS un
+    commentaire n'avale ce qui le suit ; `<!…>`, `<?…>` et `</…` faux finissent au
+    premier `>`. Le texte d'un `script` / `style` / `textarea`… n'est sauté que là où le
+    navigateur le lit comme du texte : ni auto-fermé (`<style/>`), ni dans un `select`, ni
+    dans du SVG / MathML, où il reste du balisage. Pris au large : un faux positif
+    refuse (l'auteur reclasse), un oubli fuirait.
+
+    Limites connues : le CSS et ses URLs (`style=`, `url(…)`), les URLs `data:` et le JS
+    qui construit du balisage ne sont pas lus — le mode strict ne juge que ce qui part
+    exécutable chez le lecteur sans avoir été classé."""
     if not html:
         return []
     reste = retirer_avec(html, lambda occ: all(COMMUN in x for x in occ)) if _MARQUE.search(html) else html
+    n = len(reste)
     ligne = lambda pos: reste.count("\n", 0, pos) + 1  # noqa: E731
     out: list[str] = []
+    etranger = 0          # svg / math ouverts (au large : jamais moins que le navigateur)
+    dans_select = False   # au large aussi : n'en sort qu'à `</select>`
     i = 0
     while len(out) < MAX_AVERTISSEMENTS:
-        m = _TOUTE_BALISE.search(reste, i)
-        if m is None:
+        j = reste.find("<", i)
+        if j < 0 or j + 1 >= n:
             break
-        b = _balise(reste, m.start(), False)
+        c = reste[j + 1]
+        if c == "!":
+            if reste.startswith("<!--", j):
+                k = j + 4
+                if reste.startswith(">", k):
+                    i = k + 1
+                elif reste.startswith("->", k):
+                    i = k + 2
+                else:
+                    m = _FIN_COMMENTAIRE.search(reste, k)
+                    i = m.end() if m else n
+                continue
+            k = reste.find(">", j + 2)
+            i = k + 1 if k >= 0 else n
+            continue
+        if c == "?":
+            k = reste.find(">", j + 2)
+            i = k + 1 if k >= 0 else n
+            continue
+        if c == "/":
+            if j + 2 >= n:
+                break
+            d = reste[j + 2]
+            if d == ">":
+                i = j + 3
+                continue
+            if not ("a" <= d <= "z" or "A" <= d <= "Z"):
+                k = reste.find(">", j + 2)
+                i = k + 1 if k >= 0 else n
+                continue
+            r = _balise(reste, j, True)
+            if r is None:
+                out.append(f"Line {ligne(j)}: a tag is never closed (`>`): "
+                           "it can't be classified.")
+                break
+            if r[1] in ("svg", "math"):
+                etranger = max(etranger - 1, 0)
+            elif r[1] == "select":
+                dans_select = False
+            i = r[0]
+            continue
+        if not ("a" <= c <= "z" or "A" <= c <= "Z"):
+            i = j + 1
+            continue
+        b = _balise(reste, j, False)
         if b is None:
             # Une balise que le texte coupe : on ne sait pas ce qu'elle porte — refusé.
-            out.append(f"Line {ligne(m.start())}: a tag is never closed (`>`): "
+            out.append(f"Line {ligne(j)}: a tag is never closed (`>`): "
                        "it can't be classified.")
             break
-        fin, nom, attrs = b[0], b[1], b[2]
+        fin, nom, attrs, auto = b
         commun = _commun(attrs)
         if nom in ("script", "style") and not commun:
-            out.append(f"Line {ligne(m.start())}: <{nom}> is in no section: it ships to "
+            out.append(f"Line {ligne(j)}: <{nom}> is in no section: it ships to "
                        f"every viewer. Mark it {ATTRIBUT}=\"<section>\", or "
                        f"{ATTRIBUT}=\"{COMMUN}\" if every role may read it.")
         elif not commun and any(_bas(k).startswith("on") for k, _ in attrs):
-            out.append(f"Line {ligne(m.start())}: an on… handler on <{nom}> is in no "
+            out.append(f"Line {ligne(j)}: an on… handler on <{nom}> is in no "
                        f"section: it ships to every viewer. Move it into a script, or mark "
                        f"the element {ATTRIBUT}=\"{COMMUN}\".")
+        elif not commun and any(_bas(k) == "srcdoc" or _url_javascript(v) for k, v in attrs):
+            out.append(f"Line {ligne(j)}: a srcdoc or javascript: URL on <{nom}> is in no "
+                       f"section: it ships to every viewer. Mark the element "
+                       f"{ATTRIBUT}=\"<section>\", or {ATTRIBUT}=\"{COMMUN}\".")
         i = fin
-        if nom in BRUTS:
+        if nom in ("svg", "math") and not auto:
+            etranger += 1
+        elif nom == "select":
+            dans_select = True
+        if (nom in BRUTS and not auto and not etranger
+                and not (dans_select and nom != "script")):
             # Le texte d'un script ou d'une feuille n'est pas du balisage : sauté.
             k = _fin_brut(reste, fin, nom)
-            i = k if k >= 0 else len(reste)
+            i = k if k >= 0 else n
     return out
 
 

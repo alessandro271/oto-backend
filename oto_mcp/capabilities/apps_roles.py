@@ -336,7 +336,13 @@ def choix_du_lecteur(sub: str, app: dict) -> dict:
       qui portent le rôle choisi au type où il a été trouvé ; au rôle par défaut (ou
       sans rôles), les partages du type le plus précis qu'il tient. Plusieurs partages
       retenus (deux équipes, même rôle) : leurs périmètres s'appliquent TOUS (ET) —
-      jamais l'un à la place de l'autre (`docs/apps.md` § Périmètre de lignes)."""
+      jamais l'un à la place de l'autre (`docs/apps.md` § Périmètre de lignes) ;
+    - `partages` : les principals de ces mêmes partages retenus, `(type, id)`. L'accès
+      PAR L'APP ne se prend que sous eux (`apps_appel._par_l_app`) : rôle, périmètre et
+      accès se jugent sur le même ensemble de partages — un partage d'org à périmètre
+      n'ouvre rien à qui en tient un plus précis sans périmètre. Vide pour un éditeur :
+      il n'est borné ni par un rôle ni par un périmètre, et l'app ne lui ouvre aucun
+      tableau (`docs/apps.md` § Accès par l'app)."""
     from .. import db, ownership
     from .apps import APP_RTYPE
 
@@ -344,30 +350,39 @@ def choix_du_lecteur(sub: str, app: dict) -> dict:
     roles = manifest.get("roles") or {}
     rid = str(app["id"])
     partages = db.apps.app_shares_of(rid, list(ownership.accessor_scope(sub).principal_pairs()))
+    types = ("user", "group", "org")
+
+    def retenus(gs: list[dict]) -> list[tuple[str, str]]:
+        return [(g["principal_type"], str(g["principal_id"])) for g in gs]
+
+    def plus_precis() -> list[dict]:
+        return next(([g for g in partages if g["principal_type"] == t] for t in types
+                     if any(g["principal_type"] == t for g in partages)), [])
+
     if not roles and not any(g.get("app_scope") for g in partages):
         # Ni rôle ni périmètre : rien à borner, et rien à demander de plus (la question
-        # « peut-il la modifier ? » est déjà posée par l'appel, `peut_cliquer`).
-        return {"editeur": False, "role": None, "portees": []}
+        # « peut-il la modifier ? » est déjà posée par l'appel, `peut_cliquer` ; celle de
+        # l'accès par l'app, par `_par_l_app`, qui ne sert jamais un éditeur).
+        return {"editeur": False, "role": None, "portees": [],
+                "partages": retenus(plus_precis())}
     if ownership.can_access(sub, APP_RTYPE, rid, "write"):
-        return {"editeur": True, "role": None, "portees": []}
+        return {"editeur": True, "role": None, "portees": [], "partages": []}
     rang = ordre(manifest)
-    types = ("user", "group", "org")
     if roles:
         for ptype in types:
             tenus = [g for g in partages if g["principal_type"] == ptype
                      and g["app_role"] in roles]
             if tenus:
                 role = min((g["app_role"] for g in tenus), key=rang.index)
+                gardes = [g for g in tenus if g["app_role"] == role]
                 return {"editeur": False, "role": role,
-                        "portees": [g.get("app_scope") or {} for g in tenus
-                                    if g["app_role"] == role]}
+                        "portees": [g.get("app_scope") or {} for g in gardes],
+                        "partages": retenus(gardes)}
     role = manifest.get("default_role") if roles else None
-    for ptype in types:
-        du_type = [g for g in partages if g["principal_type"] == ptype]
-        if du_type:
-            return {"editeur": False, "role": role,
-                    "portees": [g.get("app_scope") or {} for g in du_type]}
-    return {"editeur": False, "role": role, "portees": []}
+    du_type = plus_precis()
+    return {"editeur": False, "role": role,
+            "portees": [g.get("app_scope") or {} for g in du_type],
+            "partages": retenus(du_type)}
 
 
 def role_du_lecteur(sub: str, app: dict) -> Optional[str]:

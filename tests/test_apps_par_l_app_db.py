@@ -610,3 +610,55 @@ def test_la_fusion_de_comptes_garde_partage_et_acces_ensemble(monde):
     out = C._call(ResolvedCtx(sub=neuf, org_id=m["org_p"], channel="rest"),
                   C.AppCallInput(app_id=m["app"], action="read_rows", table="fiches"))
     assert out["rows"][0]["name"] == "Acme"
+
+
+# ── Qui modifie l'app n'est pas servi par elle ───────────────────────────────────
+
+def test_un_editeur_de_l_app_n_est_pas_servi_par_l_app(monde):
+    """Edit ou Manage : ni rôle ni périmètre ne le bornent — l'app ne lui ouvre rien,
+    et poser un accès par l'app sur son partage est refusé plutôt qu'ignoré."""
+    from oto_mcp.capabilities import resources as R
+    from oto_mcp.capabilities.resources_v2 import ResourceInputV2
+    m = monde
+    _ouvrir(m)
+    assert _lire(m, m["partenaire"])["rows"]
+    R._resources(_ctx(m, m["auteur"]), ResourceInputV2(
+        op="share", resource_type="app", resource_id=str(m["app"]), audience="person",
+        email=f"{m['partenaire']}@example.test", role="editor"))
+    _refus(_lire, m, m["partenaire"])
+    e = _refus(_ouvrir, m)
+    assert (e.status, e.code) == (400, "editor_share")
+    e = _refus(_apps, m, m["auteur"], op="grant_through_app", principal_type="user",
+               principal_id=m["gerant"])
+    assert (e.status, e.code) == (400, "editor_share")
+
+
+# ── Le run, jugé comme l'appel : org de l'app, tableau dans cette org ────────────
+
+def test_l_agent_ne_lit_plus_un_tableau_sorti_de_l_org_ni_d_une_org_suspendue(monde):
+    from oto_mcp import db, org_store, org_suspension
+    from oto_mcp.datastore.core import DatastoreNotFound, make_store
+    m = monde
+    _ouvrir(m)
+    _manifeste_entier(m)
+    job = _run_depuis_l_app(m, m["partenaire"])
+    with _dans_le_run(m["partenaire"], job):
+        assert make_store(m["partenaire"]).get_schema(str(m["ns_id"]))
+    org_store.suspend_org(m["org"], by="test", reason="trial")
+    org_suspension.invalider()
+    try:
+        with _dans_le_run(m["partenaire"], job):
+            with pytest.raises(DatastoreNotFound):
+                make_store(m["partenaire"]).get_schema(str(m["ns_id"]))
+    finally:
+        org_store.resume_org(m["org"])
+        org_suspension.invalider()
+    with _dans_le_run(m["partenaire"], job):
+        assert make_store(m["partenaire"]).get_schema(str(m["ns_id"]))
+    # Le tableau rangé dans une autre org : l'app ne le sert plus, son run non plus.
+    with db._connect() as conn:
+        conn.execute("UPDATE user_datastores SET context_org_id = %s WHERE id = %s",
+                     (m["org_p"], m["ns_id"]))
+    with _dans_le_run(m["partenaire"], job):
+        with pytest.raises(DatastoreNotFound):
+            make_store(m["partenaire"]).get_schema(str(m["ns_id"]))

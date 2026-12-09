@@ -152,11 +152,16 @@ reste celui de l'app.
   protégées par le rôle de toute façon : ce qu'il ne lit pas n'est jamais servi.
 - **Le mode STRICT** (`apps_sections.strict`, `non_classes`) — dès qu'un rôle déclare
   `sections`, sauf `strict_sections: false` au manifeste : **chaque `<script>`, chaque
-  `<style>` et chaque balise à gestionnaire `on…=` doit être classé** — marqué d'une
+  `<style>`, chaque balise à gestionnaire `on…=`, à `srcdoc` ou à URL `javascript:` (lue
+  comme le navigateur la lit : entités décodées, blancs retirés, sans casse) doit être
+  classé** — marqué d'une
   section, ou déclaré COMMUN par `data-oto-section="*"` (servi à tous les rôles, même à
   `sections: []` ; `*` est réservé, aucun rôle ne le déclare). Jugé sur ce qui reste une
-  fois retirés les éléments marqués d'une section (le texte d'un script n'est pas lu
-  comme du balisage). ⚠️ **C'est la seule exception à « le HTML avertit, ne refuse
+  fois retirés les éléments marqués d'une section, découpé comme le navigateur du côté
+  sûr : un commentaire finit où il finit pour lui (une balise lue dans un commentaire
+  n'avale jamais ce qui le suit), le texte d'un script ou d'une feuille n'est sauté que
+  là où le navigateur le lit comme du texte (ni `<style/>` auto-fermé, ni dans un
+  `select`, ni dans du SVG / MathML). ⚠️ **C'est la seule exception à « le HTML avertit, ne refuse
   jamais »** : à CHAQUE écriture (`create`, `update` — y compris un manifeste seul sur le
   HTML gardé —, `patch`, `restore`, `publish`), 400 `sections_not_classified` qui nomme
   chaque ligne, rien d'écrit ; `op=validate` le rend dans `problems`. Au service, en
@@ -164,7 +169,8 @@ reste celui de l'app.
   lecteur borné reçoit 403 `app_unavailable`, sans nom de rôle ni de section ; qui
   modifie l'app l'ouvre et voit le problème en écrivant. Ce que le mode strict ne
   couvre PAS : le balisage et le texte non marqués (communs par définition), les
-  attributs `style=`, les URLs — et ce qu'un script COMMUN fait : un avertissement
+  attributs `style=` et le CSS, les autres URLs (`data:` comprises) — et ce qu'un script
+  COMMUN fait : un avertissement
   signale une section nommée en clair dans le commun (`noms_dans_le_commun`).
 - **À l'écriture**, en `warnings` (jamais un refus) : une section qu'un rôle ouvre sans
   qu'aucun élément ne la porte (ce que la page cache pour elle par script part chez
@@ -185,7 +191,16 @@ par défaut tous ceux que l'app déclare), `op=revoke_through_app` pour le retir
 
 - **Poser = partager le tableau** : qui gouverne l'app ET peut partager chaque tableau
   (`can_govern`) ; un tableau qu'il ne peut partager est sauté et nommé (`skipped`).
-  Seulement à un principal qui tient un partage VIVANT de l'app (404 `not_shared`).
+  Seulement à un principal qui tient un partage VIVANT de l'app (404 `not_shared`), et
+  jamais sur un partage Edit ou Manage (400 `editor_share`, comme `set_scope`) : qui
+  modifie l'app n'est borné ni par un rôle ni par un périmètre, et l'app ne lui ouvre
+  aucun tableau — il lit par ses propres partages.
+- **Sous les partages retenus seulement** : l'accès ne se prend que sous les partages
+  qui donnent au lecteur son rôle et son périmètre (`apps_roles.choix_du_lecteur`,
+  « Quel partage » ci-dessous) — rôle, périmètre et accès se jugent sur le même
+  ensemble. Un membre d'une org qui tient l'app par un partage d'org (accès par l'app,
+  périmètre) ET par un partage nominatif (sans l'un ni l'autre) ne lit rien par l'app :
+  c'est le partage nominatif qui dit ce qu'il voit, et il n'ouvre aucun tableau.
 - **Droit** : `write` si l'app écrit dans ce tableau (`set` ou `add`), sinon `read` ; à
   l'appel, `write` retombe à `read` si le manifeste resserré au rôle n'y écrit plus.
 - **Ne vaut que dans l'appel de CETTE app** : `apps_appel._par_l_app` ouvre une portée
@@ -224,7 +239,8 @@ par défaut tous ceux que l'app déclare), `op=revoke_through_app` pour le retir
   le run d'un travail sur lequel le lecteur a brûlé un consentement `start_agent` de
   cette app (`app_consents.job_id`, travail de la requête `verrou_org`) lit ce que ce
   lecteur lit par l'app, rejugé à chaque résolution (partage vivant, rôle, auteur qui
-  peut partager le tableau). Deux bornes de plus, parce que l'agent lit par les outils
+  peut partager le tableau, org de l'app non suspendue, tableau toujours dans cette org).
+  Deux bornes de plus, parce que l'agent lit par les outils
   de tableau, qui ne projettent pas : **lecture seule**, et seulement d'un tableau que
   le rôle ouvre **entier** (sans liste de champs). Un tableau aux champs bornés ne lui
   est pas ouvert.
@@ -292,7 +308,8 @@ partage d'org qui en porte un : c'est le partage le plus précis qui dit ce qu'i
 
 **Qui n'est pas borné** : qui peut modifier l'app (il réécrirait le manifeste). Par
 `as_role`, il essaie un rôle sans partage retenu : `$email` se résout sur SA propre
-adresse vérifiée, `$share` ne trouve rien (aucune ligne). ⚠️ Comme le rôle, le
+adresse vérifiée, `$share` ne trouve rien (aucune ligne). Poser un périmètre sur un
+partage Edit ou Manage est refusé (400 `editor_share`) plutôt qu'ignoré. ⚠️ Comme le rôle, le
 périmètre ne borne que l'appel de l'app : un lecteur qui tient le tableau par un partage
 ordinaire le lit entier ailleurs — ouvrir le tableau **par l'app seulement**.
 ⚠️ Résidu connu : `add_row` sur un tableau à clé métier rend 409 `business_key_exists`
@@ -475,7 +492,10 @@ leur journal (`app_consents`) ; les lectures ont celui-ci.
   seulement lit les lignes de ce tableau — par `app_id`, sans même pouvoir lire l'app,
   ou sans `app_id`, `tables` = des numéros de tableaux qu'il gouverne, toutes apps
   confondues. Ne gouverner ni l'app ni aucun de ses tableaux : 404 `unknown_app` (403 à
-  qui lit l'app sans la gérer). Au plus 2 000 lignes, les plus récentes d'abord.
+  qui lit l'app sans la gérer). Un nom de tableau que l'app ne déclare pas est refusé
+  (400 `undeclared_table`), jamais ignoré ; qui ne gouverne pas l'app nomme ses tableaux
+  par numéro. `app_title` n'est rendu qu'à qui lit l'app (sinon `null`). Au plus 2 000
+  lignes, les plus récentes d'abord.
 - **Rétention : 180 jours**, purgés par `oto-mcp maintenance app-reads` (timer
   quotidien, `all`), jamais au démarrage. L'effacement d'une app ou d'un tableau emporte
   ses lignes (`ON DELETE CASCADE`) ; une app ne se supprime pas hors l'effacement de son
@@ -535,6 +555,13 @@ consultation REST n'est pas propre à un `sub`), où le prêteur n'est pas, et l
 ne se résoudrait pas. Le journal des révisions garde le lecteur (`geste`, le porteur de
 la session) ; la réponse d'un geste prêté porte `through_app: true` — l'hôte ne propose
 pas de l'annuler par les routes de tableau, qui le refuseraient au lecteur.
+
+**Avec un rôle et un périmètre de lignes** : le prêt change QUI lit, jamais QUOI.
+Le manifeste est resserré au rôle du lecteur avant tout (`_au_role`), et son périmètre
+part au store en `filters` sous les droits prêtés comme sous les siens (`_lire`) ; la
+ligne d'un `write_cell` se cherche dans le périmètre sous ces mêmes droits, et `add_row`
+impose ses valeurs. L'ordre de `_table` : l'accès propre du lecteur, puis l'accès par
+l'app, puis le prêt.
 
 **Ce que voient les éditeurs** : `op=get` (et la réponse d'`op=act_as`) porte
 `acts_as` = `{sub, email, at, current, tables: {alias: null | pourquoi pas}}` — le
