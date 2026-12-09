@@ -181,3 +181,59 @@ def test_l_editeur_voit_l_app_comme_un_role(monde):
     with pytest.raises(AuthzDenied) as e:
         _apps(m, m["auteur"], op="get", as_role="user", draft=True)
     assert e.value.code == "as_role_live_only"
+
+
+# ── op=source : le même HTML que op=get, les mêmes refus ─────────────────────────
+
+SOURCE = "\n".join([
+    "<main><h1>Desk</h1>",
+    '<section data-oto-section="pipeline" id="pipe">PIPELINE</section>',
+    '<section data-oto-section="admin" id="admin-zone">ADMIN-SECRET',
+    "<script>",
+    "// ── ADMIN-TITRE ──",
+    'function adminSecret(){ return "ADMIN-SCRIPT"; }',
+    "</script></section>",
+    '<script data-oto-section="admin">const cle = "ADMIN-INLINE";</script>',
+    "</main>",
+])
+
+
+def test_source_rend_au_lecteur_le_html_reduit_de_get(monde):
+    """Plan, lignes et recherche : un lecteur borné par son rôle ne lit par `source` que
+    le HTML que `get` lui sert, jamais la section que son rôle n'ouvre pas."""
+    from oto_mcp import db
+    m = monde
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET html = %s WHERE id = %s", (SOURCE, m["app"]))
+    reduit = _apps(m, m["membre"], op="get")["app"]["html"]
+    assert "ADMIN" not in reduit and "PIPELINE" in reduit
+    plan = _apps(m, m["membre"], op="source")
+    assert plan["target"] == "live" and plan["source"]["chars"] == len(reduit)
+    assert "admin" not in plan["source"]["outline"].lower()
+    assert "section#pipe" in plan["source"]["outline"]
+    lignes = _apps(m, m["membre"], op="source", lines=[1])["source"]
+    assert "\n".join(l.split("\t", 1)[1] for l in lignes["text"].split("\n")) == reduit
+    for requete in ("ADMIN", "adminSecret", "admin-zone"):
+        trouve = _apps(m, m["membre"], op="source", search=requete)["source"]
+        assert trouve["matches"] == 0 and trouve["hunks"] == []
+    # Qui modifie l'app lit tout, plan compris.
+    auteur = _apps(m, m["auteur"], op="source")["source"]
+    assert auteur["chars"] == len(SOURCE) and "adminSecret" in auteur["outline"]
+    assert _apps(m, m["auteur"], op="source", search="ADMIN-SECRET")["source"]["matches"] == 1
+
+
+@pytest.mark.parametrize("kw", [{}, {"lines": [1]}, {"search": "tout"}],
+                         ids=["plan", "lines", "search"])
+def test_source_refuse_au_lecteur_une_app_non_classee_comme_get(monde, kw):
+    from oto_mcp import db
+    from oto_mcp.capabilities._types import AuthzDenied
+    m = monde
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET html = %s WHERE id = %s", (NON_CLASSE, m["app"]))
+    with pytest.raises(AuthzDenied) as get:
+        _apps(m, m["membre"], op="get")
+    with pytest.raises(AuthzDenied) as source:
+        _apps(m, m["membre"], op="source", **kw)
+    assert (source.value.status, source.value.code) == (get.value.status, get.value.code) \
+        == (403, "app_unavailable")
+    assert _apps(m, m["auteur"], op="source", search="tout")["source"]["matches"] == 1

@@ -690,18 +690,24 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         # Le texte qu'un `patch` écrirait, par défaut : pour un éditeur d'une app à
         # brouillon, le brouillon s'il y en a un (`V.base_du_patch`), sinon l'état vivant
         # dont il naîtra — et le `rev` à passer au patch. `draft: true` exige le brouillon
-        # (éditeurs, `V.lire`), `draft: false` lit le vivant. Un lecteur ne lit que le vivant.
+        # (éditeurs, `V.lire`), `draft: false` lit le vivant. Un lecteur ne lit que le vivant,
+        # et seulement le HTML que `get` lui sert : réduit aux sections de son rôle, avec
+        # les mêmes refus (`_view`, mode strict compris) — sinon `source` rendrait ce que
+        # `get` lui retire.
+        editeur = _can(sub, row["id"], "write")
         if inp.draft:
-            lu, _ = V.lire(row, _can(sub, row["id"], "write"))
+            lu, _ = V.lire(row, editeur)
             html, rev, cible = lu["html"], lu["rev"], "draft"
         else:
             courant = (db.app_versions.draft(row["id"])
-                       if inp.draft is None and row.get("drafts_enabled")
-                       and _can(sub, row["id"], "write") else None)
+                       if inp.draft is None and row.get("drafts_enabled") and editeur
+                       else None)
             if courant is not None:
                 html, rev, cible = courant["html"], courant["rev"], "draft"
-            else:
+            elif editeur:
                 html, rev, cible = row.get("html") or "", row["rev"], "live"
+            else:
+                html, rev, cible = _view(sub, row).get("html") or "", row["rev"], "live"
         try:
             morceau = apps_source.lire(html, lines=inp.lines, search=inp.search,
                                        context=inp.context)
