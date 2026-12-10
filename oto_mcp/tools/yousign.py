@@ -278,9 +278,8 @@ def register(mcp: FastMCP) -> None:
         first). A request with several documents takes one call PER
         document (no grouped download).
 
-        Returns:
-            `{"nom_fichier", "pdf_base64"}` — the PDF base64-encoded (the
-            MCP transport carries no raw binary).
+        Returns `{"nom_fichier", "pdf_base64"}` — the PDF base64-encoded (the
+        MCP transport carries no raw binary).
         """
         pdf_bytes = _run(lambda: _client().download_document(demande_id, document_id))
         if not isinstance(pdf_bytes, (bytes, bytearray)) or not pdf_bytes:
