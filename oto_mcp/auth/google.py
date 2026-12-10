@@ -165,8 +165,16 @@ SCOPE_IMPLIES: dict[str, tuple[str, ...]] = {
     # (https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/get,
     # .../documents/batchUpdate). A connector described with the Docs scopes is served on
     # the `drive` card (`providers/google_docs.py`) without asking any scope of its own.
+    # Full Drive covers the Google Slides API the same way: the "Authorization scopes" of
+    # `presentations.get` list `drive`, `drive.file`, `drive.readonly`, `presentations`,
+    # `presentations.readonly`, and those of `presentations.batchUpdate` list `drive`,
+    # `drive.file`, `drive.readonly`, `presentations`, `spreadsheets`, `spreadsheets.readonly`
+    # (https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations/get,
+    # .../presentations/batchUpdate): `providers/google_slides.py`, on the same card.
     SERVICE_SCOPES["drive"][0]: ("https://www.googleapis.com/auth/documents",
-                                 "https://www.googleapis.com/auth/documents.readonly"),
+                                 "https://www.googleapis.com/auth/documents.readonly",
+                                 "https://www.googleapis.com/auth/presentations",
+                                 "https://www.googleapis.com/auth/presentations.readonly"),
     # `email` (OpenID Connect, Google Sign-In) and `userinfo.email` (Google OAuth2 API v2)
     # are the same grant: "See your primary Google Account email address", both
     # (https://developers.google.com/identity/protocols/oauth2/scopes), and a consent asking

@@ -60,6 +60,8 @@ def test_les_connecteurs_a_flux_sont_ceux_quon_attend():
         # google_docs, google_drive (2026-12-05) : connecteurs décrits qui empruntent la
         # carte `drive` — leur geste est le flux de la carte.
         "google_docs", "google_drive",
+        # google_slides (2026-12-06) : même emprunt de la carte `drive`.
+        "google_slides",
         # `instagram_meta` (2026-09-09) : flux Instagram Login hébergé par oto,
         # déclaré dans `auth/instagram_meta.py` — importé au boot par `api.routes`,
         # qui monte sa route de retour. C'est bien le chemin du boot, pas un import
