@@ -214,6 +214,13 @@ class TriggerInput(BaseModel):
     # Le modèle de l'agent, pris dans le catalogue (`runner.models`). Absent = on
     # ne touche à rien ; `""` sur `update` = revenir au modèle du worker.
     model: Optional[str] = None
+    effort: Optional[str] = Field(None, description=(
+        "Reasoning effort for this agent's runs, overriding the model's catalogue default: "
+        "`none|minimal|low|medium|high|xhigh|max` as the model accepts (Claude: low-max; "
+        "open models: none-max; some models accept none). Higher = more thinking tokens, "
+        "slower and costlier per run. Omitted = the catalogue's; `\"\"` on update = back to "
+        "the catalogue's. Refused (`invalid_effort`) with the accepted values when the model "
+        "does not take it."))
     enabled: Optional[bool] = None
     # RETIRÉS le 01/12/2026 avec le préréglage personnel : un agent naît privé, toujours.
     # `default_sharing` est déclaré pour être refusé NOMMÉMENT
@@ -435,6 +442,8 @@ class Trigger(BaseModel):
     #: Le modèle DÉCLARÉ. `null` = aucun : le worker qui prend le travail tourne
     #: sur le sien — c'est l'état de tout déclencheur posé avant le 12/09/2026.
     model: Optional[str] = None
+    #: L'effort que l'agent DÉCLARE ; `null` = celui du catalogue.
+    effort: Optional[str] = None
     cron: Optional[str] = None
     tz: Optional[str] = None
     enabled: Optional[bool] = None
@@ -1737,6 +1746,10 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # Le modèle est OBLIGATOIRE (24/09/2026) : il se corrige dans l'appel, comme
         # un modèle inconnu, donc il se juge avec lui.
         _modele.exige_un_modele(famille)
+        try:
+            effort_pose = runner_models.valider_effort(inp.effort, inp.model)
+        except ValueError as e:
+            raise AuthzDenied(400, "invalid_effort", str(e))
         # Après la validation du cadencement, avant l'écriture : un cron fautif
         # se corrige, une org sans runner appelle un autre geste — les deux
         # refus ne se remplacent pas, et celui qu'on lit d'abord est celui qu'on
@@ -1784,6 +1797,7 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             # dire « n'importe quel worker, sur le sien ». Écrire le défaut
             # refuserait la création dans une org servie par une autre famille.
             model=inp.model or None,
+            effort=effort_pose or None,
             kind=genre,
             payload_mode=inp.payload_mode or runner_hook.IGNORE,
             payload_fields=inp.payload_fields,
@@ -2126,7 +2140,6 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # le changer.
         _modele.exige_un_modele(famille)
         champs["model"] = inp.model
-
     # ⚠️ Le déclencheur se lit PARESSEUSEMENT, et seulement là où son GENRE ou son
     # état décident : l'ordre des refus est un contrat (« aucun runner » avant
     # « inconnu » sur un rallumage nu — voir plus bas), et un banc le tient en
@@ -2144,6 +2157,33 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                 _acces_agent.exiger(ctx, lu["t"], _acces_agent.ECRIRE)
                 lu["juge"] = True
         return lu["t"]
+
+    if inp.effort is not None:
+        # Jugé contre le modèle que l'agent UTILISERA : celui que pose cette retouche,
+        # sinon celui qu'il porte (lu seulement quand un effort est posé). Un effort que ce
+        # modèle n'admet pas est refusé ici, là où il se corrige — pas écarté sans bruit
+        # à chaque run. L'écart au travail (`runner_models.charge`) reste pour le modèle
+        # changé APRÈS coup. Agent inconnu : le 404 vient plus bas, le juge retombe sur
+        # le catalogue.
+        modele_vise = inp.model if inp.model is not None else (_actuel() or {}).get("model")
+        try:
+            champs["effort"] = runner_models.valider_effort(inp.effort, modele_vise or None) or None
+        except ValueError as e:
+            raise AuthzDenied(400, "invalid_effort", str(e))
+    elif inp.model is not None:
+        # Le cas symétrique : la retouche change de modèle sans poser d'effort. L'effort que
+        # l'agent PORTE est jugé contre le nouveau modèle, ici, là où il se corrige (dans la
+        # même retouche) — sinon il resterait en base, affiché par `get` et écarté à chaque
+        # run. Agent inconnu : rien à juger, le 404 vient plus bas.
+        porte = (_actuel() or {}).get("effort")
+        admis = runner_models.efforts_admis(inp.model)
+        if porte and porte not in admis:
+            raise AuthzDenied(
+                400, "invalid_effort",
+                f"l'agent porte l'effort `{porte}`, que `{inp.model}` n'admet pas : repasse "
+                "`effort=\"\"` (celui du catalogue)"
+                + (f" ou l'une de ces valeurs : {', '.join(admis)}" if admis else "")
+                + " dans la même retouche.")
 
     def _est_webhook() -> bool:
         return ((_actuel() or {}).get("kind") or "schedule") == "webhook"
@@ -3101,6 +3141,11 @@ CAPABILITIES += [
             DeclaredError(400, "invalid_model",
                           "`model` hors du catalogue servi (`runner.models` sur "
                           "`list`/`get`)"),
+            DeclaredError(400, "invalid_effort",
+                          "`effort` que le modèle de l'agent n'admet pas (celui que pose "
+                          "la retouche, sinon celui qu'il porte), ou `model` changé sans "
+                          "`effort` quand l'agent porte un effort que le nouveau modèle "
+                          "n'admet pas : le refus nomme les valeurs admises"),
             DeclaredError(400, "model_required",
                           "aucun `model` déclaré : `create`, `update enabled=true` et "
                           "`update model=\"\"` sont refusés — un agent hébergé tourne "

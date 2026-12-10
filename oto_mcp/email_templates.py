@@ -239,6 +239,39 @@ def send_resource_transferred_email(to: str, *, type_label: str, name: str | Non
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
+def send_app_edited_email(to: str, *, name: str | None, editor: str | None,
+                          app_url: str, brand: str | None = None,
+                          locale: str | None = None) -> bool:
+    """Email à l'AUTEUR d'une app qu'une autre personne vient de modifier sans en devenir
+    l'auteur (`capabilities/apps_auteur_prevenu.py`). Best-effort. Voix funnel dans les
+    deux langues : vouvoiement/« you » + minuscules."""
+    m = _charte.marque(brand)
+    locale = locale or m.langue or None
+    if locale == "en":
+        titre = f"the app “{name}”" if name else "an app"
+        who = _email._esc(editor) if editor else "someone"
+        subject = (f"{name} — app changed by someone else on {m.nom}" if name
+                   else f"an app changed by someone else on {m.nom}")
+        apercu = f"{editor or 'someone'} changed an app you are the author of"
+        contenu = (f'<p style="{_charte.PARA}">{who} changed '
+                   f'<strong>{_email._esc(titre)}</strong> on {_email._esc(m.nom)}. '
+                   f'you are still its author: it still reads with your access.</p>'
+                   + _email._bouton(app_url, f"open in {m.nom}", brand))
+    else:
+        titre = f"l’app « {name} »" if name else "une app"
+        who = _email._esc(editor) if editor else "quelqu'un"
+        subject = (f"{name} — app modifiée par une autre personne sur {m.nom}" if name
+                   else f"une app modifiée par une autre personne sur {m.nom}")
+        apercu = f"{editor or 'quelqu’un'} a modifié une app dont vous êtes l’auteur"
+        contenu = (f'<p style="{_charte.PARA}">{who} a modifié '
+                   f'<strong>{_email._esc(titre)}</strong> sur {_email._esc(m.nom)}. '
+                   f'vous en restez l’auteur : elle lit toujours avec vos accès.</p>'
+                   + _email._bouton(app_url, f"ouvrir dans {m.nom}", brand))
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=apercu,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
 # Ce qu'un état d'arbitrage DIT à celui qui a signalé — pas le mot interne, dans
 # les deux langues. « declined » se traduit « non retenu »/« not pursued » et
 # jamais « refusé »/« rejected » : le rapporteur a rendu service en signalant,

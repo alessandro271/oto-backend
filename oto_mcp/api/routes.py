@@ -19,6 +19,7 @@ Les handlers vivent par DOMAINE, chacun une fonction de module appelable seule :
 | `api/uploads.py`    | réception d'un upload signé (`/api/upload/{token}`)   |
 | `api/pennylane_firm.py` | relais d'upload vers la GED Pennylane (`/api/relay/{token}`, manifeste d'un lot `/api/relay/batch/{token}`) |
 | `api/wttj.py` | lien DURABLE vers le CV d'un candidat WTTJ (`/api/wttj/resume/{token}`, 302 vers une URL fraîchement signée) |
+| `api/fichiers.py` | liens de fichiers signés servis par l'instance (`/api/files/{token}`, `/api/files/part/{token}`), relayés en flux au stockage |
 
 Les modules ANTÉRIEURS à la découpe gardent leur forme : sirene, accords —
 ils exposent un `make_routes(...)` qui reçoit les primitives en paramètres. Les retours
@@ -88,6 +89,7 @@ from . import copilot as api_copilot
 from . import uploads
 from . import pennylane_firm as api_pennylane_firm
 from . import wttj as api_wttj
+from . import fichiers as api_fichiers
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,9 @@ _READ_OPS = frozenset({
     "validate",  # juger un manifeste d'app sans rien écrire (`me.app`)
     "read_file",  # un agent lit un fichier de l'app, sans rien écrire (`me.app`)
     "revision",  # une version entière d'une app, pour la lire (`me.app`)
+    "roles",     # les rôles d'une app et ses partages (`me.app`)
+    "reads",     # le journal des lectures d'une app (`me.app`)
+    "source",  # le HTML d'une app par morceaux, pour le lire (`me.app`)
     "plan", "status",  # ce qu'un effacement d'org ferait, et où il en est (`org.erasure`)
 })
 
@@ -275,6 +280,8 @@ _LECTURES_VUE_BORNEE: dict[tuple[str, str], frozenset | None] = {
     ("GET", "/api/me/projects/{id}/export"): None,
     ("POST", "/api/me/docs"): frozenset({
         "get", "list", "revisions", "backlinks", "search", "shared_with_me"}),
+    # Les commentaires d'une page : le droit de LECTURE de la page.
+    ("GET", "/api/me/docs/{doc_id}/comments"): None,
     ("GET", "/api/me/nodes/{node_id}"): None,
     ("GET", "/api/me/nodes/{node_id}/rows"): None,
     ("POST", "/api/me/functions"): frozenset({"list", "get", "versions"}),
@@ -296,6 +303,7 @@ _LECTURES_VUE_BORNEE: dict[tuple[str, str], frozenset | None] = {
     ("GET", "/api/datastores/{datastore}/rows/{row_id}/history"): None,
     ("GET", "/api/datastores/{datastore}/rows/{row_id}/activity"): None,
     ("GET", "/api/datastores/{datastore}/rows/{row_id}/comments"): None,
+    ("GET", "/api/datastores/{datastore}/columns/{column}/comments"): None,
     ("GET", "/api/datastores/{datastore}/comments/counts"): None,
     ("GET", "/api/datastores/{datastore}/schema"): None,
     ("GET", "/api/datastores/{datastore}/activity"): None,
@@ -924,6 +932,15 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
         # réutilisable) : rejoue compte / org / équipe scellés, redemande le candidat à
         # WTTJ et redirige (302) vers son `resume_url` signé à l'instant (`api/wttj.py`).
         Route("/api/wttj/resume/{token}", api_wttj.resume_open, methods=["GET"]),
+        # Liens de fichiers SIGNÉS servis sous le domaine de l'instance
+        # (`OTO_MCP_FILES_BASE_URL`, `liens_fichiers.py`) au lieu de l'hôte du stockage :
+        # jeton `typ="file_get"` / `"file_part"`, aucun JWT, relais en flux de la
+        # présignature scellée (`api/fichiers.py`). `{token}` n'avale pas de `/` : la
+        # partie (`part/…`) ne collisionne pas avec la lecture.
+        Route("/api/files/{token}", api_fichiers.fichier_lire, methods=["GET"]),
+        Route("/api/files/{token}", api_fichiers.fichiers_preflight, methods=["OPTIONS"]),
+        Route("/api/files/part/{token}", api_fichiers.partie_deposer, methods=["PUT"]),
+        Route("/api/files/part/{token}", api_fichiers.fichiers_preflight, methods=["OPTIONS"]),
         # Page de partage publique server-rendered (lisible par un agent, ADR gap
         # « pages SPA non lisibles »). Servie sous dashboard.oto.ninja via Caddy.
         Route("/p/d/{token}", public.public_doc_view, methods=["GET"]),
