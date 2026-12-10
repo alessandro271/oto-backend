@@ -33,7 +33,7 @@ from .index_concurrent import IndexConcurrent
 logger = logging.getLogger(__name__)
 
 #: La révision qui pose l'index des règlements d'un TRAVAIL.
-REVISION_REGLEMENTS_PAR_TRAVAIL = "20261122_1200_reglements_travail"
+REVISION_REGLEMENTS_PAR_TRAVAIL = "20261210_1300_reglements_travail"
 
 #: Le prédicat des règlements rapprochés d'un travail : un tour d'agent hébergé, réglé
 #: (`credits_tours.appariement` écrit `runner_job_id` dans la `meta` de chaque règlement de

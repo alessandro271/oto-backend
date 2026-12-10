@@ -16,7 +16,7 @@ d'une base neuve ; le prédicat est celui de la requête, mot pour mot.
 **Posé CONCURRENTLY**, sous le verdict commun (`db/index_concurrent.py`) : la révision
 construit tant que `credit_movements` reste sous le seuil de taille ; au-delà, elle lève
 `ConstructionManuelleRequise`, et le geste est manuel (docs/migrations-versionnees.md
-§5.1) : `oto-mcp maintenance index-concurrents 20261122_1200_reglements_travail`, puis
+§5.1) : `oto-mcp maintenance index-concurrents 20261210_1300_reglements_travail`, puis
 `oto-mcp migrer upgrade head`. Rejouée après le geste, elle constate l'index valide et ne
 fait rien. Un index INVALIDE lève `IndexInvalide`, jamais pris pour fait.
 
@@ -32,8 +32,8 @@ Rien d'autre n'en dépend : aucune écriture, aucune réservation ne lit cet ind
 
 Retour arrière : `DROP INDEX CONCURRENTLY IF EXISTS idx_credit_movements_travail`.
 
-Révision : 20261122_1200_reglements_travail
-Précédente : 20261119_1600_repar_consentie
+Révision : 20261210_1300_reglements_travail
+Précédente : 20261209_0948_app_edited_by
 """
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ from alembic import op
 
 from oto_mcp.db import credits, index_concurrent
 
-revision = "20261122_1200_reglements_travail"
-down_revision = "20261119_1600_repar_consentie"
+revision = "20261210_1300_reglements_travail"
+down_revision = "20261209_0948_app_edited_by"
 branch_labels = None
 depends_on = None
 

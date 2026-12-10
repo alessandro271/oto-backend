@@ -1211,8 +1211,9 @@ class OrgTokenRow(BaseModel):
     budget_units: int = Field(0, description=(
         "Budget units the credit ledger SETTLED for the model turns of this row's jobs "
         "(`settle` movements of `anthropic.messages:<model>`, matched to each job by its "
-        "`runner_job_id`, every attempt and every payer of the org): a positive integer, "
-        "0 when no turn was settled — a subscription, or the org's own key. Units, not "
+        "`runner_job_id`, every attempt, paid by the org): a positive integer, 0 when "
+        "no turn was settled by the org — a subscription, the org's own key, or turns a "
+        "member pays for (a `user:` payer, never shown here). Units, not "
         "credits: the commerce that bills them converts. Turns of models billed at the "
         "cost the provider reports (OpenRouter) are not in it: they are journaled in "
         "micro-dollars, never settled in units."))

@@ -758,8 +758,10 @@ tours de modèle de ces travaux.
 - **Ce qui compte** : les mouvements `settle` de `anthropic.messages:<modèle>`
   rapprochés de leur travail par `meta.runner_job_id` (`credits_tours.appariement`) —
   tours rapportés et tours jamais rapportés réglés à la conclusion, toutes tentatives,
-  tous payeurs (`org:<id>` comme `user:<sub>` d'une org en mode personne). `0` pour un
-  travail sans tour réglé : un abonnement, la clé de l'org.
+  payés par l'org (`org:<id>`). Un payeur `user:<sub>` (une org en mode personne) en
+  sort : ce qu'un membre règle lui-même ne se lit pas dans la lentille de l'admin
+  (décision du 22/11/2026). `0` pour un travail sans tour réglé : un abonnement, la clé
+  de l'org, ou un tour payé par le membre.
 - **Des unités, jamais des crédits** : le cœur ne connaît pas le taux
   (`db/schema/credits.py`) ; le commerce qui facture convertit.
 - **Ce qui n'y est pas** : les tours journalisés AU COÛT (`tours_au_cout`, OpenRouter).
@@ -769,7 +771,7 @@ tours de modèle de ces travaux.
 - **Sommés par travail avant le regroupement** : un règlement par tour, et les joindre
   tels quels multiplierait les jetons, le temps et le compte de travaux de la case.
 - **L'index** `idx_credit_movements_travail` (`credits.INDEX_REGLEMENTS_PAR_TRAVAIL`,
-  révision `20261122_1200_reglements_travail`) : rien d'autre ne mène d'un travail à ses
+  révision `20261210_1300_reglements_travail`) : rien d'autre ne mène d'un travail à ses
   règlements. La lecture cherche le TABLEAU des travaux de la fenêtre dans l'index
   (`= ANY(ARRAY(…))`) : un `IN (SELECT …)` laissait le planificateur balayer tout le grand
   livre (mesuré : ~0,4 s contre ~25 ms sur 1,6 M de règlements). Sans l'index, la lecture

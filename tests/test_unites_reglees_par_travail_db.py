@@ -9,8 +9,9 @@ Ce que ces bancs tiennent :
 2. sans multiplier la case : un règlement par tour, mais un travail, ses jetons et son
    temps comptés une fois ;
 3. un travail d'ABONNEMENT (ou sur la clé de l'org) se lit `0` : rien n'est réglé ;
-4. ne comptent que les règlements de tours de modèle (`anthropic.messages:*`) du travail,
-   quel que soit le payeur (`org:` ou `user:`), jamais ceux d'un travail d'une autre org.
+4. ne comptent que les règlements de tours de modèle (`anthropic.messages:*`) du travail
+   payés par l'ORG : ceux d'un payeur `user:` (ce qu'un membre règle lui-même) en sortent
+   pour l'admin (décision du 22/11/2026), ceux d'un travail d'une autre org aussi.
 """
 from __future__ import annotations
 
@@ -136,9 +137,10 @@ def test_un_travail_d_abonnement_se_lit_ZERO_a_cote(live):
 
 
 def test_seuls_les_reglements_de_tours_DU_travail_comptent(live):
-    """Un règlement payé par une PERSONNE (org en mode personne) compte ; un règlement
-    d'un autre connecteur qui citerait le travail, non ; un travail d'une AUTRE org ne
-    prête rien à celle-ci."""
+    """Un règlement payé par l'org compte ; un règlement payé par une PERSONNE (org en
+    mode personne) n'est pas lu par l'admin (décision du 22/11/2026) ; un règlement d'un
+    autre connecteur qui citerait le travail, non ; un travail d'une AUTRE org ne prête
+    rien à celle-ci."""
     from oto_mcp.db._conn import _connect
 
     def _fini(org, trigger, paye_par):
@@ -161,7 +163,8 @@ def test_seuls_les_reglements_de_tours_DU_travail_comptent(live):
                  function, json.dumps({"runner_job_id": jid, "attempt": 1, "turn": 0})))
 
     ici = _fini(ORG, 88, "cle_plateforme")
-    _reglement(f"user:{uuid.uuid4().hex[:6]}", ici, 11)          # payé par une personne
+    _reglement(f"org:{ORG}", ici, 11)                            # payé par l'org
+    _reglement(f"user:{uuid.uuid4().hex[:6]}", ici, 7)           # payé par une personne
     _reglement(f"org:{ORG}", ici, 1000, connector="apify",       # pas un tour de modèle
                function="run")
     ailleurs = _fini(AUTRE_ORG, 88, "cle_plateforme")

@@ -190,31 +190,18 @@ _CHARGE_PRISE = f"CASE WHEN clos.a IS NULL THEN j.payload ELSE {_TRACE_RUN_CLOS}
 #: La famille du travail examiné par la réservation.
 _FAMILLE_RJ = "rj.payload->>'model_family'"
 
-def abonnement_ouvert_ici(sub: str, famille: str, org: str) -> str:
-    """SQL : l'abonnement personnel de `sub` (de `famille`) SERT l'org `org` (08/10/2026) :
-    ouvert dans cette org (`user_model_subscription_orgs`) ET la personne en est toujours
-    membre. Trois expressions SQL ; l'instance `rj` est `_ABONNEMENT_OUVERT_ICI`.
-
-    Paramétrée pour que l'écran de l'org (`org_subscription_pool.forfaits_de_l_org`) lise
-    la MÊME clause que la file pour le porteur d'un agent qui n'a aucun travail en file :
-    un écran qui la recopierait finirait par dire « ouvert ici » d'un forfait que la file
-    fait attendre. ⚠️ Le texte rendu pour `rj` est celui d'avant la paramétrisation, à
-    l'octet près : la réservation n'a pas changé."""
-    return f"""({org} IS NULL OR EXISTS (
-                                 SELECT 1 FROM user_model_subscription_orgs u
-                                   JOIN org_members om
-                                     ON om.org_id = u.org_id AND om.sub = u.sub
-                                  WHERE u.sub = {sub}
-                                    AND u.famille = {famille}
-                                    AND u.org_id = {org}))"""
-
-
 #: L'abonnement personnel du demandeur `rj.sub` SERT l'org du travail (08/10/2026) :
 #: ouvert dans cette org (`user_model_subscription_orgs`) ET la personne en est
 #: toujours membre. Une seule écriture, lue par la réservation (sinon le travail
 #: ATTEND) et par le repli (sinon il ne replie pas : un travail qui attend parce que
 #: l'abonnement n'est pas ouvert ici n'est pas un travail bloqué par un plafond).
-_ABONNEMENT_OUVERT_ICI = abonnement_ouvert_ici("rj.sub", _FAMILLE_RJ, "rj.org_id")
+_ABONNEMENT_OUVERT_ICI = f"""(rj.org_id IS NULL OR EXISTS (
+                                 SELECT 1 FROM user_model_subscription_orgs u
+                                   JOIN org_members om
+                                     ON om.org_id = u.org_id AND om.sub = u.sub
+                                  WHERE u.sub = rj.sub
+                                    AND u.famille = {_FAMILLE_RJ}
+                                    AND u.org_id = rj.org_id))"""
 
 
 def _par_le_pool(sonde: bool = False) -> str:
@@ -2394,8 +2381,10 @@ def jetons_des_travaux(org_id: int, jours: int) -> list[dict]:
     `unites_reglees` : les unités de budget que le grand livre a RÉGLÉES pour les tours de
     modèle des travaux de la case (les mouvements `settle` de `anthropic.messages:*`
     rapprochés de leur travail par `meta.runner_job_id`, `credits_tours.appariement`),
-    toutes tentatives et tous payeurs confondus — un payeur `user:<sub>` (org en mode
-    personne) compte comme `org:<id>`. Positives (un règlement est un mouvement négatif).
+    toutes tentatives confondues, payés par l'ORG seulement : un payeur `user:<sub>` (une
+    org en mode personne) en sort — ce qu'un membre règle lui-même ne se lit pas ici, la
+    lentille étant celle de l'admin (décision du 22/11/2026). Positives (un règlement est
+    un mouvement négatif).
     0 pour un travail sans tour réglé : un abonnement, ou la clé de l'org. Des UNITÉS,
     jamais des crédits : le commerce seul les convertit (`db/schema/credits.py`).
 
@@ -2465,6 +2454,7 @@ def jetons_des_travaux(org_id: int, jours: int) -> list[dict]:
                     SELECT meta->>'runner_job_id' AS travail, -SUM(amount) AS unites
                       FROM credit_movements
                      WHERE {PREDICAT_REGLEMENT_DE_TRAVAIL}
+                       AND payer NOT LIKE 'user:%%'
                        AND connector = %s AND left(function, length(%s)) = %s
                        AND meta->>'runner_job_id' = ANY(ARRAY(
                              SELECT t.id::text FROM runner_jobs t

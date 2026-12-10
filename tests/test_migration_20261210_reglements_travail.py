@@ -1,4 +1,4 @@
-"""La révision `20261122_1200_reglements_travail` pose `idx_credit_movements_travail`.
+"""La révision `20261210_1300_reglements_travail` pose `idx_credit_movements_travail`.
 
 Un index CONCURRENTLY que le démarrage pose aussi (même déclaration,
 `INDEX_REGLEMENTS_PAR_TRAVAIL`) : la révision doit le poser VALIDE sur une base d'avant,
@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261119_1600_repar_consentie"
-_REVISION = "20261122_1200_reglements_travail"
+_PRECEDENTE = "20261209_0948_app_edited_by"
+_REVISION = "20261210_1300_reglements_travail"
 
 
 def _alembic():

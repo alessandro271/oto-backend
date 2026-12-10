@@ -383,7 +383,7 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # `20261104_1200_runner_jobs_finis` ou à la main (§5.1).
     index_concurrent.poser_au_demarrage(conn, runner_jobs.INDEX_CONCLUS)
     # Les règlements d'un travail (les unités réglées de `org.usage.tokens`) : même
-    # régime — révision `20261122_1200_reglements_travail` ou à la main (§5.1).
+    # régime — révision `20261210_1300_reglements_travail` ou à la main (§5.1).
     index_concurrent.poser_au_demarrage(conn, credits.INDEX_REGLEMENTS_PAR_TRAVAIL)
     # Chantier runner R4b : l'INTENTION se sépare du FAIT. `armed` (on a demandé
     # que ça tourne) ≠ `running` (un ordonnanceur l'a prise) ; `stopping` (l'arrêt
