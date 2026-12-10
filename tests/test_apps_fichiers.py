@@ -387,3 +387,17 @@ def test_un_depot_du_lecteur_n_est_pas_reecrit(s):
     csv_ = b"a,b\n=1+1,x\n"
     deposer(data=csv_, name="mien.csv", mt="text/csv")
     assert list(s["objects"].values()) == [csv_]
+
+
+def test_ecrite_par_un_autre_le_depot_exige_confirmed(s, monkeypatch):
+    """`accord_exige` : sans `confirmed`, refusé AVANT de brûler le jeton ; avec, servi."""
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: dict(
+        APP, manifest=s["manifest"], edited_by="editeur") if i == 5 else None)
+    annonce = {"name": "a.pdf", "size": len(PDF), "media_type": "application/pdf"}
+    accord = C._consent(CTX, C.AppCallInput(app_id=5, action="upload_file", file=annonce))
+    assert accord["confirm"] is True
+    e = refus(C.deposer, CTX, 5, accord["consent"], "a.pdf", "application/pdf", PDF)
+    assert (e.status, e.code) == (403, "confirmation_required")
+    assert not s["files"]
+    out = C.deposer(CTX, 5, accord["consent"], "a.pdf", "application/pdf", PDF, confirmed=True)
+    assert out["file"]["name"] == "a.pdf"

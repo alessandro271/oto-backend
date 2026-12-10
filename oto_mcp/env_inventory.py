@@ -301,6 +301,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "(poste de dev, tests) : rien n'engage un tiers. Une valeur hors des "
              "deux lève `EnvironnementAmbigu`.",
              ("oto_mcp/config.py:108",)),
+    Variable("OTO_TOOL_PREFIX", Classe.REGLAGE, None,
+             "Repli du préfixe d'outils du tenant primaire (`tenants.tool_prefix` de "
+             "sa ligne, qui fait foi) : lu seulement si la base est illisible quand le "
+             "registre d'émetteurs se construit (boot, rechargement à chaud). Même "
+             "forme que la colonne (`[a-z][a-z0-9]{1,23}`, sans `_`). Absente ou vide "
+             "avec une base illisible ⟹ `PrefixeOutilsIndetermine` : le boot s'arrête, "
+             "un rechargement garde le registre d'avant — jamais `oto_*` par défaut. "
+             "Posée et différente de la ligne ⟹ la ligne gagne, l'écart est alerté. "
+             "Une instance dont le primaire déclare un préfixe la pose à cette valeur.",
+             ("oto_mcp/tenancy.py:577",)),
     Variable("OTO_FUNCTIONS_SANDBOX_DIR", Classe.REGLAGE, "",
              "Répertoire du bac à sable des fonctions (ADR 0073), posé par "
              "`scripts/installer_bac_a_sable.py`. Absente : `<arbre>/.bac-a-sable`, que le "
@@ -621,6 +631,12 @@ _REGLAGES: tuple[Variable, ...] = (
              "journalise. Absente ou 0 : aucun plancher. Illisible ou négative : LÈVE "
              "au boot.",
              ("oto_mcp/access/credits_modes.py:137",)),
+    Variable("OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY", Classe.REGLAGE, None,
+             "Plafond quotidien (UTC) des révélations de téléphone Apollo qu'une org "
+             "commande sur la clé PLATEFORME (défaut 100 dans le code, 0 = aucune). "
+             "Compté sur les commandes elles-mêmes : le droit `platform_unmetered` ne le "
+             "lève pas. Illisible ou négative : LÈVE au boot.",
+             ("oto_mcp/tools/apollo.py:107",)),
     Variable("OTO_CREDITS_HOLD_MAX_S", Classe.REGLAGE, None,
              "Durée maximale d'une réservation sans échéance connue (travail "
              "asynchrone sans `within_s`, tranche de fond `jev_rows`, appel synchrone "
@@ -681,7 +697,7 @@ _REGLAGES: tuple[Variable, ...] = (
              "clé n'en a aucun. Une valeur illisible lève au premier envoi.",
              ("oto_mcp/tools/email.py:78",)),
     Variable("OTO_JOURNAL_RETENTION_DAYS", Classe.REGLAGE, "30",
-             "Rétention EN LIGNE (jours) du journal d'appels : au-delà, chaque mois clos "
+             "Rétention EN LIGNE (jours) du journal d'appels : au-delà, chaque jour clos "
              "est archivé sur S3 puis supprimé (`deploy/archive_tool_calls.py`).",
              ("oto_mcp/maintenance.py:98",)),
     Variable("OTO_JOURNAL_REVISIONS_RETENTION_DAYS", Classe.REGLAGE, "90",
@@ -984,7 +1000,12 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/boucles_de_fond.py:157",)),
     Variable("OTO_FILES_EXPIRY_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : retrait des fichiers de projet échus.",
-             ("oto_mcp/boucles_de_fond.py:197",)),
+             ("oto_mcp/boucles_de_fond.py:202",)),
+    Variable("OTO_IMAGES_CONNUES_ENABLED", Classe.REGLAGE, "0",
+             "Images connues des apps : apprentissage des adresses à l'écriture et boucle "
+             "de copie dans le stockage média (tout le lot éteint tant que l'instance ne "
+             "pose pas `1`).",
+             ("oto_mcp/boucles_de_fond.py:220", "oto_mcp/images_connues.py:136")),
     Variable("OTO_RANK_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : backfill de classement.",
              ("oto_mcp/boucles_de_fond.py:161",)),
