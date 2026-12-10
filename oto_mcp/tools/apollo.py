@@ -1412,18 +1412,23 @@ def register(mcp: FastMCP) -> None:
     # ------------------------------------------------------------------
     # Tasks — the team's to-dos on its contacts (a call to place, a manual
     # email, a LinkedIn step). BYO only, like contacts: a task lives in the
-    # workspace of the team that holds the key. 0 credit.
+    # workspace of the team that holds the key. 0 credit. Reading is
+    # `apollo_tasks`; creating is `apollo_act(op="create_task")` (convention act:
+    # an op with an effect lives in `<ns>_act` once the connector has one).
     # ------------------------------------------------------------------
 
     # The nested records a task carries: a whole contact and account each time.
     _TASK_NOISE = ("contact", "account", "person", "organization")
-    #: Contacts one `bulk_create` may carry. The tool cannot delete a task, so a wrong
-    #: bulk call is undone by hand in Apollo: the ceiling bounds that cleanup, and
-    #: matches the platform's default batch (`effets.LOT_MAX`).
+    #: Contacts one `create_task` may carry. The tool cannot delete a task, so a wrong
+    #: batch is undone by hand in Apollo: the ceiling bounds that cleanup, and matches
+    #: the platform's default batch (`effets.LOT_MAX`).
     _TASK_BULK_MAX = 50
     #: Apollo caps a page at 100 tasks and shows at most 500 pages (422 beyond).
     _TASK_PER_PAGE_MAX = 100
     _TASK_PAGE_MAX = 500
+    _TASK_TYPES = ("call", "outreach_manual_email", "linkedin_step_connect",
+                   "linkedin_step_message", "linkedin_step_view_profile",
+                   "linkedin_step_interact_post", "action_item")
 
     def _task_run(fn):
         """`_contact_run`, with the 403 said for tasks. Apollo answers 403 for two
@@ -1445,135 +1450,103 @@ def register(mcp: FastMCP) -> None:
         except ValueError as e:
             raise _bad(str(e))
 
-    @mcp.tool()
-    def apollo_task(
-        op: Literal["create", "bulk_create", "search"],
-        user_id: Optional[str] = None,
-        contact_id: Optional[str] = None,
-        contact_ids: Optional[list[str]] = None,
-        task_type: Literal["call", "outreach_manual_email", "linkedin_step_connect",
-                           "linkedin_step_message", "linkedin_step_view_profile",
-                           "linkedin_step_interact_post", "action_item"] = "call",
-        due_at: Optional[str] = None,
-        priority: Optional[Literal["high", "medium", "low"]] = None,
-        title: Optional[str] = None,
-        note: Optional[str] = None,
-        sort_by_field: Optional[Literal["task_due_at", "task_priority"]] = None,
-        count_by_type: bool = False,
-        per_page: int = 25,
-        page: int = 1,
-        dry_run: bool = False,
-        full: bool = False,
-    ) -> dict:
-        """TASKS on the contacts of YOUR Apollo workspace — a call to place, a
-        manual email, a LinkedIn step, an action item — assigned to a user of the
-        team. BYO key only, 0 Apollo credit.
-
-        A CALL task is what Apollo's dialer works through, and its `note` is shown
-        on the task while the call is placed: it is where a call brief written per
-        contact goes, so the person dialing reads it when someone picks up.
-
-        ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS. The same create twice makes two
-        tasks on the same contact. Before a run that may replay, read the open tasks
-        (op="search") and skip the contacts that already have one of that type.
-
-        ⚠️ `contact_id` IS A CONTACT ID of your workspace (apollo_contact
-        op="search", or `person.contact.id` of apollo_match_person), never a person
-        id from apollo_search_people.
-
-        ⚠️ `user_id` is the Apollo USER the task is assigned to — the person who
-        will work it. Read it on apollo_email_accounts (each mailbox carries its
-        `user_id`).
-
-        ⚠️ THE THREE ENDPOINTS NEED AN APOLLO **MASTER** API KEY (or the task
-        scopes) and answer 403 otherwise — or when the Apollo plan does not include
-        them; Apollo's message says which.
-
-        Args by op:
-        - `create`: one task on one contact — `user_id`, `contact_id`, `due_at`
-          (ISO 8601 with its offset, e.g. `2026-12-08T09:00:00-06:00`; GMT without
-          one) required; `task_type` (default `call`), `priority` (`high`,
-          `medium`, `low`), `title`, `note` (the brief shown on the task). A brief
-          written per contact = one `create` per contact.
-        - `bulk_create`: the SAME task on several contacts, one task each —
-          `user_id`, `contact_ids` (at most 50 per call), `due_at` required;
-          `task_type`, `priority`, `note` (the same for all; no title). This tool
-          cannot delete a task: check the list before sending it.
-        - `search`: one page of the team's tasks — `sort_by_field`
-          (`task_due_at`: latest due first; `task_priority`), `count_by_type=True`
-          adds a count per task type, `per_page` (1 to 100), `page` (1 to 500).
-          Apollo documents no filter by contact, type or status: read the pages and
-          filter on each task. Each task comes without the nested contact and
-          account records (its `contact_id` stays); `full=True` returns them.
-
-        `dry_run=True` on create / bulk_create validates and echoes the payload
-        without creating anything.
-        """
-        if op not in ("create", "bulk_create", "search"):
-            raise _bad(f'unknown op "{op}" — expected: create, bulk_create, search')
-
-        if op == "search":
-            if not 1 <= per_page <= _TASK_PER_PAGE_MAX:
-                raise _bad(f"op=search: per_page must be between 1 and {_TASK_PER_PAGE_MAX} "
-                           f"(got {per_page}); Apollo refuses more.")
-            if not 1 <= page <= _TASK_PAGE_MAX:
-                raise _bad(f"op=search: page must be between 1 and {_TASK_PAGE_MAX} "
-                           f"(got {page}); Apollo shows no page beyond.")
-            found = _task_run(lambda: _client_byo().search_tasks(
-                sort_by_field=sort_by_field,
-                open_factor_names=["task_types"] if count_by_type else None,
-                per_page=per_page, page=page))
-            if full or not isinstance(found, dict):
-                return found
-            out = output_projection.project(
-                found, items_path="tasks", item_drop=_TASK_NOISE)
-            out["projection"] = {
-                "dropped": list(_TASK_NOISE),
-                "why": "the nested contact and account records weigh more than the task; "
-                       "`contact_id` and `account_id` stay",
-                "how_to_get_everything": "full=True",
-            }
-            return out
-
+    def _create_task(user_id, contact_id, contact_ids, task_type, due_at, priority,
+                     title, note, dry_run) -> dict:
+        """`apollo_act(op="create_task")`: one task on `contact_id`, or the same task on
+        each of `contact_ids` (Apollo's bulk endpoint). Every refusal happens before any
+        key is resolved."""
+        if task_type not in _TASK_TYPES:
+            raise _bad(f'op=create_task: task_type "{task_type}" unknown — expected: '
+                       f'{", ".join(_TASK_TYPES)}')
+        # One contact OR a list: a caller who passed both meant one of them, and
+        # creating on the other would be a guess.
+        if contact_id and contact_ids:
+            raise _bad("op=create_task takes `contact_id` (one task) OR `contact_ids` (the "
+                       "same task on each), not both.")
         missing = [n for n, v in (("user_id", user_id), ("due_at", due_at)) if not v]
-        if op == "create" and not contact_id:
-            missing.append("contact_id")
-        if op == "bulk_create" and not contact_ids:
-            missing.append("contact_ids")
+        if not contact_id and not contact_ids:
+            missing.append("contact_id or contact_ids")
         if missing:
-            raise _bad(f"op={op}: {', '.join(missing)} required. user_id is read on "
+            raise _bad(f"op=create_task: {', '.join(missing)} required. user_id is read on "
                        "apollo_email_accounts; contact ids on apollo_contact(op=\"search\").")
-        if op == "bulk_create" and title:
-            raise _bad("op=bulk_create takes no title (Apollo's bulk endpoint has none): "
-                       "use op=\"create\" per contact for a titled task.")
-        # An argument of the OTHER op is refused rather than dropped: a caller who
-        # passed both meant one of them, and creating on the other would be a guess.
-        if op == "create" and contact_ids:
-            raise _bad("op=create takes one `contact_id`, not `contact_ids`: one task per "
-                       "call. Several contacts with the same task = op=\"bulk_create\".")
-        if op == "bulk_create" and contact_id:
-            raise _bad("op=bulk_create takes `contact_ids` (a list), not `contact_id`.")
-        if op == "bulk_create" and len(contact_ids) > _TASK_BULK_MAX:
-            raise _bad(f"op=bulk_create: {len(contact_ids)} contacts, at most "
-                       f"{_TASK_BULK_MAX} per call. Apollo cannot be asked to undo a "
-                       "task from here: split the list and send it in several calls.")
-
-        if op == "create":
+        if contact_id:
             payload = {k: v for k, v in (
                 ("user_id", user_id), ("contact_id", contact_id), ("task_type", task_type),
                 ("due_at", due_at), ("priority", priority), ("title", title),
                 ("note", note)) if v is not None}
             if dry_run:
-                return {"dry_run": True, "action": "create", "payload": payload}
+                return {"dry_run": True, "action": "create_task", "tasks_to_create": 1,
+                        "payload": payload}
             return _task_run(lambda: _client_byo().create_task(**payload))
 
+        if title:
+            raise _bad("op=create_task with `contact_ids` takes no title (Apollo's bulk "
+                       "endpoint has none): one call per `contact_id` for a titled task.")
+        if len(contact_ids) > _TASK_BULK_MAX:
+            raise _bad(f"op=create_task: {len(contact_ids)} contacts, at most "
+                       f"{_TASK_BULK_MAX} per call. No tool deletes an Apollo task: split "
+                       "the list and send it in several calls.")
         payload = {k: v for k, v in (
             ("user_id", user_id), ("contact_ids", contact_ids), ("task_type", task_type),
             ("due_at", due_at), ("priority", priority), ("note", note)) if v is not None}
         if dry_run:
-            return {"dry_run": True, "action": "bulk_create",
+            return {"dry_run": True, "action": "create_task",
                     "tasks_to_create": len(contact_ids), "payload": payload}
         return _task_run(lambda: _client_byo().bulk_create_tasks(**payload))
+
+    @mcp.tool(annotations=LECTURE)
+    def apollo_tasks(
+        sort_by_field: Optional[Literal["task_due_at", "task_priority"]] = None,
+        count_by_type: bool = False,
+        per_page: int = 25,
+        page: int = 1,
+        full: bool = False,
+    ) -> dict:
+        """READ one page of the TASKS of YOUR Apollo workspace — calls to place,
+        manual emails, LinkedIn steps, action items — assigned to the users of the
+        team. BYO key only, 0 Apollo credit. Creating a task is
+        `apollo_act(op="create_task")`.
+
+        A CALL task is what Apollo's dialer works through, and its `note` is shown on
+        the task while the call is placed (the call brief).
+
+        ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS: before a run that may replay a creation,
+        read the open tasks here and skip the contacts that already have one of that
+        type. Apollo documents no filter by contact, type or status: read the pages
+        and filter on each task.
+
+        ⚠️ NEEDS AN APOLLO **MASTER** API KEY (or the task scopes) and answers 403
+        otherwise — or when the Apollo plan does not include the endpoint; Apollo's
+        message says which.
+
+        Args by field:
+        - `sort_by_field`: `task_due_at` (latest due first) or `task_priority`.
+        - `count_by_type=True` adds a count per task type.
+        - `per_page` (1 to 100), `page` (1 to 500).
+        - Each task comes without the nested contact and account records (its
+          `contact_id` stays); `full=True` returns them.
+        """
+        if not 1 <= per_page <= _TASK_PER_PAGE_MAX:
+            raise _bad(f"per_page must be between 1 and {_TASK_PER_PAGE_MAX} "
+                       f"(got {per_page}); Apollo refuses more.")
+        if not 1 <= page <= _TASK_PAGE_MAX:
+            raise _bad(f"page must be between 1 and {_TASK_PAGE_MAX} "
+                       f"(got {page}); Apollo shows no page beyond.")
+        found = _task_run(lambda: _client_byo().search_tasks(
+            sort_by_field=sort_by_field,
+            open_factor_names=["task_types"] if count_by_type else None,
+            per_page=per_page, page=page))
+        if full or not isinstance(found, dict):
+            return found
+        out = output_projection.project(
+            found, items_path="tasks", item_drop=_TASK_NOISE)
+        out["projection"] = {
+            "dropped": list(_TASK_NOISE),
+            "why": "the nested contact and account records weigh more than the task; "
+                   "`contact_id` and `account_id` stay",
+            "how_to_get_everything": "full=True",
+        }
+        return out
 
     # ------------------------------------------------------------------
     # Email accounts & schedules — read prerequisite, 0 credit, but BYO
@@ -1886,23 +1859,66 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=ACTE)
     def apollo_act(
-        op: Literal["send_email"],
-        message_id: str,
+        op: Literal["send_email", "create_task"],
+        message_id: Optional[str] = None,
         surface: Optional[str] = None,
+        user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
+        contact_ids: Optional[list[str]] = None,
+        task_type: Literal["call", "outreach_manual_email", "linkedin_step_connect",
+                           "linkedin_step_message", "linkedin_step_view_profile",
+                           "linkedin_step_interact_post", "action_item"] = "call",
+        due_at: Optional[str] = None,
+        priority: Optional[Literal["high", "medium", "low"]] = None,
+        title: Optional[str] = None,
+        note: Optional[str] = None,
         dry_run: bool = False,
     ) -> dict:
-        """⚠️ ACTS at Apollo, in the key owner's name: `send_email` sends a one-off
-        email prepared by `apollo_email(op="draft")` — IRREVERSIBLE, it reaches a real
-        person. Preparing, following and reading emails is `apollo_email`.
+        """⚠️ ACTS at Apollo, in the key owner's name (BYO key only, 0 credit).
 
-        Args:
-            op: "send_email".
-            message_id: the draft's id (from `apollo_email(op="draft")`'s response).
-            surface: optional sending surface.
-            dry_run: True validates the call and sends nothing.
+        Args by op:
+        - `send_email`: sends a one-off email prepared by `apollo_email(op="draft")` —
+          IRREVERSIBLE, it reaches a real person. `message_id` (the draft's id, from
+          `apollo_email(op="draft")`'s response) required; `surface` optional.
+          Preparing, following and reading emails is `apollo_email`.
+        - `create_task`: a TASK assigned to a user of the team — a call to place, a
+          manual email, a LinkedIn step, an action item. Nothing leaves Apollo, but
+          NO TOOL DELETES A TASK: a wrong one is removed by hand in Apollo. `user_id`
+          (the Apollo USER who will work it: each mailbox of apollo_email_accounts
+          carries its `user_id`), `due_at` (ISO 8601 with its offset, e.g.
+          `2026-12-08T09:00:00-06:00`; GMT without one) required, and EITHER
+          `contact_id` (one task; `title` allowed) OR `contact_ids` (the same task on
+          each, at most 50 per call, no title). `task_type` (default `call`),
+          `priority` (`high`, `medium`, `low`), `note`. A CALL task is what Apollo's
+          dialer works through and its `note` is shown while the call is placed: a
+          brief written per contact = one call per `contact_id`.
+          ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS: the same create twice makes two tasks;
+          read the open ones first (`apollo_tasks`).
+          ⚠️ `contact_id` IS A CONTACT ID of your workspace (apollo_contact
+          op="search", or `person.contact.id` of apollo_match_person), never a person
+          id from apollo_search_people.
+          ⚠️ Needs an Apollo **MASTER** API key (or the task scopes): 403 otherwise,
+          or when the Apollo plan does not include the endpoint.
+
+        `dry_run=True` validates the call and sends or creates nothing.
         """
-        if op != "send_email":
-            raise _bad(f'unknown op "{op}" — expected: send_email')
+        if op not in ("send_email", "create_task"):
+            raise _bad(f'unknown op "{op}" — expected: send_email, create_task')
+        # An argument of the OTHER op is refused rather than dropped: the caller meant
+        # something this op will not do.
+        autre = ([n for n, v in (("message_id", message_id), ("surface", surface)) if v]
+                 if op == "create_task" else
+                 [n for n, v in (("user_id", user_id), ("contact_id", contact_id),
+                                 ("contact_ids", contact_ids), ("due_at", due_at),
+                                 ("priority", priority), ("title", title), ("note", note))
+                  if v])
+        if autre:
+            raise _bad(f"op={op} does not take {', '.join(autre)}: "
+                       + ("those prepare a task (op=\"create_task\")." if op == "send_email"
+                          else "those send an email draft (op=\"send_email\")."))
+        if op == "create_task":
+            return _create_task(user_id, contact_id, contact_ids, task_type, due_at,
+                                priority, title, note, dry_run)
         if not message_id:
             raise _bad("op='send_email': message_id required")
         if dry_run:

@@ -107,17 +107,17 @@ minutes later. the immediate response only carries a `request_id`.
 
 ## usage — tasks (calls to place, manual steps)
 
-- `apollo_task` (`op=create|bulk_create|search`) — the to-dos of your team on its
-  contacts. A `call` task is what Apollo's dialer works through, and its `note` is shown
-  on the task while the call is placed: the place for a call brief written per contact
-  (`op=create`, one per contact). `user_id` = the user who will work it, read on
-  `apollo_email_accounts`
-- ⚠️ Apollo does NOT deduplicate tasks: read the open ones (`op=search`) before a run
-  that may replay. The search has no contact filter: filter each page yourself
+- `apollo_act` (`op=create_task`) — a to-do of your team on one of its contacts. A `call`
+  task is what Apollo's dialer works through, and its `note` is shown on the task while
+  the call is placed: the place for a call brief written per contact (one call per
+  `contact_id`). `contact_ids` puts the same task on each contact, at most 50 per call,
+  without a title. `user_id` = the user who will work it, read on `apollo_email_accounts`
+- `apollo_tasks` — reads one page of the team's tasks (`per_page` 1 to 100, `page` 1 to
+  500). There is no contact filter: filter each page yourself
+- ⚠️ Apollo does NOT deduplicate tasks: read the open ones (`apollo_tasks`) before a run
+  that may replay, and no tool deletes a task: check the list first
 - ⚠️ Master key required, like contacts (a 403 can also mean the Apollo plan lacks the
-  endpoint: Apollo's message says which); 0 credit; `dry_run` on the creates
-- `bulk_create` takes at most 50 contacts per call, and no tool deletes a task: check
-  the list first
+  endpoint: Apollo's message says which); 0 credit; `dry_run` on `create_task`
 
 ## usage — sequences (automated email campaigns)
 

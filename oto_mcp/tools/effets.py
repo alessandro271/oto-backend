@@ -242,7 +242,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "apify_website_contacts": "lire",
     "apify_website_crawl": "lire",
     "apify_welcome_to_the_jungle_jobs": "lire",
-    "apollo_act": {"envoyer": "send_email"},
+    # create_task: a to-do for a user of the team, nothing leaves Apollo; its batch
+    # (`contact_ids`, the same task on each) is bounded to LOT_MAX in the tool
+    "apollo_act": {"envoyer": "send_email", "ecrire": "create_task"},
     # a batched match, not a bulk mutation; reveal_phone_number orders an async reveal
     "apollo_bulk_match": "ecrire",
     # update: label_names REPLACES list membership
@@ -259,9 +261,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "apollo_sequence": {"lire": "search", "envoyer": "create activate", "detruire": "update deactivate archive"},
     # update_status: mark_as_finished / remove / stop takes people out of a sequence
     "apollo_sequence_contacts": {"lire": "activity", "envoyer": "add", "detruire": "update_status"},
-    # a task is a to-do for a user of the team: nothing leaves Apollo; a bulk op is
-    # classed detruire like every bulk_ op (one call, many records)
-    "apollo_task": {"lire": "search", "ecrire": "create", "detruire": "bulk_create"},
     "ashby_add_note": "ecrire",
     "ashby_application": "lire",
     "ashby_applications": "lire",
@@ -1369,7 +1368,8 @@ LOTS: dict[str, Lot] = {
     "apollo_bulk_match": Lot("people", max=10),
     "apollo_email:draft": Lot("recipients"),
     "apollo_sequence_contacts:add": Lot("contact_ids"),
-    "apollo_task:create": Lot("contact_ids"),
+    "apollo_act:send_email": Lot("contact_ids"),
+    "apollo_act:create_task": Lot("contact_ids"),
     "brevo_campaign:create": Lot("email_to"),
     "brevo_campaign:update": Lot("email_to"),
     "brevo_campaign:test": Lot("email_to"),
