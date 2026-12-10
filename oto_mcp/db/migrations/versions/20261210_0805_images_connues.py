@@ -19,7 +19,7 @@ stockage ; les adresses apprises se perdent (une app n'affiche plus que ce qui s
 réappris).
 
 Révision : 20261210_0805_images_connues
-Précédente : 20261209_0852_app_roles
+Précédente : 20261209_0948_app_edited_by
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from alembic import op
 from oto_mcp.db.schema.apps import IMAGES_CONNUES
 
 revision = "20261210_0805_images_connues"
-down_revision = "20261209_0852_app_roles"
+down_revision = "20261209_0948_app_edited_by"
 branch_labels = None
 depends_on = None
 

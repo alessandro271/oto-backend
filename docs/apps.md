@@ -346,7 +346,8 @@ qui contient le champ du périmètre, ou aucune.
   ambiguës aussi ; sinon `all: true`), absent ou ambigu → 400 `invalid_edits` qui
   nomme l'edit, rien d'écrit ; la longueur que le HTML AURAIT est jugée avant chaque
   remplacement (au plus 1 000 000 de caractères, `MAX_HTML`). Mêmes gardes que `update` : bêta,
-  écriture sur l'app, auteur qui lit ce que l'app déclare (→ 403 `would_break_app`),
+  écriture sur l'app, un auteur qui lit ce que l'app déclare — l'appelant, sinon celui
+  d'avant (§ Modifier une app sans ses tableaux ; personne → 403 `would_break_app`),
   révision ; `expected_rev` → 409, et sans `expected_rev`, la révision LUE (une
   écriture concurrente n'est jamais écrasée sans un mot). Il rend un **reçu** (`rev`,
   `replaced`, `warnings`), jamais le HTML : l'op existe pour qu'un agent change une
@@ -383,6 +384,27 @@ qui contient le champ du périmètre, ou aucune.
 - **REST : session interactive seule** (`allow_api_token=False` sur `/api/me/apps`
   et sur l'appel) : un jeton `oto_`, délégation d'agent hébergé comprise, est refusé
   en 403 `api_token_forbidden`. Un agent écrit une app par `oto_apps`, en MCP.
+
+## Modifier une app sans ses tableaux
+
+**Un éditeur d'une app la modifie même s'il n'a pas reçu ses tableaux.**
+
+- Qui atteint tout ce que l'app déclare en devient l'auteur : ses droits bornent chaque
+  lecteur (auteur ∩ lecteur).
+- Qui ne l'atteint pas modifie le HTML, le titre, la vignette et la hauteur ; l'auteur
+  reste celui d'avant. Il ne change pas ce que l'app ouvre : ses tableaux, ses champs,
+  ses écritures (`set`, `add`), ses agents, le dépôt de fichiers (`files`) et ses rôles.
+  Il ne publie ou ne restaure qu'une version qui déclare la même chose que la version en
+  ligne. Il ne lit rien de plus par l'app.
+- Tant que la version servie a été écrite par une autre personne que son auteur, chaque
+  geste de l'app (écrire dans un tableau, lancer un agent, déposer un fichier) demande
+  l'accord du lecteur, avec ce qui part affiché : le clic dans l'app ne suffit plus
+  (§ Contrat de l'écran hôte, `confirm`). Une écriture de l'auteur lui-même (HTML,
+  manifeste, publication) reprend la version à son nom.
+- L'auteur est prévenu par email quand une autre personne modifie son app.
+- Chaque version gardée nomme son auteur (`author`) et qui l'a écrite (`edited_by`).
+- Une app qui prête l'accès d'une personne (`op=act_as`) cesse de le prêter dès qu'une
+  autre personne la modifie, même en gardant l'auteur.
 
 ## Une app ouverte — auteur ∩ lecteur (`me.app.call`)
 
@@ -659,7 +681,9 @@ qu'une app demande :
 2. **Demander le jeton** : `POST /api/me/apps/{app_id}/consent`, même corps que l'appel,
    depuis le chrome de l'hôte (son origine déclarée, sa session). Un refus (403, 400,
    413…) se montre au lecteur et se rend à l'app ; aucun jeton n'existe.
-3. **Juger le clic** : le geste vaut accord si le navigateur montre une activation
+3. **Juger le clic** : si la réponse porte `confirm: true` (la version servie a été écrite
+   par une autre personne que son auteur, § Modifier une app sans ses tableaux), le clic
+   ne vaut jamais accord : passer à 4. Sinon, le geste vaut accord si le navigateur montre une activation
    (`navigator.userActivation.isActive`), si le chrome de l'hôte n'a pas été touché
    depuis 5 secondes, et sous 20 gestes en 5 secondes. Sans activation (minuteur,
    ouverture de l'app), le geste est refusé.
@@ -899,7 +923,8 @@ n'écrit de révision qu'en publiant, d'où le plancher des publiées. La purge 
 rétroactive : la première écriture d'une app au-delà du budget en retire l'excédent.
 La taille se lit par `octet_length`, sans décompresser le HTML stocké. `restore`
 remet une révision (en écrivant à son tour l'état courant), après avoir REJUGÉ son
-manifeste : celui qui restaure en devient l'auteur, et l'état restauré est une version
+manifeste : celui qui restaure en devient l'auteur (ou l'auteur reste, § Modifier une app
+sans ses tableaux), et l'état restauré est une version
 publiée (un retour en arrière délibéré, avec sa `note`). `restore to_draft=true` la met
 au brouillon à la place, pour l'essayer avant de la publier (app à brouillon seulement). `op=revision` rend une
 version ENTIÈRE (manifeste, HTML), aux éditeurs seuls — un HTML d'hier peut porter ce
@@ -931,9 +956,10 @@ une branche avant d'arriver sur sa branche principale (`db/app_versions.py`,
   `rev`, auteur, date) qu'à qui peut modifier l'app ; `draft=true` refuse un lecteur
   du même 403 `draft_editors_only` qu'il y ait un brouillon ou non. Aucune carte de liste
   ne le porte.
-- **L'auteur du brouillon** (`draft_by`) est le dernier à l'avoir écrit, avec la règle
-  d'une écriture de l'app : il doit atteindre ce que le manifeste du brouillon déclare
-  (403 `would_break_app`), un manifeste écrit se juge contre lui.
+- **L'auteur du brouillon** (`draft_by`) est, avec la règle d'une écriture de l'app, le
+  dernier à l'avoir écrit s'il atteint ce que le manifeste du brouillon déclare ; sinon
+  l'auteur d'avant reste (§ Modifier une app sans ses tableaux), `draft_edited_by` dit
+  qui l'a écrit ; personne → 403 `would_break_app`.
 - **L'aperçu** : `POST /api/me/apps/{id}/call` et `…/consent` avec `draft: true`, et le
   dépôt de fichier avec le champ `draft`, ouvrent le brouillon — jugé comme une app à
   part entière : SON manifeste, SON auteur ∩ le lecteur (éditeur). Un jeton émis pour
@@ -942,7 +968,8 @@ une branche avant d'arriver sur sa branche principale (`db/app_versions.py`,
   préproduction : il lit et écrit les VRAIS tableaux et lance les vrais agents.
 - **`op=publish`** (`expected_rev` = le `rev` du brouillon vu, obligatoire ; `note`
   facultative, 500 caractères) : le manifeste du brouillon est REJUGÉ contre qui publie,
-  qui devient l'auteur de l'app ; l'état remplacé part dans `app_revisions`, l'état
+  qui devient l'auteur de l'app (sinon l'auteur du brouillon le devient, s'il l'atteint
+  encore) ; l'état remplacé part dans `app_revisions`, l'état
   publié porte `published_at` et `version_note`, le brouillon est vidé — une
   transaction, sous le verrou de la ligne. Un brouillon changé depuis l'aperçu est
   refusé (409 `draft_conflict`). `op=delete_draft` le jette.

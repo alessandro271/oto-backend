@@ -41,7 +41,7 @@ from ._conn import _connect
 # Ce qu'une LISTE rend : de quoi dessiner une carte, jamais le HTML (une app pèse
 # des dizaines de Ko ; la liste d'une org en servait sinon des centaines).
 _CARTE = ("id, owner_type, owner_id, context_org_id, title, thumbnail, created_by, "
-          "created_at, updated_by, updated_at, archived_at")
+          "created_at, updated_by, edited_by, updated_at, archived_at")
 # L'état vivant est-il une version publiée, sa note, et l'app passe-t-elle par un
 # brouillon : de quoi dire au lecteur quelle version il ouvre. Jamais le brouillon
 # lui-même (`db/app_versions.py`), réservé à ses éditeurs.
@@ -114,10 +114,11 @@ def create(owner: tuple[str, str], context_org_id: Optional[int], *, title: str,
     with _connect() as conn:
         row = conn.execute(
             f"INSERT INTO apps (owner_type, owner_id, context_org_id, title, manifest, html, "
-            f"thumbnail, created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            f"thumbnail, created_by, updated_by, edited_by) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             f"RETURNING {_TOUT}",
             (owner[0], str(owner[1]), context_org_id, title, Jsonb(manifest), html,
-             Jsonb(thumbnail) if thumbnail is not None else None, by, by),
+             Jsonb(thumbnail) if thumbnail is not None else None, by, by, by),
         ).fetchone()
         if project_id is not None:
             conn.execute("INSERT INTO app_projects (app_id, project_id, filed_by) "
@@ -318,13 +319,15 @@ def unfile(app_id: int, project_id: int) -> bool:
                             (app_id, project_id)).rowcount > 0
 
 
-def update(app_id: int, *, by: str, expected_rev: Optional[str] = None,
+def update(app_id: int, *, by: str, edited_by: Optional[str] = None,
+           expected_rev: Optional[str] = None,
            title: Optional[str] = None, manifest: Optional[dict] = None,
            html: Optional[str] = None, thumbnail: Any = ...,
            published: bool = False, note: Optional[str] = None) -> Optional[dict]:
     """Change les champs donnés (`thumbnail=None` l'efface ; omis, il reste). Écrit
     l'état précédent dans `app_revisions` d'abord. `None` = app inconnue.
-    `published` : l'état écrit est une version publiée (`op=restore`), avec `note`."""
+    `published` : l'état écrit est une version publiée (`op=restore`), avec `note`.
+    `by` devient l'auteur de l'app ; `edited_by` (défaut : `by`) dit qui a écrit."""
     with _connect() as conn:
         prior = conn.execute(
             f"SELECT {_TOUT} FROM apps WHERE id = %s FOR UPDATE", (app_id,)).fetchone()
@@ -333,13 +336,15 @@ def update(app_id: int, *, by: str, expected_rev: Optional[str] = None,
         current = app_rev(prior["title"], prior["manifest"], prior["html"], prior["thumbnail"])
         if expected_rev is not None and expected_rev != current:
             raise AppConflict(current)
-        row = ecrire_sous_verrou(conn, prior, by=by, title=title, manifest=manifest,
+        row = ecrire_sous_verrou(conn, prior, by=by, edited_by=edited_by, title=title,
+                                 manifest=manifest,
                                  html=html, thumbnail=thumbnail, published=published,
                                  note=note)
     return with_rev(row)
 
 
-def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = None,
+def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] = None,
+                       title: Optional[str] = None,
                        manifest: Optional[dict] = None, html: Optional[str] = None,
                        thumbnail: Any = ..., published: bool = False,
                        note: Optional[str] = None, extra_sets: Iterable[str] = ()) -> dict:
@@ -357,10 +362,12 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = Non
     remplace = published or manifest is not None or html is not None
     conn.execute(
         "INSERT INTO app_revisions (app_id, title, manifest, html, thumbnail, edited_by, "
-        "published_at, note, saved_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "author, published_at, note, saved_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (app_id, prior["title"], Jsonb(prior["manifest"]), prior["html"],
          Jsonb(prior["thumbnail"]) if prior["thumbnail"] is not None else None,
-         prior["updated_by"], prior.get("published_at") if remplace else None,
+         prior.get("edited_by") or prior["updated_by"], prior["updated_by"],
+         prior.get("published_at") if remplace else None,
          prior.get("version_note") if remplace else None, prior.get("updated_at")),
     )
     # Deux bornes : les révisions ordinaires, puis les versions publiées — jamais l'une
@@ -373,7 +380,17 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = Non
             (app_id, app_id, garde),
         )
     _purger_au_budget(conn, app_id)
-    sets, params = ["updated_at = NOW()", "updated_by = %s", *extra_sets], [by]
+    # `by` = l'AUTEUR, dont les droits bornent l'app ; `edited_by` = qui a écrit son
+    # code. Un éditeur qui n'atteint pas tous les tableaux de l'app écrit sans en devenir
+    # l'auteur (`capabilities/apps.py::_auteur_garde`) : les deux diffèrent alors, et
+    # chaque geste de l'app demande l'accord du lecteur (`apps_appel.accord_exige`).
+    # L'auteur en place qui ne change que la carte (titre, vignette) ne reprend pas à son
+    # nom le code d'un autre : `edited_by` reste.
+    sets = ["updated_at = NOW()", "updated_by = %s", *extra_sets]
+    params: list = [by]
+    if remplace or (edited_by or by) != by or by != prior["updated_by"]:
+        sets.append("edited_by = %s")
+        params.append(edited_by or by)
     if title is not None:
         sets.append("title = %s")
         params.append(title)
@@ -387,10 +404,12 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, title: Optional[str] = Non
         sets.append("thumbnail = %s")
         params.append(Jsonb(thumbnail) if thumbnail is not None else None)
     if prior["acts_as"]:
-        if prior["acts_as"] != by:
+        if prior["acts_as"] != (edited_by or by):
             # Le prêt vaut pour le code que la personne nommée a approuvé : toute écriture
             # par quelqu'un d'autre le SUSPEND, jusqu'à ce qu'elle prête à nouveau, sur la
-            # version qu'elle a lue (`op=act_as`, `expected_rev`).
+            # version qu'elle a lue (`op=act_as`, `expected_rev`). Jugé sur qui ÉCRIT
+            # (`edited_by`), jamais sur l'auteur gardé : un éditeur sans les tableaux
+            # écrit sous l'auteur d'avant, qui peut être la personne nommée.
             sets.append("acts_as_manifest = NULL")
         elif manifest is not None:
             # Réécrit par elle, le prêt la suit — s'il valait encore : sa propre écriture
@@ -495,7 +514,8 @@ def revisions(app_id: int, limit: int = MAX_REVISIONS + MAX_PUBLISHED) -> list[d
     révisions ordinaires gardées ET les versions publiées, que la purge garde à part."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, app_id, title, edited_by, created_at, published_at, note, saved_at "
+            "SELECT id, app_id, title, edited_by, author, created_at, published_at, note, "
+            "saved_at "
             "FROM app_revisions WHERE app_id = %s ORDER BY id DESC LIMIT %s",
             (app_id, limit),
         ).fetchall()
@@ -506,8 +526,9 @@ def revision(app_id: int, revision_id: int) -> Optional[dict]:
     autre app ne se restaure pas ici."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, app_id, title, manifest, html, thumbnail, edited_by, created_at, "
-            "published_at, note, saved_at FROM app_revisions WHERE id = %s AND app_id = %s",
+            "SELECT id, app_id, title, manifest, html, thumbnail, edited_by, author, "
+            "created_at, published_at, note, saved_at FROM app_revisions "
+            "WHERE id = %s AND app_id = %s",
             (revision_id, app_id),
         ).fetchone()
 
