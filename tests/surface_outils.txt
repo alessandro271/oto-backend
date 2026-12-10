@@ -72,7 +72,7 @@ apify_store_search	-	004753210a0c87e8
 apify_website_contacts	-	9e71eecdb2beadea
 apify_website_crawl	-	f9f005f7f1242536
 apify_welcome_to_the_jungle_jobs	-	97acb577bda1ffc6
-apollo_act	send_email	eec04b0567b0dd19
+apollo_act	create_task send_email	8fe10cc8df26ccb8
 apollo_bulk_enrich_organizations	-	6d0cc5b001c7fa68
 apollo_bulk_match	-	8aa2e56316a5e889
 apollo_contact	create_field fields get search update	0beccfca7c94d18e
@@ -89,6 +89,7 @@ apollo_search_organizations	-	e819263103d0c487
 apollo_search_people	-	9958eeab79276065
 apollo_sequence	activate archive create deactivate search update	200f3ed9ea504337
 apollo_sequence_contacts	activity add update_status	19a42cdccb62048f
+apollo_tasks	-	7ec0d0ca62b785c8
 ashby_add_note	-	40fc439d99594934
 ashby_application	-	c82a3f8650effd5e
 ashby_applications	-	0ac4a327a1205a34

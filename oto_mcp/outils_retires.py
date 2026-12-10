@@ -254,6 +254,7 @@ OPS_DEPLACEES: tuple[Renommage, ...] = OPS_DEPLACEES_ENVOIS + OPS_DEPLACEES_PERS
 #: (`ops_de_l_acteur`), pour qu'un ancien outil autorisé ne le donne jamais à tort.
 OPS_NEES_SUR_L_ACTEUR: dict[str, frozenset[str]] = {
     "linkedin_unipile_act": frozenset({"invite_to_follow_page"}),
+    "apollo_act": frozenset({"create_task"}),
 }
 
 #: L'annonce est servie aux agents (`instructions`, section « Ton contexte oto » : au
