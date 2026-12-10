@@ -1389,7 +1389,11 @@ de fin de passage détectait après coup.
   (ou renvoyer sa valeur quand elle doit survivre à une valeur qui change)
   (`mots_deprecies.controler`, sur les quatre chemins d'écriture : création, patch par
   `id`, lot, import par URL signée). Sans ce refus, `"@keep"` serait stocké comme une
-  valeur littérale.
+  valeur littérale. Le refus nomme la colonne, la CASE exacte (`statut.valeur`,
+  `contacts[0].fonction`) et, dans un lot, les lignes qui la portent (rang et clé du lot ;
+  `details.words` sur la face REST) ; un `@keep` posé sur `valeur` reçoit le geste exact :
+  renvoyer `comment`/`link` SANS `valeur`, la valeur en place reste (signal 1481 : un lot de
+  46 lignes refusé sur une colonne nommée, sans dire ni la couche ni les lignes).
   ⚠️ **J2 : `""` et `[]` sont des VALEURS** — ils remplacent la valeur en place, et la
   valeur remplacée revient dans `valeurs_effacees`. L'écart (#608) et le refus « écriture
   sans effet » (#724) ne valent plus que pour `{}` (jamais une valeur, oto#165). Posé sur
@@ -2150,9 +2154,13 @@ OAuth Google per-user (Gmail + Tasks ; scopes Sheets/Drive latents pour l'export
 - `GET /api/google/oauth/start` (Logto auth) → renvoie `{auth_url}` à
   ouvrir dans le browser. `prompt=consent select_account` → l'user choisit
   quel compte Google connecter (rejouer le flow ajoute un 2e compte).
-- `GET /api/google/oauth/callback?code=…&state=…` — Google redirige ici, on
-  échange, dérive l'email du compte via le profil Gmail, persiste, puis
-  redirige vers `app.oto.ninja/?datastore=connected`.
+- `GET /api/google/oauth/callback?code=…&state=…` — Google redirige ici. ⚠️ Depuis
+  le 22/11/2026 **le callback ne range plus rien** : il lit
+  le state (signé, audience `google`, `jti`, 10 min) et renvoie au front
+  `?connector=<carte>&connect=confirm#code=…&state=…` (fragment).
+- `POST /api/google/oauth/complete` body `{code, state}` (Logto auth) — le front
+  termine : `sub` du state = `sub` du porteur (`403 state_not_yours`), state
+  consommé une fois (`409 state_used`), puis échange, email du compte, rangement.
 - `GET /api/google/oauth/status` → `{connected, accounts:[{email,is_default,scopes,granted_at}], …}`.
 - `POST /api/google/oauth/default` body `{account}` → choisit le compte par défaut.
 - `DELETE /api/google/oauth[?account=<email>]` → révoque un compte (ou tous).
@@ -4011,3 +4019,32 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   sonde d'index par ligne (`LATERAL … ORDER BY id DESC LIMIT 1`), jamais une
   agrégation du tableau entier — une seule agrégation, lue par le front une fois par chargement de tableau.
 - Surface REST **provisoire** (`x-oto-provisoire`) tant que le front n'a pas tranché.
+
+### Cellules et colonnes (20/11/2026)
+
+Un commentaire vise la LIGNE (`row_id`), une CELLULE (`row_id` + `column_key`) ou une
+COLONNE entière (`column_key` seul) — contrainte `datastore_row_comments_cible` : jamais
+ni l'un ni l'autre. Chaque commentaire servi porte `column` (`null` = la ligne).
+
+- **Cellule** = un commentaire de sa ligne qui nomme une colonne : `POST …/rows/{row_id}/
+  comments` avec `"column"`. Le fil de la ligne le rend ; `GET …?column=<clé>` ne garde
+  que cette cellule ; le compte de la ligne (`counts`) le compte ; il se retire par la
+  route de la ligne. Les outils `data_row_comment(s)` prennent `column`.
+- **Colonne** : `GET|POST /api/datastores/{datastore}/columns/{column}/comments`,
+  `DELETE …/comments/{comment_id}` (REST seule). Mêmes règles d'accès et de retrait que
+  la ligne. Ni le fil ni le compte d'une ligne ne le rendent.
+- **Une colonne connue** : déclarée au schéma ; sinon présente dans les données (la ligne
+  visée pour une cellule, un échantillon du tableau pour une colonne) — une colonne
+  retirée du schéma dont les lignes portent encore la clé. Autre clé : `400
+  unknown_column`. Une colonne ne se renomme pas (un renommage est une clé nouvelle) :
+  rien à repointer. Une colonne retirée du schéma garde ses commentaires, toujours
+  servis.
+- **Comptes** : `GET …/comments/counts` ajoute `cells` (`{row_id: {colonne: n}}`, pour
+  les lignes demandées qui existent encore) et `columns` (`{colonne: n}`, les
+  commentaires de colonne de tout le tableau, par l'index partiel
+  `idx_datastore_row_comments_colonne`).
+- **Face agent** : comme l'historique, les commentaires de cellule suivent
+  l'`agent_access` de leur colonne. Sur `data_row_comments`, les commentaires d'une
+  colonne masquée (`"none"`) sont exclus en SQL (la pagination reste juste) ; sur
+  `data_row_comment`, une colonne masquée est refusée `400 unknown_column`.
+- Révision `20261207_1200_doc_cell_comments` (le démarrage pose les mêmes ordres).

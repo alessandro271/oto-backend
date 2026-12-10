@@ -95,6 +95,11 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.apps.FICHIERS,            # fichiers déposés dans une app par un lecteur, pour ses agents
     schema.apps.FICHIERS_ORIGINE,    # d'où vient un fichier d'app : déposé, ou rendu par un agent
     schema.apps.VERSIONS,            # brouillon d'une app et versions publiées, gardées à part
+    schema.apps.PRET,                # une app qui prête l'accès d'une personne nommée, et le réglage d'org
+    schema.apps.ROLES,               # le rôle d'app d'un partage (resserre le manifeste)
+    schema.apps.ACCES_PAR_L_APP,     # un tableau ouvert à travers une app seulement
+    schema.apps.LECTURES,            # le journal des lectures d'app, en compteurs par jour
+    schema.apps.EDITEUR,             # qui a écrit une app, à côté de son auteur (ses droits la bornent)
     schema.runs.SLACK_AGENT_POSTS,   # messages postés dans Slack par un agent : à qui va une réponse
     schema.usage.APIFY_RUNS,         # runs Apify de la clé plateforme, notés au lancement
     schema.usage.HIGGSFIELD_JOBS,    # travaux Higgsfield de la clé plateforme, notés à la soumission
@@ -110,6 +115,14 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.runs.AGENT_HEALTH_SETTINGS,  # la réparation automatique des agents d'une org (coupée sans ligne)
     schema.usage.JOURNAL_ARCHIVE_PASSAGES,  # passages de l'archive du journal : date du dernier réussi
     schema.orgs.SUBSCRIPTION_STATES,  # état d'abonnement d'une org, poussé par le commerce
+    schema.effacements.EFFACEMENTS,  # demandes d'effacement d'une org, et leur reçu
+    schema.embeddings.EMBED_FILE,    # file d'indexation : réservations, échecs, tokens du jour
+    schema.users.EMPREINTES_2FA,     # empreinte des facteurs de double authentification d'un compte
+    schema.users.REVOCATIONS_COMPTES,  # instant avant lequel les jetons d'un compte sont refusés
+    schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
+    schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
+    schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
+    schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)

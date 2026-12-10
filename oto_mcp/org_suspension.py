@@ -24,8 +24,7 @@ celles-là (`docs/orgs-suspendues.md` §4).
 
 **Ce qui reste ouvert** (`OUVERTES`) : se voir, lister ses orgs, lire l'org, en
 changer. Sans ça, un membre dont l'org PAR DÉFAUT est suspendue ne pourrait même plus
-passer à une autre. La facturation de l'org (`billing.*` hors `admin_*`) : sans elle,
-l'admin ne pourrait pas payer pour lever la suspension. Les opérations de plateforme
+passer à une autre. Les opérations de plateforme
 (`admin.*`, `platform.*`) aussi, et le service du commerce (sans org, jamais gardé) :
 c'est par eux qu'on suspend et qu'on lève.
 
@@ -82,14 +81,12 @@ OUVERTES = frozenset({
     "me.unipile.status", "me.unipile.disconnect",
     "me.federation.google.status", "me.federation.google.revoke",
     "me.model_subscriptions.list", "me.model_subscriptions.remove",
+    # EFFACER l'org (`org.erasure`) : la confirmation la suspend, et c'est suspendue
+    # qu'un admin doit pouvoir suivre ou annuler ; une org arrêtée en fin d'essai est
+    # aussi la première à vouloir être effacée. Le geste retire, il n'ouvre rien.
+    "org.erasure", "org.erasure_confirm",
 })
 
-
-#: La facturation de l'org reste ouverte, sauf ses leviers d'opérateur : c'est par
-#: elle qu'un admin choisit un plan et lève la suspension (le message de refus l'y
-#: envoie). Préfixe plutôt que liste : un geste de facturation ajouté plus tard ne
-#: doit pas se retrouver refusé dans l'org même qu'il sert à rouvrir.
-_FACTURATION, _FACTURATION_OPERATEUR = "billing.", "billing.admin_"
 
 #: Les outils hors capacité qu'une org suspendue sert encore : se voir, lire un
 #: schéma — et `oto_call` lui-même, dont la CIBLE repasse par la garde, dans l'org
@@ -144,7 +141,19 @@ def etat(org_id: Optional[int]) -> Optional[dict]:
     return org_store.get_org_suspension(int(org_id))
 
 
+#: Le motif que pose la confirmation d'un effacement (`capabilities/org_erasure.py`).
+MOTIF_EFFACEMENT = "effacement confirmé"
+
+
 def message(org_id: int) -> str:
+    pause = org_store.get_org_suspension(int(org_id)) or {}
+    if (pause.get("suspended_reason") or "").startswith(MOTIF_EFFACEMENT):
+        # Pendant le délai de grâce d'un effacement, payer ne rouvre rien : le seul
+        # geste est de RESTAURER l'espace (annuler l'effacement) depuis ses réglages.
+        return (f"L'espace #{org_id} est en cours de suppression (effacement confirmé) : "
+                "il ne peut plus agir. Un administrateur peut le restaurer depuis les "
+                "réglages de l'espace tant que la suppression n'a pas commencé ; d'ici là, "
+                "agis dans un autre espace (oto_list_orgs, puis `_org`).")
     return (f"L'espace #{org_id} est suspendu : il ne peut plus agir tant qu'il n'a pas "
             "d'abonnement. Rien n'a été supprimé. Un administrateur de l'espace peut "
             "choisir un plan depuis l'app ; d'ici là, agis dans un autre espace "
@@ -171,9 +180,7 @@ _OPERATEUR = ("admin.", "platform.")
 
 def ouverte(cap_key: str) -> bool:
     """Une capacité qu'une org suspendue sert encore."""
-    return (cap_key in OUVERTES or cap_key.startswith(_OPERATEUR)
-            or (cap_key.startswith(_FACTURATION)
-                and not cap_key.startswith(_FACTURATION_OPERATEUR)))
+    return cap_key in OUVERTES or cap_key.startswith(_OPERATEUR)
 
 
 def _outils_de_capacite() -> frozenset:
