@@ -23,15 +23,15 @@ commit, `docs/deploiement.md` §Gestes d'exploitation) — sans effet sur le cod
 Retour arrière : retire les favoris d'app (toutes orgs, toutes portées), puis le CHECK
 retrouve sa forme d'avant.
 
-Révision : 20261128_2210_favoris_apps
-Précédente : 20261125_1700_responsables
+Révision : 20261210_1200_favoris_apps
+Précédente : 20261209_0948_app_edited_by
 """
 from __future__ import annotations
 
 from alembic import op
 
-revision = "20261128_2210_favoris_apps"
-down_revision = "20261125_1700_responsables"
+revision = "20261210_1200_favoris_apps"
+down_revision = "20261209_0948_app_edited_by"
 branch_labels = None
 depends_on = None
 

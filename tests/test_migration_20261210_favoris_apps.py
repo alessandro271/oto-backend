@@ -1,4 +1,4 @@
-"""La révision `20261128_2210_favoris_apps`, jouée sur une vraie base : elle élargit le
+"""La révision `20261210_1200_favoris_apps`, jouée sur une vraie base : elle élargit le
 CHECK de `org_favorites.kind` à `app`, sous le nom et la forme qu'une base neuve reçoit du
 `CREATE TABLE` ; le retour arrière retire les favoris d'app et remet le CHECK d'avant —
 puis la révision se rejoue."""
@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261125_1700_responsables"
-_REVISION = "20261128_2210_favoris_apps"
+_PRECEDENTE = "20261209_0948_app_edited_by"
+_REVISION = "20261210_1200_favoris_apps"
 _NOM = "org_favorites_kind_check"
 _ELARGI = "CHECK ((kind = ANY (ARRAY['doc'::text, 'table'::text, 'app'::text])))"
 _AVANT = "CHECK ((kind = ANY (ARRAY['doc'::text, 'table'::text])))"

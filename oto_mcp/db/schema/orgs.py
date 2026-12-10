@@ -251,7 +251,7 @@ ORG_FAVORITES = """
 -- Les favoris d'une org (`capabilities/orgs/favoris.py`, 13/11/2026) : une page
 -- (`kind = 'doc'`, `ref_id` = `docs.id`), un tableau (`kind = 'table'`, `ref_id` =
 -- `user_datastores.id`) ou une app (`kind = 'app'`, `ref_id` = `apps.id`, révision
--- 20261128_2210_favoris_apps) épinglé dans l'org. `owner_sub` NULL = favori PARTAGÉ, que tous
+-- 20261210_1200_favoris_apps) épinglé dans l'org. `owner_sub` NULL = favori PARTAGÉ, que tous
 -- les membres voient ; `owner_sub` posé = favori PERSONNEL de ce membre dans cette org,
 -- que lui seul voit — retiré quand il quitte l'org (`org_store.remove_org_member`) ou
 -- quand son compte disparaît (FK). Chacun n'en LIT que ce que ses droits lui ouvrent :
