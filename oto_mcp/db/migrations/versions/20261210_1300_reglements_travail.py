@@ -33,7 +33,7 @@ Rien d'autre n'en dépend : aucune écriture, aucune réservation ne lit cet ind
 Retour arrière : `DROP INDEX CONCURRENTLY IF EXISTS idx_credit_movements_travail`.
 
 Révision : 20261210_1300_reglements_travail
-Précédente : 20261209_0948_app_edited_by
+Précédente : 20261210_1200_favoris_apps
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from alembic import op
 from oto_mcp.db import credits, index_concurrent
 
 revision = "20261210_1300_reglements_travail"
-down_revision = "20261209_0948_app_edited_by"
+down_revision = "20261210_1200_favoris_apps"
 branch_labels = None
 depends_on = None
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261209_0948_app_edited_by"
+_PRECEDENTE = "20261210_1200_favoris_apps"
 _REVISION = "20261210_1300_reglements_travail"
 
 
