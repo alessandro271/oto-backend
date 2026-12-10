@@ -182,3 +182,39 @@ def test_la_maintenance_releve_avant_de_purger(commanditaire, monkeypatch):
     _commande("6013", payload={"credits_consumed": 8})
     out = maintenance.apollo_phones()
     assert out["releve"]["factures"] == 1 and "purged" in out
+
+
+def _client_casse():
+    c = MagicMock()
+    c.poll_webhook_result.side_effect = RuntimeError("id inconnu chez Apollo")
+    return c
+
+
+def test_une_sonde_en_echec_dans_le_delai_est_rejouee_demain(commanditaire):
+    _commande("6014", heures=5)
+    assert _relever(_client_casse())["echecs"] == 1
+    assert _lignes_facturees() == []
+
+
+def test_une_sonde_en_echec_passe_le_delai_facture_au_pire_cas(commanditaire):
+    """Une sonde qui lève (id expiré, clé changée) ne facturerait jamais : passé
+    `_ABANDON_APRES`, la commande est facturée au pire cas, jamais purgée sans facture."""
+    _commande("6015", heures=72)
+    assert _relever(_client_casse())["pire_cas"] == 1
+    assert _lignes_facturees()[0]["quantity"] == 8
+    assert _relever(_client_casse())["pire_cas"] == 0, "relevée une fois"
+
+
+def test_deux_cles_plateforme_la_purge_passe_puis_la_maintenance_leve(commanditaire,
+                                                                     monkeypatch):
+    from oto_mcp import apollo_releve, maintenance
+    from oto_mcp.db import apollo_reveals
+
+    def _deux():
+        raise apollo_releve.PlusieursClesPlateforme("2 Apollo platform keys")
+    purges: list = []
+    monkeypatch.setattr(apollo_releve, "_cle_plateforme", _deux)
+    monkeypatch.setattr(apollo_reveals, "purger", lambda: purges.append(1) or 0)
+    with pytest.raises(apollo_releve.PlusieursClesPlateforme):
+        maintenance.apollo_phones()
+    assert purges == [1], "les numéros reçus ne restent pas au-delà de trente jours"

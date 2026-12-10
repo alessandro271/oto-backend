@@ -115,7 +115,18 @@ def _relever_un(client: Any, ligne: dict, *, dry_run: bool, maintenant: datetime
             credits = PIRE_CAS_TELEPHONE
         issue = "factures"
     elif ligne.get("request_id") and client is not None:
-        sonde = client.poll_webhook_result(ligne["request_id"])
+        try:
+            sonde = client.poll_webhook_result(ligne["request_id"])
+        except Exception:
+            # Une sonde qui lève (id inconnu ou expiré, clé changée depuis la commande)
+            # ne facture jamais : sans cette issue, la commande serait comptée en échec
+            # chaque jour, puis purgée à trente jours sans facture. Passé
+            # `_ABANDON_APRES`, elle est facturée au pire cas ; avant, rejouée demain.
+            if age <= _ABANDON_APRES:
+                raise
+            logger.warning("apollo reveal %s: probe failed past the abandon delay, "
+                           "settled at the worst case", ligne["request_id"], exc_info=True)
+            sonde = {"done": False}
         if sonde.get("done"):
             credits = cout_declare(sonde.get("result") or {})
             if credits is None:

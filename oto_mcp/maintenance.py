@@ -732,11 +732,21 @@ def apollo_phones(*, dry_run: bool = False) -> dict:
     from . import apollo_releve
     from .db import apollo_reveals
     # Le relevé AVANT la purge : une commande de la clé plateforme que personne n'a
-    # relue est facturée (`apollo_releve.py`) bien avant ses trente jours.
-    releve = apollo_releve.maintenance(dry_run=dry_run)
+    # relue est facturée (`apollo_releve.py`) bien avant ses trente jours. Un relevé qui
+    # lève (deux clés plateforme Apollo, `PlusieursClesPlateforme`) lève APRÈS la purge,
+    # jamais à sa place : sinon les numéros reçus resteraient au-delà de trente jours.
+    erreur: Optional[Exception] = None
+    try:
+        releve = apollo_releve.maintenance(dry_run=dry_run)
+    except Exception as e:  # noqa: BLE001 — relevée après la purge
+        erreur, releve = e, {}
     if dry_run:
-        return {**releve, "purgeables": apollo_reveals.compter_purgeables()}
-    return {**releve, "purged": apollo_reveals.purger()}
+        bilan = {**releve, "purgeables": apollo_reveals.compter_purgeables()}
+    else:
+        bilan = {**releve, "purged": apollo_reveals.purger()}
+    if erreur is not None:
+        raise erreur
+    return bilan
 
 
 def slack_agent_posts(*, dry_run: bool = False) -> dict:

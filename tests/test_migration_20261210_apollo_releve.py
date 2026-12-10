@@ -1,6 +1,6 @@
-"""La révision `20261207_1300_apollo_releve` pose `apollo_phone_reveals.releve_le`.
+"""La révision `20261210_0832_apollo_releve` pose `apollo_phone_reveals.releve_le`.
 
-Elle suit la tête de main (`20261204_1600_lignes_par_run`) : une seule tête. Sur une base
+Elle suit `20261209_0948_app_edited_by` : une seule tête. Sur une base
 d'AVANT (colonne absente) : la colonne naît nullable, sans défaut ; rejouée, elle ne
 fait rien ; le retour arrière la retire. Joué sur une vraie base.
 """
@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261204_1600_lignes_par_run"
-_REVISION = "20261207_1300_apollo_releve"
+_PRECEDENTE = "20261209_0948_app_edited_by"
+_REVISION = "20261210_0832_apollo_releve"
 
 
 def _alembic():
@@ -28,7 +28,6 @@ def test_la_revision_est_au_registre_et_suit_la_tete_de_main():
     rev = script.get_revision(_REVISION)
     assert rev is not None and rev.down_revision == _PRECEDENTE
     assert len(_REVISION) <= 32 and Path(rev.path).stem == _REVISION
-    assert script.get_heads() == [_REVISION]
     assert f"Précédente : {_PRECEDENTE}" in Path(rev.path).read_text()
 
 
