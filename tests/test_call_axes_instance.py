@@ -216,31 +216,70 @@ def test_resolution_explicit_instance_beats_project_binding(resolution, monkeypa
     assert rc.secret == "SECRET-EXPLICITE"
 
 
+def _cascade_org(monkeypatch, resolution, multi=True):
+    """La cascade sans base : l'org de contexte 5, aucune clé membre, la clé org de
+    chaque compte lue dans le coffre contrôlé, et la cardinalité du connecteur."""
+    from oto_mcp import org_store
+    monkeypatch.setattr(access, "current_org", lambda sub: 5)
+    monkeypatch.setattr(access, "current_group", lambda sub: None)
+    monkeypatch.setattr(access.db, "get_member_api_key", lambda *a, **k: None)
+    monkeypatch.setattr(org_store, "get_org_secret",
+                        lambda oid, prov, account="": resolution.get(
+                            ("org", str(oid), prov, account)))
+    monkeypatch.setattr(access, "_is_multi_account", lambda prov, org=None: multi)
+
+
+def _avec_compte(nom, appel):
+    tok = session_org.set_call_account(nom)
+    try:
+        return appel()
+    finally:
+        session_org.reset_call_account(tok)
+
+
 def test_resolution_named_account_beats_project_binding(resolution, monkeypatch):
     # The project binds the `team2` account; the caller names `team1` with `_account=`.
     # The binding is skipped and the named account goes through the cascade (guarded
     # there like any named account) — never the bound row served under its own name,
     # a silent swap of identity (the caller read team2's data believing it was team1's).
     resolution[("org", "5", "zoho", "team2")] = "SECRET-BOUND"
+    resolution[("org", "5", "zoho", "team1")] = "SECRET-TEAM1"
     _bind_project(monkeypatch, 7, [
         {"target_type": "connecteur", "target_ref": "zoho",
          "config": {"instance_ref": "org:5:zoho:team2"}}])
     monkeypatch.setattr(roles, "is_org_member", lambda sub, org: True)
+    _cascade_org(monkeypatch, resolution)
+    rc = _avec_compte("team1", lambda: access._resolve_credential_impl("zoho", "auto", "u"))
+    assert rc.secret == "SECRET-TEAM1" and rc.account == "team1"
 
-    class _Cascade(Exception):
-        pass
 
-    def _into_cascade(sub):   # the first step of the cascade: the binding was skipped
-        raise _Cascade()
+def test_resolution_named_account_found_nowhere_raises(resolution, monkeypatch):
+    # The named account exists at no tier: the post-walk guard raises. Neither the
+    # bound key nor the platform key is served in its place.
+    resolution[("org", "5", "zoho", "team2")] = "SECRET-BOUND"
+    _bind_project(monkeypatch, 7, [
+        {"target_type": "connecteur", "target_ref": "zoho",
+         "config": {"instance_ref": "org:5:zoho:team2"}}])
+    monkeypatch.setattr(roles, "is_org_member", lambda sub, org: True)
+    _cascade_org(monkeypatch, resolution)
+    with pytest.raises(access.CompteIntrouvable):
+        _avec_compte("absent", lambda: access._resolve_credential_impl("zoho", "auto", "u"))
 
-    from oto_mcp.access import scope as _scope
-    monkeypatch.setattr(_scope, "current_org", _into_cascade)
-    tok = session_org.set_call_account("team1")
-    try:
-        with pytest.raises(_Cascade):
-            access._resolve_credential_impl("zoho", "auto", "u")
-    finally:
-        session_org.reset_call_account(tok)
+
+def test_resolution_named_account_on_single_account_connector_keeps_binding(
+        resolution, monkeypatch):
+    # In an org where the connector stays single-account, the cascade ignores a named
+    # account. The binding ignores it too: the bound key is served, never the caller's
+    # default key nor the platform key in silence.
+    resolution[("org", "5", "zoho", "")] = "SECRET-BOUND"
+    resolution[("org", "5", "zoho", "team1")] = "SECRET-TEAM1"
+    _bind_project(monkeypatch, 7, [
+        {"target_type": "connecteur", "target_ref": "zoho",
+         "config": {"instance_ref": "org:5:zoho"}}])
+    monkeypatch.setattr(roles, "is_org_member", lambda sub, org: True)
+    _cascade_org(monkeypatch, resolution, multi=False)
+    rc = _avec_compte("team1", lambda: access._resolve_credential_impl("zoho", "auto", "u"))
+    assert rc.secret == "SECRET-BOUND" and rc.mode == "org"
 
 
 def test_resolution_named_account_equal_to_binding_keeps_it(resolution, monkeypatch):
