@@ -291,9 +291,11 @@ l'administrons) est une autre décision non prise (`tenancy.ForeignTenantDirecto
 >   `title` = `OTO_BRAND_NAME` ; rien de déclaré ⟹ l'octet d'avant, `title` compris
 >   (plus strict qu'un tiers sans préfixe). Travaux du runner : canoniques, comme partout.
 >   **Les deux noms sont LISTÉS** pour un compte du primaire (21/11/2026) : `<préfixe>_x`
->   et l'ancien `oto_x`, appelables tous deux et menant au même outil ; l'ancien porte
->   « ⚠️ Ancien nom, utiliser `<préfixe>_x` » en tête de sa description et de chaque
->   réponse, sans date de retrait (`tool_alias.sert_aussi_l_ancien_nom`,
+>   et l'ancien `oto_x`, appelables tous deux et menant au même outil ; l'ancien est
+>   listé allégé (description = l'avis « ⚠️ Ancien nom, utiliser `<préfixe>_x` », schéma
+>   d'entrée ouvert : le doublon pèse ~5 % de la liste au lieu de +63 %, l'outil réel
+>   valide l'appel côté serveur), l'avis en tête de chaque réponse, sans date de retrait
+>   (`tool_alias.sert_aussi_l_ancien_nom`,
 >   `docs/alias-deprecies.md`). Seuls les `oto_*` sont doublés ; `data_*`, `run_*`,
 >   `feedback` et les connecteurs gardent un nom unique. Un client qui a approuvé
 >   `oto_*` n'a rien à réapprouver. Un tenant TIERS n'est pas doublé : il n'a jamais
