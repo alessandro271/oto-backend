@@ -88,7 +88,7 @@ propose un changement sans écrire la procédure ou la page, et qui peut l'écri
 
 - **Colonnes** `suggestion`, `resolution` (`accepted` | `rejected`), `resolved_by`,
   `resolved_at` sur `procedure_comments` et `doc_comments`
-  (`db/suggestions_commentaires.py`, révision `20261207_1400_suggestions`, posées aussi au
+  (`db/suggestions_commentaires.py`, révision `20261210_0820_suggestions`, posées aussi au
   démarrage). NULL = un commentaire ordinaire.
 - **Poser** : `POST …/comments` avec `quote` + `suggestion` ; `body` devient un mot
   facultatif. Refusé sans `quote`, avec `reply_to`, ou identique au passage. Qui lit
@@ -110,7 +110,7 @@ propose un changement sans écrire la procédure ou la page, et qui peut l'écri
 - **Texte tiers** : sur la face agent, `suggestion` est servi enclos (`texte_tiers.cloture`,
   balise `suggested-text`) ; la face REST le rend tel quel.
 
-Tests : `tests/test_suggestions_commentaires.py`, `tests/test_migration_20261207_suggestions.py`.
+Tests : `tests/test_suggestions_commentaires.py`, `tests/test_migration_20261210_suggestions.py`.
 
 ## Face agent : tout texte saisi part enclos
 

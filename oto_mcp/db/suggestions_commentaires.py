@@ -13,7 +13,7 @@ la suggestion acceptée. Une suggestion en attente ne bloque, n'exige et ne vér
 aucune écriture de procédure ou de page ne la lit.
 
 Les colonnes sont posées sur `procedure_comments` et `doc_comments` par la révision
-`20261207_1400_suggestions` ET par le démarrage, sous garde de catalogue —
+`20261210_0820_suggestions` ET par le démarrage, sous garde de catalogue —
 même DDL, ordre indifférent.
 """
 from __future__ import annotations
@@ -39,6 +39,19 @@ def ddl(table: str) -> str:
 
 DDL_PROCEDURES = ddl("procedure_comments")
 DDL_PAGES = ddl("doc_comments")
+
+#: L'index de `resolved_by`, par table. La fusion de comptes repointe la colonne
+#: (`_SUB_COLUMNS`) d'un bloc, par `resolved_by = ANY(…)` : sans index, un balayage
+#: complet (`scripts/repointer_residus_alias.py`). Partiel : seule une suggestion
+#: résolue le porte. Posé APRÈS la colonne (révision et démarrage), jamais dans le DDL
+#: déclaratif, qui passe avant l'`ALTER` sur une base d'avant (#450).
+INDEX_RESOLU = {"procedure_comments": "idx_procedure_comments_resolved_by",
+                "doc_comments": "idx_doc_comments_resolved_by"}
+
+
+def ddl_index(table: str) -> str:
+    return (f"CREATE INDEX IF NOT EXISTS {INDEX_RESOLU[table]} ON {table} (resolved_by) "
+            "WHERE resolved_by IS NOT NULL")
 
 
 def resoudre(table: str, cle: str, parent: int, comment_id: int, *, resolution: str,
