@@ -30,7 +30,7 @@ import re
 import mcp.types as mt
 import pytest
 from fastmcp.server.middleware import MiddlewareContext
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 from oto_mcp import instructions, providers, server, tenancy, tool_alias
 from oto_mcp.middleware.alias import ToolAliasMiddleware
