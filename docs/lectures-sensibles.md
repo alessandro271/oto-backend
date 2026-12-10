@@ -117,7 +117,10 @@ Un seul code pour les trois chemins qui exécutent un outil :
    l'appel et le compte relevé, toutes dans UNE
    transaction, sur une connexion à elle (jamais une transaction englobante, qui
    validerait plus tard), VALIDÉE avant que le résultat ne reparte. En échec : refus
-   `sensitive_read_journal_failed`, et rien n'est rendu.
+   `sensitive_read_journal_failed`, et rien n'est rendu. Sous `oto_call`, le journal
+   s'écrit avant la ligne `tool_calls` de la cible : un journal en échec la trace en
+   échec, avec ce code (l'appel direct et la face REST rendent le refus à leur propre
+   journal d'appels, qui l'écrit ensuite).
 
 **Le registre se lit à chaque appel.** Une marque se pose au montage de son outil
 (`tools/__init__.register_all`, au démarrage du serveur) ; aucun lecteur n'en garde
@@ -215,9 +218,18 @@ avec la transaction). Il est posé par la révision et par le démarrage
 (`db/lectures_sensibles.poser_ajout_seul`), seulement s'il manque : un `CREATE TRIGGER`
 verrouille la table, on ne le reprend pas à chaque boot. Le code est tenu en plus par
 `tests/test_lectures_sensibles.py::test_ajout_seul` (seul `purger` nomme un DELETE, aucun
-UPDATE, la table hors de `_SUB_COLUMNS` de `migrate_sub`). Testé contre PostgreSQL :
-UPDATE refusé, DELETE hors purge refusé (drapeau posé hors transaction compris), purge
-passée.
+UPDATE, la table hors de `_SUB_COLUMNS` de `migrate_sub`). Un `TRUNCATE` ne passe par
+aucun déclencheur de ligne : un second déclencheur, `BEFORE TRUNCATE … FOR EACH
+STATEMENT` (`lectures_sensibles_sans_truncate`), appelle la même fonction, qui le refuse
+toujours (le drapeau n'ouvre qu'un DELETE) ; posé de même par la révision et le
+démarrage. Testé contre PostgreSQL : UPDATE refusé, DELETE hors purge refusé (drapeau
+posé hors transaction compris), TRUNCATE refusé (drapeau compris), purge passée.
+
+**Portée du garde-fou.** Les déclencheurs protègent le journal d'une erreur de CODE, pas
+d'un SQL direct : le rôle applicatif, propriétaire de la table, peut les désactiver
+(`ALTER TABLE … DISABLE TRIGGER`). Fermer cette porte demande un rôle propriétaire du
+journal distinct du rôle applicatif, celui-ci n'ayant que INSERT et SELECT (et la
+purge, sous le premier) : une évolution de l'accès à la base, pas de ce dépôt.
 
 **Conservation, posée par la plateforme.** L'org ne règle pas seule la durée de sa
 propre trace. `PUT /api/admin/orgs/{id}/connector-reads/retention` (super admin : une
@@ -241,7 +253,11 @@ jamais purgées.
 
 **Export de périmètre.** Les deux tables sont `possedee(ParOrg())` : le journal part avec
 l'org. `xact_id` part VIDE (`transformation.DERIVEES`) : un xid n'a de sens que dans son
-cluster ; une ligne importée est servie d'emblée.
+cluster ; une ligne importée est servie d'emblée. L'import n'écrit que dans une base
+VIERGE, jamais démarrée (`importation.controler_vierge`, sans option qui le contourne),
+en une seule transaction : aucune route ne lit le journal pendant qu'il se verse, et il
+n'a pas à s'annoncer comme une écriture (`annoncer_ecriture`). Un curseur pris sur
+l'instance d'origine y est refusé (ci-dessous).
 
 ## La route de service
 
@@ -259,6 +275,13 @@ cluster ; une ligne importée est servie d'emblée.
   `after`, même sur une page vide (il vaut alors celui reçu) : une page vide dit « rien
   de neuf », pas « fin du journal ». Un curseur illisible ou pris d'une autre org :
   `invalid_cursor`.
+- **Base** : la position d'un curseur (`xact_id`) n'a de sens que dans le cluster qui
+  l'a émise. Le curseur porte donc l'identifiant système du cluster
+  (`pg_control_system()`, `db/lectures_sensibles.identite_du_cluster`, lisible sans
+  privilège) ; après un déménagement de base, un curseur ancien est refusé
+  (`invalid_cursor`) — relu, il sauterait les lignes de la nouvelle base dont la
+  transaction est en deçà de sa position. Le lecteur repart du début et écarte les
+  lignes déjà reçues par leur `id`, que l'export de périmètre conserve.
 - **Filtre `connector`** : sous un filtre, la position du curseur est celle de la
   dernière ligne DU FILTRE ; la reprendre sous un autre filtre (ou sans) sauterait les
   lignes que le premier écartait. Le curseur encode donc son filtre, et un `after` repris
@@ -319,5 +342,5 @@ sautée. Et une transaction longue étrangère au journal ne retient rien.
 | `sensitive_read_not_kept` | `oto_run_thread op=append` | un tour d'outils porte le résultat d'un outil marqué |
 | `result_not_kept` | `data_write(via=…)`, recettes | l'outil nommé est servi sans conservation |
 | `service_org_not_allowed` | route de service | l'org n'est pas liée au client |
-| `invalid_cursor` | route de service | `after` illisible, d'une autre org, ou d'un autre filtre `connector` |
+| `invalid_cursor` | route de service | `after` illisible, d'une autre org, d'un autre filtre `connector`, ou d'une autre base |
 | `retention_below_minimum` | pose de la durée | moins de 180 jours |

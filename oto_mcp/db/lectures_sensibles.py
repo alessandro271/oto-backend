@@ -60,11 +60,27 @@ DECLENCHEUR_AJOUT_SEUL = (
     f"CREATE TRIGGER {NOM_DECLENCHEUR_AJOUT_SEUL} BEFORE UPDATE OR DELETE "
     f"ON lectures_sensibles FOR EACH ROW EXECUTE FUNCTION {NOM_FONCTION_AJOUT_SEUL}()")
 
-#: Le même, sous garde de catalogue, en une instruction (la révision).
-DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = (
-    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = "
-    f"'lectures_sensibles'::regclass AND tgname = '{NOM_DECLENCHEUR_AJOUT_SEUL}') "
-    f"THEN EXECUTE '{DECLENCHEUR_AJOUT_SEUL}'; END IF; END $$")
+
+
+def _si_absent(nom: str, ddl: str) -> str:
+    """`ddl` sous garde de catalogue, en une instruction (la révision)."""
+    return ("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = "
+            f"'lectures_sensibles'::regclass AND tgname = '{nom}') "
+            f"THEN EXECUTE '{ddl}'; END IF; END $$")
+
+
+DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = _si_absent(NOM_DECLENCHEUR_AJOUT_SEUL,
+                                              DECLENCHEUR_AJOUT_SEUL)
+
+#: Un `TRUNCATE` ne passe pas par les déclencheurs de ligne : le sien, par instruction,
+#: appelle la même fonction, qui le refuse toujours (le drapeau de la purge n'ouvre qu'un
+#: DELETE).
+NOM_DECLENCHEUR_SANS_TRUNCATE = "lectures_sensibles_sans_truncate"
+DECLENCHEUR_SANS_TRUNCATE = (
+    f"CREATE TRIGGER {NOM_DECLENCHEUR_SANS_TRUNCATE} BEFORE TRUNCATE "
+    f"ON lectures_sensibles FOR EACH STATEMENT EXECUTE FUNCTION {NOM_FONCTION_AJOUT_SEUL}()")
+DECLENCHEUR_SANS_TRUNCATE_SI_ABSENT = _si_absent(NOM_DECLENCHEUR_SANS_TRUNCATE,
+                                                 DECLENCHEUR_SANS_TRUNCATE)
 
 
 #: La durée de conservation la plus courte que la plateforme peut poser.
@@ -75,15 +91,20 @@ JOURS_DEFAUT = 365
 
 
 def poser_ajout_seul(conn) -> bool:
-    """Au démarrage, après `_SCHEMA` : la fonction (reposée, sans verrou de table) et le
-    déclencheur, posé seulement s'il MANQUE. Rend True s'il vient d'être créé."""
+    """Au démarrage, après `_SCHEMA` : la fonction (reposée, sans verrou de table) et les
+    deux déclencheurs (lignes ; `TRUNCATE`), chacun posé seulement s'il MANQUE. Rend True
+    si l'un vient d'être créé."""
     conn.execute(FONCTION_AJOUT_SEUL)
-    if conn.execute("SELECT 1 AS ok FROM pg_trigger WHERE tgrelid = "
-                    "'lectures_sensibles'::regclass AND tgname = %s",
-                    (NOM_DECLENCHEUR_AJOUT_SEUL,)).fetchone():
-        return False
-    conn.execute(DECLENCHEUR_AJOUT_SEUL)
-    return True
+    pose = False
+    for nom, ddl in ((NOM_DECLENCHEUR_AJOUT_SEUL, DECLENCHEUR_AJOUT_SEUL),
+                     (NOM_DECLENCHEUR_SANS_TRUNCATE, DECLENCHEUR_SANS_TRUNCATE)):
+        if conn.execute("SELECT 1 AS ok FROM pg_trigger WHERE tgrelid = "
+                        "'lectures_sensibles'::regclass AND tgname = %s",
+                        (nom,)).fetchone():
+            continue
+        conn.execute(ddl)
+        pose = True
+    return pose
 
 TABLE = "lectures_sensibles"
 TABLE_CONSERVATION = "lectures_sensibles_conservation"
@@ -109,6 +130,23 @@ _DELAI_ECRITURE_MS = 5000
 #: entiers : `classid`, `objid` dans `pg_locks`). Personne ne le prend exclusif : il ne
 #: bloque rien, il se VOIT.
 VERROU_ECRITURE = (2029, 1)
+
+
+#: L'identifiant système du cluster PostgreSQL, lu une fois par processus.
+_IDENTITE_CLUSTER: Optional[str] = None
+
+
+def identite_du_cluster() -> str:
+    """L'identifiant système du cluster qui sert le journal (`pg_control_system()`) : un
+    `xact_id` n'a de sens que dans le cluster qui l'a émis. Il change avec le cluster
+    (une base restaurée ou importée ailleurs), pas avec un redémarrage ni une bascule de
+    réplique. Lu une fois par processus : changer de base demande de redémarrer."""
+    global _IDENTITE_CLUSTER
+    if _IDENTITE_CLUSTER is None:
+        with _connect() as conn:
+            _IDENTITE_CLUSTER = conn.execute(
+                "SELECT system_identifier::text AS k FROM pg_control_system()").fetchone()["k"]
+    return _IDENTITE_CLUSTER
 
 
 def annoncer_ecriture(conn) -> None:
