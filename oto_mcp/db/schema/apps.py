@@ -268,3 +268,16 @@ CREATE INDEX IF NOT EXISTS app_reads_day_idx ON app_reads (day);
 -- La fusion de comptes repointe `sub` d'un bloc.
 CREATE INDEX IF NOT EXISTS app_reads_sub_idx ON app_reads (sub);
 """
+
+EDITEUR = """
+-- QUI a écrit l'état vivant et le brouillon, à côté de leur AUTEUR (`updated_by`,
+-- `draft_by`), celui dont les droits bornent l'app. Un éditeur qui n'atteint pas tous
+-- les tableaux de l'app la modifie sans en devenir l'auteur, tant qu'il ne change ni
+-- ses tableaux ni ses agents (`docs/apps.md` § Modifier une app sans ses tableaux) :
+-- les deux diffèrent alors. NULL = l'auteur (états d'avant ces colonnes).
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS edited_by TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_edited_by TEXT;
+-- Chaque version gardée garde aussi son AUTEUR, à côté de qui l'a écrite (`edited_by`).
+-- NULL = révision d'avant cette colonne.
+ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS author TEXT;
+"""

@@ -239,7 +239,8 @@ def apercu(seams, monkeypatch):
     monkeypatch.setattr(ownership, "can_access", can_access)
     etat = {"draft": {"manifest": {"tables": {"seul": {"table": "13", "fields": None,
                                                          "set": {}, "add": []}}},
-                      "html": "<p>d</p>", "by": "brouillonneur", "at": "t", "rev": "d1"}}
+                      "html": "<p>d</p>", "by": "brouillonneur",
+                      "edited_by": "brouillonneur", "at": "t", "rev": "d1"}}
     monkeypatch.setattr(db.app_versions, "draft", lambda i: etat["draft"])
     droits[("brouillonneur", "13", "read")] = True
     return etat
