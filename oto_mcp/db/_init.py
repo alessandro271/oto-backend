@@ -14,7 +14,7 @@ import time
 import psycopg
 
 from . import (_prerequis, org_d_inscription, slack_reglage, regions_de_modeles, modeles_eteints, access_shadow, alertes_agents, copilot as copilot_store, doc_archivage, index_concurrent, index_releve, journal_calls, journal_jour, _tenant_primaire, _version_alembic, connector_instances, datastore_ns, journal_revisions, attribution_cellules, regles_de_comptes,
-               embed_file, projects, recipes, revision, runner_fleets, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
+               credits, embed_file, projects, recipes, revision, runner_fleets, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
 from ._conn import _connect
 from ._ddl_garde import GardeDdl, ddl_a_faire
 from ._schema import _SCHEMA
@@ -382,6 +382,9 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # Les travaux conclus d'une org (jetons des travaux) : même régime — révision
     # `20261104_1200_runner_jobs_finis` ou à la main (§5.1).
     index_concurrent.poser_au_demarrage(conn, runner_jobs.INDEX_CONCLUS)
+    # Les règlements d'un travail (les unités réglées de `org.usage.tokens`) : même
+    # régime — révision `20261210_1300_reglements_travail` ou à la main (§5.1).
+    index_concurrent.poser_au_demarrage(conn, credits.INDEX_REGLEMENTS_PAR_TRAVAIL)
     # Chantier runner R4b : l'INTENTION se sépare du FAIT. `armed` (on a demandé
     # que ça tourne) ≠ `running` (un ordonnanceur l'a prise) ; `stopping` (l'arrêt
     # est demandé) ≠ `stopped` (il a été accusé). ⚠️ Un `CREATE TABLE IF NOT
@@ -714,6 +717,11 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # `20261119_1530_forfait_annonce` : ordre indifférent entre elles.
     if _colonne_absente(conn, "runner_triggers", alertes_agents.COLONNE_FORFAIT_ANNONCE):
         conn.execute(alertes_agents.DDL_COLONNE_FORFAIT_ANNONCE)
+    # Le relevé d'un reveal de téléphone Apollo sur la clé plateforme — la même que pose
+    # la révision `20261210_1500_apollo_releve` : ordre indifférent entre elles.
+    from . import apollo_reveals as _apollo_reveals
+    if _colonne_absente(conn, "apollo_phone_reveals", _apollo_reveals.COLONNE_RELEVE):
+        conn.execute(_apollo_reveals.DDL_COLONNE_RELEVE)
     # L'affichage d'une recette (ses étapes, pour une page) — le même que pose la
     # révision `20261022_2100_recipes_display` : ordre indifférent entre elles.
     if _colonne_absente(conn, "recipes", recipes.COLONNE_DISPLAY):
@@ -763,6 +771,17 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     conn.execute(_commentaires_tableau.DDL_CONTRAINTE_CIBLE)
     if _index_absent(conn, _commentaires_tableau.INDEX_COLONNE):
         conn.execute(_commentaires_tableau.DDL_INDEX_COLONNE)
+    # Les suggestions des commentaires de procédure et de page (`suggestions_commentaires`)
+    # — les mêmes que pose la révision `20261210_1600_suggestions` : ordre
+    # indifférent. Gardées par le catalogue : sur une base à jour, aucun verrou.
+    from . import suggestions_commentaires as _suggestions
+    if _colonne_absente(conn, "procedure_comments", "resolved_at"):
+        conn.execute(_suggestions.DDL_PROCEDURES)
+    if _colonne_absente(conn, "doc_comments", "resolved_at"):
+        conn.execute(_suggestions.DDL_PAGES)
+    for _table, _index in _suggestions.INDEX_RESOLU.items():
+        if _index_absent(conn, _index):
+            conn.execute(_suggestions.ddl_index(_table))
     # Le message au client et les messages Slack partis, sur l'épisode (`alertes_slack`) —
     # les mêmes que pose la révision `20261109_2120_alertes_slack` : ordre indifférent.
     from . import alertes_slack

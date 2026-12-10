@@ -62,7 +62,7 @@ apify_google_maps_reviews	-	fee36a0c267517f4
 apify_indeed_jobs	-	177b1f4f3d23339f
 apify_linkedin_companies	-	63e4ad1fcba55465
 apify_linkedin_company_employees	-	443c3f8a43b31522
-apify_linkedin_jobs	-	94c7bb811ccd0603
+apify_linkedin_jobs	-	1879a63200ca8493
 apify_linkedin_posts	-	024039769eed544f
 apify_linkedin_profiles	-	b162c7b418dd264a
 apify_run	-	eb6afb1b3878b666
@@ -72,7 +72,7 @@ apify_store_search	-	004753210a0c87e8
 apify_website_contacts	-	9e71eecdb2beadea
 apify_website_crawl	-	f9f005f7f1242536
 apify_welcome_to_the_jungle_jobs	-	97acb577bda1ffc6
-apollo_act	send_email	eec04b0567b0dd19
+apollo_act	create_task send_email	8fe10cc8df26ccb8
 apollo_bulk_enrich_organizations	-	6d0cc5b001c7fa68
 apollo_bulk_match	-	8aa2e56316a5e889
 apollo_contact	create_field fields get search update	0beccfca7c94d18e
@@ -89,6 +89,7 @@ apollo_search_organizations	-	e819263103d0c487
 apollo_search_people	-	9958eeab79276065
 apollo_sequence	activate archive create deactivate search update	200f3ed9ea504337
 apollo_sequence_contacts	activity add update_status	19a42cdccb62048f
+apollo_tasks	-	7ec0d0ca62b785c8
 ashby_add_note	-	40fc439d99594934
 ashby_application	-	c82a3f8650effd5e
 ashby_applications	-	0ac4a327a1205a34
@@ -354,7 +355,7 @@ hithorizons_company	-	36fc9a5218e00cb1
 hithorizons_search_company	-	530beeeaa3916bf0
 hithorizons_search_unstructured	-	0f6e4340c8bcc0b0
 hithorizons_suggestions	-	4ac99ee53791b6e7
-hubspot_list	add_members clear_members copy_from create delete get members record_lists remove_members restore search update	705967c3471303e0
+hubspot_list	add_members clear_members copy_from create delete get members record_lists remove_members restore search update	df0037b6edf56562
 hubspot_object	add_note associations create delete get list merge search update	aac03b9e12999cfb
 hubspot_owners	-	99334726611ccf58
 hubspot_pipeline	get list	040ec5ffc0b3e249
@@ -472,7 +473,7 @@ linear_webhook	create delete list update	abe54b7271848af6
 linkedin_ads	account_roles analytics get_account get_campaign get_campaign_group get_creative list_accounts list_campaign_groups list_campaigns list_creatives	84958572ff197e4f
 linkedin_aiark_credits	-	99334726611ccf58
 linkedin_aiark_person	export mobile reverse	9adfa3fdba15ff01
-linkedin_aiark_search	companies people	8d64f7af4c55bafc
+linkedin_aiark_search	companies people	ce8e6e18fa2c61f4
 linkedin_unipile	attendees contacts list read	c8bc5859a80c9c16
 linkedin_unipile_account	contracts inmail_balance limits select status	709d30bcaab7a0a1
 linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite invite_to_follow_page publish_post react_message react_post send update update_member	8973c56ffe21e101
@@ -521,7 +522,7 @@ meta_ads_objects	-	ac3977d94b06d9d6
 microsoft_accounts	-	99334726611ccf58
 microsoft_admin_consent	-	38ff5cfde03a7348
 minari_analytics	lists objections overview users	af22c98ad892237d
-minari_call	get list recording transcript	2d3301e60135980b
+minari_call	get list recording transcript	ec56244316c9d560
 minari_contact	add remove	0b0eafd40d79fcc4
 minari_custom_field	create delete list	240f96e662fca9a1
 minari_list	create delete get list	c90c42082e3c3638
@@ -657,7 +658,7 @@ oto_org	accept_invite archive create invite list_invites list_loans reject_invit
 oto_org_monitoring	adoption agents_en_echec call calls connectors export gaps run runs signals summary tool_quality	52f8af9af69f2165
 oto_org_settings	get preview set	510ab71e277d8b1b
 oto_procedure	archive create delete describe fork get library_get library_list list publish rename set share_get share_publish share_readers share_set share_unpublish unarchive unpublish	95e5d9b6e91cef3a
-oto_procedure_comment	-	147f9e0286ed060e
+oto_procedure_comment	-	bc4df4a4f8c5ef0f
 oto_procedure_comments	-	f9d839e28803009d
 oto_profile	get update	bcb6908e4296dc31
 oto_project	activity archive copy create get handoff inventory link lint list list_templates publish_mcp rank_link runs unarchive unlink unpublish_mcp update	b3d696cca2f91c04
@@ -768,7 +769,7 @@ planity_list_services	-	d84ff1eea272b8d5
 planity_list_stock_movements	-	32a158c19928aa59
 planity_list_suppliers	-	a4cf9461954745b6
 planity_search_customers	-	b19a96697678ba54
-posthog_flag	experiment experiments get list	eb050e5e9eecda41
+posthog_flag	experiment experiments get list	0895070e2e1f7969
 posthog_group	find list types	f376526cadf5fda7
 posthog_insight	dashboard dashboards get list run	f78f791300feafb5
 posthog_person	activity cohort_persons cohorts get list	be06e2a83925871c
@@ -889,11 +890,11 @@ slack_delete_message	-	f3d8f5e295c6fc07
 slack_download_file	-	3c3a5da24d84f3ad
 slack_find_user_by_email	-	e554a85546f6e8cd
 slack_join_channel	-	72d6ebe96ed7ed97
-slack_list_channels	-	052f6eff30556b87
+slack_list_channels	-	b01c3e232f96a1fb
 slack_open_dm	-	b61f549022ade21c
 slack_post_message	-	119726ce0826ce42
-slack_read_history	-	cedd83c9468b2b5a
-slack_read_thread	-	d77990df53c80330
+slack_read_history	-	83ca19fdadb377e3
+slack_read_thread	-	007eda335505205f
 snitcher_contact	list reveal_email	8f181b8dcce6c61b
 snitcher_custom_field	clear create delete get list set set_many update values	22cb706b7c5708e8
 snitcher_organisation	get list search tag untag	1d174e1619d9504a
@@ -993,7 +994,7 @@ waterfall_phone_act	update_rows	ba100856d041de4b
 waterfall_tech	-	ce3d78573e5122c2
 waterfall_tech_act	update_rows	d90536386a041e6e
 web_image	-	4095dc190e35842e
-web_read	-	9e2d3f2be32caac2
+web_read	-	e841e1f7b66fec9a
 webflow_cms	collection collections create delete item items site update	510a38cfa8c2c12b
 webflow_forms	get list	94455f109146cf02
 webflow_pages	content get list update	60133063f2412e63

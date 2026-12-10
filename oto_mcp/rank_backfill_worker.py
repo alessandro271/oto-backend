@@ -52,6 +52,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .db import search as _search
 from .db._conn import _connect
+from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ def _backfill_round(tables: Optional[Iterable[str]] = None) -> dict:
                 cur = conn.execute(_search.rank_backfill_sql(table, _BATCH))
                 n = cur.rowcount or 0
         except Exception as e:  # noqa: BLE001 — table absente, droit manquant : on continue
-            logger.warning("rank_backfill: %s ignorée (%s)", table, e)
+            logger.warning("rank_backfill: %s ignorée (%s)", table, type_de(e))
             continue
         if n:
             faits[table] = n
@@ -121,5 +122,5 @@ async def run_rank_backfill_loop(interval: int = _POLL_S) -> None:
                     attente[t] = prochaine_attente(attente.get(t, interval), faits.get(t, 0))
                     echeance[t] = fin + attente[t]
             except Exception as e:  # noqa: BLE001 — un tour raté ne tue pas la boucle
-                logger.warning("rank_backfill: tour en échec : %s", e)
+                logger.warning("rank_backfill: tour en échec : %s", type_de(e))
         await asyncio.sleep(interval)

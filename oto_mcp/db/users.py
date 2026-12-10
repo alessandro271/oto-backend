@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Iterator, Optional
 
 import psycopg
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -568,6 +569,9 @@ _SUB_COLUMNS = [
     # Qui a écrit un commentaire de procédure : une signature d'auteur (`mine`, le droit
     # de retirer le sien), hors PK, indexée, UPDATE nu.
     ("procedure_comments", "auteur_sub"),
+    # Qui a accepté ou refusé une suggestion de commentaire : une signature, hors PK,
+    # sans unicité : UPDATE nu (de même sur `doc_comments`, plus bas).
+    ("procedure_comments", "resolved_by"),
     # l'HISTORIQUE de la personne (dossier du 23/08 — ces lignes survivaient au merge
     # rattachées à un identifiant mort, donc invisibles au compte fusionné : déroulés
     # et activité perdus de vue, déclencheurs orphelins) :
@@ -714,6 +718,7 @@ _SUB_COLUMNS = [
     ("datastore_row_comments", "auteur_sub"),
     # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
     ("doc_comments", "auteur_sub"),
+    ("doc_comments", "resolved_by"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.
@@ -1071,7 +1076,7 @@ def reconcile_tenant_migration(new_sub: str, email_hint: Optional[str] = None) -
             # que nous n'administrons pas. Rien à réconcilier ici — et on le dit en
             # une ligne (sans traceback) plutôt qu'à chaque requête de l'user, ce
             # chemin étant sur le trajet chaud d'`upsert_user`.
-            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, e)
+            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, type_de(e))
             return False
         if not email:
             return False

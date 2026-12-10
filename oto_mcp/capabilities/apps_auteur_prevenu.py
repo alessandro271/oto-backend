@@ -13,6 +13,7 @@ import logging
 from typing import Optional
 
 from .. import config, db, email
+from ..journal_erreurs import type_de
 
 log = logging.getLogger("oto_mcp.apps")
 
@@ -53,5 +54,6 @@ def prevenir(avant: dict, apres: Optional[dict]) -> bool:
             to, name=apres.get("title"), editor=adresses.get(ecrivain), app_url=lien,
             brand=marque, locale=locale)
     except Exception as e:  # best-effort
-        log.warning("prévenir l'auteur de l'app %s a échoué : %s", apres.get("id"), e)
+        log.warning("prévenir l'auteur de l'app %s a échoué : %s", apres.get("id"), type_de(e),
+                    exc_info=True)
         return False

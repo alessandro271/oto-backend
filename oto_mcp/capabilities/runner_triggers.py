@@ -52,6 +52,7 @@ from ._outils_plateforme import (PLATFORM_TOOLS_MAX, exiger_aucun_ajout_d_agent,
 from ._types import (AuthzDenied, Capability, DeclaredError, ResolvedCtx,
                      RestBinding)
 from .registry import CAPABILITIES
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -1055,7 +1056,7 @@ async def _catalogue_par_nom(ctx: ResolvedCtx, org: int) -> Optional[dict]:
     try:
         catalogue = await tool_catalogue.catalogue_avec_etat(shim, ctx.sub, "", org=org)
     except Exception as e:  # noqa: SILENT — journalisé, un avertissement manqué n'est pas un déclencheur cassé
-        logger.warning("tool_warnings indisponible pour l'org %s : %s", org, e)
+        logger.warning("tool_warnings indisponible pour l'org %s : %s", org, type_de(e))
         return None
     return {e["name"]: e for e in catalogue}
 
@@ -1132,7 +1133,7 @@ async def _manque_fail_soft(org: int, t: dict, memo: dict) -> Optional[list[tupl
     try:
         return await run_in_threadpool(_outils_non_accordes, org, t, memo)
     except Exception as e:  # noqa: SILENT — journalisé, un avertissement manqué n'est pas un déclencheur cassé
-        logger.warning("missing_tools indisponible pour le déclencheur %s : %s", t.get("id"), e)
+        logger.warning("missing_tools indisponible pour le déclencheur %s : %s", t.get("id"), type_de(e))
         return None
 
 
@@ -1848,7 +1849,7 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                                  ferme=_acces_agent.forfait_ferme(ctx.sub, t, pretes))
                              for t in _acces_agent.avec_visibilites(
                                  ctx.org_id, _servis_en_liste(ctx.org_id, vus))],
-                "runner": _modele.etat_servi(db.runner_arme(ctx.org_id), ctx.org_id)}
+                "runner": _modele.etat_servi(db.runner_arme(ctx.org_id), ctx.org_id, ctx.sub)}
 
     if inp.trigger_ids is not None:
         return _ranger_en_lot(ctx, inp)
@@ -1863,7 +1864,7 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                     _acces_agent.avec_visibilites(
                         ctx.org_id, [_avec_hook(ctx.org_id, _avec_pertes(ctx.org_id, t))])[0], n,
                     ferme=_acces_agent.forfait_ferme(ctx.sub, t)),
-                "runner": _modele.etat_servi(db.runner_arme(ctx.org_id), ctx.org_id)}
+                "runner": _modele.etat_servi(db.runner_arme(ctx.org_id), ctx.org_id, ctx.sub)}
 
     if inp.op == "rotate_address":
         t = db.get_trigger(inp.trigger_id, ctx.org_id)
@@ -3428,7 +3429,11 @@ CAPABILITIES += [
             "agent without a model is REFUSED (`model_required`) on create and on "
             "enable, and `model=\"\"` no longer removes it. The model flagged "
             "`default` is the one to propose: the first served model in catalogue "
-            "order. A model no live worker serves is REFUSED (`model_not_served`) on "
+            "order — except in an organization that runs Claude on the accounts its "
+            "members lend it (pool) with at least one lender, where it is the "
+            "subscription model (the first one allowed in that family), which costs "
+            "the organization nothing. A model no live worker serves is REFUSED "
+            "(`model_not_served`) on "
             "create, on enable, and when changed on an enabled trigger: its job "
             "would wait for a worker of that family and expire. ⚠️ An occurrence "
             "nobody claimed BEFORE the next one is due is EXPIRED, not silently "
