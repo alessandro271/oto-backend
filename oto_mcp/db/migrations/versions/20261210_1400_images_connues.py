@@ -18,8 +18,8 @@ Retour arrière : retire les deux tables. Les copies déjà déposées restent d
 stockage ; les adresses apprises se perdent (une app n'affiche plus que ce qui sera
 réappris).
 
-Révision : 20261210_0805_images_connues
-Précédente : 20261209_0948_app_edited_by
+Révision : 20261210_1400_images_connues
+Précédente : 20261210_1300_reglements_travail
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from alembic import op
 
 from oto_mcp.db.schema.apps import IMAGES_CONNUES
 
-revision = "20261210_0805_images_connues"
-down_revision = "20261209_0948_app_edited_by"
+revision = "20261210_1400_images_connues"
+down_revision = "20261210_1300_reglements_travail"
 branch_labels = None
 depends_on = None
 
