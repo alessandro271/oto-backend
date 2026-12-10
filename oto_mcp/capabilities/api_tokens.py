@@ -62,7 +62,10 @@ from pydantic import BaseModel, Field
 from .. import (access, credentials_store, db, org_origin, org_store, ownership,
                 providers, roles, session_org)
 from ..auth import token_scopes
-from ._authz import SUB_ONLY, SUPER_ADMIN
+from ..datastore.errors import est_un_nom_de_tableau
+from .datastore.common import refus_nom_de_tableau
+from ._authz import SERVICE_OU, SUB_ONLY, SUPER_ADMIN
+from ..auth.service_identity import COMMERCE
 from ._refus_de_pose import REFUS_DE_VERIFICATION, refus_de_pose
 from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
@@ -199,6 +202,10 @@ class ApiToken(BaseModel):
     revoked_reason: Optional[str] = None
     # Le jeton ÉMETTEUR qui a émis celui-ci ; `null` = émis par une session humaine.
     parent_id: Optional[int] = None
+    # `user` : le jeton de la personne ; `tiers` : émis POUR elle par un opérateur, que
+    # `created_by` nomme — un tel jeton n'ouvre pas les lectures réservées à une personne.
+    kind: Optional[str] = None
+    created_by: Optional[str] = None
 
 
 class ApiTokenList(BaseModel):
@@ -430,21 +437,20 @@ def _borne_enfant(scopes: Optional[dict], ttl_days: Optional[int],
 def _my_list(ctx: ResolvedCtx, inp: TokenListInput) -> dict:
     em = _emetteur()
     return {"tokens": db.list_api_tokens(ctx.sub, include_revoked=inp.include_revoked,
-                                         parent_id=em[0] if em else None)}
+                                         parent_id=em[0] if em else None,
+                                         kinds=db.KINDS_DU_COMPTE)}
 
 
 def _par_identifiant(sub: str, scopes: Optional[dict]) -> Optional[dict]:
     """La portée telle qu'elle est RANGÉE : chaque tableau sous son IDENTIFIANT
-    (oto#158), résolu dans ce que `sub` — le porteur du jeton — voit dans son org
-    active. Un nom est accepté à l'émission le temps du préavis
-    (`deprecations.RETRAIT_NOM_DE_TABLEAU`) ; la réponse rend la portée rangée, donc
-    l'identifiant, et c'est lui qu'un appelant doit envoyer désormais.
+    (oto#158), parmi ce que `sub` — le porteur du jeton — voit dans son org active. Un
+    NOM de tableau est refusé depuis le 08/11/2026 (`datastore_by_name`) : rien n'est
+    résolu sous ce nom.
 
     ⚠️ La portée ne nomme pas forcément un tableau : `parse` rend légitimement
     `{"projects": …}` ou `{"runner": true}` seuls. Refuser un tableau que le porteur ne
     voit pas : le jeton ne peut de toute façon pas dépasser ses droits, mais une faute
-    de frappe produirait un jeton muet qu'on croirait branché. Un nom que portent
-    plusieurs tableaux visibles est refusé, jamais tranché."""
+    de frappe produirait un jeton muet qu'on croirait branché."""
     if (scopes or {}).get(token_scopes.ISSUE):
         # Le plafond d'un émetteur se range comme une portée : par identifiant.
         scopes = {**scopes, token_scopes.ISSUE: _par_identifiant(
@@ -452,34 +458,18 @@ def _par_identifiant(sub: str, scopes: Optional[dict]) -> Optional[dict]:
     vises = (scopes or {}).get("namespaces") or {}
     if not vises:
         return scopes
+    noms = sorted(c for c in vises if est_un_nom_de_tableau(c))
+    if noms:
+        raise refus_nom_de_tableau(noms[0])
     from ..datastore.core import make_store
-    visibles = make_store(sub).list_datastores()
-    ids = {str(n["id"]) for n in visibles}
-    par_nom: dict = {}
-    for n in visibles:
-        par_nom.setdefault(n["datastore"], set()).add(str(n["id"]))
-    ranges: dict = {}
-    inconnus, ambigus = [], []
-    for cle, droit in vises.items():
-        if cle.isdigit() and cle in ids:
-            ranges[cle] = droit
-            session_org.noter_forme_tableau(session_org.REF_NUMBER)
-        elif len(par_nom.get(cle, ())) == 1:
-            ranges[next(iter(par_nom[cle]))] = droit
-            # Rangé sous son identifiant, mais DÉSIGNÉ par son nom : le journal le compte.
-            session_org.noter_forme_tableau(session_org.REF_NAME)
-        elif par_nom.get(cle):
-            ambigus.append(cle)
-        else:
-            inconnus.append(cle)
-    if ambigus:
-        raise AuthzDenied(400, "ambiguous_namespace",
-                          f"Plusieurs tableaux visibles portent ces noms : {sorted(ambigus)}"
-                          " — nomme-les par leur identifiant (`data_list_datastores`).")
+    ids = {str(n["id"]) for n in make_store(sub).list_datastores()}
+    inconnus = sorted(c for c in vises if str(c).strip() not in ids)
+    if vises and not inconnus:
+        session_org.noter_forme_tableau(session_org.REF_NUMBER)
     if inconnus:
         raise AuthzDenied(400, "unknown_namespace",
-                          f"Tableaux inconnus dans l'org active : {sorted(inconnus)}")
-    return {**scopes, "namespaces": ranges}
+                          f"Tableaux inconnus dans l'org active : {inconnus}")
+    return {**scopes, "namespaces": {str(c).strip(): d for c, d in vises.items()}}
 
 
 def _my_create(ctx: ResolvedCtx, inp: TokenCreateInput) -> dict:
@@ -495,9 +485,21 @@ def _my_create(ctx: ResolvedCtx, inp: TokenCreateInput) -> dict:
     ttl_days = _echeance_plafonnee(ttl_days)
     # Ce qu'émet une clé d'org reste enfermé dans son org, comme elle (`org_api_keys`).
     org = org_store.org_du_compte_de_service(ctx.sub) if em else None
+    # Et il est du même type qu'elle : l'enfant d'une clé d'org est une clé d'org, celui
+    # d'un jeton émis pour un tiers est un jeton de tiers, au même émetteur.
+    kind, created_by = ("org" if org is not None else "user"), None
+    if em and org is None:
+        parent = db.nature_api_token(em[0])
+        if parent is None:
+            # L'émetteur vient d'un jeton vérifié : introuvable, c'est une incohérence ;
+            # on échoue fermé plutôt que d'émettre un enfant de la personne.
+            raise RuntimeError(f"jeton émetteur {em[0]} introuvable")
+        if parent["kind"] == db.KIND_TIERS:
+            kind, created_by = db.KIND_TIERS, parent["created_by"]
     token = db.create_api_token(ctx.sub, label=label, ttl_days=ttl_days, scopes=scopes,
-                                parent_id=em[0] if em else None,
-                                verrou_org=org is not None, verrou_org_id=org)
+                                kind=kind, parent_id=em[0] if em else None,
+                                verrou_org=org is not None, verrou_org_id=org,
+                                created_by=created_by)
     return {"token": token, "label": label, "scopes": scopes, "ttl_days": ttl_days}
 
 
@@ -514,7 +516,8 @@ def _my_delete(ctx: ResolvedCtx, inp: TokenDeleteInput) -> dict:
 
 def _admin_list(ctx: ResolvedCtx, inp: AdminTokenListInput) -> dict:
     return {"tokens": db.list_api_tokens(_cible_connue(inp.target_sub),
-                                         include_revoked=inp.include_revoked)}
+                                         include_revoked=inp.include_revoked,
+                                         kinds=db.KINDS_DU_COMPTE)}
 
 
 def _admin_create(ctx: ResolvedCtx, inp: AdminTokenCreateInput) -> dict:
@@ -527,8 +530,10 @@ def _admin_create(ctx: ResolvedCtx, inp: AdminTokenCreateInput) -> dict:
     _echeance_d_emetteur(scopes, ttl_days)
     _orgs_du_plafond(cible, scopes)
     ttl_days = _echeance_plafonnee(ttl_days)
+    # Un jeton émis POUR un tiers n'est pas le jeton de la personne : son type le dit
+    # (refusé là où seul le porteur d'une personne passe) et l'émetteur est nommé.
     token = db.create_api_token(cible, label=label, ttl_days=ttl_days,
-                                scopes=scopes)
+                                scopes=scopes, kind=db.KIND_TIERS, created_by=ctx.sub)
     return {"token": token, "label": label, "ttl_days": ttl_days, "scopes": scopes}
 
 
@@ -600,7 +605,7 @@ _D_LIST = ("Mes jetons API, sans leur secret — il n'est rendu qu'à la créati
 _D_CREATE = ("Émet un jeton API. ⚠️ Le secret n'est rendu QU'UNE FOIS. `scopes` le BORNE "
              "à des tableaux (par IDENTIFIANT) ou projets nommés — la forme à confier à "
              "une intégration tierce ; absent, le jeton a tous mes droits. Un nom de "
-             "tableau est rangé sous son identifiant, que la réponse rend. Un tableau que "
+             "tableau est refusé (`datastore_by_name`). Un tableau que "
              "je ne vois pas est refusé (`unknown_namespace`) : sinon le jeton serait "
              "muet et on le croirait branché. `{\"issue\": <plafond>}` fait un jeton "
              "ÉMETTEUR, qui émet à son tour sans session : `ttl_days` y est requis, et ce "
@@ -677,7 +682,8 @@ CAPABILITIES += [
     ),
     Capability(
         key="platform.key.list", handler=_keys_list, Input=PlatformKeyListInput,
-        authz=SUPER_ADMIN, Output=PlatformKeyList, description=_D_K_LIST, mcp=None,
+        authz=SERVICE_OU(COMMERCE, SUPER_ADMIN), Output=PlatformKeyList,
+        description=_D_K_LIST, mcp=None,
         rest=RestBinding("GET", _KEYS),
     ),
     Capability(
@@ -685,11 +691,12 @@ CAPABILITIES += [
         authz=SUPER_ADMIN, Output=PlatformKeyCreated, description=_D_K_CREATE,
         errors=REFUS_DE_VERIFICATION,
         mcp=None,   # `api_key` est un secret brut : jamais un argument d'outil
-        rest=RestBinding("POST", _KEYS),
+        # Poser ou retirer une clé plateforme : session seule (`_session_exigee`).
+        rest=RestBinding("POST", _KEYS, allow_api_token=False),
     ),
     Capability(
         key="platform.key.delete", handler=_keys_delete, Input=PlatformKeyDeleteInput,
         authz=SUPER_ADMIN, Output=PlatformKeyDeleted, description=_D_K_DELETE, mcp=None,
-        rest=RestBinding("DELETE", _KEYS + "/{provider}/{label}"),
+        rest=RestBinding("DELETE", _KEYS + "/{provider}/{label}", allow_api_token=False),
     ),
 ]
