@@ -4010,6 +4010,9 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   fil) ; `before_id` = le `next_before_id` précédent lit la page plus ancienne.
 - `author` est le sub, `author_email` se résout à la lecture (comme le parcours d'une
   ligne) ; `mine` et `can_delete` sont calculés pour l'appelant.
+- **Face agent** : `body` (fil, écho, aperçu `latest` des comptes) part enclos
+  (`texte_tiers.commentaire`, balise `comment-text`) ; la face REST le rend tel quel
+  (`docs/commentaires-de-procedure.md` §Face agent).
 - `GET /api/datastores/{datastore}/comments/counts?row_ids=a,b,c` (REST seule, `row_ids`
   OBLIGATOIRE, 100 au plus — virgules et/ou paramètre répété, la forme de `fields`) :
   `{row_id: n}` des commentaires vivants de ces lignes, qui existent encore, lignes à
