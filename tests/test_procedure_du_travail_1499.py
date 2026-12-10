@@ -465,7 +465,7 @@ def test_un_nom_cite_qui_ne_se_resout_pas_ne_coute_aucune_lecture(chaine, monkey
     assert len(lectures) <= 6, lectures
 
 
-# Le refus dit POURQUOI : trois causes se lisaient pareil (« ni la procédure du travail ni
+# Le refus dit POURQUOI : quatre causes se lisaient pareil (« ni la procédure du travail ni
 # une qu'elle nomme »), chacune avec un geste différent. La règle, elle, ne change pas.
 
 @pytest.mark.parametrize("racine, voulu, attendus", [

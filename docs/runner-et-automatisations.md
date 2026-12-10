@@ -621,7 +621,7 @@ que la sienne nomme :
   reprenne, et dit POURQUOI celui-ci n'y est pas (`_pourquoi_pas`, chemin de refus
   seulement) : cité dans un corps mais pas une procédure (un guide, une copie d'équipe,
   une faute) ; existant mais nommé par aucun CORPS lu (une description ne compte pas,
-  lier un projet n'accorde rien) ; cité mais au-delà de la borne ; ou inexistant. Trois
+  lier un projet n'accorde rien) ; cité mais au-delà de la borne ; ou inexistant. Quatre
   causes se lisaient pareil dans « ni la procédure du travail ni une qu'elle nomme »
   (09/12/2026), chacune avec un geste différent ; `op=list` rend l'ensemble, chacun à
   son palier. Écritures, bibliothèque,

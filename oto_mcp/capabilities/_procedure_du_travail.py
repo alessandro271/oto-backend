@@ -198,9 +198,10 @@ def _pourquoi_pas(org_id: Optional[int], sub: Optional[str], voulu: str, racine:
                   permises: dict[str, Optional[str]]) -> str:
     """Sync (base) : POURQUOI `voulu` n'est pas dans l'ensemble — chemin de refus
     seulement. Le refus disait « ni la procédure du travail ni une qu'elle nomme » quelle
-    que soit la cause, et trois causes différentes s'y lisaient pareil : un GUIDE cité
-    comme une procédure, une procédure nommée dans une DESCRIPTION au lieu d'un corps, un
-    slug deviné. Chacune a son geste ; le refus dit lequel. La règle ne change pas."""
+    que soit la cause, et quatre causes différentes s'y lisaient pareil : un GUIDE cité
+    comme une procédure, une procédure nommée dans une DESCRIPTION au lieu d'un corps,
+    une procédure citée au-delà de la borne, un slug deviné. Chacune a son geste ; le
+    refus dit lequel. La règle ne change pas."""
     citants = [s for s, p in permises.items() if p is not None
                and voulu in _citees((_resolue(org_id, sub, s)[1] or {}).get("body_md"))]
     existe = palier_servi(org_id, sub, voulu) is not None
