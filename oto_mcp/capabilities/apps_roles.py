@@ -45,6 +45,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .apps_manifeste import TEXTE_LIBRE
+
 MAX_ROLES = 20
 MAX_SECTIONS = 50
 MAX_LABEL = 80
@@ -87,11 +89,22 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
         if not isinstance(spec["set"], dict):
             problems.append(f"{where}.set must map a field to its allowed values.")
         else:
-            sets: dict[str, list[str]] = {}
+            sets: dict[str, list[str] | str] = {}
             for champ, vals in spec["set"].items():
                 ok = _noms(vals)
                 permis = (t.get("set") or {}).get(champ)
-                if ok is None:
+                if permis == TEXTE_LIBRE or vals == TEXTE_LIBRE:
+                    # Un texte libre se garde tel quel ou se retire (champ absent) :
+                    # jamais une liste sur un texte libre, ni l'inverse.
+                    if permis is None:
+                        problems.append(f"{where}.set.{champ}: the app can't set this field.")
+                    elif vals != permis:
+                        problems.append(f"{where}.set.{champ}: the app declares this field as "
+                                        f"{'free text' if permis == TEXTE_LIBRE else 'a list'}"
+                                        "; the role keeps it as declared or leaves it out.")
+                    else:
+                        sets[champ] = TEXTE_LIBRE
+                elif ok is None:
                     problems.append(f"{where}.set.{champ} must be a list of values.")
                 elif permis is None:
                     problems.append(f"{where}.set.{champ}: the app can't set this field.")

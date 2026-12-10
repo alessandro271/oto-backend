@@ -636,6 +636,14 @@ def test_patch_sans_lire_ce_que_l_app_declare_est_refuse(seams, monkeypatch):
     assert (e.status, e.code) == (403, "would_break_app") and seams["update"] == []
 
 
+def test_forme_set_texte_libre():
+    clean, problems = M.forme({"tables": {"c": {"table": "7", "set": {"email": "text", "etat": ["a"]}}}})
+    assert problems == []
+    assert clean["tables"]["c"]["set"] == {"email": "text", "etat": ["a"]}
+    _, problems = M.forme({"tables": {"c": {"table": "7", "set": {"email": "texte"}}}})
+    assert problems and "free text" in problems[0]
+
+
 # ── Un éditeur sans les tableaux de l'app : il écrit, l'auteur reste ─────────
 
 class _StoreAuteur(_Store):

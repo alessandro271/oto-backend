@@ -123,7 +123,26 @@ def create(owner: tuple[str, str], context_org_id: Optional[int], *, title: str,
         if project_id is not None:
             conn.execute("INSERT INTO app_projects (app_id, project_id, filed_by) "
                          "VALUES (%s, %s, %s)", (row["id"], project_id, by))
+        apprendre_les_images(conn, row, html, manifest)
     return with_rev(row)
+
+
+def apprendre_les_images(conn, app: dict, html: Optional[str],
+                         manifest: Optional[dict]) -> None:
+    """Les adresses que le HTML et le manifeste ENREGISTRÉS d'une app font connaître
+    (`oto_mcp/images_connues.py`), posées au registre dans la transaction de
+    l'écriture et rattachées à l'org de l'app (`app` : sa ligne, propriétaire compris).
+    Toute écriture d'app passe ici : création, `ecrire_sous_verrou` (mise à jour,
+    patch, restauration, publication) et le brouillon (`app_versions.write_draft`) — un
+    brouillon s'ouvre aussi. Lot éteint : rien."""
+    from .. import images_connues as ic
+    from . import images_connues as reg
+    if not ic.arme():
+        return
+    texte_du_manifeste = json.dumps(manifest, ensure_ascii=False) if manifest else None
+    urls = ic.urls_du_texte(html, texte_du_manifeste)
+    if urls:
+        ic.retenir_avec(conn, urls, "app", reg.org_d_une_app(app))
 
 
 def get(app_id: int) -> Optional[dict]:
@@ -140,6 +159,14 @@ def get_for_call(app_id: int) -> Optional[dict]:
     with _connect() as conn:
         return conn.execute(
             f"SELECT {_CARTE}, manifest, {_PRET} FROM apps WHERE id = %s", (app_id,)).fetchone()
+
+
+def carte(app_id: int) -> Optional[dict]:
+    """La CARTE d'une app (titre, propriétaire, archivage), sans manifeste ni HTML : ce
+    que relit une liste qui la nomme sans l'ouvrir (les favoris d'une org,
+    `capabilities/orgs/favoris.py`). None = l'app n'existe pas."""
+    with _connect() as conn:
+        return conn.execute(f"SELECT {_CARTE} FROM apps WHERE id = %s", (app_id,)).fetchone()
 
 
 def _archives(archived: bool) -> str:
@@ -365,13 +392,26 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
     # code. Un éditeur qui n'atteint pas tous les tableaux de l'app écrit sans en devenir
     # l'auteur (`capabilities/apps.py::_auteur_garde`) : les deux diffèrent alors, et
     # chaque geste de l'app demande l'accord du lecteur (`apps_appel.accord_exige`).
-    # L'auteur en place qui ne change que la carte (titre, vignette) ne reprend pas à son
-    # nom le code d'un autre : `edited_by` reste.
+    # Une écriture qui ne remplace ni le manifeste ni le HTML (titre, vignette) ne
+    # reprend jamais à son nom le code d'un autre :
+    # - si elle change l'auteur (un éditeur qui atteint tout renomme l'app), `edited_by`
+    #   garde qui a écrit le code servi — sinon il l'effacerait, et `accord_exige`
+    #   tomberait sur un HTML que le nouvel auteur n'a pas écrit ;
+    # - si une autre personne que l'auteur la fait, elle est notée comme écrivain (par
+    #   prudence : l'accord est exigé, l'auteur est prévenu) ;
+    # - l'auteur en place qui ne change que la carte laisse `edited_by` tel quel.
     sets = ["updated_at = NOW()", "updated_by = %s", *extra_sets]
     params: list = [by]
-    if remplace or (edited_by or by) != by or by != prior["updated_by"]:
+    ecrivain = edited_by or by
+    if remplace:
         sets.append("edited_by = %s")
-        params.append(edited_by or by)
+        params.append(ecrivain)
+    elif by != prior["updated_by"]:
+        sets.append("edited_by = %s")
+        params.append(prior.get("edited_by") or prior["updated_by"])
+    elif ecrivain != by:
+        sets.append("edited_by = %s")
+        params.append(ecrivain)
     if title is not None:
         sets.append("title = %s")
         params.append(title)
@@ -405,6 +445,8 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
         params.append(note)
     elif manifest is not None or html is not None:
         sets += ["published_at = NULL", "version_note = NULL"]
+    if manifest is not None or html is not None:
+        apprendre_les_images(conn, prior, html, manifest)
     return conn.execute(
         f"UPDATE apps SET {', '.join(sets)} WHERE id = %s RETURNING {_TOUT}",
         (*params, app_id),
