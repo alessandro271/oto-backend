@@ -22,7 +22,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import (access, call_axes, calllog, db, deprecations, error_taxonomy, geste,
                 guide_run, outils_du_travail, outils_retires, output_projection,
-                redaction, run_org, session_org, tool_alias, verrou_org)
+                redaction, run_org, session_humaine, session_org, tool_alias,
+                verrou_org)
 from ..access import credits as budget
 from ..auth.hooks import current_user_sub_from_token
 from ..connectors import access_level_gate, activation_gate
@@ -308,7 +309,11 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # (`middleware/compat`): an old argument form the instance turned on is
         # translated here, on the TARGET's record.
         await compat.traduire(name, args, sub)
-        result = await tool.run(args)
+        # Relayé (recette, fonction, cascade, agent intégré) ou l'appel direct d'une
+        # personne : ce que lit une écriture réservée à une session humaine
+        # (`session_humaine.hors_session`).
+        with session_humaine.relaye(direct):
+            result = await tool.run(args)
     except ValidationError as e:
         ok, err, echec = False, "invalid_arguments", e
         raise McpError(ErrorData(

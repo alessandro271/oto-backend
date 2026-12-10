@@ -9,10 +9,12 @@ DB (colonnes `users.avatar_url` / `orgs.logo_url`), jamais dans le coffre chiffr
 Config 100% par env de process :
 - `OTO_MCP_S3_ENDPOINT`         ex. https://s3.fr-par.scw.cloud
 - `OTO_MCP_S3_REGION`           défaut "fr-par"
-- `OTO_MCP_S3_BUCKET`           ex. oto-media
+- `OTO_MCP_S3_BUCKET`           ex. <seau>
 - `OTO_MCP_S3_ACCESS_KEY` / `OTO_MCP_S3_SECRET_KEY`  clé API Scaleway (Object Storage)
 - `OTO_MCP_S3_PUBLIC_BASE_URL`  (optionnel) base publique/CDN ; sinon dérivée virtual-hosted
 - `OTO_MCP_S3_MAX_IMAGE_BYTES`  (optionnel) défaut 2 Mo
+- `OTO_MCP_FILES_BASE_URL`      (optionnel) les liens SIGNÉS servis sous le domaine de
+                                l'instance au lieu de l'hôte du stockage (`liens_fichiers`)
 
 Import paresseux de boto3 + client mis en cache au 1er usage : le module se
 charge proprement même si le stockage n'est pas configuré (l'erreur ne tombe
@@ -28,6 +30,8 @@ import secrets
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import quote, unquote, urlsplit
+
+from . import retrait_seau
 
 # Type sniffé → extension stockée. On ne fait JAMAIS confiance au Content-Type
 # déclaré par le client : l'extension dérive des magic bytes.
@@ -815,11 +819,8 @@ def upload_private(prefix: str, owner_id: str, data: bytes, content_type: str,
     try:
         client = _get_client()
         client.put_object(Bucket=_bucket(), Key=key, Body=data, **entetes)
-        return client.generate_presigned_url(
-            "get_object",
-            Params={"Bucket": _bucket(), "Key": key},
-            ExpiresIn=expiry or presign_expiry(),
-        )
+        return _lien_de_lecture({"Bucket": _bucket(), "Key": key},
+                                expiry or presign_expiry(), client)
     except MediaError:
         raise
     except Exception as e:  # boto / réseau
@@ -1037,9 +1038,33 @@ def presign_get(key: str, *, expiry: int | None = None,
         params["ResponseContentDisposition"] = (
             f"attachment; filename*=UTF-8''{quote(download_as, safe='')}")
     try:
+        return _lien_de_lecture(params, expiry or presign_expiry())
+    except Exception as e:
+        raise MediaError(500, "presign_failed", str(e))
+
+
+def _lien_de_lecture(params: dict, expiry: int, client=None) -> str:
+    """Le lien de LECTURE qu'on rend, la seule bifurcation de tous ceux qu'oto donne
+    (`presign_get`, `upload_private`) : l'URL présignée du stockage, ou — quand
+    l'instance sert ses liens elle-même (`OTO_MCP_FILES_BASE_URL`) — le lien de
+    l'instance qui scelle ces mêmes paramètres pour la même durée (`liens_fichiers`)."""
+    from . import liens_fichiers
+    if liens_fichiers.actif():
+        return liens_fichiers.lien(liens_fichiers.LECTURE, params, expiry=expiry)
+    return (client or _get_client()).generate_presigned_url(
+        "get_object", Params=params, ExpiresIn=expiry,
+    )
+
+
+def url_presignee_du_stockage(operation: str, cible: dict, expiry: int) -> str:
+    """L'URL présignée DU STOCKAGE, toujours — jamais un lien de l'instance : ce que la
+    route des liens de l'instance (`api/fichiers.py`) rejoue, sur les paramètres scellés
+    dans le jeton (`cible`, sans le seau) et pour quelques secondes."""
+    try:
         return _get_client().generate_presigned_url(
-            "get_object", Params=params, ExpiresIn=expiry or presign_expiry(),
-        )
+            operation, Params={"Bucket": _bucket(), **cible}, ExpiresIn=expiry)
+    except MediaError:
+        raise
     except Exception as e:
         raise MediaError(500, "presign_failed", str(e))
 
@@ -1057,26 +1082,14 @@ def delete_by_key(key: str) -> None:
 
 def supprimer_toutes_versions(key: str) -> int:
     """Supprime DÉFINITIVEMENT `key` : chacune de ses versions et chacun de ses marqueurs
-    de suppression (seau versionné), ou l'objet lui-même (seau non versionné, version
-    `null`). Un `delete_object` sans version ne fait que poser un marqueur dans un seau
-    versionné : le contenu y resterait. Rend le nombre de versions retirées ; lève
-    `MediaError` si le stockage refuse (l'appelant retente, rien n'est perdu de vue)."""
+    de suppression (`retrait_seau`). Un `delete_object` sans version ne fait que poser un
+    marqueur dans un seau versionné : le contenu y resterait. Rend le nombre de versions
+    retirées ; lève `MediaError` si le stockage refuse (l'appelant retente, rien n'est
+    perdu de vue)."""
     if not key:
         return 0
-    client, retirees = _get_client(), 0
-    params = {"Bucket": _bucket(), "Prefix": key}
     try:
-        while True:
-            page = client.list_object_versions(**params)
-            for v in (page.get("Versions") or []) + (page.get("DeleteMarkers") or []):
-                if v["Key"] != key:  # même préfixe, autre clé : pas la nôtre
-                    continue
-                client.delete_object(Bucket=_bucket(), Key=key, VersionId=v["VersionId"])
-                retirees += 1
-            if not page.get("IsTruncated"):
-                return retirees
-            params["KeyMarker"] = page.get("NextKeyMarker") or ""
-            params["VersionIdMarker"] = page.get("NextVersionIdMarker") or ""
+        return retrait_seau.supprimer_toutes_versions(_get_client(), _bucket(), key)
     except Exception as e:  # boto / réseau
         raise MediaError(500, "delete_failed", str(e)) from None
 
@@ -1102,25 +1115,10 @@ def retirer_fichier_projet(fichier: dict) -> bool:
 
 
 def client_et_seau():
-    """(client S3, seau) de l'instance — pour un travail de fond qui lit et réécrit des
-    objets privés hors des gestes ci-dessus (la réécriture des archives du journal par
-    l'effacement d'une org)."""
+    """(client S3, seau) de l'instance — pour un travail de fond qui lit, réécrit et
+    retire des objets privés hors des gestes ci-dessus (l'effacement d'une org : ses
+    objets, les archives du journal, la sonde de ses droits)."""
     return _get_client(), _bucket()
-
-
-def supprimer_objet(key: str) -> None:
-    """Supprime un objet par sa clé et LÈVE (`MediaError`) s'il n'est pas supprimé —
-    le pendant strict de `delete_by_key`, pour l'effacement d'une org : un objet resté
-    est une donnée que l'effacement promettait d'avoir retirée. Un objet déjà absent
-    n'est pas un refus (S3 rend 204 sur une clé inconnue)."""
-    if not key:
-        return
-    try:
-        _get_client().delete_object(Bucket=_bucket(), Key=key)
-    except MediaError:
-        raise
-    except Exception as e:  # boto / réseau
-        raise MediaError(500, "delete_failed", str(e))
 
 
 def make_public(key: str) -> str:
@@ -1177,12 +1175,19 @@ def presign_partie(key: str, upload_id: str, numero: int, taille: int, *,
                    expiry: int) -> str:
     """URL PUT présignée d'UNE partie (1-based), bornée en durée (`expiry`) et en TAILLE :
     `Content-Length` est dans la signature (`X-Amz-SignedHeaders=content-length;host`),
-    le stockage refuse tout corps d'une autre longueur. Le corps y va brut."""
+    le stockage refuse tout corps d'une autre longueur. Le corps y va brut.
+
+    Quand l'instance sert ses liens elle-même (`OTO_MCP_FILES_BASE_URL`), c'est le lien
+    de l'instance qui scelle ces mêmes paramètres (`liens_fichiers.PARTIE`) : la route le
+    relaie au stockage, à la même longueur exacte."""
+    from . import liens_fichiers
     try:
+        params = {"Bucket": _bucket(), "Key": key, "UploadId": upload_id,
+                  "PartNumber": int(numero), "ContentLength": int(taille)}
+        if liens_fichiers.actif():
+            return liens_fichiers.lien(liens_fichiers.PARTIE, params, expiry=expiry)
         return _get_client().generate_presigned_url(
-            "upload_part", Params={"Bucket": _bucket(), "Key": key, "UploadId": upload_id,
-                                   "PartNumber": int(numero),
-                                   "ContentLength": int(taille)}, ExpiresIn=expiry)
+            "upload_part", Params=params, ExpiresIn=expiry)
     except Exception as e:
         raise MediaError(500, "presign_failed", str(e))
 
@@ -1322,7 +1327,11 @@ def debut_atteste(ext: str, data: bytes) -> bool:
 
 def origines_de_depot() -> list[str]:
     """Les origines où un navigateur PUT les parties d'un gros fichier : celle du
-    point d'accès S3 (adresse par chemin) et celle du seau (adresse par hôte virtuel)."""
+    point d'accès S3 (adresse par chemin) et celle du seau (adresse par hôte virtuel) —
+    ou, quand l'instance sert ses liens elle-même, la seule origine de ces liens."""
+    from . import liens_fichiers
+    if liens_fichiers.actif():
+        return [liens_fichiers.origine()]
     from .config import require_env
     point = urlsplit(require_env("OTO_MCP_S3_ENDPOINT"))
     seau = urlsplit(public_base())
