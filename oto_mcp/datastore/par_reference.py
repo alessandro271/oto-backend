@@ -194,6 +194,37 @@ def colonnes_inconnues(lot: Lot, colonnes) -> list[str]:
                    and not (ns_id is not None and db.datastore_has_column(int(ns_id), c))})
 
 
+def colonnes_de_retour_non_declarees(lot: Lot, colonnes) -> list[str]:
+    """Les colonnes d'ÉCRITURE EN RETOUR (id, état) que le schéma ne déclare pas.
+
+    Jugées AVANT tout envoi au connecteur, `dry_run` compris : une colonne non
+    déclarée est refusée à l'écriture (`colonnes_non_declarees`), donc après l'envoi
+    la fiche existerait chez le connecteur et AUCUNE ligne ne le saurait — le
+    prochain tour la repousserait. Pas `colonnes_inconnues` : celle-ci juge ce qui se
+    LIT (une colonne de retour est vide avant le premier passage, c'est normal) ;
+    ici on juge ce qui s'ÉCRIRA."""
+    from .colonnes_non_declarees import non_declarees
+    schema = lot.store.get_schema(lot.adresse)
+    return non_declarees(schema, {c: True for c in colonnes if c})
+
+
+def refus_colonnes_de_retour(lot: Lot, colonnes) -> None:
+    """Refuse le lot ENTIER si une colonne de retour n'est pas déclarée. Rien envoyé."""
+    manquantes = colonnes_de_retour_non_declarees(lot, colonnes)
+    if manquantes:
+        raise refus("push_rows_unknown_columns",
+                    f"write-back columns not declared on the table: "
+                    f"{', '.join(manquantes)}. Declare them (data_patch_schema) or pass "
+                    "`id_column` / `status_column` naming declared columns. "
+                    "Nothing was sent.", columns=manquantes)
+
+
+def code_de_retour(code: str) -> str:
+    """Le code d'un refus d'écriture en retour, préfixé UNE fois : `code_du_refus`
+    rend déjà `writeback_refused`, que `writeback_{code}` doublait."""
+    return code if code.startswith("writeback_") else f"writeback_{code}"
+
+
 def valeur(ligne: dict, colonne: str) -> Any:
     """La valeur d'une case, `None` si elle est vide — `"@empty"` (« cherché, rien
     trouvé ») compris : ce n'est pas une donnée à pousser."""

@@ -103,6 +103,16 @@ porte que son appel au connecteur (`tools/lemlist_lignes.py`, `tools/hubspot_lig
   frappe dans la correspondance — une colonne libre vide sur tout le lot, elle, est
   connue), une liste HubSpot `DYNAMIC`, la propriété de rapprochement absente de la
   correspondance. `dry_run` lit et vérifie sans rien envoyer.
+- **Les colonnes de RETOUR (`id_column`, `status_column`) doivent être DÉCLARÉES**,
+  jugées avant tout envoi, `dry_run` compris (`par_reference.refus_colonnes_de_retour`,
+  même code `push_rows_unknown_columns`). Une colonne non déclarée est refusée à
+  l'écriture : jugée après l'envoi, chaque fiche était créée chez le connecteur puis
+  l'écriture en retour refusée sur CHAQUE ligne — des fiches qu'aucune ligne ne
+  connaît, repoussées au tour suivant (vécu le 09/12/2026 : l'`id_column` par défaut
+  absent d'un schéma, tout un lot créé et inconnu du tableau). Ce n'est pas
+  `colonnes_inconnues` : une colonne de retour est vide avant le premier passage, ce
+  qui se juge est ce qui s'ÉCRIRA. Le code d'un refus d'écriture en retour est
+  préfixé `writeback_` une seule fois (`code_de_retour`).
 - **Budget d'horloge** de 30 s par lot : au-delà, reçu partiel (`stopped:
   "time_budget"`), le reste attend l'appel suivant — jamais un appel coupé sans reçu.
 - **HubSpot rapproche sans deviner** : UNE recherche `IN` par lot sur la propriété

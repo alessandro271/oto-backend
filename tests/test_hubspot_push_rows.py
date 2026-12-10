@@ -201,6 +201,20 @@ def test_la_propriete_de_rapprochement_doit_etre_mappee(banc):
     assert not client.search_objects.called
 
 
+def test_une_colonne_de_retour_non_declaree_refuse_avant_tout_envoi(banc):
+    """`status_column` absente du schéma : refusé avant HubSpot, pas N lignes
+    créées là-bas et inconnues ici."""
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns, ids = _table()
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING, row_ids=ids,
+           status_column="etat_crm", dry_run=True)
+    assert e.value.error.data["code"] == "push_rows_unknown_columns"
+    assert e.value.error.data["columns"] == ["etat_crm"]
+    assert not (client.search_objects.called or client.create_object.called)
+
+
 def test_dry_run_ne_touche_pas_a_hubspot(banc):
     fn, client = banc
     ns, ids = _table()

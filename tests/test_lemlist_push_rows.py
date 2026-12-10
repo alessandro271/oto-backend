@@ -214,6 +214,35 @@ def test_une_colonne_inconnue_refuse_le_lot_entier(banc):
     assert not client.create_lead.called
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_une_colonne_de_retour_non_declaree_refuse_avant_tout_envoi(banc, dry_run):
+    """La colonne de l'id (par défaut) absente du schéma : chaque lead serait créé chez
+    lemlist, puis l'écriture en retour refusée sur CHAQUE ligne — des leads qu'aucune
+    ligne ne connaît, repoussés au tour suivant. Refusé avant, `dry_run` compris :
+    c'est lui qui doit le dire."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [{"key": c, "type": "text"} for c in (
+        "email", "prenom", "nom", "lemlist_status")]})
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+           dry_run=dry_run)
+    assert e.value.error.data["code"] == "push_rows_unknown_columns"
+    assert e.value.error.data["columns"] == ["lemlist_lead_id"]
+    assert not client.create_lead.called
+
+
+def test_un_refus_d_ecriture_en_retour_n_est_prefixe_qu_une_fois():
+    from oto_mcp.datastore import par_reference as pr
+    assert pr.code_de_retour("writeback_refused") == "writeback_refused"
+    assert pr.code_de_retour("row_locked") == "writeback_row_locked"
+
+
 def test_une_colonne_libre_vide_sur_tout_le_lot_n_est_pas_inconnue(banc):
     """Une colonne vide sur les lignes de ce lot existe quand même dans le tableau."""
     fn, client = banc
