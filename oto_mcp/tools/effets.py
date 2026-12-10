@@ -242,7 +242,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "apify_website_contacts": "lire",
     "apify_website_crawl": "lire",
     "apify_welcome_to_the_jungle_jobs": "lire",
-    "apollo_act": {"envoyer": "send_email"},
+    # create_task: a to-do for a user of the team, nothing leaves Apollo; its batch
+    # (`contact_ids`, the same task on each) is bounded to LOT_MAX in the tool
+    "apollo_act": {"envoyer": "send_email", "ecrire": "create_task"},
     # a batched match, not a bulk mutation; reveal_phone_number orders an async reveal
     "apollo_bulk_match": "ecrire",
     # update: label_names REPLACES list membership
@@ -511,8 +513,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "api_act": {"lire": "import", "detruire": "call request set_definition call_mcp"},
     "api_doc": "lire",
     "api_post": "envoyer",
-    # add_members may also remove (remove_record_ids); copy_from moves up to 100 000 records
-    "hubspot_list": {"lire": "search get members record_lists", "ecrire": "create restore", "detruire": "update delete add_members remove_members clear_members copy_from"},
+    # copy_from moves up to 100 000 records
+    "hubspot_list": {"lire": "search get members record_lists", "ecrire": "create restore add_members", "detruire": "update delete remove_members clear_members copy_from"},
     "hubspot_object": {"lire": "search list get associations", "ecrire": "create update add_note", "detruire": "delete merge"},
     # update PATCHes the raw definition: options given replace the whole option list
     "hubspot_property": {"lire": "list get groups", "ecrire": "create", "detruire": "update delete"},
@@ -1366,6 +1368,8 @@ LOTS: dict[str, Lot] = {
     "apollo_bulk_match": Lot("people", max=10),
     "apollo_email:draft": Lot("recipients"),
     "apollo_sequence_contacts:add": Lot("contact_ids"),
+    "apollo_act:send_email": Lot("contact_ids"),
+    "apollo_act:create_task": Lot("contact_ids"),
     "brevo_campaign:create": Lot("email_to"),
     "brevo_campaign:update": Lot("email_to"),
     "brevo_campaign:test": Lot("email_to"),
@@ -1412,6 +1416,7 @@ LOTS: dict[str, Lot] = {
     "github_pulls:review_comment": Lot("reviewers", avec=("team_reviewers",)),
     "hellostock_demande_send": Lot("user_ids"),
     "hubspot_list:create": Lot("record_ids"),
+    "hubspot_list:add_members": Lot("record_ids"),
     "hubspot_list:restore": Lot("record_ids"),
     "hubspot_push_rows": Lot("row_ids"),
     "inqom_entry_create": Lot("entries"),
@@ -1584,7 +1589,7 @@ PAS_UN_LOT: dict[str, str] = {
     "hellostock_offre_update": "keywords",
     "api_act": "body operations",
     "api_post": "body",
-    "hubspot_list": "remove_record_ids properties processing_types",
+    "hubspot_list": "properties processing_types",
     "hubspot_object": "properties associations filters sorts merge_ids",
     "hubspot_property": "names",
     "jev_rows": "state_fields filters",

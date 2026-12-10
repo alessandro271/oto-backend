@@ -67,6 +67,8 @@ tests = [
   "tests/test_decrits.py",
   "tests/test_decrits_consentement.py",
   "tests/test_decrits_carte_drive.py",
+  # Chaque jeton de contexte accepté par chaque outil servi : un outil neuf, où qu'il naisse.
+  "tests/test_jetons_de_contexte_acceptes.py",
 ]
 
 [complete]
@@ -659,9 +661,12 @@ sources = [
   "oto_mcp/db/app_versions.py",
   "oto_mcp/db/schema/apps.py",
   "oto_mcp/apps_lecteurs_actifs.py",
+  "oto_mcp/images_connues.py",
+  "oto_mcp/images_connues_worker.py",
+  "oto_mcp/db/images_connues.py",
 ]
 tests = ["tests/test_apps*.py", "tests/test_app_versions_db.py", "tests/test_remplacements.py",
-         "tests/test_migrate_sub_inventory.py"]
+         "tests/test_migrate_sub_inventory.py", "tests/test_images_connues*.py"]
 
 [[volet]]
 nom = "docs et partage"
@@ -849,7 +854,7 @@ tests = ["tests/**/test_browser*.py", "tests/**/test_substrat_navigateur*.py"]
 
 [[volet]]
 nom = "apollo (révélations)"
-sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
+sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/apollo_releve.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
 
 [[volet]]
