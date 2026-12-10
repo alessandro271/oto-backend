@@ -1220,18 +1220,14 @@ def _call(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
     écrirait une ligne puis afficherait l'image qu'elle y a composée
     (`oto_mcp/images_connues.py`)."""
     with images_connues.geste_d_app():
-        return _call_de_l_app(ctx, inp)
-
-
-def _call_de_l_app(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
-    if inp.action == "batch":
-        return _lot(ctx, inp)
-    if inp.reads is not None:
-        raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
-    if inp.action in _LECTURES_D_UN_EMPRUNT:
-        with db.reuse_connection():
-            return _appel(ctx, inp)
-    return _appel(ctx, inp)
+        if inp.action == "batch":
+            return _lot(ctx, inp)
+        if inp.reads is not None:
+            raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
+        if inp.action in _LECTURES_D_UN_EMPRUNT:
+            with db.reuse_connection():
+                return _appel(ctx, inp)
+        return _appel(ctx, inp)
 
 
 def _lot(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
