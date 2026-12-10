@@ -149,8 +149,12 @@ def test_fermer_le_run_libere_la_ligne_qu_il_tenait(surface, outcome):
 
 def test_fermer_un_autre_run_ne_libere_rien(surface):
     """La clause `claimed_run = run` : un run qui se ferme ne rend que ce qu'IL tenait."""
+    from oto_mcp import db
     ns, ns_id = _table(1)
     run_r, run_q = _run(), _run()
+    # Q est un VRAI run (indexé) : un id que rien n'a ouvert et qui ne tient rien est
+    # refusé `run_not_found` (test_run_finish_run_inconnu.py).
+    db.insert_run(run_q, sub=None, org_id=None, label="q", guide=None)
 
     ligne = _claim(ns, run_r)["row"]
     assert ligne

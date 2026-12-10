@@ -82,6 +82,29 @@ def _run_d_autrui(run_id: str) -> bool:
     return head is not None and head.get("sub") != sub
 
 
+async def _run_ouvert(ctx: Context, run_id: str) -> bool:
+    """Does `run_id` designate a run? The session stack first (no database), then the
+    index, the `run_start` fact or a row it holds (`db.run_connu`). `run_finish` answered `ok` to ANY string:
+    it stamped a `run_finish` row in the journal under the made-up id, released
+    nothing, and noted the outcome on the hosted job (`_noter_sur_le_travail`) — a run
+    nobody opened could set a job's outcome. The REST close already refused it
+    (`run_thread._clore`, 404 `run_not_found`).
+
+    An unreadable database lets the close go through (logged): closing never depends
+    on the index — same rule as the rest of this verb."""
+    if await dr.dans_la_pile(ctx, run_id):
+        return True
+    from starlette.concurrency import run_in_threadpool
+
+    from .. import db
+    try:
+        return await run_in_threadpool(db.run_connu, run_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("run %s: existence unreadable, close allowed (best-effort)",
+                       run_id, exc_info=True)
+        return True
+
+
 def procedure_servie(sub: str, slug: str) -> tuple[dict, str] | None:
     """The procedure a read BY NAME serves this account, and the tier it lives at
     (`user`|`org`|`group`) — the copy a run executes, and the one a write must target.
@@ -259,6 +282,13 @@ def register(mcp: FastMCP) -> None:
         refus = run_status.refus_de_cloture(outcome, note)
         if refus:
             raise McpError(ErrorData(code=INVALID_PARAMS, message=refus[1]))
+        if not await _run_ouvert(ctx, run_id):
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=(f"Refus `run_not_found` : `{run_id}` is not a run: run_start "
+                         "never opened it and it holds no row. Nothing was closed. "
+                         "Pass the exact `run_id` run_start returned."),
+                data={"code": "run_not_found", "retryable": False}))
         # The close belongs to the run it closes: without this stamp, `tool_calls.
         # run_id` stays NULL on this row (the `_run_id=` axis is not advertised on
         # the run verbs) and a run's timeline — `get_run`, which filters on the
