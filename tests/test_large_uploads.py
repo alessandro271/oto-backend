@@ -111,6 +111,15 @@ class _S3:
                              if k.startswith(Prefix) for v in vs],
                 "DeleteMarkers": [], "IsTruncated": False}
 
+    def get_paginator(self, nom):
+        assert nom == "list_object_versions"
+        faux = self
+
+        class _P:
+            def paginate(self, *, Bucket, Prefix):  # noqa: N803
+                return [faux.list_object_versions(Bucket=Bucket, Prefix=Prefix)]
+        return _P()
+
     def head_object(self, *, Bucket, Key):
         if Key not in self.objets:
             raise ClientError({"Error": {"Code": "404"}}, "HeadObject")

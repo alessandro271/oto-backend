@@ -156,8 +156,14 @@ CLASSEMENT: dict[str, Table] = {
     "app_revisions": indirecte(_APPS),
     "app_consents": indirecte(_APPS, "le journal des gestes d'app part avec son app",
                               comptes=("sub",)),
+    "app_table_access": indirecte(_APPS, "l'accès par l'app part avec son app, si son "
+                                  "principal est du périmètre", comptes=("granted_by",),
+                                  destinataire=ParEntite("principal_type", "principal_id")),
+    "app_reads": indirecte(_APPS, "le journal des lectures d'app part avec son app",
+                           comptes=("sub",)),
     "doc_links": indirecte(Via("docs", ("from_doc",))),
     "doc_change_requests": indirecte(_DOCS),
+    "doc_comments": indirecte(_DOCS),
     "doc_embeddings": indirecte(_DOCS),
     "doc_chunk_embeddings": indirecte(_DOCS),
     "aux_embeddings": indirecte(
