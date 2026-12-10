@@ -129,8 +129,9 @@ _CORPS_BRANCHE = {"kind": "code", "entrypoint": "recipe:run", "sources": {"recip
 
 
 def test_les_appels_surs_de_l_entree_sans_ses_branches():
+    # `serper_search` n'est cité que dans une fonction annexe : jamais exempté.
     assert outils_cites.outils_inconditionnels(_CORPS_BRANCHE) == [
-        "data_write", "oto_recipe", "data_rows"]
+        "serper_search", "data_write", "oto_recipe", "data_rows"]
     # citer reste le plancher : toutes les branches y sont
     assert "hubspot_object" in outils_cites.outils_cites(_CORPS_BRANCHE)
 
@@ -156,12 +157,13 @@ def test_un_outil_qui_n_est_appele_que_dans_une_branche_ne_bloque_pas_le_run(
                 "stopped": None}
     monkeypatch.setattr(code.pont_bac, "executer_avec_pont", bac)
     monkeypatch.setattr(outils_du_travail.db, "charge_du_travail", lambda job: {
-        "tools": ["oto_recipe", "data_write", "data_rows"], "trigger_id": 7})
+        "tools": ["oto_recipe", "data_write", "data_rows", "serper_search"],
+        "trigger_id": 7})
     recu = asyncio.run(code.executer(_CORPS_BRANCHE, {"crm": "none"}, fastmcp=None,
                                      sub="u", ecrire=True))
     assert lance, "le code a tourné"
     assert recu["ok"] is True and recu["result"] == {"n": 1}
-    assert recu["missing_tools"] == ["serper_search", "hubspot_object", "folk_record",
+    assert recu["missing_tools"] == ["hubspot_object", "folk_record",
                                      "apollo_match_person", "lemlist_lead"]
     assert "tool_not_in_job" in recu["missing_tools_note"]
 
@@ -176,6 +178,39 @@ def test_un_outil_manquant_appele_a_coup_sur_refuse_toujours_avant_tout_appel(
                                      ecrire=True))
     assert recu["code"] == "tool_not_in_job" and recu["calls"] == 0
     assert "hubspot_object" in recu["missing_tools"], "le refus nomme TOUT ce qui manque"
+
+
+_CORPS_ANNEXE = {"kind": "code", "entrypoint": "recipe:run", "sources": {"recipe.py": (
+    "async def enrichir(oto, r):\n"
+    "    return await oto.call('hubspot_object', {'op': 'search'})\n"
+    "async def run(oto, params):\n"
+    "    r = await oto.call('data_write', {'datastore': 1})\n"
+    "    if params.get('crm'):\n"
+    "        await oto.call('hubspot_object', {'op': 'get'})\n"
+    "    f = lambda: oto.call('folk_record', {})\n"
+    "    await enrichir(oto, r)\n"
+    "    return await f()\n")},
+    "limits": {"max_calls": 5, "max_units": 1, "max_seconds": 10}}
+
+
+def test_un_outil_cite_dans_une_fonction_annexe_refuse_avant_tout_appel(
+        _travail, monkeypatch):
+    """L'entrée appelle sans condition une fonction annexe qui appelle le CRM : le run
+    écrirait, puis serait refusé en cours de route. Une citation hors des constructions
+    conditionnelles de l'entrée (annexe, `lambda`) suffit à refuser d'emblée, même si
+    une autre citation est dans un `if`."""
+    assert outils_cites.outils_inconditionnels(_CORPS_ANNEXE) == [
+        "hubspot_object", "data_write", "folk_record"]
+
+    async def jamais(**kw):
+        raise AssertionError("le code ne doit pas tourner")
+    monkeypatch.setattr(code.pont_bac, "executer_avec_pont", jamais)
+    monkeypatch.setattr(outils_du_travail.db, "charge_du_travail", lambda job: {
+        "tools": ["oto_recipe", "data_write", "folk_record"], "trigger_id": 7})
+    recu = asyncio.run(code.executer(_CORPS_ANNEXE, {}, fastmcp=None, sub="u",
+                                     ecrire=True))
+    assert recu["code"] == "tool_not_in_job" and recu["calls"] == 0
+    assert recu["missing_tools"] == ["hubspot_object"]
 
 
 @pytest.fixture

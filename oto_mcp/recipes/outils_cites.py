@@ -22,16 +22,20 @@ l'apprenait au run, refusé (`tool_not_in_job`).
 
 ⚠️ 23/11/2026 : citer n'est pas appeler. Une recette-code qui n'appelle le CRM que si
 `params["crm"]` en nomme un était refusée d'emblée, au run, par un agent qui n'a pas de
-CRM — sur un appel que son run ne fait jamais. `outils_inconditionnels` lit ce que
-l'entrée appelle À COUP SÛR (hors `if`, boucle, `except`, expression conditionnelle,
-fonction annexe) : seul un outil manquant de cette liste-là refuse avant le premier
-appel (`code.executer`). Les autres restent dits — sur l'agent, et dans le reçu — et
-jugés à l'appel, comme tout appel (`pont.appeleur_de_recette`).
+CRM — sur un appel que son run ne fait jamais. `outils_inconditionnels` rend ce qui
+refuse avant le premier appel (`code.executer`) : tout outil cité, SAUF celui dont
+CHAQUE citation est dans une construction conditionnelle de l'entrée (`if`, corps de
+boucle, `except`, expression conditionnelle). Ce qui est cité dans une fonction annexe,
+un `lambda` ou hors de l'entrée reste refusé d'emblée : l'entrée peut l'appeler sans
+condition (`await enrichir(oto, r)`), et on ne suit pas les appels. Les exemptés
+restent dits — sur l'agent, et dans le reçu — et jugés à l'appel, comme tout appel
+(`pont.appeleur_de_recette`).
 """
 from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from typing import Any, Optional
 
 _APPEL = re.compile(r"""\boto\s*\.\s*call\s*\(\s*["']([A-Za-z0-9_]+)["']""")
@@ -111,11 +115,37 @@ def _appels_du_corps(instructions: list, noms: list[str]) -> None:
             return
 
 
+def _appels_de_l_entree(entree: ast.AST) -> list[str]:
+    """Tous les `oto.call("<nom>"…)` du corps de l'entrée, conditionnels compris, SAUF
+    ceux d'une fonction, d'une classe ou d'un `lambda` définis dedans : un appel là
+    peut partir sans condition (on ne suit pas qui les appelle)."""
+    noms: list[str] = []
+
+    def visiter(noeud: ast.AST) -> None:
+        for enfant in ast.iter_child_nodes(noeud):
+            if isinstance(enfant, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                                   ast.Lambda)):
+                continue
+            if isinstance(enfant, ast.Call):
+                f = enfant.func
+                if (isinstance(f, ast.Attribute) and f.attr == "call"
+                        and isinstance(f.value, ast.Name) and f.value.id == "oto"
+                        and enfant.args and isinstance(enfant.args[0], ast.Constant)
+                        and isinstance(enfant.args[0].value, str)):
+                    noms.append(enfant.args[0].value)
+            visiter(enfant)
+    visiter(entree)
+    return noms
+
+
 def outils_inconditionnels(corps: Any) -> Optional[list[str]]:
-    """Les outils que l'entrée d'une recette-code appelle À COUP SÛR, dans l'ordre,
-    dédupliqués. `None` quand on ne sait pas lire l'entrée (source absente, syntaxe,
-    fonction introuvable) : l'appelant retombe alors sur `outils_cites`, le plancher
-    d'avant. Une recette déclarative appelle son `tool` à chaque run."""
+    """Les outils cités qu'un run peut appeler sans condition, dans l'ordre de
+    `outils_cites` : tous, sauf ceux dont CHAQUE citation des sources est dans une
+    construction conditionnelle de l'entrée. Un outil cité aussi dans une fonction
+    annexe, un `lambda`, un commentaire ou hors de l'entrée n'est jamais exempté — le
+    doute garde le plancher. `None` quand on ne sait pas lire l'entrée (source absente,
+    syntaxe, fonction introuvable) : l'appelant refuse alors comme avant. Une recette
+    déclarative appelle son `tool` à chaque run."""
     if not isinstance(corps, dict):
         return None
     if corps.get("kind") != "code":
@@ -132,7 +162,12 @@ def outils_inconditionnels(corps: Any) -> Optional[list[str]]:
                    ast.AsyncFunctionDef)) and n.name == fonction), None)
     if entree is None:
         return None
-    noms: list[str] = []
-    _appels_du_corps(entree.body, noms)
-    vus: set[str] = set()
-    return [n for n in noms if not (n in vus or vus.add(n))]
+    surs: list[str] = []
+    _appels_du_corps(entree.body, surs)
+    # Les citations conditionnelles de l'entrée : toutes les siennes, moins les sûres.
+    conditionnelles = Counter(_appels_de_l_entree(entree)) - Counter(surs)
+    # Chaque citation des sources, lue comme `outils_cites` la lit (commentaires compris).
+    citations = Counter(n for t in (corps.get("sources") or {}).values()
+                        if isinstance(t, str) for n in _APPEL.findall(t))
+    return [n for n in outils_cites(corps)
+            if n in surs or conditionnelles[n] < citations[n]]
