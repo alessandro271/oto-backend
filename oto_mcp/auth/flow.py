@@ -146,8 +146,8 @@ def redirect_uri(path: str, *, host: Optional[str] = None) -> str:
     `host` : le rappel est posé sur CE host (toujours en https) plutôt que sur
     l'adresse publique de l'instance — le host d'un TENANT, quand c'est l'app OAuth du
     tenant qui demande le consentement (`google_oauth.app_for`). Un client OAuth
-    n'accepte que les domaines de son propriétaire : l'app de Tulina ne peut pas
-    rappeler chez nous, et la nôtre ne rappelle pas chez Tulina. Sans `host`, l'état
+    n'accepte que les domaines de son propriétaire : l'app d'un tenant ne peut pas
+    rappeler chez nous, et la nôtre ne rappelle pas chez lui. Sans `host`, l'état
     d'avant à l'octet près."""
     if host:
         return f"https://{host.strip().lower().rstrip('/')}/{path.lstrip('/')}"
@@ -268,7 +268,7 @@ def connector_return_suffix(connector: str, etat: str) -> str:
     (`?zoho=connected`/`?google=connected`) n'a plus aucun lecteur mesuré — le
     dashboard lit `connect=` depuis le 04/09 (v1.55.0), et aucun compte ni
     aucune org n'a de connexion Zoho ou Google chez le seul partenaire qui
-    aurait pu en dépendre (Tulina, mesuré à zéro). Décision d'Alexis : retrait
+    aurait pu en dépendre (mesuré à zéro). Décision d'Alexis : retrait
     sans préavis plutôt que d'entretenir un doublage sans lecteur."""
     return f"?connector={connector}&connect={etat}"
 
@@ -378,7 +378,7 @@ def declare_return(retour: OAuthReturn) -> None:
 def load_returns() -> dict[str, OAuthReturn]:
     """Les retours déclarés, une fois chargés les modules qui les déclarent — quel que
     soit l'ordre d'import du processus (serveur, test, script)."""
-    from . import (google, hubspot, instagram_meta, jefacture,  # noqa: F401
+    from . import (api_oauth, google, hubspot, instagram_meta, jefacture,  # noqa: F401
                    linkedin_ads, meta_ads, microsoft, salesforce, slack,
                    ubersuggest, wordpress, zoho)
     return dict(_RETURNS)
@@ -411,6 +411,9 @@ def callback_url(retour: OAuthReturn, query: Mapping) -> str:
         logger.info("%s: consentement non abouti (sub=%s, carte=%s, etat=%s)",
                     retour.audience, rs.sub, rs.connector, etat)
         return connector_return_url(rs.app, rs.connector, etat, org=rs.org)
+    # Ni le code ni le state au journal : qui, où, pour quelle carte.
+    logger.info("%s: retour de consentement reçu, remis au front (sub=%s, org=%s, "
+                "carte=%s)", retour.audience, rs.sub, rs.org, rs.connector)
     remise = urlencode({"code": code, "state": state})
     return f"{connector_return_url(rs.app, rs.connector, 'confirm', org=rs.org)}#{remise}"
 
@@ -463,6 +466,9 @@ def complete(retour: OAuthReturn, sub: Optional[str], code: str, state: str, *,
         raise CompletionRefused(
             502, "exchange_failed",
             f"{label} did not complete the connection. Start it again.")
+    logger.info("%s: connexion terminée (sub=%s, org=%s, carte=%s, palier=%s)",
+                retour.audience, rs.sub, rs.org, rs.connector,
+                fin.get("scope") or "member")
     out = {"ok": True, "connector": rs.connector, "account": fin.get("account"),
            "scope": fin.get("scope") or "member"}
     for cle in ("warning", "details"):

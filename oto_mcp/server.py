@@ -962,6 +962,15 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     from .middleware.compat import CompatMiddleware
     instance.add_middleware(CompatMiddleware())
 
+    # Les LECTURES SENSIBLES (#2029, `lectures_sensibles/garde.py`) : la garde avant
+    # l'appel d'un outil marqué (direct, admin de l'org de l'appel) et le journal écrit
+    # AVANT de rendre. Sous le journal d'appels (le refus y a sa ligne, le `call_uid`
+    # du geste relie les deux journaux) et sous le tampon de compatibilité (la garde lit
+    # les arguments traduits) ; au-dessus du délai et de Sentry (un appel coupé n'écrit
+    # rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
+    from .middleware.lecture_sensible import LectureSensibleMiddleware
+    instance.add_middleware(LectureSensibleMiddleware())
+
     # 8. Capture des exceptions de tools vers Sentry (no-op si OTO_SENTRY_DSN absent) —
     # INNERMOST des appels d'outil (la visibilité anonyme, sous lui, n'agit qu'au handshake) :
     # au plus près du handler, capture le vrai traceback AVANT le calllog
@@ -1087,14 +1096,15 @@ def main():
     # (lecture en `data::text`, multi-processus) restent sur l'issue pour plus tard.
     sys.setswitchinterval(0.001)
 
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    # Hors préproduction, pas de niveau sous INFO ; toute trace d'exception sans son
+    # message (#2067). Déjà fait par `cli` avant l'import : rappelé ici, fastmcp importé.
+    from . import journal_erreurs
+    journal_erreurs.configurer()
     # Les clients HTTP écrivent une ligne INFO par requête (« HTTP Request: POST … 200 ») :
     # ~6 300 par heure pour le seul worker d'indexation le 23/11/2026, de quoi faire
-    # tourner le journal système. Leurs avertissements et erreurs restent.
-    for bavard in ("httpx", "httpcore"):
+    # tourner le journal système. Leurs avertissements et erreurs restent. `urllib3`
+    # (sous `requests`) écrit le chemin des requêtes sortantes en DEBUG : plafonné pareil.
+    for bavard in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(bavard).setLevel(logging.WARNING)
 
     # Garde-fou (revue de sécurité 2026-08-29, oto-backend#572) : refuse de démarrer
@@ -1190,6 +1200,12 @@ def main():
     # écrit. Cf. `identite_instance`.
     from . import identite_instance
     identite_instance.verifier()
+
+    # Les exceptions de la garde d'egress (`OTO_EGRESS_ALLOW`) : une entrée mal formée
+    # refuse le démarrage ici, jamais un repli sur une liste partielle. Cf.
+    # `egress.verifier_reglages`.
+    from . import egress
+    egress.verifier_reglages()
 
     # Les réglages du tampon de compatibilité (`OTO_MCP_COMPAT_*`) : une valeur
     # illisible refuse le démarrage ici. Cf. `deprecations.verifier_reglages`.
@@ -1342,6 +1358,8 @@ def main():
             host=host,
             port=port,
             log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+            # Le formateur d'uvicorn, sans message dans les traces (#2067).
+            log_config=journal_erreurs.config_uvicorn(),
             # Revue de sécurité 2026-08-29 (oto-backend#572, point informatif n°9) :
             # ne pas annoncer la pile en clair sur chaque réponse anonyme.
             server_header=False,
