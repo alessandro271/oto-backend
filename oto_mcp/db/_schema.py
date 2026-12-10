@@ -124,6 +124,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
     schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
     schema.apps.IMAGES_CONNUES,      # images apprises avant lecture d'une app, et leur copie média
+    schema.users.AGENT_ALERT_EMAIL_OPTOUTS,  # refus de recevoir par courriel les alertes de ses agents
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)
