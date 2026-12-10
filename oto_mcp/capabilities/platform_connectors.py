@@ -40,7 +40,8 @@ from .. import (access, credentials_store, db, entitlements_catalogue as catalog
 from . import _facturation_externe as facturation_externe
 from . import _quota_d_octroi as quota_d_octroi
 from ..connectors import activation as connector_activation
-from ._authz import PLATFORM_ADMIN, SUPER_ADMIN
+from ._authz import PLATFORM_ADMIN, SERVICE_OU, SUPER_ADMIN
+from ..auth.service_identity import COMMERCE
 from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
 
@@ -302,7 +303,9 @@ def _platform_access(ctx: ResolvedCtx, inp: PlatformAccessInput) -> dict:
                     rec["has_key"] = True
                     if rec["daily_quota"] is None:
                         rec["daily_quota"] = grants_chain.quota_of(edge)
-    if option:
+    # A catalogue option is a declared right: its `option_comps` mark is an inert
+    # inherited gift, no longer shown (#1104).
+    if option and not catalogue.est_du_catalogue(option):
         for c in db.list_option_comps_for_option(option):
             if c["entity_type"] in ("user", "org"):
                 touch(c["entity_type"], str(c["entity_id"]))["has_option"] = True
@@ -446,7 +449,8 @@ CAPABILITIES += [
     ),
     Capability(
         key="platform.connector.access_list", handler=_platform_access,
-        Input=PlatformAccessInput, authz=PLATFORM_ADMIN, Output=PlatformAccessView,
+        Input=PlatformAccessInput, authz=SERVICE_OU(COMMERCE, PLATFORM_ADMIN),
+        Output=PlatformAccessView,
         description=_DOC_ACCESS,
         mcp=None,
         rest=RestBinding("GET", _ACCESS),
@@ -461,7 +465,8 @@ CAPABILITIES += [
             "via `platform.org.grant_key` (an org) or `platform.key.grant` (an account)."),
                 quota_d_octroi.declaration()),
         mcp=None,
-        rest=RestBinding("POST", _ACCESS),
+        # Option et octroi de clé en un geste : session seule (`_session_exigee`).
+        rest=RestBinding("POST", _ACCESS, allow_api_token=False),
     ),
 ]
 
@@ -608,8 +613,8 @@ def _connector_setting(ctx: ResolvedCtx, inp: ConnectorSettingInput) -> dict:
                               f"`{CLE_REGLAGE}` can only be set on a MODEL "
                               f"provider (connector of type credential) — "
                               f"`{inp.connector}` is not one.")
-    from ..tools import elevenlabs as _elevenlabs, forager as _forager
-    _ops = {"forager": _forager, "elevenlabs": _elevenlabs}.get(inp.connector)
+    from ..tools import elevenlabs as _elevenlabs, forager as _forager, pipecorn_shared as _pipecorn
+    _ops = {"forager": _forager, "elevenlabs": _elevenlabs, "pipecorn": _pipecorn}.get(inp.connector)
     if _ops is not None and inp.key == _ops.PLATFORM_OPS_KEY:
         # An instance choice — what OUR key serves —, never an org's; and a list the
         # tool would not understand is refused here, not read as "less" at call time.
@@ -639,7 +644,9 @@ CAPABILITIES += [
             "accounts one entity may hold for that connector; `platform.ops` on "
             "`forager`, platform-wide: what the shared key serves, comma-separated "
             "`tool:op` or `tool` (default `forager_person:phone_numbers`, read at each "
-            "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`). "
+            "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`); on "
+            "`pipecorn`, what it serves beyond the contact lookup (`pipecorn:company`, "
+            "`pipecorn:people`, `pipecorn:companies`; default nothing more). "
             "A secret of the instance's OAuth application (`client_secret`, "
             "`app_secret`, `signing_secret`…) is stored in the vault, encrypted, "
             "platform-wide only, and listed as set without its value. "

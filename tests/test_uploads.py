@@ -176,7 +176,7 @@ def test_materialize_project_file_ignores_curl_default_ct(monkeypatch):
     seen = {}
     import oto_mcp.db as db
     import oto_mcp.media_store as ms
-    def fake_upload(prefix, owner, data, ctype, filename, *, max_bytes=None):
+    def fake_upload(prefix, owner, data, ctype, filename, *, max_bytes=None, servi=None):
         seen["ctype"] = ctype
         return f"project-files/{owner}/deadbeef/{filename}"
     monkeypatch.setattr(ms, "upload_object", fake_upload)
@@ -214,8 +214,8 @@ def test_materialize_project_file_receipt_ne_fuite_aucun_identifiant_interne(mon
     monkeypatch.setattr(db, "log_project_activity", lambda *a, **k: None)
     target = {"kind": "project_file", "project_id": 5, "filename": "r.pdf",
               "title": None, "description": None, "content_type": "application/pdf"}
-    res = ut.materialize("u1", target, b"%PDF", "application/pdf")
-    assert res == {"ok": True, "kind": "project_file", "filename": "r.pdf", "bytes": 4}, (
+    res = ut.materialize("u1", target, b"%PDF-", "application/pdf")
+    assert res == {"ok": True, "kind": "project_file", "filename": "r.pdf", "bytes": 5}, (
         f"l'accusé sert un champ de plus que ok/kind/filename/bytes — oto#86 : {res!r}")
 
 
@@ -282,13 +282,14 @@ def test_mint_datastore_seals_resolved_ns_id(monkeypatch, seams):
     from oto_mcp.datastore import core as ds
     monkeypatch.setattr(ds, "make_store", lambda sub: FakeStore())
     monkeypatch.setattr(ut, "check_target_access", lambda sub, target: None)
-    out = U._upload_url(CTX, U.UploadUrlInput(target="datastore", datastore="contacts"))
+    out = U._upload_url(CTX, U.UploadUrlInput(target="datastore", datastore="42"))
     p = ut.verify(out["url"].rsplit("/", 1)[1])
     # ⚠️ `origine_override` fait partie de ce que le jeton SCELLE (oto#70 lot 2) : la
     # déclaration se prend au mint, par celui qui prépare l'import, et ne peut donc pas
     # être ajoutée par qui livre les octets. L'égalité stricte est ce qui le grave — une
     # clé qui sortirait du sceau se lirait ici.
-    assert p["target"] == {"kind": "datastore", "ns_id": 42, "namespace": "contacts",
+    assert p["target"] == {"kind": "datastore", "ns_id": 42, "namespace": "42",
+
                            "format": "ndjson", "key": "email",
                            "origine_override": False,
                            # oto#140 : scellé au mint pour la MÊME raison — le PUT ne

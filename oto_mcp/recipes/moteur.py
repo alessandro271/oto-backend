@@ -130,6 +130,10 @@ async def _outil(fastmcp, outil: str):
     if namespace_of(outil) in contrat.NAMESPACES_A_MODELE:
         raise RecetteRefusee("tool_not_allowed",
                              f"`{outil}` runs a model: a recipe never calls one.")
+    from ..lectures_sensibles import garde
+    non_conserve = garde.refus_recette(outil)
+    if non_conserve:
+        raise RecetteRefusee(garde.NON_CONSERVE, non_conserve)
     tool = await meta.resoudre_outil(fastmcp, outil)
     if tool is None:
         raise RecetteRefusee("unknown_tool", f"Unknown tool `{outil}`.")
@@ -294,7 +298,7 @@ async def executer(corps: dict, params: dict, *, fastmcp, sub: Optional[str],
     # correspondance) comptent dans le budget de l'appel.
     fin = time.monotonic() + budget_s
     try:
-        # Comparées RÉSOLUES : un numéro et un nom désignent le même tableau.
+        # Comparées RÉSOLUES : `slot:<nom>` et le numéro qu'il lie désignent le même tableau.
         if fe and datastore is not None and await run_in_threadpool(
                 ecriture.meme_tableau, datastore, fe["datastore"]):
             raise RecetteRefusee("for_each_same_table",

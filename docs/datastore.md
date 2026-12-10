@@ -294,17 +294,58 @@ un sous-ensemble de clés (`op=inventory`, `oto_use_project`, `share_ui`, cascad
 Banc : `tests/test_designation_par_identifiant.py` (la reproduction y est le faux
 résolveur qui rejoue l'`ORDER BY` : le même nom, deux demandeurs, deux tableaux).
 
-⚠️ **Un nom de tableau sera REFUSÉ à partir du 08/11/2026** (lot 0 du retrait, 29/09/2026 ;
-la date vit dans `deprecations.RETRAIT_NOM_DE_TABLEAU`, alignée sur le retrait de
-`namespace`). D'ici là le nom résout encore, partout, avec le même contrôle de visibilité
-(`db.resolve_datastore_ns`), et **rien ne l'accepte en silence** : une réponse MCP obtenue
-par un nom porte en tête l'avis qui donne le numéro et la date (`session_org.noter_avis`,
-posé par `middleware.rappel_contexte`) — `data_*`, `oto_project op=link`, `oto_fleet
-op=create` —, une route REST adressée par un nom répond avec `Deprecation` / `Sunset`, et
-la portée d'un jeton range ses tableaux par numéro (`auth/token_scopes`, oto#158). Les
-données qui gardent un nom (automatisations, liens de projet, portées de jetons,
-procédures `datastore="…"`) se migrent par `scripts/tableaux_par_numero.py`, à blanc par
-défaut.
+⚠️ **Un nom de tableau est REFUSÉ depuis le 08/11/2026** (préavis servi du 07/09 au
+08/11/2026, lot 0 du 29/09/2026). Rien n'est cherché sous un nom, aucun repli :
+`DatastorePg._trouver` lève `datastore/errors.TableauParNom` (sous-classe de
+`DatastoreNotFound`, donc refusé partout), et les faces le DISENT avec un code propre —
+`400 datastore_by_name` sur toute route `/api/datastores/{datastore}/…` (adaptateur REST,
+et la garde des jetons portés), par `ns_not_found` dans les capacités datastore, dans les
+outils `data_*`, à `oto_project op=link|unlink`, `oto_fleet op=create`, l'émission d'un
+jeton et `oto_upload_url`. Seuls le numéro et `slot:<nom>` (résolu en numéro) désignent.
+Restent résolus par nom, parce que ce sont des DONNÉES écrites avant et non une adresse
+reçue : les liens de projet posés par nom (`db.list_project_links`, et `_ref_canonizer`
+pour les retrouver sous leur numéro) et les automatisations d'avant #1067
+(`_lignes_reservables._cle_heritee`). Elles se migrent par
+`scripts/tableaux_par_numero.py`, à blanc par défaut.
+
+**Les désignations se COMPTENT** (17/11/2026). Le journal cite le tableau résolu (`ns_id`,
+nom canonique) : `957` et `slot:vivier` y laissaient la même trace. Il porte aussi la
+FORME de la désignation, `args.ref_kind` ∈ `number` | `slot` | `name` — jamais le nom —,
+notée là où l'adresse reçue est jugée : `access.resolve_datastore_ref` pour `slot:`, les
+résolutions par numéro (le store `_resolve`, `oto_project op=link`, `oto_fleet op=create`,
+la portée d'un jeton) pour `number`, et le refus d'un nom (`errors.refus_tableau_par_nom`,
+par où passent toutes les faces) pour `name` : une ligne `name` est un appel REFUSÉ. Plusieurs
+tableaux dans un appel : la forme la plus dépréciée l'emporte (`name` > `slot` > `number`).
+- Face MCP : la ligne de l'appel (`kind='mcp'`, la cible d'un `oto_call` sur SA ligne),
+  par le relevé d'appel (`server._TRACED_ARGS`).
+- Face REST : la ligne de ROUTE (`kind='rest'`, `api.routes.RestCallLogger`), une par
+  requête, lectures comprises, par un holder posé autour de la requête
+  (`session_org.set_ref_rest`). Pas le relevé MCP : posé en REST, il ferait lire
+  `key_mode`/`quantity` aux gardes de crédit. Les lignes de geste (`datastore/journal.record`,
+  `data_write`…) ne la portent pas : la ligne de route couvre déjà la même requête, et une
+  seconde ligne compterait l'écriture deux fois.
+
+La mesure, en lecture seule, servie par l'index partiel `idx_tool_calls_ref_nom`
+(`db/index_releve.TABLEAU_PAR_NOM`, révision `20261120_2210_tableau_par_nom`, geste
+manuel sur la base servie, `docs/migrations-versionnees.md` §5.1) — la requête est
+`index_releve.MESURE_TABLEAU_PAR_NOM` :
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '15s';
+SELECT kind AS face, org_id, sub, token_kind, token_id, count(*) AS appels,
+       min(created_at) AS premier, max(created_at) AS dernier
+FROM tool_calls
+WHERE args->>'ref_kind' = 'name'
+  AND created_at >= now() - make_interval(days => 7)
+GROUP BY kind, org_id, sub, token_kind, token_id
+ORDER BY appels DESC;
+ROLLBACK;
+```
+
+La mesure dit qui se heurte encore au refus du nom (face, org, compte, jeton), pour le
+prévenir. Des chiffres désignent toujours un numéro (`errors.est_un_nom_de_tableau`).
+
 Ce qui a changé est ce qu'on MONTRE — descriptions de `data_claim_next`/`data_write`/
 `data_release`/`data_rows`/`data_get_schema`, instruction de flotte
 (`capabilities/_instruction.py`), guide `datastore-semantics` §0 — parce qu'un agent
@@ -1348,7 +1389,11 @@ de fin de passage détectait après coup.
   (ou renvoyer sa valeur quand elle doit survivre à une valeur qui change)
   (`mots_deprecies.controler`, sur les quatre chemins d'écriture : création, patch par
   `id`, lot, import par URL signée). Sans ce refus, `"@keep"` serait stocké comme une
-  valeur littérale.
+  valeur littérale. Le refus nomme la colonne, la CASE exacte (`statut.valeur`,
+  `contacts[0].fonction`) et, dans un lot, les lignes qui la portent (rang et clé du lot ;
+  `details.words` sur la face REST) ; un `@keep` posé sur `valeur` reçoit le geste exact :
+  renvoyer `comment`/`link` SANS `valeur`, la valeur en place reste (signal 1481 : un lot de
+  46 lignes refusé sur une colonne nommée, sans dire ni la couche ni les lignes).
   ⚠️ **J2 : `""` et `[]` sont des VALEURS** — ils remplacent la valeur en place, et la
   valeur remplacée revient dans `valeurs_effacees`. L'écart (#608) et le refus « écriture
   sans effet » (#724) ne valent plus que pour `{}` (jamais une valeur, oto#165). Posé sur
@@ -2109,9 +2154,13 @@ OAuth Google per-user (Gmail + Tasks ; scopes Sheets/Drive latents pour l'export
 - `GET /api/google/oauth/start` (Logto auth) → renvoie `{auth_url}` à
   ouvrir dans le browser. `prompt=consent select_account` → l'user choisit
   quel compte Google connecter (rejouer le flow ajoute un 2e compte).
-- `GET /api/google/oauth/callback?code=…&state=…` — Google redirige ici, on
-  échange, dérive l'email du compte via le profil Gmail, persiste, puis
-  redirige vers `app.oto.ninja/?datastore=connected`.
+- `GET /api/google/oauth/callback?code=…&state=…` — Google redirige ici. ⚠️ Depuis
+  le 22/11/2026 **le callback ne range plus rien** : il lit
+  le state (signé, audience `google`, `jti`, 10 min) et renvoie au front
+  `?connector=<carte>&connect=confirm#code=…&state=…` (fragment).
+- `POST /api/google/oauth/complete` body `{code, state}` (Logto auth) — le front
+  termine : `sub` du state = `sub` du porteur (`403 state_not_yours`), state
+  consommé une fois (`409 state_used`), puis échange, email du compte, rangement.
 - `GET /api/google/oauth/status` → `{connected, accounts:[{email,is_default,scopes,granted_at}], …}`.
 - `POST /api/google/oauth/default` body `{account}` → choisit le compte par défaut.
 - `DELETE /api/google/oauth[?account=<email>]` → révoque un compte (ou tous).
@@ -3970,3 +4019,32 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   sonde d'index par ligne (`LATERAL … ORDER BY id DESC LIMIT 1`), jamais une
   agrégation du tableau entier — une seule agrégation, lue par le front une fois par chargement de tableau.
 - Surface REST **provisoire** (`x-oto-provisoire`) tant que le front n'a pas tranché.
+
+### Cellules et colonnes (20/11/2026)
+
+Un commentaire vise la LIGNE (`row_id`), une CELLULE (`row_id` + `column_key`) ou une
+COLONNE entière (`column_key` seul) — contrainte `datastore_row_comments_cible` : jamais
+ni l'un ni l'autre. Chaque commentaire servi porte `column` (`null` = la ligne).
+
+- **Cellule** = un commentaire de sa ligne qui nomme une colonne : `POST …/rows/{row_id}/
+  comments` avec `"column"`. Le fil de la ligne le rend ; `GET …?column=<clé>` ne garde
+  que cette cellule ; le compte de la ligne (`counts`) le compte ; il se retire par la
+  route de la ligne. Les outils `data_row_comment(s)` prennent `column`.
+- **Colonne** : `GET|POST /api/datastores/{datastore}/columns/{column}/comments`,
+  `DELETE …/comments/{comment_id}` (REST seule). Mêmes règles d'accès et de retrait que
+  la ligne. Ni le fil ni le compte d'une ligne ne le rendent.
+- **Une colonne connue** : déclarée au schéma ; sinon présente dans les données (la ligne
+  visée pour une cellule, un échantillon du tableau pour une colonne) — une colonne
+  retirée du schéma dont les lignes portent encore la clé. Autre clé : `400
+  unknown_column`. Une colonne ne se renomme pas (un renommage est une clé nouvelle) :
+  rien à repointer. Une colonne retirée du schéma garde ses commentaires, toujours
+  servis.
+- **Comptes** : `GET …/comments/counts` ajoute `cells` (`{row_id: {colonne: n}}`, pour
+  les lignes demandées qui existent encore) et `columns` (`{colonne: n}`, les
+  commentaires de colonne de tout le tableau, par l'index partiel
+  `idx_datastore_row_comments_colonne`).
+- **Face agent** : comme l'historique, les commentaires de cellule suivent
+  l'`agent_access` de leur colonne. Sur `data_row_comments`, les commentaires d'une
+  colonne masquée (`"none"`) sont exclus en SQL (la pagination reste juste) ; sur
+  `data_row_comment`, une colonne masquée est refusée `400 unknown_column`.
+- Révision `20261207_1200_doc_cell_comments` (le démarrage pose les mêmes ordres).
