@@ -772,7 +772,7 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     if _index_absent(conn, _commentaires_tableau.INDEX_COLONNE):
         conn.execute(_commentaires_tableau.DDL_INDEX_COLONNE)
     # Les suggestions des commentaires de procédure et de page (`suggestions_commentaires`)
-    # — les mêmes que pose la révision `20261210_0820_suggestions` : ordre
+    # — les mêmes que pose la révision `20261210_1600_suggestions` : ordre
     # indifférent. Gardées par le catalogue : sur une base à jour, aucun verrou.
     from . import suggestions_commentaires as _suggestions
     if _colonne_absente(conn, "procedure_comments", "resolved_at"):

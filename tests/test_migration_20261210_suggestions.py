@@ -1,4 +1,4 @@
-"""La révision `20261210_0820_suggestions` pose les quatre colonnes des
+"""La révision `20261210_1600_suggestions` pose les quatre colonnes des
 suggestions sur `procedure_comments` et `doc_comments`.
 
 Colonnes NEUVES, nullables sans défaut, que le démarrage pose aussi (même DDL) : la
@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261209_0948_app_edited_by"
-_REVISION = "20261210_0820_suggestions"
+_PRECEDENTE = "20261210_1500_apollo_releve"
+_REVISION = "20261210_1600_suggestions"
 _COLONNES = ("suggestion", "resolution", "resolved_by", "resolved_at")
 
 

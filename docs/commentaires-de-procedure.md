@@ -88,7 +88,7 @@ propose un changement sans écrire la procédure ou la page, et qui peut l'écri
 
 - **Colonnes** `suggestion`, `resolution` (`accepted` | `rejected`), `resolved_by`,
   `resolved_at` sur `procedure_comments` et `doc_comments`
-  (`db/suggestions_commentaires.py`, révision `20261210_0820_suggestions`, posées aussi au
+  (`db/suggestions_commentaires.py`, révision `20261210_1600_suggestions`, posées aussi au
   démarrage). NULL = un commentaire ordinaire.
 - **Poser** : `POST …/comments` avec `quote` + `suggestion` ; `body` devient un mot
   facultatif. Refusé sans `quote`, avec `reply_to`, ou identique au passage. Qui lit
