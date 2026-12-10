@@ -245,14 +245,14 @@ def _from_url(src: dict, max_bytes: int, follow_redirects: bool = False,
                 declared = r.headers.get("content-length")
                 if declared and int(declared) > max_bytes:
                     raise FileSourceError(
-                        f"fichier distant trop volumineux ({declared} > {max_bytes} octets).")
+                        f"source url: remote file too large ({declared} > {max_bytes} bytes).")
                 chunks, total = [], 0
                 try:
                     for chunk in r.iter_content(chunk_size=65536):
                         _reste(deadline)
                         total += len(chunk)
                         if total > max_bytes:
-                            raise FileSourceError(f"fichier distant > {max_bytes} octets.")
+                            raise FileSourceError(f"source url: remote file > {max_bytes} bytes.")
                         chunks.append(chunk)
                 except requests.RequestException as e:
                     raise FileSourceError(

@@ -87,7 +87,7 @@ le lire.)*
 Le backend porte l'ÉTAT du runner d'agents hébergé ; la BOUCLE vit dans le repo
 public **`otomata-tech/oto-runner`** (worker = client pur MCP+REST, ordonnanceur
 de flotte `fleet.py` — AUCUN kind serveur, la file reste uniforme ; déployé
-`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « otomata-0 »
+`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « l'ancienne box »
 jusqu'au 01/09/2026 : c'est faux et constaté sur la machine), gaté par le cran
 `OTO_RUNNER_ARMED`). Quatre tables + leurs capacités :
 - **fil des runs** `run_messages` — capacité `runs.thread` (MCP `oto_run_thread`
@@ -1024,6 +1024,38 @@ une ligne de déclaration, sans servir forcément la même famille. `runner_arme
 workers de PLATEFORME déclarent leur famille : une org servie par un worker au
 jeton d'org se verra refuser tout modèle explicite (aucune en production aujourd'hui).
 
+⚠️ **La famille `self_hosted` : le GPU de l'instance, réservé aux orgs qu'il sert**
+(28/11/2026). Un serveur Chat Completions que l'opérateur fait tourner lui-même (llama.cpp,
+vLLM) sert un modèle ouvert — `thinkingmachines/inkling-2-mini:self-hosted`. Son worker est un
+worker OpenAI ordinaire (`OTO_RUNNER_PROVIDER=openai`, `OTO_RUNNER_OPENAI_BASE` = le serveur,
+`OTO_RUNNER_OPENAI_API_KEY` = sa clé) qui nomme sa famille par `OTO_RUNNER_OPENAI_DEPOT=self_hosted`
+(l'hôte n'étant dans aucune table, il n'en nommerait aucune) et nomme les orgs qu'il sert
+par `OTO_RUNNER_ORGS`. **Aucun connecteur, aucun dépôt** : la réservation le remet sur la clé
+d'environnement du worker, sans mesure ni refacturation (l'instance paie sa machine à
+l'heure). **Famille PRIVÉE** (`runner_models.FAMILLES_PRIVEES`) :
+
+- `catalogue` ne la liste que dans une org où elle est servie ; partout ailleurs elle
+  n'apparaît pas, et `model_not_served` refuse qui la nommerait. Les refus qui énumèrent
+  les modèles (`invalid_model`, `model_required`, `unknown_model`) ne listent que
+  `runner_models.IDS_PUBLICS` : jamais l'id privé ;
+- un claim de la famille sans `org_ids` est refusé (`400 private_family_without_org_ids`),
+  et sa présence ne se note qu'avec sa portée `@org:` : sans la liste des orgs, toutes
+  verraient le modèle servi.
+
+**Ce que le serveur doit faire.** Il sert le modèle sous l'id du catalogue : le runner
+l'envoie tel quel en `model` (llama.cpp en mono-modèle l'ignore ; vLLM le refuse s'il
+diffère de `--served-model-name`). L'effort `none` (sans lui, le modèle raisonne longuement
+au niveau 0,9 par défaut) n'est vérifié qu'au rendu du gabarit de llama.cpp, pas sur vLLM.
+
+**Quand quelque chose s'arrête.**
+- **Le serveur GPU s'arrête, le worker reste vivant** : la famille reste servie, le
+  travail est réservé et échoue chez le fournisseur, comme une panne d'hôte.
+- **Le worker s'arrête** : la famille n'est plus servie, et le modèle disparaît du
+  catalogue des orgs qu'il servait (`catalogue`). Leurs agents restent posés sur un modèle
+  que l'écran ne liste plus ; leurs travaux attendent dans la file, puis périment. Une
+  nouvelle pose sur ce modèle est refusée (`model_not_served`).
+- Rien ne rallume le serveur ni le worker à la demande.
+
 ⚠️ **Le modèle proposé par défaut se DÉRIVE de ce qui est servi** (12/09/2026) :
 `default` marque le premier modèle servi dans l'ordre du catalogue — l'ordre de
 `MODELES` est la préférence. **Aucun** modèle n'est marqué quand aucune famille
@@ -1065,7 +1097,7 @@ plafond de jetons), exactement comme `max_steps`. Atteinte, une limite conclut
 (écrit NULL). Charge du travail : `max_tokens`, `max_seconds` — présents seulement quand
 ils sont déclarés.
 
-### L'effort et le plafond de complétion appartiennent au MODÈLE (14/09/2026)
+### Le modèle porte son effort par défaut et son plafond de complétion (14/09/2026)
 
 Le catalogue porte, par modèle, l'effort de réflexion (`effort`) et le plafond de
 complétion d'un tour (`max_output_tokens`). `runner_models.charge()` n'envoie avec le
@@ -1098,6 +1130,42 @@ fournisseur.
 ⚠️ **Un `continue` relit l'effort et le plafond du `start`**, jamais le catalogue
 courant (`db.modele_du_run`). Les deux voyagent ensemble : relire l'effort sans le
 plafond faisait lever toute reprise d'un run qui raisonne (relevé en revue).
+
+### L'agent peut DÉCLARER son effort (29/11/2026)
+
+Le catalogue garde l'effort PAR DÉFAUT de chaque modèle ; un déclencheur (`oto_trigger`
+create/update) ou une flotte (`oto_fleet` create, figé comme le modèle) peut en déclarer un
+autre — le geste qu'un client fait depuis SON assistant, par les outils MCP, sans écran.
+`runner_models.charge(model, effort)` le fait l'emporter sur le catalogue **s'il est admis
+pour ce modèle** (`efforts_admis`) :
+
+| Famille / modèle | Efforts qu'un agent peut déclarer |
+|---|---|
+| `anthropic` (Claude 5 / 5.5) | `low` `medium` `high` `xhigh` `max` |
+| `claude-haiku-4-5` | aucun (il refuse tout effort) |
+| `openrouter` | `none` `minimal` `low` `medium` `high` `xhigh` `max` |
+| `mistral-medium-2604`, `mistral-small-2603` | `none` `high` |
+| `mistral-large-2512`, abonnements `sub:*` | aucun |
+
+- **Refusé à l'écriture** (`400 invalid_effort`) en nommant les valeurs admises ; `""` sur
+  `update` revient au catalogue. Il se juge contre le modèle que l'agent UTILISERA : celui
+  que pose la retouche, sinon celui qu'il porte (lu seulement quand un effort est posé) —
+  `effort=none` sur un agent Claude est refusé là où il se corrige, pas écarté sans bruit à
+  chaque run. Refus déclaré dans le contrat d'`oto_trigger` et d'`oto_fleet`.
+- **Changer de modèle juge aussi l'effort porté** : une retouche qui pose `model` sans
+  `effort` est refusée (`invalid_effort`) si l'agent porte un effort que le nouveau modèle
+  n'admet pas ; le refus propose `effort=""` ou les valeurs admises, dans la même retouche.
+- **Jamais refusé au travail** : un effort que le modèle de l'agent n'admet plus (le
+  catalogue a changé depuis) ne part pas, le catalogue reprend — plutôt qu'un 400 chez le
+  fournisseur — et le journal le dit (`runner_models.charge`, niveau `WARNING`).
+- **Le plafond de complétion reste celui du catalogue** : l'effort de l'agent ne l'ajoute
+  ni ne le retire (tous les modèles hors `anthropic` qui admettent un effort déclarent
+  déjà le leur).
+- **Le repli d'un abonnement sur une clé** (`db.claim_fallback_job`) repose l'effort du modèle d'ARRIVÉE,
+  celui du catalogue : l'effort déclaré ne voyage pas d'un modèle à l'autre.
+- **Stockage** : `runner_triggers.effort` et `runner_fleets.effort` (`TEXT`, NULL = le
+  catalogue), posées par la révision `20261209_0735_effort_agents` et par le démarrage sous
+  garde de catalogue (même DDL, ordre indifférent).
 
 ### La génération Claude 5.5 passe devant, et les agents la rejoignent (11/11/2026)
 
@@ -2917,6 +2985,18 @@ programme du sandbox le code affiché — à usage unique, inutilisable hors du 
 session naît et reste dans le sandbox. Effacer (`?destroy=true`) DÉTRUIT le sandbox par la ferme
 avant d'oublier la ligne ; un échec se dit (502), la ligne reste, coupée. Le worker de la
 famille (oto-runner, `OTO_RUNNER_PROVIDER=claude-subscription`) tourne sur la même box.
+
+**Une instance sans ferme (08/12/2026).** `OTO_FERME_URL` et `OTO_FERME_TOKEN` sont
+facultatives : les deux posées, l'instance a sa ferme et rien ne change ; aucune, elle ne
+propose PAS l'abonnement personnel ; l'une sans l'autre lève (`ferme.configuree`). Sans
+ferme, `_abonnement.ouvert` rend faux pour tous (`/api/me` : `claude_subscription:
+false`, le front masque l'option), et tout geste qui en dépend — se connecter, prêter ou
+ouvrir son abonnement (`lent_to`, `used_in`), effacer un sandbox, poser un agent sur un
+modèle `sub:` par les quatre chemins de pose — refuse d'emblée en 403
+`subscription_not_offered` (`_abonnement.exiger_propose`), sans appel réseau. Se
+déconnecter, lire ses abonnements et régler son plafond restent ouverts : ils ne touchent
+que la base. Le jeton est un secret CONDITIONNEL (`env_secrets.REQUIS_SI`) : le lanceur
+le tire dès que `OTO_FERME_URL` est posée, sans déclaration, et ne le tire pas sinon.
 
 **Ce que ce dépôt ne fait PAS** : facturer — la famille portée par le run
 (`modele_du_run`) suffit au service d'usage pour ne compter aucun jeton sur ces

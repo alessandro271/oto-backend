@@ -325,12 +325,102 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/functions/isolement.py:135",)),
     Variable("OTO_FUNCTIONS_MAX_SIMULTANEES", Classe.REGLAGE, "4",
              "Exécutions SIMULTANÉES du bac à sable (fonctions et recettes-code) dans le "
-             "processus (`functions/places.py`), en plus d'une seule par compte. Au-delà : "
-             "429 `sandbox_busy` avec `Retry-After`, rien n'est lancé. Défaut 4 : 4 × 1 Go "
-             "(`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. PAR PROCESSUS : "
-             "pendant une bascule bleu/vert, les deux couleurs tournent et le plafond "
-             "effectif double. Pas un entier ≥ 1 : refus de démarrer.",
-             ("oto_mcp/functions/places.py:81",)),
+             "processus (`functions/places.py`). Une personne en tient au plus ce plafond moins "
+             "`OTO_FUNCTIONS_RESERVE` ; au-delà, la demande attend son tour "
+             "(`OTO_FUNCTIONS_ATTENTE_MAX_S`), ou 429 `sandbox_busy` avec `Retry-After`. "
+             "Défaut 4 : 4 × 1 Go (`isolement.MEMOIRE_MO`) sous la mémoire libre de la box. "
+             "PAR PROCESSUS : pendant une bascule bleu/vert, les deux couleurs tournent et le "
+             "plafond effectif double. Pas un entier ≥ 1 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:139",)),
+    Variable("OTO_FUNCTIONS_RESERVE", Classe.REGLAGE, "1",
+             "Places du bac à sable qu'une personne laisse toujours aux autres "
+             "(`functions/places.py`) : il en tient au plus `OTO_FUNCTIONS_MAX_SIMULTANEES` "
+             "moins cette réserve (toutes orgs confondues), et au moins une. 0 = une personne peut prendre tout le "
+             "processus. Pas un entier ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:146",)),
+    Variable("OTO_FUNCTIONS_ATTENTE_MAX_S", Classe.REGLAGE, "0",
+             "Secondes qu'une demande d'exécution du bac à sable attend une place avant le "
+             "refus 429 `sandbox_busy` (`functions/places.py`) ; la place libérée va au compte "
+             "qui en tient le moins, puis au plus ancien ; file bornée (la part par personne, 2 × "
+             "le plafond au total). Défaut 0 = refus immédiat (le comportement servi), "
+             "l'attente s'allume instance par instance. Pas un nombre ≥ 0 : refus de démarrer.",
+             ("oto_mcp/functions/places.py:159",)),
+    Variable("OTO_FUNCTIONS_FERME", Classe.REGLAGE, "",
+             "`hôte:port` de la FERME de recettes (`functions/distant.py`, agent "
+             "`ferme_recettes/agent.py`) : seul le processus du bac à sable part sur cette "
+             "box privée, le serveur garde le pont et les gardes des appels d'outils. Vide = "
+             "le bac à sable tourne ici (le défaut). Posée, elle exige le secret et les trois "
+             "fichiers TLS (lien en TLS mutuel), sinon refus de démarrer. Ferme pleine : 429 "
+             "`sandbox_busy` avec `Retry-After` ; injoignable, secret ou certificat refusé, "
+             "empreinte durablement différente : 503 `sandbox_unavailable`.",
+             ("oto_mcp/functions/distant.py:104",)),
+    Variable("OTO_FUNCTIONS_FERME_SECRET", Classe.REGLAGE, "",
+             "Le secret partagé avec l'agent de la ferme de recettes "
+             "(`FERME_RECETTES_SECRET` chez lui), au moins 32 caractères, présenté à chaque "
+             "exécution (dans le lien TLS) et comparé en temps constant. Exigé quand "
+             "`OTO_FUNCTIONS_FERME` est posée : sinon refus de démarrer.",
+             ("oto_mcp/functions/distant.py:119",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CA", Classe.REGLAGE, "",
+             "Chemin de l'autorité (PEM) qui signe le certificat de la ferme de recettes : "
+             "le serveur n'accepte que lui, au nom de l'hôte de `OTO_FUNCTIONS_FERME`. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:154",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CERT", Classe.REGLAGE, "",
+             "Chemin du certificat CLIENT (PEM) que le serveur présente à la ferme de "
+             "recettes (TLS mutuel). Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:155",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_KEY", Classe.REGLAGE, "",
+             "Chemin de la clé privée (PEM) du certificat client vers la ferme de recettes. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:156",)),
+    Variable("OTO_FUNCTIONS_FERME_ATTENTE_S", Classe.REGLAGE, "20",
+             "Secondes qu'une exécution attend une place SUR la ferme de recettes (l'agent "
+             "n'attend pas plus) ; comptées, avec la connexion, dans la borne de dernier "
+             "recours des recettes-code et dans l'échéance de leur place. Pas un nombre ≥ 0 : "
+             "refus de démarrer.",
+             ("oto_mcp/functions/distant.py:129",)),
+    # L'AGENT de la ferme de recettes (`ferme_recettes/agent.py`, sur sa propre box) :
+    # ses réglages vivent dans l'EnvironmentFile de son unité, jamais sur le serveur.
+    Variable("FERME_RECETTES_HOTE", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes (sa box, pas le serveur) : l'adresse PRIVÉE "
+             "d'écoute, jamais toutes les interfaces. Exigée : absente, l'agent refuse de "
+             "démarrer.",
+             ("ferme_recettes/agent.py:83",)),
+    Variable("FERME_RECETTES_PORT", Classe.REGLAGE, "8790",
+             "Agent de la ferme de recettes : le port d'écoute (TLS).",
+             ("ferme_recettes/agent.py:95",)),
+    Variable("FERME_RECETTES_SECRET", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : le secret partagé avec le serveur "
+             "(`OTO_FUNCTIONS_FERME_SECRET`), 32 caractères au moins, comparé en temps "
+             "constant. Exigé : absent ou court, l'agent refuse de démarrer.",
+             ("ferme_recettes/agent.py:79",)),
+    Variable("FERME_RECETTES_TLS_CERT", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : son certificat (PEM), au nom (ou à l'IP) que "
+             "le serveur déclare dans `OTO_FUNCTIONS_FERME`. Exigé (TLS mutuel).",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_KEY", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : la clé privée (PEM) de son certificat. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_CA", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : l'autorité (PEM) dont un client doit présenter "
+             "un certificat signé — sans lui, la poignée de main échoue. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_PLACES", Classe.REGLAGE, "2",
+             "Agent de la ferme de recettes : processus du bac à sable simultanés sur la box "
+             "(environ 200 Mo mesurés chacun, 1 Go au plus).",
+             ("ferme_recettes/agent.py:97",)),
+    Variable("FERME_RECETTES_ATTENTE_S", Classe.REGLAGE, "20",
+             "Agent de la ferme de recettes : attente d'une place avant le refus `busy` "
+             "(bornée aussi par ce que le serveur annonce attendre).",
+             ("ferme_recettes/agent.py:98",)),
+    Variable("FERME_RECETTES_DUREE_MAX_S", Classe.REGLAGE, "900",
+             "Agent de la ferme de recettes : durée maximale d'un processus (sa location de "
+             "place) ; au-delà, il est tué.",
+             ("ferme_recettes/agent.py:99",)),
+    Variable("FERME_RECETTES_CONNEXIONS", Classe.REGLAGE, "32",
+             "Agent de la ferme de recettes : connexions ouvertes à la fois (en attente "
+             "comprises) ; au-delà, fermées aussitôt.",
+             ("ferme_recettes/agent.py:103",)),
     Variable("OTO_ABONNEMENT_OUVERT_A_TOUS", Classe.REGLAGE, "",
              "Agents sur l'abonnement Claude de la personne : ouverts à TOUT compte "
              "de l'instance (`1`, `true`, `yes`, `on`). Absente, vide ou un non = "
@@ -345,6 +435,14 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = l'hôte ne le gère pas. Toute autre valeur lève "
              "au démarrage.",
              ("oto_mcp/capabilities/apps.py:505",)),
+    Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
+             "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
+             "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "
+             "partagées (`oto_apps op=act_as`, `docs/apps.md` § Une app qui prête l'accès "
+             "de quelqu'un) : `1`, `true`, `yes`, `on`. Absente, vide ou toute autre "
+             "valeur = éteint. Le choix d'un admin d'org (`oto_org_settings "
+             "domain=apps_act_as`) passe devant. Lu à chaque appel.",
+             ("oto_mcp/capabilities/orgs/apps_act_as.py:53",)),
     Variable("OTO_RUNS_BLOQUES_COMPTES", Classe.REGLAGE, "",
              "Un travail `done` dont l'agent a conclu son run `blocked` ou `failed` "
              "(`run_finish`) compte comme un travail MORT pour le médecin des agents, "
@@ -940,15 +1038,21 @@ _REGLAGES: tuple[Variable, ...] = (
              "Éteint, le catalogue reste en ombre. `1`, `true`, `yes`, `on` l'allument ; "
              "absente, vide ou un non l'éteignent ; toute autre valeur lève.",
              ("oto_mcp/medecin_agents.py:286",)),
-    Variable("OTO_FERME_URL", Classe.REQUISE, None,
-             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc, "
-             "`http://172.16.16.2:8190`). Sans lui, se connecter ou effacer son sandbox "
-             "échoue en 502 nommé ; rien d'autre n'en dépend.",
-             ("oto_mcp/ferme.py:45",)),
-    Variable("OTO_FERME_TOKEN", Classe.REQUISE, None,
+    Variable("OTO_FERME_URL", Classe.REGLAGE, "",
+             "L'agent de la ferme des sandboxes d'abonnement (réseau privé du parc). "
+             "Absente : l'instance ne propose PAS l'abonnement personnel — `/api/me` rend "
+             "`claude_subscription: false`, et se connecter, prêter ou ouvrir son "
+             "abonnement, effacer son sandbox ou poser un agent sur un modèle `sub:` "
+             "refusent d'emblée en `subscription_not_offered`, sans appel réseau. "
+             "Posée, le jeton `OTO_FERME_TOKEN` est tiré avec elle ; une ferme posée mais "
+             "injoignable rend un 502 `farm_unavailable`.",
+             ("oto_mcp/ferme.py:56",)),
+    Variable("OTO_FERME_TOKEN", Classe.REGLAGE, "",
              "Le jeton de l'agent de la ferme (1Password « Ferme de Claude — jeton de "
-             "l agent »). Même sort que OTO_FERME_URL.",
-             ("oto_mcp/ferme.py:45",)),
+             "l agent »). Va avec OTO_FERME_URL : les deux ou aucune, l'une sans l'autre "
+             "lève. Secret conditionnel : le lanceur le tire dès que OTO_FERME_URL est "
+             "posée (`env_secrets.REQUIS_SI`), sans déclaration.",
+             ("oto_mcp/ferme.py:56",)),
     Variable("OTO_RUNNER_MENAGE_S", Classe.REGLAGE, "30",
              "Intervalle (s) du ménage de la file quand elle est vide ; dès qu'un travail "
              "est en vue, il passe à chaque sondage.",
@@ -1074,6 +1178,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",
              ("oto_mcp/media_store.py:87",)),
+    Variable("OTO_MCP_FILES_BASE_URL", Classe.REGLAGE, None,
+             "Base des liens de fichiers SIGNÉS (téléchargements, exports, pièces "
+             "jointes, fichiers d'app et de transit, parties d'un gros dépôt) servis "
+             "par l'instance elle-même — `<base>/api/files/<jeton>`, relayés en flux au "
+             "stockage — au lieu de l'hôte régional du stockage objet, partagé par tous "
+             "ses clients : un bac à sable à liste de sortie n'ouvre alors que le domaine "
+             "de l'instance. Son DNS doit pointer sur ce service (ce peut être "
+             "`OTO_MCP_PUBLIC_URL` elle-même). Absente ou vide, chaque lien reste l'URL "
+             "présignée du stockage, comme avant.",
+             ("oto_mcp/config.py:61",)),
     Variable("OTO_SENTRY_DSN", Classe.REGLAGE, "",
              "DSN Sentry — vide, Sentry est no-op.", ("oto_mcp/sentry_setup.py:90",)),
     Variable("OTO_SENTRY_ENV", Classe.REGLAGE, "",

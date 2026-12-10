@@ -178,6 +178,7 @@ def _before_send(event, hint):
     if exc_info and (_is_expected_error(exc_info[1]) or _is_client_disconnect(exc_info[1])):
         return None
     _redact_sensitive_query(event)
+    _redact_secret_path(event)
     _redact_hook_request(event)
     _redact_urls_in_messages(event)
     _taire_lecture_sensible(event)
@@ -247,8 +248,31 @@ def _redact_urls_in_messages(event) -> None:
 
 def _before_send_transaction(event, hint):
     _redact_sensitive_query(event)
+    _redact_secret_path(event)
     _redact_hook_request(event)
     return event
+
+
+def _redact_secret_path(event) -> None:
+    """Le segment d'un paramètre de route SECRET masqué dans l'adresse de la requête —
+    `/api/files/<jeton>`, `/api/upload/<jeton>`… —, comme au journal d'accès
+    (`journal_secrets.chemin_pour_journal_acces`, dérivé de la table servie).
+    `send_default_pii=False` ne couvre pas le chemin, et un lien de fichier de
+    l'instance s'ouvre jusqu'à son échéance avec ce seul segment."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    from .journal_secrets import chemin_pour_journal_acces
+    req = (event or {}).get("request") if isinstance(event, dict) else None
+    if not isinstance(req, dict):
+        return
+    url = str(req.get("url") or "")
+    if not url:
+        return
+    parts = urlsplit(url)
+    chemin = chemin_pour_journal_acces(parts.path)
+    if chemin != parts.path:
+        req["url"] = urlunsplit((parts.scheme, parts.netloc, chemin, parts.query,
+                                 parts.fragment))
 
 
 #: La route du webhook Logto (`api/logto_webhook.PATH`, figée par un test) : son corps
