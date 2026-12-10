@@ -249,6 +249,13 @@ OPS_DEPLACEES_ENVOIS: tuple[Renommage, ...] = (
 #: Tous les lecteurs MIXTES (envois, puis personas) : ce que le refus et l'annonce lisent.
 OPS_DEPLACEES: tuple[Renommage, ...] = OPS_DEPLACEES_ENVOIS + OPS_DEPLACEES_PERSONAS
 
+#: Les ops NÉES sur un acteur après les lots : aucun ancien outil ne les faisait, donc
+#: aucun refus ni annonce ne les nomme. Elles comptent dans ce que l'acteur fait
+#: (`ops_de_l_acteur`), pour qu'un ancien outil autorisé ne le donne jamais à tort.
+OPS_NEES_SUR_L_ACTEUR: dict[str, frozenset[str]] = {
+    "linkedin_unipile_act": frozenset({"invite_to_follow_page"}),
+}
+
 #: L'annonce est servie aux agents (`instructions`, section « Ton contexte oto » : au
 #: handshake et dans `oto_context`) jusqu'à ce jour inclus — deux mois après le dernier
 #: lot, la durée du préavis qu'elle remplace.
@@ -269,7 +276,8 @@ def remplacants(ancien: str) -> tuple[str, ...]:
 def ops_de_l_acteur(acteur: str) -> frozenset[str]:
     """Les ops que sert `acteur`, telles que les tables les lui donnent — la garde
     `test_convention_act` vérifie qu'elles sont TOUTES celles de sa signature."""
-    return frozenset(r.op for r in RENOMMAGES + OPS_DEPLACEES if r.outil == acteur)
+    return (frozenset(r.op for r in RENOMMAGES + OPS_DEPLACEES if r.outil == acteur)
+            | OPS_NEES_SUR_L_ACTEUR.get(acteur, frozenset()))
 
 
 def ops_en_plus(ancien: str, acteur: str) -> tuple[str, ...]:
