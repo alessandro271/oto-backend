@@ -229,11 +229,11 @@ def test_aucun_jeton_ne_s_ecrit_au_journal(client, stockage, caplog):
     with caplog.at_level(logging.DEBUG):
         client.get(lien)
         client.get(lien[:-3] + "xyz")
-    # Hors la ligne du client de BANC (`TestClient` est un client httpx : il journalise
-    # l'URL qu'il appelle ; en service, c'est `uvicorn.access`, masqué par
-    # `journal_secrets.MasqueCheminAcces`), rien n'écrit le jeton.
+    # Hors la ligne du client de BANC (`TestClient` est un client httpx, ou httpx2 quand
+    # mcp 2 l'installe : il journalise l'URL qu'il appelle ; en service, c'est
+    # `uvicorn.access`, masqué par `journal_secrets.MasqueCheminAcces`), rien n'écrit le jeton.
     du_serveur = [r for r in caplog.records
-                  if not (r.name == "httpx" and BASE in r.getMessage())]
+                  if not (r.name in ("httpx", "httpx2") and BASE in r.getMessage())]
     assert any(r.name == "oto_mcp.api.fichiers" for r in du_serveur)
     assert not any(jeton[:40] in r.getMessage() for r in du_serveur)
 
