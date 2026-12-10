@@ -64,6 +64,7 @@ import struct
 import time
 from typing import Optional
 
+from ..journal_erreurs import type_de
 from . import places
 
 logger = logging.getLogger(__name__)
@@ -366,11 +367,11 @@ async def ouvrir(*, script: str, requirements: list[str], duree_max_s: float,
             asyncio.open_connection(hote, port, limit=limite, ssl=contexte_tls(),
                                     server_hostname=_nom_tls(hote)), CONNEXION_S)
     except ssl.SSLError as e:
-        logger.error("ferme de recettes (%s:%s) : TLS refusé : %s", hote, port, e)
+        logger.error("ferme de recettes (%s:%s) : TLS refusé : %s", hote, port, type_de(e))
         raise _indisponible(f"the TLS handshake with the recipe farm failed "
                             f"({type(e).__name__}).") from None
     except (OSError, asyncio.TimeoutError) as e:
-        logger.warning("ferme de recettes injoignable (%s:%s) : %s", hote, port, e)
+        logger.warning("ferme de recettes injoignable (%s:%s) : %s", hote, port, type_de(e))
         raise _indisponible(f"the recipe farm is unreachable ({type(e).__name__}).") \
             from None
     attente = attente_ferme_s()

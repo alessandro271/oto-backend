@@ -23,8 +23,9 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           À BLANC tant que OTO_UNIPILE_FIN_DE_DROIT
                                           n'est pas posé
     oto-mcp maintenance check-boot    rejoue l'ordre du boot en transaction ANNULÉE
-    oto-mcp maintenance apollo-phones retire les reveals de téléphone Apollo reçus
-                                          au-delà de trente jours
+    oto-mcp maintenance apollo-phones facture les reveals de téléphone de la clé
+                                          plateforme que personne n'a relus, puis
+                                          retire ceux reçus au-delà de trente jours
     oto-mcp maintenance digest-lecteurs  résumé quotidien des lecteurs d'une procédure
                                           partagée par lien, à son propriétaire —
                                           À BLANC tant que OTO_DIGEST_LECTEURS
@@ -89,6 +90,14 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             l'audit ; `--appliquer` les passe en
                                             `contributor`, APRÈS `migrer upgrade head`
                                             — PAS un travail : voir plus bas
+    oto-mcp maintenance images-connues-reprise [--appliquer]
+                                            apprend les images du HTML et du manifeste
+                                            (vivants et brouillons) des apps enregistrées
+                                            avant le lot `images_connues`, rattachées à
+                                            l'org de l'app : à blanc, le compte ;
+                                            `--appliquer` (lot allumé par
+                                            `OTO_IMAGES_CONNUES_ENABLED=1`) les pose au
+                                            registre — PAS un travail : voir plus bas
     oto-mcp maintenance copies-du-coffre
                                             copie le coffre d'un connecteur renommé
                                             sous son nouveau nom — l'étape que le
@@ -721,16 +730,26 @@ def cles_plateforme_au_format(*, dry_run: bool = True) -> dict:
 
 
 def apollo_phones(*, dry_run: bool = False) -> dict:
-    """Retire les reveals de téléphone Apollo reçus au-delà de trente jours.
+    """Facture les reveals de téléphone commandés sur la clé plateforme que personne n'a
+    relus (`apollo_releve.py`), puis retire ceux reçus au-delà de trente jours.
 
     La rétention d'Apollo lui-même : passé ce délai, son sondage ne rend plus rien, et
     une commande gardée ici ne servirait qu'à garder des numéros. La lecture filtre
     déjà l'échéance (`db/apollo_reveals.lire`) : ce travail retire ce qu'on ne sert
     plus, il ne décide pas de ce qu'on sert."""
+    from . import apollo_releve
     from .db import apollo_reveals
-    if dry_run:
-        return {"purgeables": apollo_reveals.compter_purgeables()}
-    return {"purged": apollo_reveals.purger()}
+    # Le relevé AVANT la purge : une commande de la clé plateforme que personne n'a
+    # relue est facturée (`apollo_releve.py`) bien avant ses trente jours. Un relevé qui
+    # lève (deux clés plateforme Apollo, `PlusieursClesPlateforme`) lève APRÈS la purge,
+    # jamais à sa place : sinon les numéros reçus resteraient au-delà de trente jours.
+    releve: dict = {}
+    try:
+        releve = apollo_releve.maintenance(dry_run=dry_run)
+    finally:
+        cle, n = (("purgeables", apollo_reveals.compter_purgeables()) if dry_run
+                  else ("purged", apollo_reveals.purger()))
+    return {**releve, cle: n}
 
 
 def slack_agent_posts(*, dry_run: bool = False) -> dict:
@@ -1270,6 +1289,42 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
     return LECTEURS_RESTE if lecteurs.reste(rapport) else LECTEURS_FAIT
 
 
+# Codes de sortie d'`images-connues-reprise`. Un geste d'exploitant, joué une fois le lot
+# allumé, depuis le commit.
+REPRISE_IMAGES_FAITE = 0
+REPRISE_IMAGES_ERREUR = 2   # base injoignable, lot éteint, écriture en échec
+REPRISE_IMAGES_A_BLANC = 3  # à blanc : il y a des adresses à apprendre
+
+
+def images_connues_reprise(argv: list[str]) -> int:
+    """`oto-mcp maintenance images-connues-reprise` : les images des apps enregistrées
+    avant le lot (`db/images_connues.reprendre_les_apps`). À blanc par défaut."""
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance images-connues-reprise",
+        description=("Apprend les adresses d'image du HTML et du manifeste (vivants et "
+                     "brouillons) des apps non archivées, rattachées à l'org de l'app. À "
+                     "blanc par défaut ; n'imprime que des comptes."))
+    p.add_argument("--appliquer", action="store_true",
+                   help="pose les adresses au registre ; sans lui, n'écrit rien")
+    args = p.parse_args(argv)
+    from .db import images_connues as reg
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        rapport = reg.reprendre_les_apps(appliquer=args.appliquer)
+    except Exception:
+        logger.error("images-connues-reprise : ERREUR — ce qui est posé le reste (une "
+                     "adresse connue ne bouge pas) ; relancer", exc_info=True)
+        return REPRISE_IMAGES_ERREUR
+    mode = "appliqué" if args.appliquer else "à blanc"
+    print(f"images-connues-reprise : {mode} — {rapport['apps']} app(s) à images, "
+          f"{rapport['adresses']} adresse(s), {rapport['sans_org']} app(s) sans org")
+    if not args.appliquer and rapport["adresses"]:
+        return REPRISE_IMAGES_A_BLANC
+    return REPRISE_IMAGES_FAITE
+
+
 # Codes de sortie d'`agents-sans-office`. Pas un travail : une lecture d'exploitant, jouée
 # sur une instance avant comme après la révision, dont l'issue se lit au code.
 AGENTS_SANS_OFFICE_FAIT = 0
@@ -1357,6 +1412,8 @@ def main(argv: list[str] | None = None) -> int:
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":
         return apps_lecteurs_actifs(argv[1:])
+    if argv and argv[0] == "images-connues-reprise":
+        return images_connues_reprise(argv[1:])
     if argv and argv[0] == "agents-sans-office":
         return agents_sans_office(argv[1:])
     if argv and argv[0] == "empreintes-2fa":

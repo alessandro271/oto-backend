@@ -107,6 +107,10 @@ def test_un_editeur_qui_a_le_tableau_devient_l_auteur(monde):
                       role="viewer", granted_by=m["auteur"])
     _app(m, m["editeur"], op="update", title="À moi")
     app = _ligne(m)
+    # La carte change d'auteur, pas le code : `edited_by` garde qui a écrit le HTML.
+    assert (app["updated_by"], app["edited_by"]) == (m["editeur"], m["auteur"])
+    _app(m, m["editeur"], op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    app = _ligne(m)
     assert (app["updated_by"], app["edited_by"]) == (m["editeur"], m["editeur"])
 
 

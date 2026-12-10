@@ -19,7 +19,8 @@ l'appel (`apps_appel.py`), la règle « droits = auteur ∩ lecteur » juge ce n
 
 **`set`, `add` et `agents` bornent les gestes** de l'appel d'une app (`write_cell`,
 `add_row`, `start_agent`, `agent_runs`, `run_result`), chacun servi avec le
-consentement du lecteur (`apps_appel.py`, oto-backend#1386).
+consentement du lecteur (`apps_appel.py`, oto-backend#1386). Un champ de `set` porte
+la liste de ses valeurs, ou `"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`).
 """
 from __future__ import annotations
 
@@ -36,6 +37,10 @@ MAX_AGENTS = 100
 MAX_MANIFEST = 32_000
 # Ce qu'une app trie et filtre toujours, déclaré ou non.
 DATES = frozenset({"_created_at", "_updated_at"})
+# `set: {champ: "text"}` : le champ prend un texte LIBRE (email, téléphone, poste…),
+# au plus `MAX_TEXTE_LIBRE` caractères ; le vide efface. Même geste, même jeton.
+TEXTE_LIBRE = "text"
+MAX_TEXTE_LIBRE = 2000
 
 
 def _liste_de_noms(v: Any) -> Optional[list[str]]:
@@ -76,15 +81,19 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
             fields = _liste_de_noms(t["fields"])
             if fields is None:
                 problems.append(f"{where}.fields must be a list of names.")
-        sets: dict[str, list[str]] = {}
+        sets: dict[str, list[str] | str] = {}
         if t.get("set") is not None:
             if not isinstance(t["set"], dict):
                 problems.append(f"{where}.set must map a field to its allowed values.")
             else:
                 for f, vals in t["set"].items():
+                    if vals == TEXTE_LIBRE:
+                        sets[f] = TEXTE_LIBRE
+                        continue
                     ok = _liste_de_noms(vals)
                     if ok is None:
-                        problems.append(f"{where}.set.{f} must be a list of values.")
+                        problems.append(f"{where}.set.{f} must be a list of values, "
+                                        f"or \"{TEXTE_LIBRE}\" for free text.")
                     else:
                         sets[f] = ok
         add: list[str] = []

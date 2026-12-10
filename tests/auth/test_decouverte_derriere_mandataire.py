@@ -201,7 +201,7 @@ def test_org_est_un_nom_de_parametre_reserve_que_toute_capacite_mcp_laisse_libre
     déclarerait elle-même est exclue de la liste (le paramètre serait dupliqué), et
     aucune capacité réelle ne le fait."""
     from oto_mcp.capabilities import _mcp_adapter, registry
-    reserves = _mcp_adapter.reserved_org_tool_names(registry.CAPABILITIES)
+    reserves = {c.mcp for c in registry.CAPABILITIES if _mcp_adapter._org_param_reserved(c)}
     exposees = {c.mcp for c in registry.CAPABILITIES if c.mcp}
     assert reserves == exposees, "une capacité déclare `_org` elle-même"
     assert all("_org" not in c.Input.model_fields for c in registry.CAPABILITIES if c.mcp)

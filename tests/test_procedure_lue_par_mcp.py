@@ -116,8 +116,7 @@ def _serveur():
         m.add_middleware(ErreurEnResultatMiddleware())
         register_all(m)
         _mcp_adapter.register(m, CAPABILITIES)
-        m.add_middleware(CallContextMiddleware(
-            _mcp_adapter.reserved_org_tool_names(CAPABILITIES)))
+        m.add_middleware(CallContextMiddleware())
         _SERVEUR["m"] = m
     return _SERVEUR["m"]
 
