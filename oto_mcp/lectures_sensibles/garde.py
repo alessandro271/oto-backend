@@ -12,10 +12,12 @@ Un seul code pour les trois chemins qui exécutent un outil : l'appel MCP direct
    l'argument qui désigne le patient manque
    (`sensitive_read_patient_required`). Rien n'est écrit pour un refus : on ne trace pas
    les tentatives.
-2. l'appel au connecteur, sous `en_cours(outil)` — ce qui fait taire le contenu chez
-   Sentry (`sentry_setup._before_send`). Un appel en échec n'écrit rien.
-3. `apres` — une ligne par patient servi, toutes dans UNE transaction VALIDÉE avant de
-   rendre (`db/lectures_sensibles.ecrire`). Si l'écriture échoue, ou si la réponse sert
+2. l'appel au connecteur, sous `en_cours(outil, appel)` — ce qui fait taire le contenu
+   chez Sentry (`sentry_setup._before_send`), et relève la clé du coffre qui sert
+   l'appel (`session_org.noter_compte_resolu`). Un appel en échec n'écrit rien.
+3. `apres` — une ligne par patient servi, qui nomme la VOIE de l'appel (`VOIES`) et le
+   COMPTE résolu, toutes dans UNE transaction VALIDÉE avant de rendre
+   (`db/lectures_sensibles.ecrire`). Si l'écriture échoue, ou si la réponse sert
    un patient qu'on ne sait pas nommer, refus nommé et RIEN n'est rendu
    (`sensitive_read_journal_failed`, `sensitive_read_patient_unknown`). Une liste vide
    n'écrit rien et se rend.
@@ -29,7 +31,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from mcp.types import INVALID_PARAMS, ErrorData
@@ -56,6 +58,14 @@ _STATUTS = {DIRECT_SEULEMENT: 403, MEMBRE_SEULEMENT: 403, PATIENT_REQUIS: 400,
 #: NULL ; ce journal-ci le NOMME, une preuve ne laisse pas de case vide à interpréter.
 SESSION_OAUTH = "oauth"
 
+#: La VOIE par laquelle une personne a appelé l'outil marqué, nommée par le chemin qui
+#: l'exécute : l'appel MCP direct, la cible d'`oto_call`, la face REST. Le seul geste
+#: admis est l'appel direct d'une personne ; la voie dit lequel des trois.
+VOIE_MCP = "mcp"
+VOIE_OTO_CALL = "oto_call"
+VOIE_REST = "rest"
+VOIES = frozenset({VOIE_MCP, VOIE_OTO_CALL, VOIE_REST})
+
 _EN_COURS: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "oto_lecture_sensible_en_cours", default=None)
 
@@ -78,13 +88,18 @@ def vers_rest(e: RefusLectureSensible):
 
 
 @contextlib.contextmanager
-def en_cours(outil: str) -> Iterator[None]:
+def en_cours(outil: str, appel: Optional["Appel"] = None) -> Iterator[None]:
     """L'outil marqué, ou dont les erreurs sont tues, dont l'appel s'exécute — lu par
-    Sentry pour ne rien emporter (ni message, ni miette)."""
+    Sentry pour ne rien emporter (ni message, ni miette). Pour un appel marqué ADMIS
+    (`appel`), relève aussi les clés du coffre que l'appel résout (`appel.comptes`)."""
+    from .. import session_org
     jeton = _EN_COURS.set(outil)
+    releve = session_org.set_comptes_resolus(appel.comptes) if appel is not None else None
     try:
         yield
     finally:
+        if releve is not None:
+            session_org.reset_comptes_resolus(releve)
         _EN_COURS.reset(jeton)
 
 
@@ -153,14 +168,17 @@ def outil_en_cours() -> Optional[str]:
 
 @dataclass(frozen=True)
 class Appel:
-    """Un appel marqué ADMIS : sa déclaration, l'identité figée à l'admission, ses
-    arguments (copie : la garde lit ceux que le connecteur a reçus)."""
+    """Un appel marqué ADMIS : sa déclaration, l'identité figée à l'admission, la voie
+    de l'appel, ses arguments (copie : la garde lit ceux que le connecteur a reçus), et
+    les refs des clés du coffre que l'appel résout (remplies sous `en_cours`)."""
     marque: marques.LectureSensible
     sub: str
     courriel: Optional[str]
     token_kind: str
     org_id: int
     args: dict
+    voie: str
+    comptes: list = field(default_factory=list)
 
 
 #: Les porteurs qui nomment une personne : une session interactive (aucun jeton nommé)
@@ -218,11 +236,13 @@ def membre(sub: str, org_id: int) -> bool:
     return journal.role_de_membre(int(org_id), sub) in roles.ORG_ROLE_ORDER
 
 
-def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
+def juger(m: marques.LectureSensible, args: dict, *, direct: bool, voie: str,
           token_kind: Optional[str] = None) -> Appel:
     """Sync (threadpool : lit la base). Admet l'appel ou lève `RefusLectureSensible`."""
     from .. import access, db
     from ..auth import hooks
+    if voie not in VOIES:
+        raise ValueError(f"voie inconnue : {voie!r}")
     outil = m.outil
     if not direct:
         raise RefusLectureSensible(
@@ -245,7 +265,7 @@ def juger(m: marques.LectureSensible, args: dict, *, direct: bool,
     _exiger_patient(m, args)
     user = db.get_user(sub) or {}
     kind = token_kind or hooks.current_token_axes().get("token_kind") or SESSION_OAUTH
-    return Appel(m, sub, user.get("email"), str(kind), int(org), dict(args))
+    return Appel(m, sub, user.get("email"), str(kind), int(org), dict(args), voie)
 
 
 def _exiger_patient(m: marques.LectureSensible, args: dict) -> None:
@@ -256,13 +276,14 @@ def _exiger_patient(m: marques.LectureSensible, args: dict) -> None:
             f"logged, and this answer does not name them.")
 
 
-async def avant(outil: str, args: Optional[dict], *, direct: bool,
+async def avant(outil: str, args: Optional[dict], *, direct: bool, voie: str,
                 token_kind: Optional[str] = None) -> Optional[Appel]:
-    """None pour un outil non marqué (rien n'est lu) ; sinon l'appel admis, ou le refus."""
+    """None pour un outil non marqué (rien n'est lu) ; sinon l'appel admis, ou le refus.
+    `voie` : le chemin qui exécute l'appel (`VOIES`)."""
     m = marques.marque_de(outil)
     if m is None:
         return None
-    return await run_in_threadpool(juger, m, dict(args or {}), direct=direct,
+    return await run_in_threadpool(juger, m, dict(args or {}), direct=direct, voie=voie,
                                    token_kind=token_kind)
 
 
@@ -294,9 +315,17 @@ def _ref(v: Any) -> Optional[str]:
     return s
 
 
+def compte_de(appel: Appel) -> Optional[str]:
+    """La clé du coffre qui a servi l'appel (sa ref, `instance_refs`), ou None si aucune
+    clé du coffre n'a été résolue. Plusieurs clés : leurs refs, dans l'ordre, séparées
+    d'une virgule."""
+    return ",".join(appel.comptes) or None
+
+
 def lignes(appel: Appel, resultat: Any, call_uid: str) -> list[dict]:
     """Une ligne par patient servi (aucune pour une liste vide)."""
     m = appel.marque
+    compte = compte_de(appel)
     nature = _ref(m.nature(appel.args))
     if nature is None:
         raise RefusLectureSensible(JOURNAL_EN_ECHEC,
@@ -314,7 +343,7 @@ def lignes(appel: Appel, resultat: Any, call_uid: str) -> list[dict]:
                     "courriel": appel.courriel, "token_kind": appel.token_kind,
                     "outil": m.outil, "connecteur": m.connecteur, "nature": nature,
                     "dossier": _ref(s.dossier), "patient": patient,
-                    "call_uid": call_uid})
+                    "call_uid": call_uid, "voie": appel.voie, "compte": compte})
     return out
 
 

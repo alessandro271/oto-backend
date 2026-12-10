@@ -25,7 +25,8 @@ def org(live):
 
 def _ligne(org_id: int, patient: str, call_uid: str = "c") -> dict:
     return {"org_id": org_id, "utilisateur_id": "u-admin", "courriel": "a@exemple.test",
-            "token_kind": "oauth", "outil": "fictif_dossier", "connecteur": "fictif",
+            "token_kind": "oauth", "voie": "mcp", "compte": f"org:{org_id}:fictif:",
+            "outil": "fictif_dossier", "connecteur": "fictif",
             "nature": "visits", "dossier": None, "patient": patient, "call_uid": call_uid}
 
 
@@ -59,6 +60,7 @@ def test_ecrire_une_transaction_par_appel_et_lire(org):
     assert len({r["xact_id"] for r in rows}) == 1          # une seule transaction
     assert rows[0]["lu_le"].endswith("Z") and "T" in rows[0]["lu_le"]
     assert set(journal.COLONNES_SERVIES) <= set(rows[0])
+    assert (rows[0]["voie"], rows[0]["compte"]) == ("mcp", f"org:{org}:fictif:")
 
 
 def test_la_ligne_validee_en_retard_n_est_jamais_sautee(pg_module_dsn, org):

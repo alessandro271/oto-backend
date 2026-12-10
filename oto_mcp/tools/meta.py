@@ -264,7 +264,8 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # A SENSITIVE READ (#2029) is admitted only for a person's direct call, a member
         # of the org the axes just set — judged here, before the connector is reached.
         try:
-            sensible = await lectures_garde.avant(name, args, direct=direct)
+            sensible = await lectures_garde.avant(name, args, direct=direct,
+                                                  voie=lectures_garde.VOIE_OTO_CALL)
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_mcp(e) from None
     except BaseException:
@@ -299,7 +300,7 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
     # cascade, the in-app agent).
     taire = contextlib.ExitStack()
     if sensible is not None or lectures_garde.erreur_tue(name):
-        taire.enter_context(lectures_garde.en_cours(name))
+        taire.enter_context(lectures_garde.en_cours(name, sensible))
     try:
         # `Tool.run`: `ctx` injection, schema validation, execution — but
         # OUTSIDE the middleware chain (hence outside redaction): we re-apply it further
@@ -332,7 +333,7 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # path, upstream URL fragment, technical id) went up as is to the
         # agent, whereas the same tool called normally sees its message
         # scrubbed (oto-backend#566).
-        ok, err, echec = False, calllog.erreur_journalisable(name, e), e
+        ok, err, echec = False, calllog.erreur_journalisable(name, e, args), e
         info = error_taxonomy.classify(e)
         code_compte, message = _compte_a_nommer(e, info.message)
         # Same health tracking as the envelope (`ErrorEnvelopeMiddleware`), which this

@@ -128,6 +128,13 @@ class ConnectorRead(BaseModel):
                                     description="The person's email at the time of the read.")
     token_kind: str = Field(description="`oauth` (interactive session), `user` (named "
                                         "token), or `rest` (the application's REST face).")
+    voie: Optional[str] = Field(default=None, description=(
+        "How the person called the tool: `mcp` (a direct MCP call), `oto_call`, or `rest` "
+        "(the application's REST face). Null on a row written before this field."))
+    compte: Optional[str] = Field(default=None, description=(
+        "The connector account that served the read: the reference of the key used "
+        "(several, comma-separated, if the call used several). Null on a row written "
+        "before this field, or when no stored key served the call."))
     outil: str = Field(description="The tool called.")
     connecteur: str = Field(description="Its connector.")
     nature: str = Field(description="What was read (declared by the tool).")

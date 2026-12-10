@@ -68,7 +68,8 @@ ouverte depuis à tout membre. Un mode « journalisé », ouvert à tout appelan
 01/12/2026 pour `nextmotion_patient` ; il est retiré.
 
 Le journal nomme qui a lu par `utilisateur_id` et `token_kind` : la personne qui a
-appelé, et le genre de son jeton.
+appelé, et le genre de son jeton ; `voie` dit par quel chemin (`mcp`, `oto_call`,
+`rest`), et `compte` quelle clé du connecteur a servi la lecture (voir « Le journal »).
 
 ## L'ordre d'un appel (`oto_mcp/lectures_sensibles/garde.py`)
 
@@ -107,8 +108,13 @@ Un seul code pour les trois chemins qui exécutent un outil :
    la face REST comme en MCP.
    Un refus n'écrit rien au journal des lectures (on ne trace pas les tentatives) ; le
    journal d'appels garde sa ligne de refus, avec son code.
-2. **L'appel au connecteur**, sous `garde.en_cours(outil)`. En échec : rien n'est écrit.
-3. **Le journal, avant de rendre** : une ligne par patient servi, toutes dans UNE
+2. **L'appel au connecteur**, sous `garde.en_cours(outil, appel)`. La clé du coffre que
+   l'appel résout y est relevée : le résolveur unique note sa ref
+   (`session_org.note_call_trace(instance=…)`), qui la verse dans `appel.comptes`
+   (`session_org.noter_compte_resolu`), sur les trois chemins. En échec : rien n'est
+   écrit.
+3. **Le journal, avant de rendre** : une ligne par patient servi, qui porte la voie de
+   l'appel et le compte relevé, toutes dans UNE
    transaction, sur une connexion à elle (jamais une transaction englobante, qui
    validerait plus tard), VALIDÉE avant que le résultat ne reparte. En échec : refus
    `sensitive_read_journal_failed`, et rien n'est rendu.
@@ -126,20 +132,34 @@ n'exécute pas non plus d'outil.
 - **Journal d'appels (`tool_calls`)** : il ne garde jamais un résultat. Pour un outil
   marqué, les `args_empreintes` partent en empreinte, et le texte d'une erreur est
   remplacé par sa nature (code nommé ou type d'exception) — direct, cible d'`oto_call`
-  et ligne d'enveloppe d'`oto_call` (`calllog.erreur_journalisable`).
+  et ligne d'enveloppe d'`oto_call` (`calllog.erreur_journalisable`). Une écriture qui
+  cite un outil marqué (`via=`) est refusée ; ses arguments, hors `via`, `datastore`,
+  `op` et `name`, partent en empreinte, et son erreur, validation d'arguments comprise,
+  n'est gardée que par sa nature. Ce silence ne vaut que pour ces appels : un appel
+  ordinaire garde ses arguments en clair (4 000 caractères par valeur) et le message de
+  son erreur (500 caractères).
 - **Sentry** : un événement né sous `en_cours` (ou tagué d'un outil marqué) part sans
   message, miette, extra ni corps de requête (`sentry_setup._taire_lecture_sensible`) ;
-  les variables locales ne partent déjà jamais.
-- **Agent intégré (`copilot_threads`, 30 jours)** : un outil marqué est dans ses
-  interdits (`copilot/classement.interdit`), dérivé du registre des marques.
-- **Fil des runs (`run_messages`, 30 jours)** : un agent hébergé ne peut pas appeler un
-  outil marqué (jeton de délégation) ; et l'apposition d'un tour d'outils portant un
-  appel réussi d'un outil marqué est refusée (`sensitive_read_not_kept`).
+  les variables locales ne partent déjà jamais. Hors de `en_cours`, un événement garde
+  son message.
+- **Agent intégré (`copilot_threads`)** : un outil marqué est dans ses interdits
+  (`copilot/classement.interdit`), dérivé du registre des marques. Le fil est purgé
+  30 jours après sa DERNIÈRE ACTIVITÉ (`last_seen`) : un fil actif est gardé tant qu'il
+  vit.
+- **Fil des runs (`run_messages`, 30 jours après leur écriture)** : un agent hébergé ne
+  peut pas appeler un outil marqué (jeton de délégation) ; et l'apposition d'un tour
+  d'outils portant un appel réussi d'un outil marqué est refusée
+  (`sensitive_read_not_kept`).
+- **Tableaux (sans durée de conservation)** : `data_write(via=<outil marqué>)` est refusé,
+  et une recette n'appelle jamais un outil marqué (refus à la publication, à l'exécution et
+  depuis une recette-code, `garde.refus_recette`).
 - **Cache, stockage objet** : aucun outil marqué n'y dépose rien ; la déclaration ne
   prévoit aucun chemin pour le faire.
 
-Ce qui reste hors de portée du serveur : ce que l'agent recopie lui-même (un résumé de
-run, un document), et l'historique du client MCP de la personne.
+Ce qui reste hors de portée du serveur : ce que la personne ou son agent recopie
+lui-même (un résumé de run, un document, une écriture dans un tableau sans `via`, gardés
+comme tout contenu, les tableaux sans durée), et l'historique du client MCP de la
+personne.
 
 ### Servi sans conservation (`Connector.sans_conservation`)
 
@@ -168,7 +188,8 @@ l'outil se rattache à son connecteur par son espace de noms
 - **Journal d'appels** : les `args_empreintes` du connecteur partent en empreinte pour
   chacun de ses outils hors `sauf`, en direct, via `oto_call` et en REST. Une écriture
   attribuée à un tel outil (`via=`) ne garde en clair que `via`, `datastore`, `op` et
-  `name` (`journal_secrets.args_attribues`), refusée ou non.
+  `name` (`journal_secrets.args_attribues`), refusée ou non, et son erreur n'est gardée
+  que par sa nature (`calllog.erreur_journalisable`).
 
 ## Le journal (`lectures_sensibles`)
 
@@ -179,6 +200,8 @@ l'outil se rattache à son connecteur par son espace de noms
 | `org_id` | l'org de l'appel |
 | `utilisateur_id`, `courriel` | le sub CANONIQUE et l'adresse du compte, figés à la lecture |
 | `token_kind` | `oauth` (session interactive MCP), `rest` (session interactive sur la face REST), `user` (jeton nommé d'une personne, MCP ou REST) ; tout autre type de jeton (délégation, clé d'org, worker, service) est refusé avant la lecture |
+| `voie` | le chemin de l'appel direct : `mcp` (appel MCP de l'outil), `oto_call` (cible d'`oto_call`), `rest` (face REST) ; NULL pour une ligne d'avant la colonne |
+| `compte` | la ref de la clé du coffre qui a servi l'appel (`instance_refs` : niveau, titulaire, connecteur, compte), plusieurs séparées d'une virgule ; une org qui tient deux comptes du même connecteur dit ainsi de quel compte vient une référence. NULL pour une ligne d'avant la colonne, ou un appel qu'aucune clé du coffre n'a servi |
 | `outil`, `connecteur`, `nature` | l'outil, son connecteur, ce qui est lu |
 | `dossier`, `patient` | les références opaques |
 | `call_uid` | l'appel : toutes les lignes d'un appel le partagent, et c'est le `call_uid` de sa ligne `tool_calls` |

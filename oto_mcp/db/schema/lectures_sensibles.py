@@ -42,7 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_lectures_sensibles_curseur
 CREATE INDEX IF NOT EXISTS idx_lectures_sensibles_age
     ON lectures_sensibles (org_id, lu_le);
 -- La durée de conservation de chaque org, posée par la PLATEFORME (180 jours au moins) :
--- l'org ne règle pas seule la durée de sa propre trace. Sans ligne, rien n'est purgé.
+-- l'org ne règle pas seule la durée de sa propre trace. Sans ligne, la purge garde un an
+-- (`db/lectures_sensibles.JOURS_DEFAUT`).
 CREATE TABLE IF NOT EXISTS lectures_sensibles_conservation (
     org_id BIGINT PRIMARY KEY,
     jours INTEGER NOT NULL CHECK (jours BETWEEN 180 AND 3650),
@@ -51,3 +52,13 @@ CREATE TABLE IF NOT EXISTS lectures_sensibles_conservation (
 );
 """
 
+
+# La VOIE de l'appel (`mcp`, `oto_call`, `rest` : `lectures_sensibles/garde.VOIES`) et le
+# COMPTE qui l'a servi — la ref de la clé du coffre résolue (`instance_refs`) : une org
+# qui tient deux comptes du même connecteur dit de quel compte vient une référence.
+# Nullables, sans défaut : NULL = une ligne d'avant ces colonnes (ou, pour `compte`, un
+# appel qu'aucune clé du coffre n'a servi). Le déclencheur d'ajout seul ne change pas.
+VOIE_ET_COMPTE = """
+ALTER TABLE lectures_sensibles ADD COLUMN IF NOT EXISTS voie TEXT;
+ALTER TABLE lectures_sensibles ADD COLUMN IF NOT EXISTS compte TEXT;
+"""

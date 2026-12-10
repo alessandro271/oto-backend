@@ -94,6 +94,7 @@ embeddings.EMBED_FILE
 users.EMPREINTES_2FA
 users.REVOCATIONS_COMPTES
 lectures_sensibles.LECTURES_SENSIBLES
+lectures_sensibles.VOIE_ET_COMPTE
 credits.CAUSE_DES_BLOCAGES
 projects.GROS_DEPOTS_OUVERTS
 projects.COMMENTAIRES
