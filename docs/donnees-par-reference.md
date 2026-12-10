@@ -103,7 +103,8 @@ porte que son appel au connecteur (`tools/lemlist_lignes.py`, `tools/hubspot_lig
   frappe dans la correspondance — une colonne libre vide sur tout le lot, elle, est
   connue), une liste HubSpot `DYNAMIC`, la propriété de rapprochement absente de la
   correspondance. `dry_run` lit et vérifie sans rien envoyer.
-- **Les colonnes de RETOUR (`id_column`, `status_column`) doivent être DÉCLARÉES**,
+- **Les colonnes de RETOUR (`id_column`, `status_column`) doivent être DÉCLARÉES et
+  ouvertes aux agents** (sinon `push_rows_closed_columns`, même garde que `waterfall_rows`),
   jugées avant tout envoi, `dry_run` compris (`par_reference.refus_colonnes_de_retour`,
   même code `push_rows_unknown_columns`). Une colonne non déclarée est refusée à
   l'écriture : jugée après l'envoi, chaque fiche était créée chez le connecteur puis

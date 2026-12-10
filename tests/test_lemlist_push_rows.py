@@ -237,6 +237,27 @@ def test_une_colonne_de_retour_non_declaree_refuse_avant_tout_envoi(banc, dry_ru
     assert not client.create_lead.called
 
 
+def test_une_colonne_de_retour_fermee_aux_agents_refuse_avant_tout_envoi(banc):
+    """Déclarée mais `agent_access: "read"` : l'écriture en retour serait refusée de
+    même, après l'envoi. Même garde que `waterfall_rows`."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [
+        *({"key": c, "type": "text"} for c in ("email", "prenom", "nom", "lemlist_lead_id")),
+        {"key": "lemlist_status", "type": "text", "agent_access": "read"}]})
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+           dry_run=True)
+    assert e.value.error.data["code"] == "push_rows_closed_columns"
+    assert e.value.error.data["columns"] == ["lemlist_status"]
+    assert not client.create_lead.called
+
+
 def test_un_refus_d_ecriture_en_retour_n_est_prefixe_qu_une_fois():
     from oto_mcp.datastore import par_reference as pr
     assert pr.code_de_retour("writeback_refused") == "writeback_refused"

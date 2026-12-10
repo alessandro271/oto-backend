@@ -194,29 +194,34 @@ def colonnes_inconnues(lot: Lot, colonnes) -> list[str]:
                    and not (ns_id is not None and db.datastore_has_column(int(ns_id), c))})
 
 
-def colonnes_de_retour_non_declarees(lot: Lot, colonnes) -> list[str]:
-    """Les colonnes d'ÉCRITURE EN RETOUR (id, état) que le schéma ne déclare pas.
+def refus_colonnes_de_retour(lot: Lot, colonnes) -> None:
+    """Refuse le lot ENTIER si une colonne d'ÉCRITURE EN RETOUR (id, état) ne pourra pas
+    s'écrire : non déclarée (`colonnes_non_declarees`), ou fermée aux agents
+    (`acces_agent.fermees`, même garde que `waterfall_rows`). Rien n'est envoyé.
 
-    Jugées AVANT tout envoi au connecteur, `dry_run` compris : une colonne non
-    déclarée est refusée à l'écriture (`colonnes_non_declarees`), donc après l'envoi
-    la fiche existerait chez le connecteur et AUCUNE ligne ne le saurait — le
-    prochain tour la repousserait. Pas `colonnes_inconnues` : celle-ci juge ce qui se
-    LIT (une colonne de retour est vide avant le premier passage, c'est normal) ;
-    ici on juge ce qui s'ÉCRIRA."""
+    Jugé AVANT tout envoi au connecteur, `dry_run` compris : jugée à l'écriture, la
+    fiche existerait chez le connecteur et AUCUNE ligne ne le saurait — le prochain tour
+    la repousserait. Pas `colonnes_inconnues` : celle-ci juge ce qui se LIT (une colonne
+    de retour est vide avant le premier passage, c'est normal) ; ici on juge ce qui
+    s'ÉCRIRA. Le schéma SERVI : une colonne masquée aux agents y manque, donc se dit
+    non déclarée — elle ne s'écrirait pas davantage."""
+    from .acces_agent import fermees as fermees_aux_agents
     from .colonnes_non_declarees import non_declarees
     schema = lot.store.get_schema(lot.adresse)
-    return non_declarees(schema, {c: True for c in colonnes if c})
-
-
-def refus_colonnes_de_retour(lot: Lot, colonnes) -> None:
-    """Refuse le lot ENTIER si une colonne de retour n'est pas déclarée. Rien envoyé."""
-    manquantes = colonnes_de_retour_non_declarees(lot, colonnes)
+    voulues = [c for c in colonnes if c]
+    manquantes = non_declarees(schema, {c: True for c in voulues})
     if manquantes:
         raise refus("push_rows_unknown_columns",
                     f"write-back columns not declared on the table: "
                     f"{', '.join(manquantes)}. Declare them (data_patch_schema) or pass "
                     "`id_column` / `status_column` naming declared columns. "
                     "Nothing was sent.", columns=manquantes)
+    fermees = sorted(set(voulues) & set(fermees_aux_agents(schema) or ()))
+    if fermees:
+        raise refus("push_rows_closed_columns",
+                    f"write-back columns agents cannot write: {', '.join(fermees)}. "
+                    "Pass `id_column` / `status_column` naming writable columns. "
+                    "Nothing was sent.", columns=fermees)
 
 
 def code_de_retour(code: str) -> str:
