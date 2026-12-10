@@ -91,3 +91,21 @@ def test_un_role_inconnu_ne_resserre_rien_mais_n_est_jamais_choisi():
     `role_du_lecteur` ne rend QUE des rôles déclarés, et `default_role` sinon."""
     clean, _ = forme(_m({"user": {"tables": {}}}))
     assert R.resserrer(clean, "user")["tables"] == {}
+
+
+def test_un_role_garde_ou_retire_un_champ_en_texte_libre():
+    texte = {"tables": {"fiches": {**BASE["tables"]["fiches"],
+                                   "set": {"status": ["open", "won"], "notes": "text"}}}}
+    clean, problems = forme({**BASE, **texte, "default_role": "user", "roles": {
+        "user": {"tables": {"fiches": {"set": {"notes": "text"}}}},
+        "lecteur": {"tables": {"fiches": {"set": {"status": ["open"]}}}},
+    }})
+    assert problems == []
+    assert R.resserrer(clean, "user")["tables"]["fiches"]["set"] == {"notes": "text"}
+    assert R.resserrer(clean, "lecteur")["tables"]["fiches"]["set"] == {"status": ["open"]}
+    # Ni une liste sur un texte libre, ni « text » sur une liste.
+    _, problems = forme({**BASE, **texte, "default_role": "user", "roles": {
+        "user": {"tables": {"fiches": {"set": {"notes": ["x"], "status": "text"}}}}}})
+    texte_pb = "\n".join(problems)
+    assert "set.notes: the app declares this field as free text" in texte_pb
+    assert "set.status: the app declares this field as a list" in texte_pb

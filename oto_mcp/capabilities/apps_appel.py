@@ -113,7 +113,8 @@ from .. import client_trace, config, db, geste, ownership, roles, session_org
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .apps_manifeste import DATES, lisible, org_de_l_app, tableau_de_l_org
+from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, lisible, org_de_l_app,
+                             tableau_de_l_org)
 from .registry import CAPABILITIES
 
 logger = logging.getLogger(__name__)
@@ -795,7 +796,15 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         allowed = (t.get("set") or {}).get(inp.field or "")
         if not allowed:
             raise _refus(403, "undeclared_write", f"This app may not change “{inp.field}”.")
-        if inp.value not in allowed:
+        if allowed == TEXTE_LIBRE:
+            # Texte libre : toute chaîne, bornée ; le vide efface. Le format déclaré
+            # du champ (email, url…) reste jugé par l'écriture elle-même.
+            if not isinstance(inp.value, str):
+                raise _refus(400, "value_required", f"Give a text for {inp.field}.")
+            if len(inp.value) > MAX_TEXTE_LIBRE:
+                raise _refus(400, "value_too_long",
+                             f"{inp.field} takes at most {MAX_TEXTE_LIBRE} characters.")
+        elif inp.value not in allowed:
             raise _refus(403, "undeclared_value",
                          f"“{inp.value}” isn't a value this app may set {inp.field} to.")
         if not inp.row_id or not inp.expected_revision:
