@@ -476,6 +476,9 @@ _SORTIES_ADMISES = {
     ("oto_mcp/capabilities/copilot/modele.py", "httpx"): "hôte fixe de l'API du modèle",
     ("oto_mcp/routine_fire.py", "requests"): "hôte fixe de l'API du modèle",
     ("oto_mcp/embeddings.py", "httpx"): "hôte fixe du service d'embeddings",
+    ("oto_mcp/api/fichiers.py", "httpx"):
+        "le stockage objet de l'instance (`OTO_MCP_S3_ENDPOINT`), sur une URL qu'elle vient "
+        "de présigner elle-même — la destination de boto, jamais une adresse d'appelant",
     ("oto_mcp/apify_releve.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/tools/apify.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/auth/annuaire.py", "requests"):
@@ -502,7 +505,6 @@ _SORTIES_ADMISES = {
     ("oto_mcp/fod/http.py", "httpx"): "service de données déclaré par l'opérateur",
     ("oto_mcp/fod/juris.py", "httpx"): "service de données déclaré par l'opérateur",
     ("oto_mcp/fod/loi.py", "httpx"): "service de données déclaré par l'opérateur",
-    ("oto_mcp/mollie_client.py", "httpx"): "hôte fixe du prestataire de paiement",
     ("oto_mcp/tools/fr.py", "requests"): "hôte fixe du registre public des entreprises",
     ("oto_mcp/tools/fullenrich.py", "requests"): "hôte fixe de l'API FullEnrich",
     ("oto_mcp/tools/jev.py", "requests"): "hôte fixe de la passerelle de modèles",
