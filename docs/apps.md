@@ -399,8 +399,12 @@ qui contient le champ du périmètre, ou aucune.
 - Tant que la version servie a été écrite par une autre personne que son auteur, chaque
   geste de l'app (écrire dans un tableau, lancer un agent, déposer un fichier) demande
   l'accord du lecteur, avec ce qui part affiché : le clic dans l'app ne suffit plus
-  (§ Contrat de l'écran hôte, `confirm`). Une écriture de l'auteur lui-même (HTML,
-  manifeste, publication) reprend la version à son nom.
+  (§ Contrat de l'écran hôte, `confirm`). Le serveur l'EXIGE : sans `confirmed: true`,
+  posé par l'hôte après sa confirmation, le geste est refusé (403
+  `confirmation_required`). Une écriture de l'auteur lui-même (HTML, manifeste,
+  publication) reprend la version à son nom. Une personne qui atteint tout et ne change
+  que la carte (titre, vignette) en devient l'auteur, mais `edited_by` garde qui a écrit
+  le code servi : l'accord reste exigé.
 - L'auteur est prévenu par email quand une autre personne modifie son app.
 - Chaque version gardée nomme son auteur (`author`) et qui l'a écrite (`edited_by`).
 - Une app qui prête l'accès d'une personne (`op=act_as`) cesse de le prêter dès qu'une
@@ -691,6 +695,12 @@ qu'une app demande :
    l'iframe, et attendre un clic de confirmation dans ce chrome. **Annuler** : n'utiliser
    aucun jeton (il expire en deux minutes), rendre un refus à l'app.
 5. **Exécuter** l'appel (ou le dépôt) avec `consent`. Le jeton ne quitte pas l'hôte.
+   Après une confirmation dans son chrome (4), l'hôte ajoute `confirmed: true` (champ
+   `confirmed=true` du multipart pour un dépôt) — jamais recopié du message de l'app.
+   Le serveur l'exige quand la version servie a été écrite par un autre que son auteur,
+   jugé au moment de l'appel (une app réécrite entre le jeton et son usage compte) :
+   sans lui, 403 `confirmation_required`, AVANT de brûler le jeton — l'hôte peut alors
+   afficher le résumé et renvoyer le même jeton après l'accord.
 6. L'hôte n'affiche rien après un geste : l'app dessine son propre retour (`oto:done`,
    `oto.undo`, `oto:undone`).
 
@@ -707,11 +717,15 @@ l'extérieur » plus bas.
 jeton (origine `null`, pas de réseau) ; un agent ou un script porteur de clé non plus ;
 un jeton ne sert qu'une fois, deux minutes, au geste résumé — mêmes app, lecteur,
 action, arguments ; le résumé décrit les arguments que le serveur a jugés et que l'appel
-exécutera ; chaque geste est journalisé (`app_consents`).
+exécutera ; chaque geste est journalisé (`app_consents`) ; sur une version écrite par un
+autre que son auteur, aucun geste ne passe sans `confirmed: true`.
 
 **Ce qu'il ne peut pas garantir** : que le lecteur a voulu ce geste. Un clic dans une app
 déclenche ce que son manifeste permet, en son nom, sans résumé affiché, y compris une
 entrée remise à un agent. Le manifeste, auteur ∩ lecteur et le journal restent les bornes.
+`confirmed` n'est pas une preuve : le serveur ne voit pas l'écran ; il sait seulement que
+l'app, sans réseau ni jeton, ne l'envoie pas elle-même, et qu'un hôte qui le pose
+s'engage à avoir montré le résumé.
 
 - `write_cell` : un champ déclaré (`set`), à une valeur déclarée, avec la `_revision`
   montrée (sinon 400 `revision_required`) ; l'auteur doit pouvoir ÉCRIRE le tableau.
@@ -795,8 +809,19 @@ WebRTC (constructeurs retirés — `webrtc 'block'` est ignoré, une requête ST
 le prefetch DNS, et `<link rel=preconnect>` (WebKit ouvrait une connexion). Restent,
 par construction : les chemins de requête vers les CDN permis et Google Fonts (une
 requête peut y porter des données, mais vers le CDN seul), et ce qu'un LECTEUR tape
-dans un faux formulaire d'une app — seule donnée que l'auteur n'a pas déjà. Et une
-adresse que le lecteur a vue en entier et choisi d'ouvrir (ci-dessous).
+dans un faux formulaire d'une app. Et une adresse que le lecteur a vue en entier et
+choisi d'ouvrir (ci-dessous).
+
+Pour une app écrite par son auteur, ces restes ne portent que ce que l'auteur atteint
+déjà. **Ce n'est plus vrai pour une version écrite par un éditeur sans les tableaux**
+(§ Modifier une app sans ses tableaux) : son code lit avec les droits auteur ∩ lecteur,
+qu'il n'a pas. Les gestes (écrire, ajouter, lancer, déposer) lui sont fermés sans
+l'accord explicite du lecteur, exigé par le serveur (`confirmed`). Les chemins de
+requête vers les CDN et Google Fonts restent ouverts : une donnée lue peut y partir,
+vers ces seuls services, sans que l'éditeur ait de moyen ordinaire de l'y relire. Ce
+n'est pas une garantie : qui ne veut pas courir ce risque ne donne Edit qu'à des
+personnes qui ont déjà les tableaux de l'app, et l'auteur est prévenu à chaque série
+d'écritures d'un autre.
 
 #### Liens vers l'extérieur (`oto.open`, 9/11/2026)
 
