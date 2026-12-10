@@ -618,7 +618,7 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
         refuses += ecartes
         dest = [g["d"] for g in gardes]
         _base, marque = org_store.org_front(org_id)
-        partis = 0
+        partis = concernes = 0
         for d in dest:
             # Un admin reçoit tout. Ce qui relève de l'org (retraits, clés d'org ou
             # d'équipe, gestes d'admin) ne part qu'aux admins : un membre ne reçoit que
@@ -626,13 +626,21 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
             retrait, siennes = (g, ko) if d.admin else (None, _cles_du_membre(org_id, d.sub, ko))
             if not retrait and not siennes:
                 continue
+            concernes += 1
             fiche = db_users.get_user(d.sub) or {}
             partis += bool(_gabarits.send_credential_alert_email(
                 d.adresse, retrait=retrait, cles_ko=siennes, brand=marque,
                 locale=fiche.get("locale"), org_id=org_id, sub=d.sub))
         # Marqué dès qu'UN destinataire l'a reçu : rejouer pour celui qu'un envoi a raté
-        # renverrait le même message à tous les autres.
-        if partis or not dest:
+        # renverrait le même message à tous les autres. Marqué aussi quand PERSONNE
+        # n'avait rien à recevoir — ceux qui l'auraient reçue ont coupé ces courriels, et
+        # ceux qui restent ne sont pas concernés (un membre sans clé à lui en panne) :
+        # sinon l'épisode resterait en suspens, recalculé à chaque passage sans que
+        # personne, pas même l'équipe, en soit prévenu.
+        if not concernes:
+            logger.info("alertes-credential : org %s, personne n'a rien à recevoir "
+                        "(%d refus) — épisode marqué, copie d'équipe seule", org_id, ecartes)
+        if partis or not concernes:
             envoyes += 1
             if g:
                 marques += db_alertes.marquer_notifie(list(g["ids"] or []))

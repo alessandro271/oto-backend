@@ -126,9 +126,9 @@ def sans_refus(dest: list[dict]) -> tuple[list[dict], int]:
     """Les lignes de `dest` (`destinataires_de_l_alerte`, ou toute liste de dicts qui
     portent `sub`) SANS les personnes qui ont refusé ces courriels
     (`db/refus_alertes_agents.py`), et combien ont été écartées. Une ligne sans `sub`
-    (l'équipe de la plateforme) reste toujours. Fermé sur erreur dans le sens de l'envoi :
-    une lecture ratée garde tout le monde, et le dit — prévenir quelqu'un qui avait refusé
-    vaut mieux que taire une panne."""
+    (l'équipe de la plateforme) reste toujours. Ouvert sur erreur : une lecture ratée
+    garde tout le monde, et le dit — prévenir quelqu'un qui avait refusé vaut mieux que
+    taire une panne."""
     from .db import refus_alertes_agents
     try:
         refus = refus_alertes_agents.refusants(d.get("sub") for d in dest)
@@ -140,15 +140,25 @@ def sans_refus(dest: list[dict]) -> tuple[list[dict], int]:
     return gardes, len(dest) - len(gardes)
 
 
-def desinscription(sub: Optional[str], en: bool) -> Optional[tuple]:
+def desinscription(sub: Optional[str], en: bool,
+                   org_id: Optional[int] = None) -> Optional[tuple]:
     """Le lien « ne plus recevoir ces alertes » du pied (`email_brand.page`), ou None —
-    jamais pour l'équipe (`sub` None). Sans secret d'instance ou sans adresse `https`,
-    pas de lien et l'alerte part quand même : un pied ne bloque jamais une panne à dire."""
+    jamais pour l'équipe (`sub` None). Son hôte suit la règle unique
+    (`outreach_optout.base_du_refus`) : l'instance pour une org à nous, l'hôte du tenant
+    qui porte l'org `org_id` sinon ; un tenant sans hôte déclaré, pas de lien (jamais
+    notre domaine sous la marque d'un partenaire). Sans secret d'instance ou sans adresse
+    `https`, pas de lien non plus, et l'alerte part quand même : un pied ne bloque jamais
+    une panne à dire."""
     if not sub:
         return None
     from . import outreach_optout
+    servi, base = outreach_optout.base_du_refus(org_id)
+    if not servi:
+        log.info("alertes d'agents : le tenant de l'org %s ne déclare aucun hôte — "
+                 "envoyé sans lien de désinscription", org_id)
+        return None
     try:
-        url = outreach_optout.lien_alertes(sub)
+        url = outreach_optout.lien_alertes(sub, base)
     except Exception:  # noqa: BLE001
         log.warning("alertes d'agents : lien de désinscription impossible — envoyé sans",
                     exc_info=True)
@@ -375,7 +385,8 @@ def _quand(depuis: str, p: dict, en: bool) -> str:
 
 def _courriel_par_probleme(m, to: str, blocs: list[dict], *, locale: Optional[str],
                            en: bool, qualite: str, entete: Optional[str] = None,
-                           sub: Optional[str] = None) -> bool:
+                           sub: Optional[str] = None,
+                           org_id: Optional[int] = None) -> bool:
     """Le courriel sous le réglage des alertes : un titre, puis un bloc par problème — le
     texte, le geste, la table des détails, le bouton. Tout texte est échappé : il vient
     du médecin, d'un opérateur, ou d'un fournisseur."""
@@ -434,7 +445,7 @@ def _courriel_par_probleme(m, to: str, blocs: list[dict], *, locale: Optional[st
     return _envoyer(m, to, sujet, _charte.page(
         m, "".join(corps), preheader=blocs[0]["headline"] if blocs else sujet,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale,
-        desinscription=desinscription(sub, en)))
+        desinscription=desinscription(sub, en, org_id)))
 
 
 def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
@@ -465,7 +476,7 @@ def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
     if par_probleme and org_id is not None:
         blocs = problemes(int(org_id), agents, "en" if en else "fr", marque=m.nom, sub=sub)
         return _courriel_par_probleme(m, to, blocs, locale=locale, en=en, qualite=qualite,
-                                      entete=entete, sub=sub)
+                                      entete=entete, sub=sub, org_id=org_id)
     esc = _email._esc
     items = []
     abonnements: list[str] = []
@@ -527,7 +538,7 @@ def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
     return _envoyer(m, to, subject, _charte.page(
         m, corps, preheader=subject,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale,
-        desinscription=desinscription(sub, en)))
+        desinscription=desinscription(sub, en, org_id)))
 
 
 def _soignes_par_nous(trigger_ids: list) -> set[int]:

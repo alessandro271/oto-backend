@@ -13,8 +13,8 @@ vide tant que personne n'a refusé — tout le monde reçoit, comme avant.
 Retour arrière : retire la table. Les refus se perdent — les personnes qui avaient
 refusé recevraient de nouveau les alertes.
 
-Révision : 20261207_1110_refus_alertes
-Précédente : 20261204_1600_lignes_par_run
+Révision : 20261210_0847_refus_alertes
+Précédente : 20261209_0948_app_edited_by
 """
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from alembic import op
 
 from oto_mcp.db.schema.users import AGENT_ALERT_EMAIL_OPTOUTS
 
-revision = "20261207_1110_refus_alertes"
-down_revision = "20261204_1600_lignes_par_run"
+revision = "20261210_0847_refus_alertes"
+down_revision = "20261209_0948_app_edited_by"
 branch_labels = None
 depends_on = None
 

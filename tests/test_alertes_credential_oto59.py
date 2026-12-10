@@ -48,6 +48,9 @@ def bureau(monkeypatch):
     # Une org de la plateforme (`front_brand` NULL ⟹ la marque de l'instance), un admin
     # sans préférence de langue.
     monkeypatch.setattr(O, "org_front", lambda org: (None, None))
+    # L'org 7 est à nous : le lien du pied vise l'instance (`outreach_optout.base_du_refus`).
+    from oto_mcp import db, tenancy
+    monkeypatch.setattr(db, "org_tenant_slug", lambda org, conn=None: tenancy.primary_slug())
     monkeypatch.setattr(U, "get_user", lambda sub: {"sub": sub, "locale": None})
     # `_envoyer` passe `to, subject, html` en POSITION, comme `_send` le déclare. Le
     # courriel d'ÉQUIPE (`alertes_equipe` : les admins de plateforme) est rangé à part,
@@ -518,3 +521,18 @@ def test_tous_ont_coupe_l_alerte_de_cle_est_marquee_et_l_equipe_prevenue(org_mix
     (e,) = EQUIPE_VUS
     assert "personne(s) ont coupé ces alertes" in e["html"]
     assert out["equipe"] == 1
+
+
+def test_l_admin_a_coupe_et_le_membre_restant_n_est_pas_concerne(org_mixte, monkeypatch):
+    """Le seul admin a coupé ces courriels ; reste un membre qui n'a aucune clé à lui en
+    panne (m2). Personne n'a rien à recevoir : l'épisode est marqué et l'équipe reçoit
+    la sienne — jamais un épisode en suspens, recalculé à chaque passage en silence."""
+    from oto_mcp.db import refus_alertes_agents
+    envois, marques, annoncees = org_mixte
+    monkeypatch.setattr(refus_alertes_agents, "refusants",
+                        lambda subs: {s for s in subs if s in ("adm", "m1")})
+    out = M.alertes_credential()
+    assert envois == []
+    assert marques == [1, 2] and len(annoncees) == 2
+    (e,) = EQUIPE_VUS
+    assert out["envoyes"] == 1 and out["refus"] == 2 and out["equipe"] == 1

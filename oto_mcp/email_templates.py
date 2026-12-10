@@ -527,11 +527,12 @@ def send_unipile_fin_de_droit_email(to: str, *, org_name: str | None, canaux: li
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
-def _desinscription_alertes(sub: str | None, en: bool):
-    """Le lien « ne plus recevoir ces alertes » (`alerte_agents_bloques.desinscription`),
-    import paresseux : `alerte_agents_bloques` importe ce module."""
+def _desinscription_alertes(sub: str | None, en: bool, org_id: int | None):
+    """Le lien « ne plus recevoir ces alertes » (`alerte_agents_bloques.desinscription`,
+    sur l'hôte du tenant qui porte l'org), import paresseux : `alerte_agents_bloques`
+    importe ce module."""
     from .alerte_agents_bloques import desinscription
-    return desinscription(sub, en)
+    return desinscription(sub, en, org_id)
 
 
 def send_credential_alert_email(to: str, *, retrait: dict | None, cles_ko: list,
@@ -599,7 +600,8 @@ def send_credential_alert_email(to: str, *, retrait: dict | None, cles_ko: list,
     return _envoyer(m, to, subject, _charte.page(
         m, corps, preheader=t["fin"],
         mention=_charte.mention_transactionnelle(m, locale), locale=locale,
-        desinscription=_desinscription_alertes(None if entete else sub, locale == "en")))
+        desinscription=_desinscription_alertes(None if entete else sub, locale == "en",
+                                              org_id)))
 
 
 #: Les mots de l'alerte de clé, par langue (`send_credential_alert_email`).

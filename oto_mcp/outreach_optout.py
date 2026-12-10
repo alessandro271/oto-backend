@@ -154,6 +154,22 @@ def lien_digest(sub: str) -> str:
     return f"{config.public_base_url()}/o/d/{_sign(sub, _TYP_DIGEST)}"
 
 
+def base_du_refus(org_id) -> tuple[bool, str | None]:
+    """L'hôte du lien de désinscription d'un courriel qui parle d'une org — la règle
+    UNIQUE du résumé des lecteurs (`digest_lecteurs`) et des alertes d'agents
+    (`alerte_agents_bloques.desinscription`) : `(True, None)` pour une org à nous
+    (l'instance sert le lien), `(True, "https://<hôte>")` pour une org d'un tenant qui
+    déclare un hôte routé vers ce backend, `(False, None)` sinon. Jamais notre domaine
+    dans un mail à la marque d'un partenaire : sans hôte déclaré, pas de lien de chez
+    nous (l'appelant dit ce qu'il fait du courriel)."""
+    from . import db, tenancy
+    slug = db.org_tenant_slug(int(org_id)) if org_id else tenancy.primary_slug()
+    if slug == tenancy.primary_slug():
+        return True, None
+    hote = tenancy.current().callback_host(slug)
+    return (True, f"https://{hote}") if hote else (False, None)
+
+
 def lien_lecteurs(sub: str, base: str | None = None) -> str:
     """L'adresse servie dans le pied du RÉSUMÉ DES LECTEURS (`digest_lecteurs.py`) —
     même forme que `lien_digest()`, route `/o/r/` et `typ` à lui. `base` = l'hôte du

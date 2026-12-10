@@ -693,3 +693,30 @@ def test_sans_secret_l_alerte_part_sans_lien(bureau, monkeypatch):
     M.balayer(_JOUR)
     (_to, _s, html), = bureau["lettres"]
     assert "/o/a/" not in html
+
+
+class _Registre:
+    def __init__(self, hote):
+        self._hote = hote
+
+    def callback_host(self, slug):
+        return self._hote
+
+
+def test_le_lien_du_pied_suit_l_hote_du_tenant_de_l_org(monkeypatch):
+    """L'alerte de clé part aussi aux orgs d'un tenant partenaire, sous sa marque : le
+    lien de son pied vise l'hôte de ce tenant (`outreach_optout.base_du_refus`), jamais
+    notre domaine ; sans hôte déclaré, l'alerte part sans lien."""
+    from oto_mcp import db, tenancy
+    monkeypatch.setenv("OTO_MCP_OAUTH_STATE_SECRET", "s" * 32)
+    monkeypatch.setenv("OTO_MCP_PUBLIC_URL", "https://api.example.test")
+    monkeypatch.setattr(tenancy, "primary_slug", lambda: "oto")
+    monkeypatch.setattr(db, "org_tenant_slug", lambda o, conn=None: "acme")
+    monkeypatch.setattr(tenancy, "current", lambda: _Registre("mcp.acme.example"))
+    url, _texte = M.desinscription("u1", False, 7)
+    assert url.startswith("https://mcp.acme.example/o/a/")
+    monkeypatch.setattr(tenancy, "current", lambda: _Registre(None))
+    assert M.desinscription("u1", False, 7) is None
+    monkeypatch.setattr(db, "org_tenant_slug", lambda o, conn=None: "oto")
+    url, _texte = M.desinscription("u1", False, 7)
+    assert url.startswith("https://api.example.test/o/a/")
