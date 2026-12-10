@@ -890,11 +890,11 @@ slack_delete_message	-	f3d8f5e295c6fc07
 slack_download_file	-	3c3a5da24d84f3ad
 slack_find_user_by_email	-	e554a85546f6e8cd
 slack_join_channel	-	72d6ebe96ed7ed97
-slack_list_channels	-	052f6eff30556b87
+slack_list_channels	-	b01c3e232f96a1fb
 slack_open_dm	-	b61f549022ade21c
 slack_post_message	-	119726ce0826ce42
-slack_read_history	-	cedd83c9468b2b5a
-slack_read_thread	-	d77990df53c80330
+slack_read_history	-	83ca19fdadb377e3
+slack_read_thread	-	007eda335505205f
 snitcher_contact	list reveal_email	8f181b8dcce6c61b
 snitcher_custom_field	clear create delete get list set set_many update values	22cb706b7c5708e8
 snitcher_organisation	get list search tag untag	1d174e1619d9504a
