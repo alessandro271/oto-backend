@@ -63,6 +63,9 @@ class McpRefused(ValueError):
     def __init__(self, code: str, message: str, *, status: Optional[int] = None):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
+        # For a person's screen only (`custom_api.apps.test`): the sign-in server's
+        # words unfenced, when the refusal quotes them.
+        self.ecran: Optional[str] = None
 
 
 def is_mcp(fields: dict) -> bool:
@@ -100,7 +103,9 @@ def _session(fields: dict, row) -> requests.Session:
         try:
             token = api_oauth.access_token_for(row, fields)
         except api_oauth.ApiOAuthRefused as e:
-            raise McpRefused(e.code, e.message) from None
+            refus = McpRefused(e.code, e.message)
+            refus.ecran = e.ecran
+            raise refus from None
         s.headers["Authorization"] = f"Bearer {token}"
         return s
     if mode == "oauth2":

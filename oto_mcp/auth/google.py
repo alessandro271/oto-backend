@@ -159,6 +159,29 @@ SERVICE_SCOPES: dict[str, tuple[str, ...]] = {
 # from the names — each line is the provider's documentation.
 SCOPE_IMPLIES: dict[str, tuple[str, ...]] = {
     WEBMASTERS: (WEBMASTERS_READONLY,),
+    # Full Drive covers the Google Docs API: the "Authorization scopes" of `documents.get`
+    # list `documents`, `documents.readonly`, `drive`, `drive.readonly`, `drive.file`, and
+    # those of `documents.batchUpdate` list `documents`, `drive`, `drive.file`
+    # (https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/get,
+    # .../documents/batchUpdate). A connector described with the Docs scopes is served on
+    # the `drive` card (`providers/google_docs.py`) without asking any scope of its own.
+    # Full Drive covers the Google Slides API the same way: the "Authorization scopes" of
+    # `presentations.get` list `drive`, `drive.file`, `drive.readonly`, `presentations`,
+    # `presentations.readonly`, and those of `presentations.batchUpdate` list `drive`,
+    # `drive.file`, `drive.readonly`, `presentations`, `spreadsheets`, `spreadsheets.readonly`
+    # (https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations/get,
+    # .../presentations/batchUpdate): `providers/google_slides.py`, on the same card.
+    SERVICE_SCOPES["drive"][0]: ("https://www.googleapis.com/auth/documents",
+                                 "https://www.googleapis.com/auth/documents.readonly",
+                                 "https://www.googleapis.com/auth/presentations",
+                                 "https://www.googleapis.com/auth/presentations.readonly"),
+    # `email` (OpenID Connect, Google Sign-In) and `userinfo.email` (Google OAuth2 API v2)
+    # are the same grant: "See your primary Google Account email address", both
+    # (https://developers.google.com/identity/protocols/oauth2/scopes), and a consent asking
+    # `openid email` comes back with both (https://developers.google.com/identity/
+    # openid-connect/openid-connect, step 3). A description names the short form; the card
+    # asks for the long one (`IDENTITY_SCOPES`).
+    IDENTITY_SCOPES[1]: ("email",),
 }
 SERVICES: tuple[str, ...] = tuple(SERVICE_SCOPES)
 SERVICE_LABELS = {"gmail": "Gmail", "drive": "Google Drive", "sheets": "Google Sheets",
@@ -1264,6 +1287,27 @@ for _svc in SERVICES:
         label=f"Authorize {SERVICE_LABELS[_svc]}",
         callback_path="/api/google/oauth/callback",
     )
+
+
+def _declarer_les_emprunteurs() -> None:
+    """A connector described with a person's consent (`providers._model._decrit`, `google_service`) has no consent
+    of its own: it borrows a card's. Its link state and its "connect" action ARE the card's — linked when an
+    account authorized the card, the consent asked for the card's scopes, the callback bringing the person back to
+    the card. Never a flow of its own: that would ask Google for the description's scopes."""
+    from .. import providers
+    for c in providers.REGISTRY.values():
+        if not c.google_service:
+            continue
+        connector_link.register(c.name, _link_state_for(c.google_service))
+        connector_flow.declare(
+            c.name,
+            start=_start_flow_for(c.google_service),
+            label=f"Authorize {SERVICE_LABELS[c.google_service]}",
+            callback_path="/api/google/oauth/callback",
+        )
+
+
+_declarer_les_emprunteurs()
 
 
 # --- the return: the callback hands over, the front completes (`auth/flow.py`) ------

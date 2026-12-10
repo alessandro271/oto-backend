@@ -346,6 +346,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "cognism_enrich_contact": "lire",
     "cognism_entitlement": {"lire": "contact account"},
     "cognism_filter_values": "lire",
+    "cognism_opt_out": {"lire": "email id list"},
     "cognism_redeem": {"lire": "contact account"},
     "cognism_search": {"lire": "contact account"},
     # A note stays in the conversation, unseen by the contact; segments are added or removed
@@ -367,6 +368,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "culture_spectacle_stats": "lire",
     # granting shares (Google notifies by default), `remove` revokes: judged on email/remove
     "drive_access": "detruire",
+    # replaces a file's content in place (new revision); dry_run=True, the default, only previews
+    "drive_act": {"detruire": "replace_content"},
     "drive_file": {"lire": "list metadata download export", "ecrire": "upload create_folder update", "detruire": "delete"},
     "dropcontact_credits": "lire",
     "dropcontact_enrich": "ecrire",
@@ -520,7 +523,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "infosec_domain": {"lire": "whois dns email_security subdomains tls headers blocklist deliverability"},
     "inqom_balance": "lire",
     "inqom_company": "lire",
-    "inqom_document": "lire",
+    "inqom_document": {"lire": "get export"},
     "inqom_dossier": {"lire": "list get"},
     # not wired upstream yet: declared as the write it stands for
     "inqom_entry_create": "ecrire",
@@ -629,7 +632,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "linear_webhook": {"lire": "list", "envoyer": "create update", "detruire": "delete"},
     "linkedin_unipile_account": {"lire": "status contracts inmail_balance limits", "ecrire": "select"},
     # update can archive a thread; update_member can reject an applicant
-    "linkedin_unipile_act": {"envoyer": "send react_message publish_post comment_post react_post invite accept_invitation endorse", "detruire": "update update_member decline_invitation cancel_invitation"},
+    "linkedin_unipile_act": {"envoyer": "send react_message publish_post comment_post react_post invite accept_invitation invite_to_follow_page endorse", "detruire": "update update_member decline_invitation cancel_invitation"},
     "linkedin_unipile_facets": "lire",
     "linkedin_unipile_job": {"lire": "postings posting applicants applicant projects"},
     "linkedin_unipile_search": "lire",
@@ -707,16 +710,17 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "n8n_list_executions": "lire",
     "n8n_list_tags": "lire",
     "n8n_list_workflows": "lire",
-    # update may email/SMS the patient (send_appointment_modified_*); reschedule has no such flag.
-    "nextmotion_appointment": {"lire": "list get", "envoyer": "update reschedule", "detruire": "delete"},
+    # update never notifies the patient (send_appointment_modified_* forced to false);
+    # moving and deleting are done in Nextmotion (decision of 2026-12-04).
+    "nextmotion_appointment": {"lire": "list get", "ecrire": "update"},
     "nextmotion_availability": "lire",
-    # create of an appointment_request may notify the requesting person.
-    "nextmotion_calendar": {"lire": "list get", "ecrire": "update", "envoyer": "create", "detruire": "delete"},
+    # an appointment_request is read only (it may notify the requesting person).
+    "nextmotion_calendar": {"lire": "list get", "ecrire": "create update", "detruire": "delete"},
     # items/distributions/post_treatment read; update replaces sub_visit_types/pricings; update_post_treatment configures patient emails.
-    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution", "envoyer": "update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
+    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
     "nextmotion_clinic": "lire",
-    # kind="message" sends an email/SMS/WhatsApp to the patient.
-    "nextmotion_communication": {"envoyer": "create"},
+    # logs a call at the clinic; no message is sent to a patient from oto.
+    "nextmotion_communication": {"ecrire": "create"},
     "nextmotion_device_usage": "lire",
     # the patient's file, read only — a sensitive read (lectures_sensibles), the org's members.
     "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},
@@ -735,7 +739,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "nextmotion_quote": {"lire": "list get", "ecrire": "update validate", "detruire": "delete"},
     # placeholders reads; update writes template and form bodies whole (overwrite).
     # create may register a webhook setting: data then leaves to its URL (decided: a send)
-    "nextmotion_setting": {"lire": "list get placeholders", "ecrire": "duplicate", "envoyer": "create", "detruire": "update delete"},
+    "nextmotion_setting": {"lire": "list get placeholders", "envoyer": "create", "detruire": "update delete"},
     "nextmotion_statistics": "lire",
     "notion_add_comment": "envoyer",
     "notion_append_blocks": "ecrire",
@@ -987,6 +991,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "signwell_template": {"lire": "get", "ecrire": "create update", "envoyer": "create_document", "detruire": "delete"},
     # registers a webhook: data then leaves to its URL (decided: a send)
     "signwell_webhook": {"lire": "list", "envoyer": "create", "detruire": "delete"},
+    # payroll entries the next payslip computation uses; add_hours with ajouter=False
+    # REPLACES the month's value without keeping it (decided: destroys, whatever `ajouter`)
+    "silae_act": {"ecrire": "add_variable_element add_bonus set_entries_confirmed", "detruire": "add_hours"},
     "silae_declaration": {"lire": "dsn_list dsn_content states"},
     "silae_dossier": {"lire": "list numbers collective_agreements current_period establishments organisms"},
     "silae_employee": {"lire": "list get jobs from_internal_id"},
@@ -1222,7 +1229,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_user": {"lire": "list get", "detruire": "set_role"},
     "oto_admin_vault_health": "lire",
     # publish rend un brouillon vivant pour tous les lecteurs ; delete_draft le jette.
-    "oto_apps": {"lire": "list get revisions revision validate read_file", "ecrire": "create update patch unarchive file set_drafts", "detruire": "archive restore unfile put_file publish delete_draft"},
+    "oto_apps": {"lire": "list get revisions revision validate read_file roles reads source", "ecrire": "create update patch unarchive file set_drafts set_role set_scope grant_through_app", "envoyer": "act_as", "detruire": "archive restore unfile put_file publish delete_draft revoke_through_app"},
     "oto_clear_group": "ecrire",
     "oto_clear_org": "ecrire",
     "oto_clear_project": "ecrire",
@@ -1686,7 +1693,7 @@ PAS_UN_LOT: dict[str, str] = {
     "data_review_app": "fields",
     "data_write": "force versions",
     "oto_admin_guide": "slots",
-    "oto_apps": "project_ids edits",
+    "oto_apps": "project_ids edits tables lines",
     "oto_connector": "connectors",
     "oto_doc": "pages fields",
     "oto_fleet": "tools",
@@ -1762,7 +1769,7 @@ def _fusionner(table: dict, derivees: dict, nom: str) -> None:
 def _deriver_les_decrits() -> None:
     from ..connectors import descriptions
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         _fusionner(EFFETS, descriptions.effets(d), "EFFETS")
         _fusionner(LOTS, {k: Lot(cle, max_, avec) for k, (cle, max_, avec) in
                           descriptions.lots(d, LOT_MAX).items()}, "LOTS")

@@ -20,6 +20,7 @@ call (`_account`, team, org) — the same key the calls use.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Literal, Optional
 from urllib.parse import urlsplit
@@ -34,6 +35,8 @@ from ..connectors import api_operations as store
 from ..mcp_errors import McpError
 from ..providers.api import AUTH_MODES
 from .lecture import LECTURE
+
+log = logging.getLogger("oto_mcp.tools.api_ops")
 
 # A header name is an RFC 9110 token — `api_key` (underscore) is one, and real APIs use it.
 _HEADER_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
@@ -112,10 +115,55 @@ def _sub() -> str:
     return sub
 
 
+def resolve_api(account: Optional[str] = None):
+    """`access.resolve_credential("api", …)`, a named account that is an APP of the
+    caller's org but holds no key of theirs said as such: "not connected yet, click
+    Connect" (per-member sign-in) or "set your key on its card" — not "not found",
+    which reads as a missing connector. Same type (`CompteIntrouvable`), same account."""
+    try:
+        return access.resolve_credential("api", want="byo", account=account)
+    except access.CompteIntrouvable as e:
+        raise _sans_cle_de_l_app(e) from None
+
+
+def _sans_cle_de_l_app(e) -> McpError:
+    # The identity was resolved by the call that refused: read it outside any guard.
+    sub = current_user_sub_from_token()
+    app = _app_nommee(sub, e.account) if sub and e.account else None
+    if app is None:
+        return e
+    conn = app.get("connection") or {}
+    if conn.get("auth_mode") == "oauth2_user":
+        texte = (f"You are not connected to the custom connector `{e.account}` yet: each "
+                 "person signs in with their own account. Open it in Connectors, click "
+                 "Connect, then try again.")
+    else:
+        texte = (f"No key of yours serves the custom connector `{e.account}` yet: set "
+                 "yours on its card in Connectors, or ask an admin of your organization.")
+    if conn.get("protocol") == "mcp":
+        texte += (" It is an MCP server: once connected, list its tools with "
+                  "`api(op=\"mcp_tools\")`.")
+    return access.CompteIntrouvable(ErrorData(code=INVALID_PARAMS, message=texte),
+                                    e.account)
+
+
+def _app_nommee(sub: str, account: str) -> Optional[dict]:
+    """The live app of the caller's org by that name, or None."""
+    from ..db import api_apps as apps_store
+    try:
+        org = access.current_org(sub)
+        return apps_store.vivante(org, account) if org else None
+    # The rewording is a courtesy: the original refusal stands without it. The type
+    # only — the message may carry what the caller must not read.
+    except Exception as e:  # noqa: BLE001
+        log.debug("custom connector refusal not reworded: %s", type(e).__name__)
+        return None
+
+
 def _resolved(account: Optional[str] = None):
     """The vault row the cascade serves for this call — `account` when given (an
     action resolved by name), else `_account`, team, org."""
-    rc = access.resolve_credential("api", want="byo", account=account)
+    rc = resolve_api(account)
     if rc.entity_type is None:
         raise _bad("`api` connector: no Custom API account of yours, your team's or your "
                    "org's resolves — connect one first (`api(op=\"setup_link\")`).")
@@ -138,6 +186,21 @@ def _definition(rc) -> dict:
         return store.load_definition(rc.entity_type, str(rc.entity_id), rc.account)
     except store.InstanceMissing as e:
         raise _bad(f"`api` connector: {e}.")
+
+
+#: Where an agent goes on a custom connector that is an MCP server.
+MCP_NEXT = ("This custom connector is an MCP server, not a REST API: list its tools with "
+            "`api(op=\"mcp_tools\")`, call one with `api_act(op=\"call_mcp\", "
+            "operation=<tool>, args={…})` — never `api_get`, `api_post` or `api_doc`.")
+
+
+def refuse_mcp(rc) -> None:
+    """The REST tools (`api_get`, `api_post`, `api_doc`, `api_act` call/request) on a
+    custom connector that is an MCP server: refused by name, pointing at its tools —
+    rather than a raw HTTP call the server answers 404 or 406."""
+    from ..connectors import api_mcp
+    if api_mcp.is_mcp(rc.fields):
+        raise _bad(f"`{rc.account}`: {MCP_NEXT}")
 
 
 def _org_connectors(sub: str) -> list[dict]:
@@ -258,9 +321,22 @@ def register(mcp: FastMCP) -> None:
                                "account, set before the app, is used INSTEAD of the app "
                                "at that tier: remove it to use the app."
                                if any(c["scope"] == store.SCOPE_APP for c in conns)
+                               else "")
+                            + (" `protocol: \"mcp\"` = an MCP server: no REST actions, "
+                               "its tools are listed by `api(op=\"mcp_tools\", "
+                               "_account=<account>)` and called with "
+                               "`api_act(op=\"call_mcp\")`."
+                               if any(c.get("protocol") == "mcp" for c in conns)
                                else "")}
         rc = _resolved()
         d = _definition(rc)
-        return {"account": rc.account, "scope": rc.entity_type, "label": d["label"],
-                "description": d["description"], "variables": d["variables"],
-                "operations": [custom_ops.summary(o) for o in d["operations"]]}
+        out = {"account": rc.account, "scope": rc.entity_type, "label": d["label"],
+               "description": d["description"], "variables": d["variables"],
+               "operations": [custom_ops.summary(o) for o in d["operations"]]}
+        from ..connectors import api_mcp
+        if api_mcp.is_mcp(rc.fields):
+            # An MCP server has no REST actions: its tools are the way in. Without
+            # this an agent read `operations: []` and went looking for a REST doc.
+            out["protocol"] = "mcp"
+            out["next"] = MCP_NEXT
+        return out

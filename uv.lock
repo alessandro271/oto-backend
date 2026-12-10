@@ -1284,8 +1284,8 @@ wheels = [
 
 [[package]]
 name = "oto-core"
-version = "1.260.0"
-source = { git = "https://github.com/otomata-tech/oto-core.git?rev=v1.260.0#aeca11819e998ee1c7dc4c3f4173cfc6a8bffb92" }
+version = "1.271.0"
+source = { git = "https://github.com/otomata-tech/oto-core.git?rev=v1.271.0#78e4007750d91de4ead01cf578b9de40634ab08b" }
 dependencies = [
     { name = "defusedxml" },
     { name = "france-opendata" },
@@ -1368,7 +1368,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.30.0,<2.0" },
     { name = "nh3", specifier = ">=0.2.17" },
     { name = "openpyxl", specifier = ">=3.1" },
-    { name = "oto-core", extras = ["anonymize", "planity"], git = "https://github.com/otomata-tech/oto-core.git?rev=v1.260.0" },
+    { name = "oto-core", extras = ["anonymize", "planity"], git = "https://github.com/otomata-tech/oto-core.git?rev=v1.271.0" },
     { name = "packaging", specifier = ">=23" },
     { name = "patchright", specifier = ">=0.1.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },

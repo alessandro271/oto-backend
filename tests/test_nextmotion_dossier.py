@@ -29,7 +29,7 @@ def admin(monkeypatch):
     monkeypatch.setattr("oto_mcp.auth.hooks.current_user_sub_from_token", lambda: "sub-1")
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 7)
     monkeypatch.setattr(
-        "oto_mcp.org_store.get_org_role",
+        "oto_mcp.db.lectures_sensibles.role_de_membre",
         lambda org, sub: "org_admin" if state["admin"] and (org, sub) == (7, "sub-1")
         else ("org_member" if state.get("member") else None))
     monkeypatch.setattr("oto_mcp.org_store.org_du_compte_de_service", lambda sub: None)
@@ -130,6 +130,18 @@ def test_a_platform_admin_who_is_not_a_member_is_refused(client, admin):
     """`roles.is_org_admin` dit oui (escalade plateforme), l'appartenance dit non."""
     admin["admin"] = False
     with pytest.raises(McpError, match="members of the org"):
+        _tool()(op="visits", clinic_id=C, patient_id=P)
+    assert client.method_calls == []
+
+
+@pytest.mark.parametrize("genre", ["delegation", "org", "worker", "service"])
+def test_a_call_that_names_no_person_is_refused_by_the_tool_itself(client, admin,
+                                                                   monkeypatch, genre):
+    """Defence in depth: even reached without the guard, the tool itself refuses a token
+    that names no person, before any call."""
+    monkeypatch.setattr("oto_mcp.auth.hooks.current_token_axes",
+                        lambda: {"token_kind": genre})
+    with pytest.raises(McpError):
         _tool()(op="visits", clinic_id=C, patient_id=P)
     assert client.method_calls == []
 

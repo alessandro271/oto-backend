@@ -160,6 +160,15 @@ SERVICE_ON_DEMAND_TIER: dict[str, tuple[str, str]] = {
     "outlook": ("MAIL_SHARED", "reading a shared or delegated mailbox"),
 }
 _TIERS: dict[str, tuple[str, str]] = {**SERVICE_ADMIN_TIER, **SERVICE_ON_DEMAND_TIER}
+#: What a service adds to the refusal of an account the call NAMES and that is none of
+#: the person's (`access.CompteIntrouvable`, `resolve_account`), `{account}` the name
+#: given. Outlook: an address that is not a connected account is often a shared or
+#: delegated mailbox — read with `mailbox`, never connected as an account.
+SERVICE_UNKNOWN_ACCOUNT_HINT: dict[str, str] = {
+    "outlook": ("If `{account}` is a shared or delegated mailbox the person was given "
+                "access to in Exchange, read it with `mailbox=\"{account}\"` (read "
+                "only) instead of `_account`."),
+}
 
 _AUD = "microsoft"
 #: The administrator's approval: its own audience — a person's state is never worth an
@@ -887,6 +896,23 @@ def _lent_for_call(sub: str, service: str, account: Optional[str]):
         session_org.reset_call_instance(jeton)
 
 
+def _with_unknown_account_hint(e: Exception, service: str) -> Exception:
+    """`e`, or — an unknown NAMED account (`access.CompteIntrouvable`) on a service that
+    declares a hint (`SERVICE_UNKNOWN_ACCOUNT_HINT`) — the same refusal, same class and
+    same account, its message followed by that hint. The common resolution words the
+    refusal for every connector; the service adds what only it knows."""
+    from mcp.types import ErrorData
+
+    from .. import access
+
+    indice = SERVICE_UNKNOWN_ACCOUNT_HINT.get(service)
+    if indice is None or not isinstance(e, access.CompteIntrouvable):
+        return e
+    return access.CompteIntrouvable(ErrorData(
+        code=e.error.code, message=f"{e.error.message} {indice.format(account=e.account)}",
+        data=e.error.data), e.account)
+
+
 def resolve_account(sub: str, service: str, account: Optional[str] = None):
     """`(ResolvedCredential, meta)` of the account a call to `service` designates.
 
@@ -898,7 +924,9 @@ def resolve_account(sub: str, service: str, account: Optional[str] = None):
     The person's OWN accounts first, then those of her active team, then of her org (the
     cascade's rungs, unnamed); when they resolve nothing (none, or the named account is
     none of theirs), an account LENT by a peer — only the one the call NAMES
-    (`_lent_for_call`), the single judge of Microsoft loans (`prets.RESOLVEUR_PROPRE`)."""
+    (`_lent_for_call`), the single judge of Microsoft loans (`prets.RESOLVEUR_PROPRE`).
+    A named account found nowhere is refused with the service's hint, if it has one
+    (`_with_unknown_account_hint`)."""
     from .. import access  # lazy: avoids any import cycle at boot
 
     if service not in SERVICE_SCOPES:
@@ -906,10 +934,10 @@ def resolve_account(sub: str, service: str, account: Optional[str] = None):
     try:
         rc = access.resolve_credential(service, want="byo", sub=sub,
                                        account=account or None)
-    except (access.CredentialUnavailable, access.CompteIntrouvable):
+    except (access.CredentialUnavailable, access.CompteIntrouvable) as e:
         rc = _lent_for_call(sub, service, account)
         if rc is None:
-            raise
+            raise _with_unknown_account_hint(e, service)
     meta = next((a.get("meta") or {} for a in credentials_store.list_accounts(
         rc.entity_type, rc.entity_id, CONNECTOR) if a["account"] == (rc.account or "")),
         None)

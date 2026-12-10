@@ -334,7 +334,8 @@ def _action_enregistree(monkeypatch, operations):
     monkeypatch.setattr(api_calls, "_sub", lambda: "sub-1")
     monkeypatch.setattr(api_calls, "_account_for", lambda sub, operation: None)
     monkeypatch.setattr(api_calls, "_resolved",
-                        lambda account=None: type("Rc", (), {"account": "acme"})())
+                        lambda account=None: type("Rc", (), {"account": "acme",
+                                                             "fields": {}})())
     monkeypatch.setattr(api_calls, "_definition", lambda rc: {"operations": operations})
 
 
@@ -383,7 +384,7 @@ def test_api_act_call_sans_action_leve(monkeypatch):
 def test_un_outil_decrit_a_la_classe_de_sa_description(servis):
     from oto_mcp.connectors import descriptions
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         for outil, fonctions in descriptions.outils(d).items():
             assert outil in servis, outil
             classes = {f["name"]: descriptions.classe(f) for f in fonctions}

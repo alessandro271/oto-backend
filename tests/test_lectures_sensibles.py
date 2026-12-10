@@ -101,6 +101,10 @@ def identite(monkeypatch):
                         lambda org, sub: membres.get(sub) if org == ORG else None)
     monkeypatch.setattr(org_store, "org_du_compte_de_service",
                         lambda sub: ORG if sub == CLE else None)
+    # la seule ligne `org_members` : le compte de service de l'org n'en a pas
+    monkeypatch.setattr(journal, "role_de_membre",
+                        lambda org, sub: membres.get(sub) if org == ORG and sub != CLE
+                        else None)
     monkeypatch.setattr(roles, "is_platform_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_super_admin", lambda sub: sub in _PLATEFORME)
     monkeypatch.setattr(access, "is_platform_operator", lambda sub: sub in _PLATEFORME)
@@ -241,6 +245,31 @@ def test_refuse_a_un_agent_heberge(marques, identite, axes, travail):
     identite.axes, identite.travail = axes, travail
     with pytest.raises(garde.RefusLectureSensible) as r:
         asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.DIRECT_SEULEMENT
+
+
+@pytest.mark.parametrize("genre", ["org", "worker", "service", "tiers", "inconnu"])
+def test_refuse_un_jeton_qui_ne_nomme_personne(marques, identite, ecrit, genre):
+    """Seul le porteur d'une personne passe (session interactive, jeton `user`) : une clé
+    d'org, un worker, un service ou un genre inconnu sont refusés, même porté par le sub
+    d'un membre ; rien n'est écrit."""
+    identite.sub, identite.axes = MEMBRE, {"token_kind": genre}
+    with pytest.raises(garde.RefusLectureSensible) as r:
+        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    assert r.value.code == garde.DIRECT_SEULEMENT and ecrit == []
+
+
+@pytest.mark.parametrize("identite_de", ["platform_worker", "service_identity"])
+def test_refuse_une_identite_de_la_plateforme(marques, identite, identite_de):
+    import importlib
+    module = importlib.import_module(f"oto_mcp.auth.{identite_de}")
+    identite.sub = MEMBRE
+    module.set_current({"sub": MEMBRE})
+    try:
+        with pytest.raises(garde.RefusLectureSensible) as r:
+            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+    finally:
+        module.set_current(None)
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
@@ -482,6 +511,56 @@ def test_rest_sert_l_admin_et_journalise(marques, rest, ecrit):
     out = rest(ADMIN)
     assert out["ok"] and ecrit[0][0]["token_kind"] == "rest"
     assert ecrit[0][0]["utilisateur_id"] == ADMIN
+
+
+@pytest.mark.parametrize("genre,journalise", [(None, "rest"), ("user", "user")])
+def test_rest_journalise_le_vrai_type_de_jeton(marques, rest, ecrit, genre, journalise):
+    jeton = hooks.poser_porteur_rest({"sub": MEMBRE, "token_kind": genre})
+    try:
+        assert rest(MEMBRE)["ok"]
+    finally:
+        hooks.retirer_porteur_rest(jeton)
+    assert ecrit[0][0]["token_kind"] == journalise
+
+
+@pytest.mark.parametrize("genre", ["org", "worker", "service", "delegation"])
+def test_rest_refuse_un_jeton_qui_ne_nomme_personne(marques, rest, ecrit, genre):
+    from oto_mcp.capabilities._types import AuthzDenied
+    jeton = hooks.poser_porteur_rest({"sub": MEMBRE, "token_kind": genre})
+    try:
+        with pytest.raises(AuthzDenied):
+            rest(MEMBRE)
+    finally:
+        hooks.retirer_porteur_rest(jeton)
+    assert rest.appels == [] and ecrit == []
+
+
+@pytest.mark.parametrize("genre,attendu", [("org", 403), ("tiers", 403), ("worker", 403),
+                                           ("user", 200), (None, 200)])
+def test_la_route_lit_le_porteur_publie_par_l_authentification(
+        monkeypatch, marques, identite, ecrit, genre, attendu):
+    """Par la vraie route (`POST /api/me/tools/{name}/call`, adaptateur compris) : le
+    porteur que l'authentification publie dans le scope décide, pas le sub."""
+    from _datastore_rest import call, stub_authz
+
+    from oto_mcp.capabilities import tools_me
+    stub_authz(monkeypatch, org_id=ORG)
+
+    async def fn(**kw):
+        return _liste("p1")
+
+    async def outil(name):
+        return SimpleNamespace(fn=fn)
+    monkeypatch.setattr(tools_me, "is_testable", lambda name: True)
+    monkeypatch.setattr(tools_me, "_tool_by_name", outil)
+    identite.sub = None
+    code, out = call("me.tools.call", path_params={"name": OUTIL}, body={}, sub=MEMBRE,
+                     principal={"sub": MEMBRE, "token_id": 1, "token_kind": genre})
+    assert code == attendu, out
+    if attendu == 403:
+        assert out["error"] == garde.DIRECT_SEULEMENT and ecrit == []
+    else:
+        assert ecrit[0][0]["token_kind"] == (genre or "rest")
 
 
 def test_rest_sert_un_simple_membre(marques, rest, ecrit):

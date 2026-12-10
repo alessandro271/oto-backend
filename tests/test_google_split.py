@@ -35,6 +35,9 @@ SPLIT = ("gmail", "drive", "sheets", "calendar", "tasks", "chat")
 # Les services ajoutés DEPUIS : connecteurs neufs, jamais déménagés.
 POST_SPLIT = ("bigquery", "google_ads", "search_console")
 SERVICES = SPLIT + POST_SPLIT
+# Les connecteurs DÉCRITS qui empruntent la carte d'un service (`google_service`) : ils
+# empruntent le compte, mais ne sont pas une carte — aucun scope, aucun consentement à eux.
+EMPRUNTEURS = ("google_docs", "google_drive", "google_slides")
 EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 
 def _lu(state):
@@ -89,9 +92,10 @@ def test_la_population_derivee_est_bien_celle_des_six_services():
     from oto_mcp.connectors import selection
     derives = tuple(sorted(n for n, c in providers.REGISTRY.items()
                            if c.credential_of == "google"))
-    assert derives == tuple(sorted(SERVICES))
+    assert derives == tuple(sorted(SERVICES + EMPRUNTEURS))
     assert tuple(sorted(selection.GOOGLE_SERVICES)) == tuple(sorted(SPLIT))
-    assert tuple(sorted(G.SERVICES)) == derives
+    cartes = tuple(sorted(n for n in derives if not providers.REGISTRY[n].google_service))
+    assert tuple(sorted(G.SERVICES)) == cartes == tuple(sorted(SERVICES))
 
 
 # ─── 2. les scopes ────────────────────────────────────────────────────────────

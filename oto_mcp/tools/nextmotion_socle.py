@@ -205,10 +205,6 @@ _POST_TREATMENT_CONFIG = _T + ("deal_lost_after_seconds",
 _CALL = _T + ("source", "time", "time_utc_offset", "time_utc_offset_seconds",
               ("status", _LABEL), "direction", "duration", "is_appointment_made", "is_new",
               ("patient", _PATIENT))
-# A sent message: neither its recipient (email, phone) nor its subject.
-_COMMUNICATION_RECORD = _T + ("communication_template_kind", "communication_template_type",
-                              "object_type", "object_id",
-                              ("events", _T + ("source", "type", "error_code", "has_error")))
 _CREDIT_NOTE = _T + ("issued_time", "void_time", "invoice", ("patient", _PATIENT),
                      "is_patient_deleted", ("issuer_details", _DOCTOR_NAME), "number_id",
                      "value", "vat_rate", "status", "vat_value", "vat_excl_value",
