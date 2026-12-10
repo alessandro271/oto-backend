@@ -99,6 +99,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.apps.ROLES,               # le rôle d'app d'un partage (resserre le manifeste)
     schema.apps.ACCES_PAR_L_APP,     # un tableau ouvert à travers une app seulement
     schema.apps.LECTURES,            # le journal des lectures d'app, en compteurs par jour
+    schema.apps.EDITEUR,             # qui a écrit une app, à côté de son auteur (ses droits la bornent)
     schema.runs.SLACK_AGENT_POSTS,   # messages postés dans Slack par un agent : à qui va une réponse
     schema.usage.APIFY_RUNS,         # runs Apify de la clé plateforme, notés au lancement
     schema.usage.HIGGSFIELD_JOBS,    # travaux Higgsfield de la clé plateforme, notés à la soumission
