@@ -96,7 +96,7 @@ def _serveur():
         return {"org": access.current_org(SUB)}
 
     mcp.add_middleware(RappelContexteMiddleware())
-    mcp.add_middleware(CallContextMiddleware(frozenset()))
+    mcp.add_middleware(CallContextMiddleware())
     mcp.add_middleware(ConstatContexteMiddleware())
     return mcp
 
