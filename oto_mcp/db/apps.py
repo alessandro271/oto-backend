@@ -373,13 +373,26 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
     # code. Un éditeur qui n'atteint pas tous les tableaux de l'app écrit sans en devenir
     # l'auteur (`capabilities/apps.py::_auteur_garde`) : les deux diffèrent alors, et
     # chaque geste de l'app demande l'accord du lecteur (`apps_appel.accord_exige`).
-    # L'auteur en place qui ne change que la carte (titre, vignette) ne reprend pas à son
-    # nom le code d'un autre : `edited_by` reste.
+    # Une écriture qui ne remplace ni le manifeste ni le HTML (titre, vignette) ne
+    # reprend jamais à son nom le code d'un autre :
+    # - si elle change l'auteur (un éditeur qui atteint tout renomme l'app), `edited_by`
+    #   garde qui a écrit le code servi — sinon il l'effacerait, et `accord_exige`
+    #   tomberait sur un HTML que le nouvel auteur n'a pas écrit ;
+    # - si une autre personne que l'auteur la fait, elle est notée comme écrivain (par
+    #   prudence : l'accord est exigé, l'auteur est prévenu) ;
+    # - l'auteur en place qui ne change que la carte laisse `edited_by` tel quel.
     sets = ["updated_at = NOW()", "updated_by = %s", *extra_sets]
     params: list = [by]
-    if remplace or (edited_by or by) != by or by != prior["updated_by"]:
+    ecrivain = edited_by or by
+    if remplace:
         sets.append("edited_by = %s")
-        params.append(edited_by or by)
+        params.append(ecrivain)
+    elif by != prior["updated_by"]:
+        sets.append("edited_by = %s")
+        params.append(prior.get("edited_by") or prior["updated_by"])
+    elif ecrivain != by:
+        sets.append("edited_by = %s")
+        params.append(ecrivain)
     if title is not None:
         sets.append("title = %s")
         params.append(title)
