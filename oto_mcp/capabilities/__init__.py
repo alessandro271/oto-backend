@@ -19,6 +19,7 @@ import oto_mcp.capabilities.orgs.mfa  # noqa: F401 — org.mfa.{get,set} (MFA ob
 import oto_mcp.capabilities.orgs.favoris  # noqa: F401 — org.favorites.{list,add,remove} (pages et tableaux épinglés pour l'org)
 import oto_mcp.capabilities.orgs.model_subscriptions  # noqa: F401 — org.model_subscriptions.{get,set,set_mode} (plafond, pool d'org)
 import oto_mcp.capabilities.orgs.model_regions  # noqa: F401 — org.model_regions.{get,set} (modèles qui tournent en Chine)
+import oto_mcp.capabilities.orgs.apps_act_as  # noqa: F401 — org.apps_act_as.{get,set} (apps qui prêtent l'accès d'une personne)
 import oto_mcp.capabilities.orgs.models  # noqa: F401 — org.models.{get,set} (modèles éteints par l'org)
 from . import scheduled_emails  # noqa: F401 — org.scheduled_email.{list,cancel} (envoi différé)
 import oto_mcp.capabilities.orgs.invites  # noqa: F401 — org.invite.{create,list,revoke,accept}
@@ -151,6 +152,7 @@ from . import partages_procedure  # noqa: F401 — org.instruction.share.{get,wr
 # Console procédures (ADR 0047 B2) — oto_procedure (guide membre + bibliothèque publique).
 from . import procedure_console  # noqa: F401 — org.procedure.console
 from . import commentaires_procedure  # noqa: F401 — me.procedure.{comments,comment,delete_comment}
+from . import commentaires_doc  # noqa: F401 — me.doc.{comments,comment,delete_comment}
 # Console org/équipe (ADR 0047 B3) — oto_org, oto_org_settings, oto_group, oto_scheduled_emails.
 from . import org_console  # noqa: F401 — org.console + org.settings.console + group.console + org.scheduled_emails.console
 # Export du journal d'audit org-scopé (oto-backend#67) — REST-only, org_admin.

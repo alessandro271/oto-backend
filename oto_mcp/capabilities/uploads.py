@@ -303,6 +303,17 @@ def _upload_url(ctx: ResolvedCtx, inp: UploadUrlInput) -> dict:
     }
 
 
+def _trajet_des_parties() -> str:
+    """Où passent les octets d'un gros dépôt : au stockage directement, ou — quand
+    l'instance sert ses liens elle-même (`OTO_MCP_FILES_BASE_URL`) — relayés en flux par
+    son hôte de fichiers, rien n'étant gardé en route."""
+    from .. import liens_fichiers
+    if liens_fichiers.actif():
+        return ("the parts are streamed to storage through this instance's file host, "
+                "which keeps nothing.")
+    return "the bytes never pass through oto."
+
+
 def _large_upload_url(ctx: ResolvedCtx, target: dict) -> dict:
     """Un gros fichier de projet : dépôt multipart direct au stockage (`large_uploads`)."""
     from .. import media_store
@@ -341,7 +352,7 @@ def _large_upload_url(ctx: ResolvedCtx, target: dict) -> dict:
             "done; curl -s -X POST \"$B/complete\"`. A failed part is sent again the same way; "
             "complete names any missing part. Without a shell, hand the URL to the user: "
             "opening it in a browser shows an upload form that does all of it. Valid 24 h, "
-            "single completion; the bytes never pass through oto. "
+            f"single completion; {_trajet_des_parties()} "
             f"{large_uploads.retention_notice()} Tell the user."),
         "target": {k: v for k, v in scelle.items() if k not in ("key", "upload_id")},
     }
@@ -477,10 +488,13 @@ def _source_for_fetch(source: dict) -> dict:
 
 
 def _public_url(url: str) -> str:
-    """Scheme, host and path only: a signed link's query string is a credential."""
+    """Scheme, host and path only: a signed link's query string is a credential — and so
+    is the token in the path of one of this instance's links (`/api/files/<token>`),
+    masked as the access log masks it."""
     from urllib.parse import urlsplit
+    from .. import journal_secrets
     p = urlsplit(url)
-    return f"{p.scheme}://{p.hostname or ''}{p.path}"
+    return f"{p.scheme}://{p.hostname or ''}{journal_secrets.chemin_pour_journal_acces(p.path)}"
 
 
 def _format_of(rf, explicit: Optional[str]) -> str:
