@@ -1,4 +1,4 @@
-"""La révision `20261210_1440_lect_voie_compte` pose `lectures_sensibles.voie` et
+"""La révision `20261210_1900_lect_voie_compte` pose `lectures_sensibles.voie` et
 `lectures_sensibles.compte`.
 
 Deux colonnes NEUVES, nullables sans défaut, que le démarrage pose aussi (même DDL) : la
@@ -14,7 +14,7 @@ import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
 _PRECEDENTE = "20261210_1200_favoris_apps"
-_REVISION = "20261210_1440_lect_voie_compte"
+_REVISION = "20261210_1900_lect_voie_compte"
 _COLONNES = ("compte", "voie")
 
 

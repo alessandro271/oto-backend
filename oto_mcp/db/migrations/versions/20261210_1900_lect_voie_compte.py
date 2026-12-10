@@ -23,7 +23,7 @@ l'ancien code les ignore.
 Retour arrière : retire les colonnes (le journal ne dit plus la voie ni le compte des
 lectures écrites depuis).
 
-Révision : 20261210_1440_lect_voie_compte
+Révision : 20261210_1900_lect_voie_compte
 Précédente : 20261210_1200_favoris_apps
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ from alembic import op
 
 from oto_mcp.db.schema.lectures_sensibles import VOIE_ET_COMPTE
 
-revision = "20261210_1440_lect_voie_compte"
+revision = "20261210_1900_lect_voie_compte"
 down_revision = "20261210_1200_favoris_apps"
 branch_labels = None
 depends_on = None
