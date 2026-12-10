@@ -463,3 +463,26 @@ def test_un_nom_cite_qui_ne_se_resout_pas_ne_coute_aucune_lecture(chaine, monkey
         bavard: "org", ETAPE_A: "org"}
     # La racine (2 : perso puis org), les slugs des paliers (3), le corps d'A (1).
     assert len(lectures) <= 6, lectures
+
+
+# Le refus dit POURQUOI : trois causes se lisaient pareil (« ni la procédure du travail ni
+# une qu'elle nomme »), chacune avec un geste différent. La règle, elle, ne change pas.
+
+@pytest.mark.parametrize("racine, voulu, attendus", [
+    # cité dans un corps, mais ce n'est pas une procédure lisible ici (équipe seule, guide)
+    (ORCH, EQUIPE_SEULE, [f"named in `{ORCH}`", "not a procedure"]),
+    # existe à l'org, mais aucun corps lu ne le nomme (seuls des corps masqués le font)
+    (ORCH, SLUG_AUTRE, ["exists, but no procedure this job reads names it",
+                        f"to the body of `{ORCH}`"]),
+    # cité, existe, mais au-delà de la borne de profondeur
+    (PROFOND[0], PROFOND[4], [f"named in `{PROFOND[3]}`", "lies beyond"]),
+    # n'existe nulle part
+    (ORCH, "nulle-part-1502", ["No procedure `nulle-part-1502` exists"]),
+], ids=["cite-non-procedure", "existe-non-nommee", "au-dela-de-la-borne", "inconnue"])
+def test_le_refus_dit_pourquoi(chaine, travail, racine, voulu, attendus):
+    travail(_agent(racine))
+    e = _refus(PORTEUR, op="get", slug=voulu)
+    assert (e.status, e.code) == (403, CODE)
+    for a in attendus:
+        assert a in e.message, e.message
+    assert "Readable here:" in e.message

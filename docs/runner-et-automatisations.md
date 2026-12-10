@@ -618,7 +618,13 @@ que la sienne nomme :
   l'ensemble — ni par une copie d'équipe d'un slug cité, ni par un corps d'équipe qui
   cite. Écrire à l'org ou dans la copie du porteur, c'est déjà avoir la main sur l'agent ;
 - le refus d'un slug hors de l'ensemble nomme les slugs lisibles, pour que l'agent se
-  reprenne ; `op=list` rend l'ensemble, chacun à son palier. Écritures, bibliothèque,
+  reprenne, et dit POURQUOI celui-ci n'y est pas (`_pourquoi_pas`, chemin de refus
+  seulement) : cité dans un corps mais pas une procédure (un guide, une copie d'équipe,
+  une faute) ; existant mais nommé par aucun CORPS lu (une description ne compte pas,
+  lier un projet n'accorde rien) ; cité mais au-delà de la borne ; ou inexistant. Trois
+  causes se lisaient pareil dans « ni la procédure du travail ni une qu'elle nomme »
+  (09/12/2026), chacune avec un geste différent ; `op=list` rend l'ensemble, chacun à
+  son palier. Écritures, bibliothèque,
   lecture par id : toujours refusées.
 
 Un agent posé sur une ÉTAPE ne lit pas l'orchestrateur qui la nomme (la fermeture
