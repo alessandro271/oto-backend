@@ -234,9 +234,22 @@ def sert_aussi_l_ancien_nom(sub: Optional[str]) -> bool:
 
 
 def avis_ancien_nom(nom_public: str) -> str:
-    """L'avis en tête de la DESCRIPTION de l'ancien nom `oto_<x>`. Sans date : aucune
-    n'est fixée."""
-    return f"⚠️ Ancien nom, utiliser `{nom_public}`. "
+    """La DESCRIPTION entière de l'ancien nom `oto_<x>` : l'avis seul, sans la prose
+    du nouveau nom. Sans date : aucune n'est fixée.
+
+    Recopier la description et le schéma du nouveau nom doublait le poids de la liste
+    d'un compte du primaire (+63 % sur `tools/list`, ~46 000 jetons par session) pour
+    un nom qu'on veut voir abandonner. L'ancien nom n'a besoin que de dire où aller ;
+    son appel reste validé par l'outil réel, côté serveur (`schema_ancien_nom`)."""
+    return f"⚠️ Ancien nom, utiliser `{nom_public}` (même outil, mêmes arguments)."
+
+
+def schema_ancien_nom() -> dict:
+    """Le schéma d'entrée LISTÉ sous l'ancien nom `oto_<x>` : un objet ouvert. Le
+    schéma complet est celui de `<préfixe>_<x>`, listé à côté ; l'appel sous l'ancien
+    nom atteint l'outil monté, dont le schéma réel valide les arguments côté serveur.
+    Un dict neuf à chaque appel : partagé, une mutation toucherait tous les outils."""
+    return {"type": "object", "additionalProperties": True}
 
 
 def avis_d_appel_ancien_nom(ancien: str, nom_public: str) -> str:

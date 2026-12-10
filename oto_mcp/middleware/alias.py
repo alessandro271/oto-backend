@@ -154,7 +154,10 @@ class ToolAliasMiddleware(handshake_log.JournalListesMixin, Middleware):
         doublés : `data_*`, `run_*`, `feedback` et les connecteurs gardent leur nom
         unique. Un alias déprécié (`deprecations.TOOLS`) n'est pas redoublé. Dérivé de
         la liste servie : l'ancien nom hérite du filtrage de visibilité de son outil.
-        La description est celle du nouveau nom (prose au préfixe), l'avis en tête."""
+        ALLÉGÉ : sa description est l'avis seul (`tool_alias.avis_ancien_nom`), son
+        schéma d'entrée un objet ouvert, sans schéma de sortie — la description et le
+        schéma complets sont ceux du nouveau nom, listé à côté. L'appel sous l'ancien
+        nom atteint l'outil monté, qui valide ses arguments côté serveur."""
         pris = {t.name for t in servis}
         out = []
         for t, public in zip(avant, servis):
@@ -164,8 +167,9 @@ class ToolAliasMiddleware(handshake_log.JournalListesMixin, Middleware):
             titre = f"{tool_alias.titre_pose(public)} (deprecated name: {t.name})"
             out.append(public.model_copy(update={
                 "name": t.name,
-                "description": (tool_alias.avis_ancien_nom(public.name)
-                                + (public.description or "")),
+                "description": tool_alias.avis_ancien_nom(public.name),
+                "parameters": tool_alias.schema_ancien_nom(),
+                "output_schema": None,
                 **tool_alias.champs_titre(public, titre),
             }))
         return out
