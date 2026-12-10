@@ -165,6 +165,13 @@ NON_EXPORTEES: dict[str, Decision] = {
     "embed_consommation": sans_objet("tokens d'embedding facturés à l'instance, par jour"),
     "agent_causes": sans_objet("catalogue de la plateforme des causes de panne d'agent, "
                                "une par empreinte de motif, sans org ni propriétaire"),
+    # Le registre n'a pas d'org : ce sont ses RATTACHEMENTS qui en portent une. Une adresse
+    # dont la dernière org est effacée est retirée, sa copie avec, par la boucle
+    # (`db/images_connues.balayer`).
+    "images_connues": sans_objet("registre d'instance des images connues des apps ; une "
+                                 "adresse sans org rattachée est retirée avec sa copie"),
+    "images_connues_orgs": effacer("rattachements des images connues à l'org : la "
+                                   "dernière org partie, l'adresse et sa copie suivent"),
     "connector_schemas": sans_objet("cache des schémas d'outils"),
     "copilot_slack_events": expire("déduplication des messages Slack, quelques jours, "
                                    "sans propriétaire"),
