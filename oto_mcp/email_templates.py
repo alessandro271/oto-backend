@@ -46,6 +46,7 @@ récent la compile sans broncher (cf. `send_signal_digest_email`, hérité tel
 quel de `email.py`)."""
 from __future__ import annotations
 
+from . import config
 from . import email as _email
 from . import email_brand as _charte
 
@@ -65,6 +66,25 @@ def _qui_invite(inviter: str | None, inviter_name: str | None) -> str:
     if not nom or "@" in nom:
         return inviter or ""
     return f"{nom} ({inviter})" if inviter and inviter.lower() != nom.lower() else nom
+
+
+def _duree(locale: str | None, heures: int) -> str:
+    """La durée en clair : en jours quand elle en est un nombre entier, sinon en heures."""
+    en = locale == "en"
+    if heures % 24 == 0:
+        n = heures // 24
+        return f"{n} {'day' if en else 'jour'}{'s' if n > 1 else ''}"
+    return f"{heures} {'hour' if en else 'heure'}{'s' if heures > 1 else ''}"
+
+
+def _echeance_du_lien(locale: str | None) -> str:
+    """La phrase qui DIT l'échéance d'un lien d'invitation, telle que l'instance la règle
+    (`config.invitation_ttl_hours`). Sans elle, l'invité qui ouvre le mail trop tard tombe
+    sur « invitation expirée » sans avoir été prévenu."""
+    duree = _duree(locale, config.invitation_ttl_hours())
+    if locale == "en":
+        return f"this link is valid for {duree}. after that, ask for a new invitation."
+    return f"ce lien est valable {duree}. passé ce délai, demandez une nouvelle invitation."
 
 
 def send_invite_email(to: str, target_name: str | None, invite_url: str,
@@ -90,6 +110,7 @@ def send_invite_email(to: str, target_name: str | None, invite_url: str,
     locale = locale or m.langue or None
     qui = _qui_invite(inviter, inviter_name)
     nom = _email._esc(m.nom)
+    echeance = _echeance_du_lien(locale)
     if locale == "en":
         lead = (f"<strong>{_email._esc(qui)}</strong> invites you" if qui
                 else "you're invited")
@@ -109,6 +130,7 @@ def send_invite_email(to: str, target_name: str | None, invite_url: str,
         contenu = (f'<p style="{_charte.PARA}">{lead} to join {where}.</p>'
                    f'<p style="{_charte.PARA}">{contexte}</p>'
                    + _email._bouton(invite_url, "join", brand)
+                   + f'<p style="{_charte.PARA}">{echeance}</p>'
                    + f'<p style="{_charte.PARA}">{inattendu}</p>')
     else:
         lead = (f"<strong>{_email._esc(qui)}</strong> vous invite" if qui
@@ -132,6 +154,7 @@ def send_invite_email(to: str, target_name: str | None, invite_url: str,
         contenu = (f'<p style="{_charte.PARA}">{lead} à rejoindre {where}.</p>'
                    f'<p style="{_charte.PARA}">{contexte}</p>'
                    + _email._bouton(invite_url, "rejoindre", brand)
+                   + f'<p style="{_charte.PARA}">{echeance}</p>'
                    + f'<p style="{_charte.PARA}">{inattendu}</p>')
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=apercu,
@@ -141,12 +164,15 @@ def send_invite_email(to: str, target_name: str | None, invite_url: str,
 def send_resource_shared_email(to: str, *, type_label: str, name: str | None,
                                permission: str, app_url: str,
                                sharer: str | None = None, brand: str | None = None,
-                               locale: str | None = None) -> bool:
+                               locale: str | None = None,
+                               lien_d_invitation: bool = False) -> bool:
     """Email à un utilisateur avec qui on vient de PARTAGER une ressource (projet,
     datastore, guide). Best-effort (False si non envoyé) — un échec ne casse
     jamais le partage. `type_label` DOIT déjà être dans la langue de `locale` —
     ce gabarit ne traduit pas un mot qu'on lui donne. Voix funnel dans les deux
-    langues : vouvoiement/« you » + minuscules."""
+    langues : vouvoiement/« you » + minuscules. `lien_d_invitation` = le bouton
+    porte le lien d'un partage EN ATTENTE (adresse sans compte) : il expire comme
+    toute invitation, et le mail le dit."""
     m = _charte.marque(brand)
     locale = locale or m.langue or None
     if locale == "en":
@@ -170,6 +196,9 @@ def send_resource_shared_email(to: str, *, type_label: str, name: str | None,
         contenu = (f'<p style="{_charte.PARA}">{who} avec vous {_email._esc(titre)} '
                    f'({droit}) sur {_email._esc(m.nom)}.</p>'
                    + _email._bouton(app_url, f"ouvrir dans {m.nom}", brand))
+    if lien_d_invitation:
+        contenu += (f'<p style="{_charte.PARA}">'
+                    f'{_echeance_du_lien(locale)}</p>')
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=apercu,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
@@ -204,6 +233,39 @@ def send_resource_transferred_email(to: str, *, type_label: str, name: str | Non
         contenu = (f'<p style="{_charte.PARA}">{who} la propriété de '
                    f'<strong>{_email._esc(titre)}</strong> sur {_email._esc(m.nom)} — '
                    f'vous en êtes désormais propriétaire.</p>'
+                   + _email._bouton(app_url, f"ouvrir dans {m.nom}", brand))
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=apercu,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
+def send_app_edited_email(to: str, *, name: str | None, editor: str | None,
+                          app_url: str, brand: str | None = None,
+                          locale: str | None = None) -> bool:
+    """Email à l'AUTEUR d'une app qu'une autre personne vient de modifier sans en devenir
+    l'auteur (`capabilities/apps_auteur_prevenu.py`). Best-effort. Voix funnel dans les
+    deux langues : vouvoiement/« you » + minuscules."""
+    m = _charte.marque(brand)
+    locale = locale or m.langue or None
+    if locale == "en":
+        titre = f"the app “{name}”" if name else "an app"
+        who = _email._esc(editor) if editor else "someone"
+        subject = (f"{name} — app changed by someone else on {m.nom}" if name
+                   else f"an app changed by someone else on {m.nom}")
+        apercu = f"{editor or 'someone'} changed an app you are the author of"
+        contenu = (f'<p style="{_charte.PARA}">{who} changed '
+                   f'<strong>{_email._esc(titre)}</strong> on {_email._esc(m.nom)}. '
+                   f'you are still its author: it still reads with your access.</p>'
+                   + _email._bouton(app_url, f"open in {m.nom}", brand))
+    else:
+        titre = f"l’app « {name} »" if name else "une app"
+        who = _email._esc(editor) if editor else "quelqu'un"
+        subject = (f"{name} — app modifiée par une autre personne sur {m.nom}" if name
+                   else f"une app modifiée par une autre personne sur {m.nom}")
+        apercu = f"{editor or 'quelqu’un'} a modifié une app dont vous êtes l’auteur"
+        contenu = (f'<p style="{_charte.PARA}">{who} a modifié '
+                   f'<strong>{_email._esc(titre)}</strong> sur {_email._esc(m.nom)}. '
+                   f'vous en restez l’auteur : elle lit toujours avec vos accès.</p>'
                    + _email._bouton(app_url, f"ouvrir dans {m.nom}", brand))
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=apercu,
@@ -674,3 +736,89 @@ def send_org_erasure_done_email(to: str, *, org_name: str | None, brand: str | N
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=subject,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
+def _milliers(n: int) -> str:
+    return f"{int(n):,}".replace(",", "\u202f")
+
+
+def send_embed_plafond_email(to: str, *, consommes: int, plafond: int) -> bool:
+    """L'alerte d'équipe du worker d'indexation (`embed_worker`) : le plafond journalier
+    de tokens d'embedding de l'instance est atteint, l'indexation sémantique est arrêtée
+    jusqu'à minuit UTC. Un message par admin de plateforme, une fois par jour."""
+    m = _charte.marque(None)
+    subject = "[équipe] Indexation sémantique arrêtée : plafond journalier atteint"
+    contenu = (
+        f'<p style="{_charte.PARA}">Le worker d\'indexation sémantique a consommé '
+        f'<strong>{_milliers(consommes)}</strong> tokens d\'embedding aujourd\'hui (UTC), pour un '
+        f'plafond de <strong>{_milliers(plafond)}</strong> '
+        f'(<code>OTO_EMBED_PLAFOND_TOKENS_JOUR</code>).</p>'
+        f'<p style="{_charte.PARA}">Il ne fait plus aucun appel jusqu\'à minuit UTC. Les '
+        f'pages modifiées restent à indexer et le seront ensuite. Si ce volume n\'est pas '
+        f'attendu, couper le worker (<code>OTO_EMBED_WORKER_ENABLED=0</code>) et lire '
+        f'<code>embed_sources</code> et <code>embed_consommation</code>.</p>'
+    ).replace(",", " ")
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader="indexation sémantique arrêtée pour la journée",
+        mention=_charte.mention_transactionnelle(m, None), locale="fr"))
+
+
+#: Le changement de double authentification, lu par une personne (événement Logto, ou
+#: la remise à zéro par un opérateur, `alerte_facteurs_admin.REMISE_A_ZERO`).
+_CHANGEMENTS_FACTEURS = {
+    "User.Data.Updated": ("un facteur ajouté, retiré ou régénéré depuis les réglages du compte",
+                          "a factor added, removed or regenerated from the account settings"),
+    "PostSignIn": ("un facteur enrôlé pendant une connexion",
+                   "a factor enrolled during a sign-in"),
+    "PostRegister": ("un facteur enrôlé à l'inscription", "a factor enrolled at sign-up"),
+    "reset_mfa": ("tous les facteurs remis à zéro par un administrateur de la plateforme",
+                  "all factors reset by a platform administrator"),
+}
+
+
+def send_admin_facteurs_email(to: str, *, compte: str, role: str, changement: str,
+                              quand: str, titulaire: bool,
+                              locale: str | None = None) -> bool:
+    """L'alerte d'un changement de double authentification sur un compte d'administration
+    de la plateforme (`auth.alerte_facteurs_admin`). Au TITULAIRE (`titulaire`) : « si ce
+    n'est pas vous » ; aux autres admins : le geste à faire si le titulaire ne le
+    reconnaît pas. Quel compte, quel changement, quand — ni facteur, ni secret."""
+    m = _charte.marque(None)
+    # La langue du titulaire ; le courriel d'équipe est en français, comme les autres.
+    en = titulaire and locale == "en"
+    fr_txt, en_txt = _CHANGEMENTS_FACTEURS.get(changement, (changement, changement))
+    quoi = _email._esc(en_txt if en else fr_txt)
+    qui = _email._esc(compte)
+    date = _email._esc(quand)
+    if titulaire and en:
+        subject = "two-step verification changed on your administrator account"
+        contenu = (
+            f'<p style="{_charte.PARA}">the two-step verification of your platform '
+            f"administrator account <strong>{qui}</strong> ({_email._esc(role)}) changed: "
+            f"{quoi}, on {date} (UTC). All your sessions and API tokens were closed.</p>"
+            f'<p style="{_charte.PARA}">if this was not you, reply to this message or warn '
+            "another platform administrator right away: someone else may have access to "
+            "your account.</p>")
+    elif titulaire:
+        subject = "double authentification changée sur votre compte administrateur"
+        contenu = (
+            f'<p style="{_charte.PARA}">la double authentification de votre compte '
+            f"administrateur de la plateforme <strong>{qui}</strong> ({_email._esc(role)}) "
+            f"a changé : {quoi}, le {date} (UTC). Toutes vos sessions et vos jetons d'API "
+            "ont été fermés.</p>"
+            f'<p style="{_charte.PARA}">si ce n\'est pas vous, répondez à ce message ou '
+            "prévenez sans attendre un autre administrateur de la plateforme : quelqu'un "
+            "d'autre a peut-être accès à votre compte.</p>")
+    else:
+        subject = f"[équipe] double authentification changée : {compte}"
+        contenu = (
+            f'<p style="{_charte.PARA}">la double authentification du compte administrateur '
+            f"<strong>{qui}</strong> ({_email._esc(role)}) a changé : {quoi}, le {date} "
+            "(UTC). Le titulaire a reçu le même avis.</p>"
+            f'<p style="{_charte.PARA}">s\'il ne reconnaît pas ce geste : retirer son rôle '
+            "(<code>oto_admin_user op=set_role</code>), puis remettre ses facteurs à zéro "
+            "avec lui.</p>")
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=subject,
+        mention=_charte.mention_transactionnelle(m, "en" if en else None),
+        locale="en" if en else "fr"))

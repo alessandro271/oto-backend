@@ -70,6 +70,7 @@ def _faux_scopes():
     s.IDENTITY = ("offline_access", "User.Read")
     s.FILES = (G + "Files.ReadWrite.All", G + "Sites.ReadWrite.All")
     s.MAIL = (G + "Mail.ReadWrite", G + "Mail.Send")
+    s.MAIL_SHARED = (G + "Mail.Read.Shared",)
     s.CALENDAR = (G + "Calendars.ReadWrite",)
     s.TEAMS = (G + "Team.ReadBasic.All", G + "Chat.ReadWrite")
     s.NOTES = (G + "Notes.ReadWrite.All",)
@@ -82,8 +83,8 @@ def _faux_scopes():
     s.POWERBI = (PBI + "Workspace.Read.All", PBI + "Report.Read.All", PBI + "Dataset.Read.All")
     s.POWERBI_REFRESH = (PBI + ".default", "offline_access")
     canon = {n.removeprefix(G).lower(): n.removeprefix(G)
-             for t in (s.IDENTITY, s.FILES, s.MAIL, s.CALENDAR, s.TEAMS, s.NOTES, s.DIRECTORY,
-                       s.TEAMS_ADMIN, s.POWERBI)
+             for t in (s.IDENTITY, s.FILES, s.MAIL, s.MAIL_SHARED, s.CALENDAR, s.TEAMS, s.NOTES,
+                       s.DIRECTORY, s.TEAMS_ADMIN, s.POWERBI)
              for n in t}
 
     def _court(n):
@@ -340,8 +341,9 @@ def test_state_ne_vaut_que_pour_ce_flux(env):
     from oto_mcp.auth import flow as oauth_flow
 
     etat = env.auth.make_state(SUB, ORG, "", SERVICE, "contoso.onmicrosoft.com")
-    assert env.auth.verify_state(etat) == (SUB, ORG, "", SERVICE, "contoso.onmicrosoft.com",
-                                            "member", None)
+    lu = env.auth.verify_state(etat)
+    assert lu[:7] == (SUB, ORG, "", SERVICE, "contoso.onmicrosoft.com", "member", None)
+    assert lu.jti, "usage unique"
     assert env.auth.verify_state(oauth_flow.sign_state(
         "meta_ads", {"sub": SUB, "org": ORG, "c": SERVICE})) is None
     # Une carte inconnue n'est pas une carte de retour.
@@ -370,7 +372,7 @@ def test_le_dialogue_d_un_service_demande_ses_scopes(env):
     assert client_id == "app-id-fictif" and retour == _RETOUR
     assert appel.kwargs == {"scopes": env.coeur.scopes.IDENTITY + env.coeur.scopes.FILES,
                             "tenant": "organizations", "login_hint": None}
-    assert env.auth.verify_state(etat) == (SUB, ORG, "", SERVICE, None, "member", None)
+    assert env.auth.verify_state(etat)[:7] == (SUB, ORG, "", SERVICE, None, "member", None)
 
 
 def test_le_flux_porte_l_annuaire_du_client(env):
@@ -435,24 +437,19 @@ def test_seul_client_secret_est_secret_et_suit_la_convention():
 # ── Retour de connexion ─────────────────────────────────────────────────────
 
 def _callback(query: dict):
-    from urllib.parse import urlencode
+    """Le vrai callback, puis la complétion du front (`auth/flow.complete`) :
+    `(issue, détail)` — `détail["location"]` quand le callback n'a rien remis."""
+    from _retour_oauth import terminer
 
-    from starlette.requests import Request
-
-    from oto_mcp.api import microsoft as api_ms
-
-    route = api_ms.make_routes(None, None, None, None, None)[0]
-    req = Request({"type": "http", "method": "GET", "path": route.path,
-                   "query_string": urlencode(query).encode(), "headers": []})
-    return asyncio.run(route.endpoint(req))
+    return terminer("/api/microsoft/oauth/callback", query)
 
 
 def test_retour_echange_le_code_et_range_le_refresh_token(env):
     etat = env.auth.make_state(SUB, ORG, "", SERVICE)
-    resp = _callback({"code": "le-code", "state": etat})
-    lieu = resp.headers["location"]
-    assert resp.status_code == 302 and "connect=connected" in lieu
-    assert "connector=sharepoint" in lieu, "le retour revient sur la carte qui a demandé"
+    issue, out = _callback({"code": "le-code", "state": etat})
+    assert issue == "connected"
+    assert out["connector"] == "sharepoint", "la connexion revient sur la carte qui a demandé"
+    assert out["account"] == "jane@contoso.example" and out["scope"] == "member"
     appel = env.coeur.auth.exchange_code.call_args
     assert appel.args == ("app-id-fictif", "secret-fictif", "le-code", _RETOUR)
     assert appel.kwargs == {"scopes": env.coeur.scopes.IDENTITY + env.coeur.scopes.FILES,
@@ -476,47 +473,45 @@ def test_retour_sur_l_annuaire_d_un_client(env):
 
 
 def test_retour_refuse_sans_state_ou_sur_refus(env):
-    assert "connect=error" in _callback({"code": "c", "state": "faux"}).headers["location"]
+    assert _callback({"code": "c", "state": "faux"})[0] == "error"
     etat = env.auth.make_state(SUB, ORG, "", SERVICE)
-    resp = _callback({"error": "access_denied", "state": etat})
-    assert resp.headers["location"].endswith("?connector=sharepoint&connect=denied"), (
+    issue, out = _callback({"error": "access_denied", "state": etat})
+    assert out["location"].endswith("?connector=sharepoint&connect=denied"), (
         "un refus chez Microsoft n'est pas un refus d'oto (`forbidden`) — oto-app#11")
     env.coeur.auth.exchange_code.assert_not_called()
     assert not env.coffre.lignes
-    resp = _callback({"error": "access_denied", "state": etat,
-                      "error_description": "AADSTS65004: User declined to consent."})
-    assert resp.headers["location"].endswith("connect=denied")
-    resp = _callback({"error": "server_error", "state": etat})
-    assert resp.headers["location"].endswith("connect=error")
+    assert _callback({"error": "access_denied", "state": etat,
+                      "error_description": "AADSTS65004: User declined to consent."}
+                     )[0] == "denied"
+    assert _callback({"error": "server_error", "state": etat})[0] == "error"
 
 
 def test_retour_quand_l_organisation_exige_un_administrateur(env):
     etat = env.auth.make_state(SUB, ORG, "", SERVICE)
-    resp = _callback({"error": "access_denied", "state": etat,
-                      "error_description": "AADSTS90094: The grant requires admin "
-                                           "permission. Trace ID: x"})
-    assert resp.headers["location"].endswith("?connector=sharepoint&connect=admin_required")
+    issue, out = _callback({"error": "access_denied", "state": etat,
+                            "error_description": "AADSTS90094: The grant requires admin "
+                                                 "permission. Trace ID: x"})
+    assert out["location"].endswith("?connector=sharepoint&connect=admin_required")
     assert not env.coffre.lignes
-    resp = _callback({"error": "access_denied", "state": etat,
+    assert _callback({"error": "access_denied", "state": etat,
                       "error_description": "AADSTS65001: The user or administrator has "
-                                           "not consented to use the application."})
-    assert resp.headers["location"].endswith("connect=admin_required")
+                                           "not consented to use the application."}
+                     )[0] == "admin_required"
 
 
 def test_un_refus_d_entra_a_l_echange_qui_exige_un_admin(env):
     env.coeur.auth.exchange_code.side_effect = env.coeur.MicrosoftAuthError(
         "consent", code="AADSTS65001")
     etat = env.auth.make_state(SUB, ORG, "", SERVICE)
-    resp = _callback({"code": "le-code", "state": etat})
-    assert resp.headers["location"].endswith("connect=admin_required")
+    assert _callback({"code": "le-code", "state": etat})[0] == "admin_required"
     assert not env.coffre.lignes
 
 
 def test_retour_quand_entra_refuse_l_annuaire(env):
     etat = env.auth.make_state(SUB, ORG, "", SERVICE, "contoso.onmicrosoft.com")
-    resp = _callback({"error": "invalid_request", "state": etat,
-                      "error_description": "AADSTS90002: Tenant not found."})
-    assert resp.headers["location"].endswith("?connector=sharepoint&connect=error")
+    issue, out = _callback({"error": "invalid_request", "state": etat,
+                            "error_description": "AADSTS90002: Tenant not found."})
+    assert out["location"].endswith("?connector=sharepoint&connect=error")
 
 
 # ── Plusieurs comptes, plusieurs services : se connecter AJOUTE ─────────────
@@ -664,6 +659,26 @@ def test_compte_inconnu_refuse_jamais_un_autre(env):
     _deux_comptes(env)
     with pytest.raises(McpError, match="not found"):
         env.sous_compte("inconnu@exemple.test")(env.auth.access_token_for, SUB, SERVICE)
+    env.coeur.auth.refresh.assert_not_called()
+
+
+def test_compte_inconnu_sur_outlook_suggere_la_boite_partagee(env):
+    """Une adresse passée en `_account` qui n'est pas un compte connecté est souvent une
+    boîte partagée : le refus d'Outlook dit de la lire par `mailbox`. Même classe, même
+    compte nommé ; les autres services gardent le refus commun, sans cette phrase."""
+    from oto_mcp import access
+
+    _deux_comptes(env)
+    with pytest.raises(access.CompteIntrouvable) as e:
+        env.sous_compte("equipe@contoso.example")(env.auth.access_token_for, SUB,
+                                                  "outlook")
+    message = str(e.value)
+    assert "not found for `outlook`" in message
+    assert 'mailbox="equipe@contoso.example"' in message and "read only" in message
+    assert e.value.account == "equipe@contoso.example"
+    with pytest.raises(access.CompteIntrouvable) as e:
+        env.sous_compte("equipe@contoso.example")(env.auth.access_token_for, SUB, SERVICE)
+    assert "not found" in str(e.value) and "mailbox" not in str(e.value)
     env.coeur.auth.refresh.assert_not_called()
 
 
@@ -851,7 +866,37 @@ def test_la_fiche_teams_dit_le_palier_admin_qui_manque(env):
     env.coffre.meta("jane@contoso.example")["scopes"] += " ChannelMessage.Read.All"
     assert hint(SUB, None, None, {}) is None
     # Un service sans palier admin n'en dit rien.
-    assert env.auth.admin_scopes("outlook") == ()
+    assert env.auth.admin_scopes("onenote") == ()
+
+
+def test_le_palier_outlook_se_demande_a_l_usage_jamais_a_la_connexion(env):
+    """Lire une boîte partagée ou déléguée (`Mail.Read.Shared`) : un palier À LA
+    DEMANDE. Ni dans le consentement de la carte (un annuaire qui a approuvé Outlook
+    renverrait sinon chacun vers son administrateur, et les comptes déjà connectés ne
+    seraient plus reconnus), ni dans l'indice de la fiche (du bruit pour tous) ; mais
+    dans le lien d'approbation de la carte Outlook, et vu au renouvellement."""
+    s = env.coeur.scopes
+    assert env.auth.scopes_for("outlook") == s.IDENTITY + s.MAIL
+    assert env.auth.admin_scopes("outlook") == s.MAIL_SHARED
+    assert env.auth.services_granted(SCOPE_COURRIER) == ["outlook"], \
+        "un compte sans le palier reste un compte Outlook"
+    # La fiche Outlook ne dit rien du palier qui manque.
+    env.coffre.poser("jane@contoso.example", "RT1", {"scopes": SCOPE_COURRIER})
+    assert env.auth._etape_manquante_for("outlook")(SUB, None, None, {}) is None
+    # Le lien demandé depuis la carte Outlook l'approuve ; celui de SharePoint, non.
+    out = env.auth.admin_approval(SUB, connector="outlook")
+    assert out["services"] == ["outlook"]
+    demandes = set(env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    assert demandes == set(s.IDENTITY + s.MAIL + s.MAIL_SHARED)
+    env.auth.admin_approval(SUB, connector="sharepoint")
+    assert not set(s.MAIL_SHARED) & set(
+        env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    # Une fois approuvé, le renouvellement (`.default`) le fait entrer dans `meta.scopes`.
+    env.coeur.auth.refresh.return_value = _grant(
+        "AT2", "RT1", scope=SCOPE_COURRIER + " Mail.Read.Shared")
+    env.auth.access_token_for(SUB, "outlook")
+    assert env.auth.has_scopes(env.coffre.meta("jane@contoso.example"), s.MAIL_SHARED)
+    assert env.auth._etape_manquante_for("outlook")(SUB, None, None, {}) is None
 
 
 # ── Approbation d'un administrateur ─────────────────────────────────────────
@@ -891,18 +936,19 @@ def _etat_approbation(env):
 
 
 def test_retour_d_approbation_donnee_n_ecrit_rien(env):
-    resp = _callback({"admin_consent": "True", "tenant": "un-guid",
-                      "state": _etat_approbation(env)})
-    assert resp.headers["location"].endswith(
-        "/connectors?connector=sharepoint&connect=admin_approved")
+    etat = _etat_approbation(env)
+    issue, out = _callback({"admin_consent": "True", "tenant": "un-guid", "state": etat})
+    assert out["location"].endswith("/connectors?connector=sharepoint&connect=admin_approved")
+    # Le lien d'approbation ne sert qu'une fois.
+    assert _callback({"admin_consent": "True", "tenant": "un-guid", "state": etat}
+                     )[0] == "error"
     env.coeur.auth.exchange_code.assert_not_called()
     assert not env.coffre.lignes
 
 
 def test_retour_d_approbation_refusee_n_ecrit_rien(env):
-    resp = _callback({"error": "access_denied", "error_description": "AADSTS65004: declined",
-                      "state": _etat_approbation(env)})
-    assert resp.headers["location"].endswith("connect=admin_refused")
+    assert _callback({"error": "access_denied", "error_description": "AADSTS65004: declined",
+                      "state": _etat_approbation(env)})[0] == "admin_refused"
     env.coeur.auth.exchange_code.assert_not_called()
     assert not env.coffre.lignes
 
@@ -927,6 +973,32 @@ def test_le_lien_d_approbation_servi_par_la_carte(env):
     assert out["services"] == ["outlook"] and out["tenant"] == "contoso.onmicrosoft.com"
     etat = env.auth.verify_admin_state(env.coeur.auth.admin_consent_url.call_args.args[2])
     assert etat.connector == "microsoft"
+
+
+def test_le_lien_d_approbation_d_une_carte_ne_couvre_que_son_service(env):
+    """L'approbation demandée depuis la carte SharePoint (corps `{connector}` du
+    dashboard, sans `services`) ne fait approuver que SharePoint : un annuaire qui a
+    approuvé SharePoint, Outlook, le calendrier et Teams mais jamais OneNote ne doit pas
+    renvoyer vers son administrateur une personne qui ne demande que SharePoint."""
+    from oto_mcp.capabilities.registry import CAPABILITIES
+
+    s = env.coeur.scopes
+    cap = next(c for c in CAPABILITIES if c.key == "me.microsoft_admin_consent")
+    ctx = types.SimpleNamespace(sub=SUB)
+    out = cap.handler(ctx, cap.Input(connector="sharepoint"))
+    assert out["services"] == ["sharepoint"]
+    appel = env.coeur.auth.admin_consent_url.call_args
+    assert set(appel.kwargs["scopes"]) == set(s.IDENTITY + s.FILES)
+    assert not set(s.NOTES) & set(appel.kwargs["scopes"])
+    etat = env.auth.verify_admin_state(appel.args[2])
+    assert etat.services == ("sharepoint",) and etat.connector == "sharepoint"
+    # Chaque carte, son service ; Teams y emporte son palier administrateur.
+    assert cap.handler(ctx, cap.Input(connector="outlook"))["services"] == ["outlook"]
+    assert cap.handler(ctx, cap.Input(connector="teams"))["services"] == ["teams"]
+    assert set(s.TEAMS_ADMIN) <= set(env.coeur.auth.admin_consent_url.call_args.kwargs["scopes"])
+    # La carte du compte (`microsoft`) garde l'approbation de tous les services.
+    tous = cap.handler(ctx, cap.Input(connector="microsoft"))["services"]
+    assert tous == ["sharepoint", "outlook", "outlook_calendar", "teams", "onenote"]
 
 
 @pytest.mark.parametrize("entree,motif", [
@@ -1456,8 +1528,7 @@ def test_la_cause_d_entra_est_lue_et_bornee(env, texte, code, attendu):
 def test_power_bi_echange_graph_puis_demande_son_propre_jeton(env):
     env.coeur.auth.refresh.return_value = _grant("AT-PBI", "RT-PBI", scope=SCOPE_POWERBI)
     etat = env.auth.make_state(SUB, ORG, "", "powerbi")
-    resp = _callback({"code": "le-code", "state": etat})
-    assert resp.status_code == 302 and "connect=connected" in resp.headers["location"]
+    assert _callback({"code": "le-code", "state": etat})[0] == "connected"
     # L'échange du code ne nomme que Graph : une requête de jeton = UNE ressource.
     assert env.coeur.auth.exchange_code.call_args.kwargs["scopes"] == env.coeur.scopes.IDENTITY
     assert env.coeur.auth.refresh.call_args.args[2] == "RT1"
