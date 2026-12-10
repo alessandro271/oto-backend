@@ -17,8 +17,8 @@ IF NOT EXISTS`, même DDL, sous garde de catalogue) ; l'ancien code l'ignore.
 Retour arrière : retire la colonne (le relevé serveur refacturerait les commandes déjà
 relues : le facturant n'en garde qu'une ligne par commande).
 
-Révision : 20261210_0832_apollo_releve
-Précédente : 20261209_0948_app_edited_by
+Révision : 20261210_1500_apollo_releve
+Précédente : 20261210_1400_images_connues
 """
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ from alembic import op
 
 from oto_mcp.db.apollo_reveals import COLONNE_RELEVE, DDL_COLONNE_RELEVE
 
-revision = "20261210_0832_apollo_releve"
-down_revision = "20261209_0948_app_edited_by"
+revision = "20261210_1500_apollo_releve"
+down_revision = "20261210_1400_images_connues"
 branch_labels = None
 depends_on = None
 

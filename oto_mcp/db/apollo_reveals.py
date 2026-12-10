@@ -38,7 +38,7 @@ INCONNU = "unknown"
 #: Sur la clé plateforme, quand le coût de la commande a été tracé pour le facturant —
 #: par la relève, ou par le relevé serveur. NULL = pas encore (et toujours NULL sur une
 #: clé propre : le client paie Apollo, rien n'est facturé). La révision
-#: `20261210_0832_apollo_releve` la pose ; le démarrage aussi (`db/_init.py`), même DDL.
+#: `20261210_1500_apollo_releve` la pose ; le démarrage aussi (`db/_init.py`), même DDL.
 COLONNE_RELEVE = "releve_le"
 DDL_COLONNE_RELEVE = (f"ALTER TABLE apollo_phone_reveals ADD COLUMN IF NOT EXISTS "
                       f"{COLONNE_RELEVE} TIMESTAMPTZ")

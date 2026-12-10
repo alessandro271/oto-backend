@@ -1,6 +1,6 @@
-"""La révision `20261210_0832_apollo_releve` pose `apollo_phone_reveals.releve_le`.
+"""La révision `20261210_1500_apollo_releve` pose `apollo_phone_reveals.releve_le`.
 
-Elle suit `20261209_0948_app_edited_by` : une seule tête. Sur une base
+Elle suit `20261210_1400_images_connues` : une seule tête. Sur une base
 d'AVANT (colonne absente) : la colonne naît nullable, sans défaut ; rejouée, elle ne
 fait rien ; le retour arrière la retire. Joué sur une vraie base.
 """
@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261209_0948_app_edited_by"
-_REVISION = "20261210_0832_apollo_releve"
+_PRECEDENTE = "20261210_1400_images_connues"
+_REVISION = "20261210_1500_apollo_releve"
 
 
 def _alembic():
