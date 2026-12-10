@@ -36,6 +36,7 @@ from typing import Optional
 from starlette.concurrency import run_in_threadpool
 
 from .db import images_connues as reg
+from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,8 @@ def _traiter(img: dict) -> Optional[str]:
         return copier(img)
     except Exception as e:  # noqa: BLE001 — ceinture : le lot avance, l'échec est écrit
         logger.warning("images_connues: copie de %s en échec imprévu : %s",
-                       img.get("empreinte"), e)
+                       img.get("empreinte"), type_de(e),
+                       exc_info=True)
         detail = f"{type(e).__name__}: {(str(e).splitlines() or [''])[0]}"[:200]
         try:
             if int(img.get("essais") or 1) >= ESSAIS_MAX:
@@ -121,7 +123,8 @@ def _traiter(img: dict) -> Optional[str]:
             return reg.A_COPIER
         except Exception as e2:  # noqa: BLE001 — journalisé : l'adresse revient au bail
             logger.warning("images_connues: échec de %s non écrit (%s) : revient au bail",
-                           img.get("empreinte"), e2)
+                           img.get("empreinte"), type_de(e2),
+                           exc_info=True)
             return None
 
 
@@ -141,7 +144,8 @@ def _balayer() -> int:
     try:
         retirees = reg.balayer(_LOT * 4)
     except Exception as e:  # noqa: BLE001 — la transaction est annulée, rien n'est perdu de vue
-        logger.warning("images_connues: balayage en échec : %s", e)
+        logger.warning("images_connues: balayage en échec : %s", type_de(e),
+                       exc_info=True)
         return 0
     if retirees:
         logger.info("images_connues: %d adresse(s) sans org retirée(s), copies comprises.",
@@ -163,5 +167,6 @@ async def run_images_connues_loop(interval: int = _POLL_S) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — la boucle survit à un tour cassé
-            logger.warning("images_connues: tour en échec : %s", e)
+            logger.warning("images_connues: tour en échec : %s", type_de(e),
+                           exc_info=True)
         await asyncio.sleep(interval)

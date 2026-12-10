@@ -17,6 +17,7 @@ import logging
 from typing import Iterable, Optional
 
 from ._conn import _connect
+from ..journal_erreurs import type_de
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +83,8 @@ def retenir(conn, urls: Iterable[str], origine: str, org_id: Optional[int]) -> N
                 (org_id, neuves))
     except Exception as e:  # noqa: BLE001 — journalisé : l'écriture qui apprend reste faite
         log.warning("images_connues: %d adresse(s) %s non retenue(s) : %s",
-                    len(urls), origine, e)
+                    len(urls), origine, type_de(e),
+                    exc_info=True)
 
 
 # Les lectures qui précèdent `retenir` (l'org, le tableau lu par une app) suivent sa
@@ -95,7 +97,8 @@ def org_d_un_tableau(ns_id: int) -> Optional[int]:
     try:
         org, connue = ownership.org_ou_vit(ownership.TYPE_RESSOURCE_DATASTORE, str(ns_id))
     except Exception as e:  # noqa: BLE001 — journalisé : rien n'est appris
-        log.warning("images_connues: org du tableau %s illisible : %s", ns_id, e)
+        log.warning("images_connues: org du tableau %s illisible : %s", ns_id, type_de(e),
+                    exc_info=True)
         return None
     return int(org) if connue and org is not None else None
 
@@ -106,7 +109,8 @@ def org_d_une_app(app: dict) -> Optional[int]:
     try:
         return org_de_l_app(app)
     except Exception as e:  # noqa: BLE001 — journalisé : rien n'est appris
-        log.warning("images_connues: org de l'app %s illisible : %s", app.get("id"), e)
+        log.warning("images_connues: org de l'app %s illisible : %s", app.get("id"), type_de(e),
+                    exc_info=True)
         return None
 
 
@@ -126,7 +130,8 @@ def tableau_lu_par_une_app(conn, ns_id: int) -> bool:
                 " WHERE a.archived_at IS NULL AND t.value->>'table' = %s) AS lu",
                 (str(ns_id),)).fetchone()["lu"])
     except Exception as e:  # noqa: BLE001 — journalisé : rien n'est appris
-        log.warning("images_connues: lecture des apps du tableau %s en échec : %s", ns_id, e)
+        log.warning("images_connues: lecture des apps du tableau %s en échec : %s", ns_id,
+                    type_de(e), exc_info=True)
         return False
 
 
