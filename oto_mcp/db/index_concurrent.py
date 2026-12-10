@@ -266,11 +266,12 @@ def declares() -> tuple[IndexConcurrent, ...]:
     return (index_releve.RELEVE, *index_releve.OUVERTURES, index_releve.GESTES_DE_LIGNE,
             index_releve.OUVERTURE_PAR_RUN, index_releve.TOUR_AU_COUT,
             index_releve.TABLEAU_PAR_NOM,
-            *search.INDEX_PAGES_DE_TRAVAIL,
+            *search.INDEX_VALEURS, *search.INDEX_PAGES_DE_TRAVAIL,
             projects.INDEX_TRAVAIL_PAR_PROJET, projects.INDEX_SOURCES_RECENTES,
             access_shadow.CLE_ORIGINE,
             *(cle.index for cle in contraintes_create_table.CLES),
-            *valeurs_servies.INDEX_LECTURE, runner_jobs.INDEX_DECLENCHEURS,
+            *valeurs_servies.INDEX, valeurs_servies.INDEX_A_REMPLIR,
+            runner_jobs.INDEX_DECLENCHEURS,
             runner_jobs.INDEX_CONCLUS, rowlock.INDEX_PAR_RUN)
 
 
