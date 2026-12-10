@@ -687,11 +687,14 @@ _SUB_COLUMNS = [
     #   UPDATE nu. Laissées, elles désignaient un compte disparu (« inconnu ») ;
     ("docs", "updated_by"), ("docs", "verified_by"), ("doc_revisions", "edited_by"),
     ("apps", "created_by"), ("apps", "updated_by"), ("app_revisions", "edited_by"),
+    ("app_revisions", "author"),
     # l'auteur du brouillon d'une app : il borne son aperçu, il suit la personne.
     ("apps", "draft_by"),
     # la personne dont l'app PRÊTE l'accès (`op=act_as`) : ses droits, ils la suivent —
     # laissée, l'app ne prêterait plus rien (l'ancien compte n'est membre de rien).
     ("apps", "acts_as"),
+    # qui a écrit l'app ou son brouillon sans en être l'auteur : le journal suit la personne.
+    ("apps", "edited_by"), ("apps", "draft_edited_by"),
     # à qui un consentement de geste d'app a été donné — c'est aussi le journal des
     # gestes d'app : il suit la personne. Un consentement non brûlé ne vaut que deux
     # minutes ; repointé, il ne gêne rien (aucune unicité sur `sub`).
