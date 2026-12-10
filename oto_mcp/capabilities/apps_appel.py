@@ -35,6 +35,9 @@ travail lancé).
 **Ce que le serveur ne peut pas garantir** : que le lecteur a voulu ce geste. Le clic est
 jugé par l'hôte (`docs/apps.md`, « Contrat de l'écran hôte ») ; le serveur garantit
 seulement que l'app seule n'obtient pas de jeton, et qu'un jeton ne sert qu'au geste résumé.
+Quand la version servie a été écrite par un autre que son auteur (`accord_exige`), il
+EXIGE en plus `confirmed: true`, que seul l'hôte pose après sa propre confirmation
+(`exiger_confirmation`, 403 `confirmation_required`, avant de brûler le jeton).
 
 **Les runs** : le statut et les dates des runs d'un agent DÉCLARÉ, que l'auteur et le
 lecteur voient tous deux (les mêmes que l'écran de l'agent montre au lecteur) ; l'erreur
@@ -110,7 +113,8 @@ from .. import client_trace, config, db, geste, images_connues, ownership, roles
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .apps_manifeste import DATES, lisible, org_de_l_app, tableau_de_l_org
+from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, lisible, org_de_l_app,
+                             tableau_de_l_org)
 from .registry import CAPABILITIES
 
 logger = logging.getLogger(__name__)
@@ -203,6 +207,14 @@ class AppCallInput(BaseModel):
     consent: Optional[str] = Field(
         default=None, description="write_cell, add_row, start_agent: the token "
         "`POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
+    # Posé par l'HÔTE seul, après avoir affiché `summary` dans son chrome et reçu la
+    # confirmation du lecteur — jamais recopié du message de l'app. Exigé quand le
+    # consentement a rendu `confirm: true` (`accord_exige`) ; hors de l'empreinte.
+    confirmed: bool = Field(
+        default=False, description="write_cell, add_row, start_agent: set by the HOST "
+        "only, after it showed the consent's `summary` in its own chrome and the viewer "
+        "confirmed there — never copied from the app's message. Required when the "
+        "consent answered `confirm: true`.")
     draft: bool = Field(
         default=False, description="The app's DRAFT is open, not its published version "
         "(its editors only): judged against the draft's manifest and its author.")
@@ -301,7 +313,8 @@ class AppConsentOut(BaseModel):
     summary: AppGestureSummary
     # La version servie a été écrite par une autre personne que son auteur
     # (`accord_exige`) : le clic dans l'app ne vaut PAS accord, l'hôte affiche
-    # `summary` dans son chrome et attend la confirmation du lecteur.
+    # `summary` dans son chrome et attend la confirmation du lecteur, puis appelle avec
+    # `confirmed: true` — sans lui, le serveur refuse le geste (`exiger_confirmation`).
     confirm: bool = False
 
 
@@ -313,6 +326,19 @@ def accord_exige(app: dict) -> bool:
     tableau, entrée d'agent, dépôt) demande l'accord explicite du lecteur, avec ce qui
     part affiché — jamais le seul clic dans l'app."""
     return bool(app.get("edited_by")) and app["edited_by"] != app["updated_by"]
+
+
+def exiger_confirmation(app: dict, confirmed: bool) -> None:
+    """Le serveur EXIGE l'accord explicite quand `accord_exige` : sans `confirmed`, le
+    geste est refusé AVANT de brûler le jeton (refus par défaut). Jugé sur l'app telle
+    qu'elle est au moment de l'appel : une app réécrite par un autre entre l'émission du
+    jeton et son usage l'exige aussi, même si le consentement disait `confirm: false`."""
+    if accord_exige(app) and not confirmed:
+        raise AuthzDenied(
+            403, "confirmation_required",
+            "This app's live version was written by someone other than its author: "
+            "the host must show the consent's `summary` in its own chrome and, once the "
+            "viewer confirms there, send the gesture again with `confirmed: true`.")
 
 
 def _refus(status: int, code: str, msg: str) -> AuthzDenied:
@@ -770,7 +796,15 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         allowed = (t.get("set") or {}).get(inp.field or "")
         if not allowed:
             raise _refus(403, "undeclared_write", f"This app may not change “{inp.field}”.")
-        if inp.value not in allowed:
+        if allowed == TEXTE_LIBRE:
+            # Texte libre : toute chaîne, bornée ; le vide efface. Le format déclaré
+            # du champ (email, url…) reste jugé par l'écriture elle-même.
+            if not isinstance(inp.value, str):
+                raise _refus(400, "value_required", f"Give a text for {inp.field}.")
+            if len(inp.value) > MAX_TEXTE_LIBRE:
+                raise _refus(400, "value_too_long",
+                             f"{inp.field} takes at most {MAX_TEXTE_LIBRE} characters.")
+        elif inp.value not in allowed:
             raise _refus(403, "undeclared_value",
                          f"“{inp.value}” isn't a value this app may set {inp.field} to.")
         if not inp.row_id or not inp.expected_revision:
@@ -985,7 +1019,8 @@ def _remis_a_l_agent(app: dict, fichiers: list[dict], handoff: Optional[str]) ->
 
 
 def deposer(ctx: ResolvedCtx, app_id: int, consent: Optional[str], name: str,
-            declared_type: Optional[str], data: bytes, draft: bool = False) -> dict:
+            declared_type: Optional[str], data: bytes, draft: bool = False,
+            confirmed: bool = False) -> dict:
     """Le dépôt d'un fichier dans une app (`POST /api/me/apps/{app_id}/files`) : tout le
     jugement est ICI, la route n'adapte que le multipart. L'annonce (nom, taille, type
     déclaré) est ce que le consentement a signé ; les octets reçus doivent y répondre,
@@ -1000,6 +1035,7 @@ def deposer(ctx: ResolvedCtx, app_id: int, consent: Optional[str], name: str,
         raise _refus(403, "consent_required",
                      "This gesture needs the viewer's consent: ask "
                      "`POST /api/me/apps/{app_id}/consent` with action upload_file first.")
+    exiger_confirmation(app, confirmed)
     g = geste.courant()
     if db.apps.consent_burn(int(app["id"]), ctx.sub, "upload_file", _empreinte(inp),
                             _hash_jeton(consent), g.geste_id if g else None) is None:
@@ -1465,6 +1501,8 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
             raise _refus(403, "consent_required",
                          "This gesture needs the viewer's consent: ask "
                          "`POST /api/me/apps/{app_id}/consent` with the same body.")
+        # Avant de brûler : refusé, le jeton reste, l'hôte le renvoie après l'accord.
+        exiger_confirmation(app, inp.confirmed)
         g = geste.courant()
         consent_id = db.apps.consent_burn(int(app["id"]), ctx.sub, inp.action,
                                           _empreinte(inp), _hash_jeton(inp.consent),
@@ -1606,7 +1644,8 @@ CAPABILITIES += [
             "op=act_as`: tables declared with a field list, never agents), on "
             "tables and agents of the app's organization. Writing and "
             "starting need the Use role (or Edit/Manage) and `consent`, from "
-            "`POST /api/me/apps/{app_id}/consent`. "
+            "`POST /api/me/apps/{app_id}/consent` — plus `confirmed: true`, set by the "
+            "host after the viewer confirmed, when that consent answered `confirm: true`. "
             "Interactive sessions only (no API token)."
         ),
         mcp=None,
@@ -1628,6 +1667,11 @@ CAPABILITIES += [
                           "un geste (write_cell, add_row, start_agent) par qui ne tient "
                           "que View (`viewer`) : il faut Use (`contributor`), Edit ou "
                           "Manage"),
+            DeclaredError(403, "confirmation_required",
+                          "un geste sur une app dont la version servie a été écrite par "
+                          "un autre que son auteur, sans `confirmed: true` : l'hôte "
+                          "affiche le résumé, puis renvoie le geste après l'accord du "
+                          "lecteur (le jeton n'est pas brûlé)"),
             DeclaredError(429, "rate_limited",
                           "batch : les lectures du lot dépassent ce qui reste du débit par "
                           "jeton de la route (240/min), chaque lecture comptant un appel"),
@@ -1644,7 +1688,10 @@ CAPABILITIES += [
             "those arguments only — and `summary`, built by the server: the action, its "
             "target and the content it writes. The host MUST show the summary in its "
             "own chrome and use the token only after the viewer confirms there; a click "
-            "in the app approves nothing. Needs the Use role (or Edit/Manage): View "
+            "in the app approves nothing. When `confirm` is true (the live version was "
+            "written by someone other than its author), the call or upload is refused "
+            "unless the host sends `confirmed: true` after that confirmation. Needs the "
+            "Use role (or Edit/Manage): View "
             "only reads. Interactive sessions only (no API token), "
             "from an origin this instance declares — never `null`, never a frame."
         ),

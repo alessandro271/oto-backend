@@ -84,6 +84,50 @@ def test_une_recette_lit_les_comptes_et_les_exports_d_une_campagne_lemlist_sans_
     assert not any(d.startswith("lemlist_campaign") for d in ec.declarables())
 
 
+def test_une_recette_lit_les_membres_d_une_liste_hubspot_et_n_y_fait_qu_ajouter():
+    """Dédoublonner des listes HubSpot commence par en lire les membres. `members` et
+    `record_lists` ne sont pas des verbes de `effets.LIRE` : sans entrée forcée, la
+    lecture était une écriture, refusée en épreuve, et la recette impubliable (21/11/2026).
+    `add_members` et `create` restent déclarables (décisions des 22/11 et 07/12/2026) ;
+    `update`, `copy_from` et `restore` sont fermés, et retirer ou vider une liste détruit."""
+    for op in ("search", "get", "members", "record_lists"):
+        assert ec.juger("hubspot_list", {"op": op}) == ("lire", None), op
+    for op in ("add_members", "create"):
+        assert ec.juger("hubspot_list", {"op": op}) == ("ecrire", f"hubspot_list:{op}"), op
+    for op in ("update", "remove_members", "clear_members",
+               "copy_from", "delete", "restore"):
+        assert ec.juger("hubspot_list", {"op": op})[0] == "refus", op
+    assert {d for d in ec.declarables() if d.startswith("hubspot_list")} == {
+        "hubspot_list:add_members", "hubspot_list:create"}
+
+
+def test_add_members_d_une_liste_hubspot_n_y_retire_rien():
+    """`add_members` prend aussi `remove_record_ids` : en recette, l'op déclarée « ajout »
+    qui retirerait des membres est refusée ; vide ou absent, elle passe."""
+    sens, message = ec.juger("hubspot_list", {"op": "add_members", "record_ids": ["1"],
+                                               "remove_record_ids": ["2"]})
+    assert sens == "refus" and "remove_record_ids" in message
+    for vide in (None, []):
+        assert ec.juger("hubspot_list", {"op": "add_members", "record_ids": ["1"],
+                                         "remove_record_ids": vide})[0] == "ecrire"
+
+
+def test_le_lot_d_une_liste_hubspot_se_compte_fiche_par_fiche():
+    """`record_ids` est le lot de `create` et d'`add_members` : `max_writes` le compte
+    fiche par fiche, et un lot hors bornes est refusé — jamais un lot entier pour une
+    écriture."""
+    from oto_mcp.recipes.pont import MAX_FICHES_PAR_APPEL, _fiches
+    lot = ec.lot_de("hubspot_list")
+    assert lot == "record_ids"
+    assert _fiches({"op": "add_members", "record_ids": ["1", "2", "3"]}, lot) == 3
+    assert _fiches({"op": "add_members", "record_ids": "1"}, lot) is None
+    assert _fiches({"op": "add_members", "record_ids": []}, lot) == 0
+    assert _fiches({"op": "add_members",
+                    "record_ids": ["x"] * (MAX_FICHES_PAR_APPEL + 1)}, lot) \
+        == MAX_FICHES_PAR_APPEL + 1
+    assert ec.lot_de("allo_act") is None
+
+
 def test_une_recette_lit_les_watch_lists_les_desinscriptions_et_les_fiches_lemlist():
     """Lire les prises d'une watch list, la liste de désinscription et les fiches du CRM
     lemlist avant de pousser : des lectures, sans déclaration. Tout ce qui crée, modifie,
@@ -176,3 +220,41 @@ def test_max_sends_est_un_entier_positif_ou_absent():
     with pytest.raises(Exception) as e:
         code.valider(corps)
     assert "max_sends" in str(e.value.problemes)
+
+
+def test_au_pont_le_lot_d_une_liste_hubspot_mord_sur_max_writes(monkeypatch):
+    """Au pont, `max_writes=2` : un `add_members` de trois fiches n'est pas joué, un de
+    deux l'est et compte deux écritures ; `remove_record_ids` n'atteint jamais l'outil."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from oto_mcp.recipes import pont
+    from oto_mcp.tools import meta
+
+    joues: list = []
+
+    async def resoudre(fastmcp, outil):
+        return SimpleNamespace(name=outil, parameters={"properties": {"op": {}}})
+
+    async def executer(tool, sub, outil, arguments):
+        joues.append(arguments)
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(meta, "resoudre_outil", resoudre)
+    monkeypatch.setattr(pont, "_executer", executer)
+    compteur = pont.compteur_neuf()
+    appeler = pont.appeleur_de_recette(
+        None, "sub-recette", datastore=None, ecrire=True,
+        ecritures=frozenset({"hubspot_list:add_members"}), max_ecritures=2,
+        compteur=compteur)
+    trois = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                 "record_ids": ["1", "2", "3"]}))
+    assert trois["code"] == "budget_exhausted" and joues == []
+    retire = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                  "record_ids": ["1"],
+                                                  "remove_record_ids": ["2"]}))
+    assert retire["code"] == "write_op_not_allowed" and joues == []
+    deux = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                "record_ids": ["1", "2"]}))
+    assert deux == {"ok": True, "result": {}}
+    assert compteur["writes"] == {"hubspot_list:add_members": 2}

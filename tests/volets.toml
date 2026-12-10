@@ -67,6 +67,8 @@ tests = [
   "tests/test_decrits.py",
   "tests/test_decrits_consentement.py",
   "tests/test_decrits_carte_drive.py",
+  # Chaque jeton de contexte accepté par chaque outil servi : un outil neuf, où qu'il naisse.
+  "tests/test_jetons_de_contexte_acceptes.py",
 ]
 
 [complete]

@@ -27,7 +27,7 @@ CTX = ResolvedCtx(sub=LECTEUR, org_id=43, channel="rest")
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 MANIFEST = {
     "tables": {"leads": {"table": "12", "fields": ["name", "status"],
-                         "set": {"status": ["ok", "no"]}, "add": ["name"]}},
+                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"]}},
     "agents": {"enrich": {"id": 9, "run": True, "input": True},
                "watch": {"id": 10, "run": False, "input": False}},
 }
@@ -73,7 +73,7 @@ def s(monkeypatch):
     monkeypatch.setattr(C, "org_de_l_app", lambda app: ORG)
     monkeypatch.setattr(C, "tableau_de_l_org", lambda ns, org: org == ORG)
     monkeypatch.setattr(R, "_update_row", lambda ctx, inp: rec["update"].append((ctx.sub, inp)) or {
-        "_id": inp.row_id, "_revision": "2", "name": "A", "status": inp.patch["status"], "email": "x"})
+        "_id": inp.row_id, "_revision": "2", "name": "A", "status": "ok", "email": "x", **inp.patch})
     monkeypatch.setattr(R, "_append_row", lambda ctx, inp: rec["append"].append((ctx.sub, inp)) or {
         "_id": "r9", "_revision": "1", **inp.row})
     monkeypatch.setattr(db, "get_trigger", lambda tid, org: {"id": tid, "org_id": org,
@@ -416,6 +416,17 @@ def test_run_result_seulement_pour_un_run_du_lecteur(s):
 def test_les_runs_d_un_agent_que_l_auteur_ne_voit_plus(s):
     s["niveaux"][(AUTEUR, 10)] = None
     assert refus(call, action="agent_runs", agent="watch").code == "app_author_lost_access"
+
+
+def test_un_champ_texte_libre_prend_toute_chaine_bornee(s):
+    """`set: {email: "text"}` : texte libre, borné, le vide efface ; même jeton, même résumé."""
+    texte = dict(ECRIRE, field="email", value="contact@exemple.test")
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **texte))["summary"]
+    assert r["content"] == {"set": {"email": "contact@exemple.test"}}
+    assert refus(consent, **{**texte, "value": "x" * (C.MAX_TEXTE_LIBRE + 1)}).code == "value_too_long"
+    assert refus(consent, **{**texte, "value": None}).code == "value_required"
+    assert refus(consent, **{**texte, "expected_revision": None}).code == "revision_required"
+    C._consent(CTX, C.AppCallInput(app_id=5, **{**texte, "value": ""}))
 
 
 # ── Images connues : ce que la page écrit n'apprend aucune adresse (#images) ──
