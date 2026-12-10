@@ -99,8 +99,8 @@ def test_the_reader_and_the_actor_are_mounted_on_the_real_registry():
     tools = {t.name: t for t in asyncio.run(m._list_tools())}
     assert "apollo_task" not in tools
     assert namespace_of("apollo_tasks") == "apollo"
-    assert tools["apollo_tasks"].annotations.readOnlyHint is True
-    assert tools["apollo_act"].annotations.readOnlyHint is False
+    assert tools["apollo_tasks"].annotations.read_only_hint is True
+    assert tools["apollo_act"].annotations.read_only_hint is False
     op = tools["apollo_act"].parameters["properties"]["op"]
     assert set(op["enum"]) == {"send_email", "create_task"}
 
