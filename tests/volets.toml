@@ -647,8 +647,11 @@ sources = [
   "oto_mcp/capabilities/apps.py",
   "oto_mcp/capabilities/apps_manifeste.py",
   "oto_mcp/capabilities/apps_appel.py",
+  "oto_mcp/capabilities/apps_roles.py",
+  "oto_mcp/capabilities/apps_sections.py",
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
+  "oto_mcp/capabilities/apps_source.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
@@ -755,14 +758,17 @@ sources = [
   "oto_mcp/file_*.py",
   "oto_mcp/csv_*.py",
   "oto_mcp/media_store.py",
+  "oto_mcp/retrait_seau.py",
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
   "oto_mcp/large_uploads.py",
+  "oto_mcp/liens_fichiers.py",
   "oto_mcp/fichiers_echus.py",
   "oto_mcp/capabilities/uploads.py",
   "oto_mcp/api/uploads.py",
   "oto_mcp/api/upload_page.py",
   "oto_mcp/api/media.py",
+  "oto_mcp/api/fichiers.py",
   "oto_mcp/db/upload_tokens.py",
   "oto_mcp/tools/lecture.py",
   "oto_mcp/tools/images_base64.py",
@@ -770,6 +776,7 @@ sources = [
 ]
 tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
          "tests/test_transit.py", "tests/test_large_uploads.py",
+         "tests/**/test_liens_fichiers*.py",
          "tests/test_migration_20261202_file_expiry.py",
          "tests/test_migration_20261202_large_upload_slots.py"]
 
@@ -845,6 +852,11 @@ sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
 
 [[volet]]
+nom = "pipecorn (receveur des imports)"
+sources = ["oto_mcp/pipecorn_receiver.py"]
+tests = ["tests/**/test_pipecorn*.py"]
+
+[[volet]]
 nom = "carte de connexion d'un connecteur"
 # La face visuelle d'`oto_connector op=setup_link` : la carte « Connecter » (app Prefab).
 sources = ["oto_mcp/tools/connector_app.py"]
@@ -882,5 +894,8 @@ sources = [
   "oto_mcp/capabilities/lectures_sensibles.py",
   "oto_mcp/db/lectures_sensibles.py",
   "oto_mcp/db/schema/lectures_sensibles.py",
+  # Appel d'une personne dans sa session, ou non : lit `garde.appel_indirect`. Les tests
+  # qui l'importent (`test_silae_act.py`) suivent d'eux-mêmes.
+  "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]

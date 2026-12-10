@@ -143,7 +143,7 @@ embed la requête hors boucle → `search.search(query_embedding=…)` ajoute la
 `page`/`matched_by='semantic'`, la fusion RRF DÉDUPLIQUE (kind,ref) + SOMME les rangs
 (une page trouvée par les deux remonte ; passage lexical conservé). **Dégradation
 gracieuse** : sans `MISTRAL_API_KEY` ou sur échec → lexical seul, jamais un prérequis.
-pgvector 0.8.2 sur otomata-main (`CREATE EXTENSION vector` AVANT `_SCHEMA` car halfvec en
+pgvector 0.8.2 sur l'instance PG managée (`CREATE EXTENSION vector` AVANT `_SCHEMA` car halfvec en
 dépend). Le **golden set** cale désormais la QUALITÉ (plus le *si*).
 
 ## Ce que l'indexation dépense (23/11/2026)

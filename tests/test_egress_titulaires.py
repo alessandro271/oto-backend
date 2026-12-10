@@ -476,6 +476,9 @@ _SORTIES_ADMISES = {
     ("oto_mcp/capabilities/copilot/modele.py", "httpx"): "hôte fixe de l'API du modèle",
     ("oto_mcp/routine_fire.py", "requests"): "hôte fixe de l'API du modèle",
     ("oto_mcp/embeddings.py", "httpx"): "hôte fixe du service d'embeddings",
+    ("oto_mcp/api/fichiers.py", "httpx"):
+        "le stockage objet de l'instance (`OTO_MCP_S3_ENDPOINT`), sur une URL qu'elle vient "
+        "de présigner elle-même — la destination de boto, jamais une adresse d'appelant",
     ("oto_mcp/apify_releve.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/tools/apify.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/auth/annuaire.py", "requests"):

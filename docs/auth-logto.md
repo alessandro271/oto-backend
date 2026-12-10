@@ -398,7 +398,7 @@ secondaires, vide = no-op), resource Logto dédiée, PRM Host-aware
 
 Env requis : `LOGTO_ENDPOINT`, `MCP_AUDIENCE`, `OTO_MCP_PUBLIC_URL`,
 `OTO_MCP_ADMIN_SUB` (le sub Logto du compte admin **canonique**, pas celui du
-dual-sub gmail), `OTO_MCP_LOGTO_M2M_*` (M2M dédié à l'administration de l'annuaire). S3 Scaleway (`OTO_MCP_S3_*`, bucket `oto-media`)
+dual-sub gmail), `OTO_MCP_LOGTO_M2M_*` (M2M dédié à l'administration de l'annuaire). S3 Scaleway (`OTO_MCP_S3_*`, bucket média)
 pour les avatars/logos. Tous ces secrets sont dans SOPS `projects/oto-mcp.yaml`.
 
 ## L'inscription des clients MCP : CIMD, chez Logto (20/10/2026)
@@ -664,7 +664,7 @@ jeton API (`oto_`), jeton sans le claim ou d'une autre forme qu'un booléen (jou
 > `mcp.oto.cx`** (:9103, audience canonique `mcp.oto.cx/mcp`, dashboard `manage.oto.cx`) et
 > **PREPROD = `mcp.oto.ninja`** (:9105, audience `mcp.oto.ninja/mcp`, dashboard `manage.oto.ninja`).
 > DB découplée (backends inchangés, seuls domaines/audiences/dashboards ont basculé ; prod
-> reste sur `otomata-main`). ⚠️ **Logto = 2 instances** : la vraie prod/preprod = **`auth.oto.ninja`**
+> reste sur l'instance PG managée). ⚠️ **Logto = 2 instances** : la vraie prod/preprod = **`auth.oto.ninja`**
 > (creds SOPS `LOGTO_NINJA_MGMT_*`), PAS `auth.oto.zone`. Les mentions `mcp.oto.ninja=prod`
 > ailleurs dans ce fichier sont **antérieures au cutover**.
 >
