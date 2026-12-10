@@ -683,6 +683,12 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # indifférent entre elles.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_OUTILS_PLATEFORME):
         conn.execute(runner_triggers.DDL_COLONNE_OUTILS_PLATEFORME)
+    # L'effort de raisonnement déclaré par l'agent ou le passage — le même que pose la
+    # révision `20261209_0735_effort_agents` : ordre indifférent entre elles.
+    if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_EFFORT):
+        conn.execute(runner_triggers.DDL_COLONNE_EFFORT)
+    if _colonne_absente(conn, "runner_fleets", runner_fleets.COLONNE_EFFORT):
+        conn.execute(runner_fleets.DDL_COLONNE_EFFORT)
     # Les webhooks qu'oto a inscrits chez la source d'un agent — la même que pose la
     # révision `0072` : ordre indifférent entre elles.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_HOOK_SOURCES):

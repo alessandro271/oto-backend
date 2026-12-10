@@ -65,6 +65,9 @@ def test_l_exemple_est_conforme(doc):
      "DATABASE_URL n'est pas un secret facultatif"),
     (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_EXPORT_CLE_CIBLE"]),
      "OTO_EXPORT_CLE_CIBLE n'est pas un secret facultatif"),
+    # Secret conditionnel : tiré dès que `OTO_FERME_URL` est posée, il ne se déclare pas.
+    (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_FERME_TOKEN"]),
+     "OTO_FERME_TOKEN n'est pas un secret facultatif"),
 ])
 def test_chaque_ecart_est_nomme(doc, modifier, attendu):
     modifier(doc)
@@ -168,3 +171,12 @@ def test_la_ligne_de_commande(doc, tmp_path, capsys):
     mauvaise.write_text("{")
     assert decl.main(["d", "verifier", str(mauvaise)]) == 1
     assert "déclaration illisible" in capsys.readouterr().err
+
+
+def test_la_ferme_est_facultative(doc):
+    """Une instance qui a sa ferme la déclare (l'exemple) ; une instance sans ferme ne
+    déclare rien, et c'est conforme : l'abonnement personnel n'y est pas proposé."""
+    assert "OTO_FERME_URL" not in decl.exigees_dans_env()
+    for r in doc["roles"].values():
+        r["env"].pop("OTO_FERME_URL", None)
+    assert decl.valider(copy.deepcopy(doc)) == doc

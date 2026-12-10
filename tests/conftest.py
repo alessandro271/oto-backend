@@ -159,6 +159,12 @@ _BASE_D_ENVIRONNEMENT = {
     # Le ménage d'une file vide à chaque sondage : les bancs constatent ses effets en
     # un claim. Son intervalle a son propre banc (`test_claim_sondage_a_vide_db.py`).
     "OTO_RUNNER_MENAGE_S": "0",
+    # Une instance QUI A SA FERME : l'abonnement personnel y est proposé, comme avant
+    # que les deux variables deviennent facultatives. L'adresse ne résout nulle part —
+    # les bancs doublent les gestes de la ferme. L'instance sans ferme a ses bancs
+    # (`test_ferme_facultative.py`), qui retirent les deux.
+    "OTO_FERME_URL": "http://ferme.exemple.test:8190",
+    "OTO_FERME_TOKEN": "jeton-de-banc",
 }
 
 
