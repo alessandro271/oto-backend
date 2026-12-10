@@ -35,6 +35,11 @@ DDL_COLONNE_OUTILS_PLATEFORME = (
 COLONNE_HOOK_SOURCES = "hook_sources"
 DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                             f"{COLONNE_HOOK_SOURCES} JSONB")
+# L'effort de raisonnement que l'agent DÉCLARE (`runner_models.efforts_admis`), qui
+# l'emporte sur celui du catalogue : posée par la révision `20261209_0735_effort_agents`
+# ET par le démarrage, sous garde de catalogue — même DDL. NULL = celui du catalogue.
+COLONNE_EFFORT = "effort"
+DDL_COLONNE_EFFORT = f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 # La date du dernier CHANGEMENT d'un agent — allumé, éteint, horaire, réglage, adresse,
 # propriétaire (docs/runner-et-automatisations.md §Dater un changement) : posée par la
 # révision `20261023_1033_trigger_updated_at` ET par le démarrage, sous garde de
@@ -137,7 +142,7 @@ def poser_partage_par_defaut(org_id: int, valeur: Optional[dict]) -> bool:
 _COLS = ("id, org_id, sub, label, folder, procedure, project_id, tools, "
          "outils_plateforme AS platform_tools, "
          "input, max_steps, "
-         "max_tokens, max_run_seconds, model, kind, payload_mode, payload_fields, max_per_hour, fraicheur_s, "
+         "max_tokens, max_run_seconds, model, effort, kind, payload_mode, payload_fields, max_per_hour, fraicheur_s, "
          "cron, tz, enabled, next_due, last_enqueued_at, created_at, updated_at, hook_auth, "
          "(hook_signing_secret_enc IS NOT NULL) AS signing_secret_set, "
          "max_per_day, hook_slug, hook_sources, updated_by, "
@@ -167,6 +172,7 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
                    max_tokens: Optional[int] = None,
                    max_run_seconds: Optional[int] = None,
                    model: Optional[str] = None,
+                   effort: Optional[str] = None,
                    kind: str = "schedule",
                    payload_mode: str = "ignore",
                    payload_fields: Optional[dict] = None,
@@ -185,16 +191,16 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
             f"""
             INSERT INTO runner_triggers
                    (org_id, sub, label, procedure, project_id, tools, input,
-                    max_steps, max_tokens, max_run_seconds, model, kind, payload_mode,
+                    max_steps, max_tokens, max_run_seconds, model, effort, kind, payload_mode,
                     payload_fields, max_per_hour, fraicheur_s, cron, tz, next_due,
                     max_per_day, enabled)
-            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s,
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s,
                     %s::jsonb, %s, %s, %s, %s, %s, %s, %s)
             RETURNING {_COLS}
             """,
             (org_id, sub, label, procedure, project_id,
              json.dumps(list(tools), ensure_ascii=False), input, max_steps,
-             max_tokens, max_run_seconds, model, kind, payload_mode,
+             max_tokens, max_run_seconds, model, effort, kind, payload_mode,
              json.dumps(payload_fields, ensure_ascii=False) if payload_fields else None,
              max_per_hour, fraicheur_s, cron, tz, next_due, max_per_day, enabled),
         ).fetchone()
@@ -638,7 +644,8 @@ def update_trigger(trigger_id: int, org_id: int, champs: dict[str, Any], *,
                  # capacité (`capabilities/_outils_plateforme`), jamais par cette
                  # écriture.
                  "outils_plateforme",
-                 "max_tokens", "max_run_seconds", "model", "cron", "tz", "enabled", "next_due",
+                 "max_tokens", "max_run_seconds", "model", "effort", "cron", "tz", "enabled",
+                 "next_due",
                  # Le webhook. ⚠️ `kind` n'y est PAS : un déclencheur ne change pas
                  # de coup d'envoi en cours de route — ce serait un autre agent, et
                  # la bascule laisserait derrière elle soit un cron orphelin, soit
