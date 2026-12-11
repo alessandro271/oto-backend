@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261210_1200_favoris_apps"
+_PRECEDENTE = "20261210_1800_valeurs_a_remplir"
 _REVISION = "20261210_1900_lect_voie_compte"
 _COLONNES = ("compte", "voie")
 
