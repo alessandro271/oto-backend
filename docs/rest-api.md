@@ -1196,7 +1196,11 @@ PATCH /api/me/runs/{run_id} {outcome, note?}       → {outcome, rows_released}
   son palier (`guide_scope` : `user`, `org` ou `group`), résolus comme la lecture par nom
   — ma copie perso en service d'abord, puis l'org, l'équipe active en complément
   (`tools/guide_run.empreinte_de_procedure`, #1156). Clore rend les lignes que le run tenait encore (`rows_released`, `0` écrit), et
-  seul le propriétaire clôt.
+  seul le propriétaire clôt. Un `run_id` jamais ouvert est refusé `404 run_not_found` ; la
+  face MCP (`run_finish`) le refuse aussi (`run_not_found`), au vu de
+  la pile de session, de l'index, du fait `run_start` ou d'une ligne qu'il tient (`db.run_connu`) — elle répondait
+  `ok` à toute chaîne et posait l'issue sur le travail hébergé. Une base illisible laisse
+  passer la clôture.
 - **L'issue** vaut `done` · `partial` · `failed` · `blocked` (`run_status.OUTCOMES`, même
   règle que `run_finish` : `run_status.refus_de_cloture`). `partial` = terminé proprement
   mais pas tout fait : la `note` est alors exigée et dit ce qui est fait et ce qui reste

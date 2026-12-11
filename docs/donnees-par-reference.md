@@ -103,6 +103,25 @@ porte que son appel au connecteur (`tools/lemlist_lignes.py`, `tools/hubspot_lig
   frappe dans la correspondance — une colonne libre vide sur tout le lot, elle, est
   connue), une liste HubSpot `DYNAMIC`, la propriété de rapprochement absente de la
   correspondance. `dry_run` lit et vérifie sans rien envoyer.
+- **Les colonnes de RETOUR (`id_column`, `status_column`) sont préparées AVANT tout
+  envoi**, `dry_run` compris (`par_reference.colonnes_de_retour`). Jugée après l'envoi,
+  une colonne de retour qui ne s'écrit pas laissait chaque fiche créée chez le
+  connecteur puis l'écriture en retour refusée sur CHAQUE ligne : des fiches qu'aucune
+  ligne ne connaît, repoussées au tour suivant. Les tableaux ne déclarent presque
+  jamais ces colonnes (mesuré sur 30 jours : la quasi-totalité des appels), d'où la
+  décision du 11/12/2026 :
+  - **non déclarée** : l'outil la DÉCLARE (type `text`), par `patch_schema` — le chemin
+    de `data_patch_schema`, ses gardes et ses droits, rien d'élargi. `dry_run` n'écrit
+    rien et l'annonce (`would_create_columns`) ; sinon le reçu dit `created_columns`.
+    Si la déclaration est refusée, `push_rows_unknown_columns` nomme les colonnes à
+    déclarer, et rien n'est envoyé ;
+  - **déclarée mais fermée** à l'appel (`readonly`, formule, `agent_access` `"read"`
+    ou `"none"` sur la face agent) : `push_rows_closed_columns`, rien n'est envoyé.
+    Jugé sur le schéma STOCKÉ : une colonne masquée aux agents n'est jamais
+    « redéclarée » (la fusion par clé réécrirait son type).
+
+  Le code d'un refus d'écriture en retour est préfixé `writeback_` une seule fois
+  (`code_de_retour`).
 - **Budget d'horloge** de 30 s par lot : au-delà, reçu partiel (`stopped:
   "time_budget"`), le reste attend l'appel suivant — jamais un appel coupé sans reçu.
 - **HubSpot rapproche sans deviner** : UNE recherche `IN` par lot sur la propriété

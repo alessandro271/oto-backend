@@ -194,6 +194,70 @@ def colonnes_inconnues(lot: Lot, colonnes) -> list[str]:
                    and not (ns_id is not None and db.datastore_has_column(int(ns_id), c))})
 
 
+def colonnes_de_retour(lot: Lot, types: dict, *, dry_run: bool) -> list[str]:
+    """Prépare les colonnes d'ÉCRITURE EN RETOUR (id, état) AVANT tout envoi au
+    connecteur, `dry_run` compris, et rend celles que ce geste déclare (ou déclarerait).
+
+    `types` = `{colonne: type}` — le type que l'écriture en retour attend. Jugée après
+    l'envoi, une colonne de retour qui ne s'écrit pas laisse une fiche chez le
+    connecteur qu'AUCUNE ligne ne connaît, repoussée au tour suivant. Deux cas :
+
+    - **déclarée mais fermée** à cet appel (`readonly`, formule, ou `agent_access`
+      `"read"`/`"none"` sur la face agent — la règle même de l'écriture,
+      `champs_reserves`) : refus `push_rows_closed_columns`, rien n'est envoyé ;
+    - **non déclarée** : l'outil la DÉCLARE (décision du 11/12/2026 — les tableaux ne
+      déclaraient presque jamais leurs colonnes de suivi, et l'écriture en retour
+      échouait sans bruit). Par `patch_schema`, le chemin de `data_patch_schema`, avec
+      ses gardes et ses droits : rien n'est élargi. Si l'appelant ne peut pas déclarer,
+      refus `push_rows_unknown_columns` qui nomme les colonnes à déclarer. En `dry_run`,
+      rien n'est écrit : les colonnes sont seulement annoncées.
+
+    Jugé sur le schéma STOCKÉ, pas sur le schéma servi : une colonne masquée aux agents
+    manque au second, et la « déclarer » réécrirait son type par la fusion par clé."""
+    from . import schema as dsv2
+    from .acces_agent import appel_d_agent, fermees as fermees_aux_agents
+    from .colonnes_non_declarees import declarees
+    from .errors import DatastoreForbidden
+    voulues = {c: t for c, t in types.items() if c}
+    stocke = lot.store._schema_of(lot.store._resolve(lot.adresse))
+    connues = declarees(stocke)
+    closes = set(dsv2.readonly_fields(stocke)) | (
+        set(fermees_aux_agents(stocke) or ()) if appel_d_agent() else set())
+    fermees = sorted(c for c in voulues if c in connues and c in closes)
+    if fermees:
+        raise refus("push_rows_closed_columns",
+                    f"write-back columns this call cannot write: {', '.join(fermees)}. "
+                    "Pass `id_column` / `status_column` naming writable columns. "
+                    "Nothing was sent.", columns=fermees)
+    manquantes = [c for c in voulues if c not in connues]
+    if manquantes and not dry_run:
+        try:
+            lot.store.patch_schema(lot.adresse, fields=[
+                {"key": c, "type": voulues[c]} for c in manquantes])
+        except (ValueError, DatastoreReadOnly, DatastoreForbidden) as e:
+            logger.info("push_rows: write-back columns not declared on %s (%s)",
+                        lot.adresse, type(e).__name__)
+            raise refus("push_rows_unknown_columns",
+                        "write-back columns not declared on the table, and this call "
+                        f"cannot declare them: {', '.join(manquantes)}. Ask the table's "
+                        "owner to declare them (data_patch_schema, type "
+                        "text), or pass `id_column` / `status_column` naming declared "
+                        "columns. Nothing was sent.", columns=manquantes) from None
+    return manquantes
+
+
+def colonnes_annoncees(declarees: list[str], *, dry_run: bool) -> dict:
+    """Ce que le reçu dit des colonnes de retour déclarées par le geste — la même clé
+    que `waterfall_rows` : `would_create_columns` à blanc, `created_columns` sinon."""
+    return {("would_create_columns" if dry_run else "created_columns"): declarees}
+
+
+def code_de_retour(code: str) -> str:
+    """Le code d'un refus d'écriture en retour, préfixé UNE fois : `code_du_refus`
+    rend déjà `writeback_refused`, que `writeback_{code}` doublait."""
+    return code if code.startswith("writeback_") else f"writeback_{code}"
+
+
 def valeur(ligne: dict, colonne: str) -> Any:
     """La valeur d'une case, `None` si elle est vide — `"@empty"` (« cherché, rien
     trouvé ») compris : ce n'est pas une donnée à pousser."""

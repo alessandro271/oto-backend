@@ -194,6 +194,33 @@ def procedures_permises(org_id: Optional[int], sub: Optional[str],
     return permises
 
 
+def _pourquoi_pas(org_id: Optional[int], sub: Optional[str], voulu: str, racine: str,
+                  permises: dict[str, Optional[str]]) -> str:
+    """Sync (base) : POURQUOI `voulu` n'est pas dans l'ensemble — chemin de refus
+    seulement. Le refus disait « ni la procédure du travail ni une qu'elle nomme » quelle
+    que soit la cause, et quatre causes différentes s'y lisaient pareil : un GUIDE cité
+    comme une procédure, une procédure nommée dans une DESCRIPTION au lieu d'un corps,
+    une procédure citée au-delà de la borne, un slug deviné. Chacune a son geste ; le
+    refus dit lequel. La règle ne change pas."""
+    citants = [s for s, p in permises.items() if p is not None
+               and voulu in _citees((_resolue(org_id, sub, s)[1] or {}).get("body_md"))]
+    existe = palier_servi(org_id, sub, voulu) is not None
+    if citants and existe:
+        return (f"`{voulu}` is named in `{citants[0]}`, but the procedures a job reads "
+                f"stop at {PROFONDEUR_MAX} hops and {PROCEDURES_MAX} procedures, and it "
+                f"lies beyond: a person must name it in the job's procedure, `{racine}`.")
+    if citants:
+        return (f"`{voulu}` is named in `{citants[0]}`, but it is not a procedure of "
+                "this org or of the agent's owner (a guide, a team procedure or a typo): "
+                "only procedures are read here.")
+    if existe:
+        return (f"`{voulu}` exists, but no procedure this job reads names it in "
+                "backticks in its BODY (a description or summary does not count, and "
+                "linking a project grants nothing): a person must add "
+                f"`` `{voulu}` `` to the body of `{racine}` or of one it names.")
+    return f"No procedure `{voulu}` exists in this org or among the agent owner's."
+
+
 def procedure_du_travail() -> tuple[bool, Optional[str]]:
     """Sync (base) : `(sous_delegation, slug)` — le slug de la procédure du travail de la
     requête, None si le travail n'en a pas (ou est introuvable)."""
@@ -224,8 +251,8 @@ def borner(ctx: ResolvedCtx, inp) -> Optional[dict[str, Optional[str]]]:
     if inp.op == "get":
         voulu = org_store.normalize_slug(inp.slug or "")
         if voulu not in permises:
-            raise _refus(f"`{inp.slug}` is neither this job's procedure (`{slug}`) nor "
-                         "one it names.", permises)
+            raise _refus(_pourquoi_pas(ctx.org_id, ctx.sub, voulu, slug, permises),
+                         permises)
         palier = permises[voulu]
         if inp.scope is not None and inp.scope != palier:
             raise _refus(f"`scope='{inp.scope}'` is not where `{voulu}` resolves "

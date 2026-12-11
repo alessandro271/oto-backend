@@ -360,7 +360,7 @@ hubspot_object	add_note associations create delete get list merge search update	
 hubspot_owners	-	99334726611ccf58
 hubspot_pipeline	get list	040ec5ffc0b3e249
 hubspot_property	create delete get groups list update	ab96d7bc74dbf04f
-hubspot_push_rows	-	c28e63b876b09c11
+hubspot_push_rows	-	8b69991d37d821f5
 hubspot_visits	companies contacts event_types page_views	2171f4f72120422a
 hunter_domain_search	-	401adcea8eb89398
 hunter_email_finder	-	af18718078a5820e
@@ -427,7 +427,7 @@ lemlist_launch_lead	-	b19e3816a4b3f9fa
 lemlist_lead	delete get import_crm interested list not_interested pause resume unsubscribe update upload_audio vars_delete vars_update	001a5346d251b8f7
 lemlist_list_campaigns	-	760775c6ee4684ff
 lemlist_mailbox	connect disconnect lemwarm lemwarm_pause lemwarm_start lemwarm_update test	d3abed1ef259892e
-lemlist_push_rows	-	9c0e25390b020090
+lemlist_push_rows	-	861f356e42d877d9
 lemlist_schedule	associate create delete for_campaign get list update	403939940042c245
 lemlist_sequence	ab_create ab_delete ab_get ab_update ab_winner add_step delete_step get update_step	b9708663a1ac2982
 lemlist_status	-	99334726611ccf58

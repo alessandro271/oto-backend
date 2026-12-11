@@ -423,7 +423,7 @@ async def fill_rows(mcp: FastMCP, ns: str, *, datastore, inputs: dict, output: d
         for rid in rids:
             code = await run_in_threadpool(_ecrire_par, fournisseur, lot, rid, patch)
             if code:
-                recu.echec(rid, f"writeback_{code}")
+                recu.echec(rid, pr.code_de_retour(code))
             else:
                 recu.compter(cle)
 
