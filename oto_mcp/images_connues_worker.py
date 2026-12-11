@@ -61,7 +61,7 @@ def copier(img: dict) -> str:
     """Une adresse : télécharger, juger, déposer, conclure. Rend l'état écrit
     (`copiee`, `refusee`, ou `a_copier` quand elle reviendra)."""
     from . import media_store
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools.web import _MAX_FETCH_BYTES, _fetch_http
 
     empreinte, url, essais = img["empreinte"], img["url"], int(img.get("essais") or 1)
@@ -76,7 +76,7 @@ def copier(img: dict) -> str:
 
     try:
         res = _fetch_http(url, deadline_s=_DELAI_S)
-    except McpError as e:
+    except ErreurAmont as e:
         # La garde d'egress : une adresse interne ne devient jamais publique.
         reg.conclure(empreinte, reg.REFUSEE, f"egress: {e}")
         return reg.REFUSEE

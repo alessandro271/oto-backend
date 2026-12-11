@@ -175,7 +175,7 @@ def test_dry_run_checks_everything_and_calls_nothing(client):
 
 def test_the_tool_is_declared_acting():
     ann = _tool().annotations
-    assert ann.readOnlyHint is False and ann.destructiveHint is True
+    assert ann.read_only_hint is False and ann.destructive_hint is True
 
 
 def test_read_is_the_default_level_and_covers_no_entry():

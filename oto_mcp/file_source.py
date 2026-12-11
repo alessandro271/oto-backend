@@ -110,7 +110,7 @@ def _from_outlook(src: dict, max_bytes: int) -> ResolvedFile:
         raise FileSourceError("source outlook : `mailbox` est l'adresse de la boîte "
                               "partagée ou déléguée où la pièce a été lue.")
     boite = boite.strip() if boite is not None else None
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import _microsoft_graph as graph
     try:
         piece, data = graph.read_mailbox(
@@ -119,7 +119,7 @@ def _from_outlook(src: dict, max_bytes: int) -> ResolvedFile:
                                             filename=str(nom) if nom else None,
                                             max_bytes=max_bytes, mailbox=boite),
             boite, account=compte or None)
-    except McpError as e:
+    except ErreurAmont as e:
         raise FileSourceError(f"source outlook : {e.error.message}") from None
     return ResolvedFile(data, os.path.basename(piece.get("name") or "") or str(nom or aid),
                         piece.get("contentType") or "application/octet-stream")
@@ -324,11 +324,11 @@ def _from_api(src: dict, max_bytes: int) -> ResolvedFile:
         raise FileSourceError("source api : `params` doit être un objet.")
     import requests
 
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import api as connecteur_api
     try:
         client = connecteur_api._client()
-    except McpError as e:
+    except ErreurAmont as e:
         raise FileSourceError(f"source api : {e.error.message}") from None
     try:
         data, ctype = client.get_raw(path, params, max_bytes=max_bytes)
@@ -379,7 +379,7 @@ def _from_unipile(src: dict, max_bytes: int) -> ResolvedFile:
     que vers l'instance qui la porte : redirection refusée (elle l'emporterait)."""
     from urllib.parse import quote, urlsplit
 
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import unipile as messagerie
     canal, url = src.get("channel"), src.get("url")
     provider = messagerie.UNIPILE_CHANNELS.get(str(canal or "").lower())
@@ -393,7 +393,7 @@ def _from_unipile(src: dict, max_bytes: int) -> ResolvedFile:
             "pièce jointe lue (`attachments[].source`).")
     try:
         client = messagerie.unipile_client(provider)
-    except McpError as e:
+    except ErreurAmont as e:
         raise FileSourceError(f"source unipile : {e.error.message}") from None
     p = urlsplit(url)
     compte = quote(client.account_id(), safe="")

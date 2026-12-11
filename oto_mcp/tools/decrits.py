@@ -63,7 +63,7 @@ from typing import Any, Iterator, NamedTuple, Optional
 
 import requests
 from fastmcp import FastMCP
-from fastmcp.tools.tool import Tool, ToolResult
+from fastmcp.tools import Tool, ToolResult
 from jsonschema import Draft202012Validator
 from mcp.types import INVALID_PARAMS, ErrorData
 from pydantic import PrivateAttr
