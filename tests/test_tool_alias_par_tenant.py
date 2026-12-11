@@ -624,17 +624,25 @@ async def test_le_primaire_qui_declare_un_prefixe_liste_les_noms_du_produit(
 async def test_le_primaire_voit_l_ancien_nom_marque_deprecie_sans_date(
         primaire_avec_prefixe, monkeypatch):
     from oto_mcp import deprecations
-    """`oto_<x>` reste listé à côté de `initech_<x>`, son avis en tête, SANS date de
+    """`oto_<x>` reste listé à côté de `initech_<x>`, ALLÉGÉ à l'avis seul, SANS date de
     retrait ; seuls les outils renommés sont doublés (`data_*`, `run_*`, `feedback` et
-    les connecteurs gardent un nom unique), et la prose de l'ancien cite le nouveau."""
+    les connecteurs gardent un nom unique). La description et le schéma complets ne
+    sont servis qu'une fois, sous le nouveau nom : recopiés, ils doublaient le poids de
+    la liste (+63 % sur `tools/list`)."""
     servis = await _liste_servie(monkeypatch, _SUB_PLATEFORME)
     par_nom = {t.name: t for t in servis}
     assert len(par_nom) == len(servis), "deux outils sous un même nom"
     ancien, nouveau = par_nom["oto_doc"], par_nom["initech_doc"]
-    assert ancien.description.startswith("⚠️ Ancien nom, utiliser `initech_doc`. ")
-    assert ancien.description.endswith(nouveau.description)
-    assert not re.search(r"\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2}",
-                         ancien.description.split(". ")[0])
+    assert ancien.description == (
+        "⚠️ Ancien nom, utiliser `initech_doc` (même outil, mêmes arguments).")
+    assert not re.search(r"\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2}", ancien.description)
+    assert ancien.parameters == {"type": "object", "additionalProperties": True}
+    assert ancien.output_schema is None
+    assert nouveau.parameters.get("properties"), "le schéma complet reste au nouveau nom"
+    for nom, outil in par_nom.items():
+        if nom.startswith("oto_"):
+            assert outil.description.startswith("⚠️ Ancien nom") \
+                and len(outil.description) < 200, f"{nom} recopie la prose du nouveau"
     assert ancien.title != nouveau.title, "l'annuaire les afficherait comme un seul"
     assert not nouveau.description.startswith("⚠️")
     canoniques = {t.name for t in await _test_mcp().list_tools(run_middleware=False)}
@@ -683,6 +691,40 @@ async def test_lappel_sous_l_ancien_nom_mene_au_meme_outil_et_le_dit(
     assert [c.text for c in reponses["initech_doc"].content] == ["ok"]
     assert reponses["oto_doc"].content[0].text.startswith(
         "⚠️ `oto_doc` est un ancien nom, utiliser `initech_doc`")
+
+
+@pytest.mark.asyncio
+async def test_l_ancien_nom_allege_reste_valide_par_l_outil_reel(
+        primaire_avec_prefixe, monkeypatch):
+    """Le schéma LISTÉ sous `oto_<x>` est un objet ouvert, mais l'appel atteint l'outil
+    monté : ses arguments sont validés par le schéma réel, côté serveur. Un appel
+    invalide est refusé, un appel valide est servi, l'avis en tête. Bout en bout, par
+    un vrai client MCP sur un vrai serveur porteur du middleware."""
+    from fastmcp import Client, FastMCP
+    from fastmcp.exceptions import ToolError
+
+    _comme(monkeypatch, _SUB_PLATEFORME)
+    serveur = FastMCP("essai")
+
+    @serveur.tool(name="oto_essai")
+    def _essai(n: int) -> str:
+        return f"n={n}"
+
+    serveur.add_middleware(ToolAliasMiddleware())
+    async with Client(serveur) as client:
+        listes = {t.name: t for t in await client.list_tools()}
+        assert listes["oto_essai"].inputSchema == {"type": "object",
+                                                   "additionalProperties": True}
+        assert "n" in listes["initech_essai"].inputSchema["properties"]
+        for invalides in ({"n": "pas un entier"}, {}, {"m": 1}):
+            with pytest.raises(ToolError):
+                await client.call_tool("oto_essai", invalides)
+        servi = await client.call_tool("oto_essai", {"n": 3})
+        textes = [c.text for c in servi.content]
+        assert textes[0].startswith("⚠️ `oto_essai` est un ancien nom")
+        assert "n=3" in textes
+        assert [c.text for c in (await client.call_tool("initech_essai", {"n": 4})).content] \
+            == ["n=4"]
 
 
 @pytest.mark.asyncio

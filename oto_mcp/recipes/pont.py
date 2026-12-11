@@ -245,7 +245,7 @@ def appeleur_de_recette(fastmcp, sub: Optional[str], *, datastore: Any, ecrire: 
             return {"ok": False, "code": "write_op_not_allowed", "message": nom}
         if sens == "lire":
             return await _executer(tool, sub, outil, arguments)
-        fiches = _fiches(arguments)
+        fiches = _fiches(arguments, ec.lot_de(outil))
         envoi = sens == "envoyer"
         refus = _refus_ecrire_chez_un_tiers(nom, arguments, fiches, envoi=envoi)
         if refus:
@@ -306,12 +306,13 @@ def _multiplexe(tool) -> bool:
     return "op" in (schema.get("properties") or {})
 
 
-def _fiches(arguments: dict) -> Optional[int]:
-    """Combien de fiches touche un appel qui écrit : la longueur de son lot (`items`,
+def _fiches(arguments: dict, lot: Optional[str] = None) -> Optional[int]:
+    """Combien de fiches touche un appel qui écrit : la longueur de son lot (`lot`, la
+    clé déclarée par l'outil forcé — `record_ids` d'une liste HubSpot —, sinon `items`,
     sinon `ids`, sinon `entries` — les numéros ajoutés à une file d'Allo), 1 sans lot.
     `None` = un lot qui n'est pas une liste."""
     # `entries` = file Allo seulement (`add_queue_numbers`).
-    for cle in ("items", "ids", "entries"):
+    for cle in ((lot,) if lot else ()) + ("items", "ids", "entries"):
         lot = arguments.get(cle)
         if lot is not None:
             return len(lot) if isinstance(lot, list) else None

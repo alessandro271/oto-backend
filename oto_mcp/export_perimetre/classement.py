@@ -244,6 +244,13 @@ CLASSEMENT: dict[str, Table] = {
                        "(ADR 0070 §6)",
                        destinataire=ParEntite("grantee_kind", "grantee_id")),
     "grant_counters": indirecte(Via("grants", ("grant_id",))),
+    "images_connues": instance("registre des images connues des apps et de leurs copies "
+                               "média, partagé par les orgs qui les ont apprises : il se "
+                               "réapprend sur la cible (`oto-mcp maintenance "
+                               "images-connues-reprise` pour les HTML d'app enregistrés)"),
+    "images_connues_orgs": exclue(ParOrg(), "rattachement d'une image connue à une org "
+                                  "qui l'a apprise : état de l'instance, réappris sur la "
+                                  "cible avec le registre"),
     "connector_schemas": instance("cache des schémas d'outils, reconstruit par l'instance"),
     "apollo_phone_reveals": exclue(_ORG_OU_COMPTE,
                                    "commandes de reveal Apollo de trente jours, adressées "
@@ -376,6 +383,7 @@ CLASSEMENT: dict[str, Table] = {
     "process_share_readers": indirecte(Via("process_shares", ("share_id",)),
                                        "un lecteur part avec le lien qu'il a lu"),
     "process_readers_digest_optouts": possedee(ParSub()),
+    "agent_alert_email_optouts": possedee(ParSub()),
     "scheduled_emails": possedee(Ou((ParOrg(), ParSubSansOrg("created_by")))),
     # ── commerce, légal, relances : les nôtres ─────────────────────────────────
     "org_subscriptions": exclue(ParOrg(), _COMMERCE),

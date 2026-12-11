@@ -263,8 +263,10 @@ def test_les_index_des_valeurs_sont_poses_et_valides(live):
     from oto_mcp.db._conn import _connect
     from oto_mcp.db.search import INDEX_VALEURS
 
+    from oto_mcp.db.valeurs_servies import INDEX_A_REMPLIR
+
     with _connect() as conn:
-        for index in INDEX_VALEURS:
+        for index in (*INDEX_VALEURS, INDEX_A_REMPLIR):
             assert ic.scalaire_de(conn)(index.sql_validite) is True, index.nom
 
 

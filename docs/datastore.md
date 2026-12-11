@@ -2361,8 +2361,12 @@ parallèle : 5,6 s → 53 ms).
   changement de schéma qui ne réécrit pas `data` ne change aucun texte servi ; celui qui
   le réécrit (renommage, retrait de colonne) passe par le déclencheur.
 - Le prix : une écriture calcule le texte une fois de plus (le déclencheur, en plus des
-  deux GIN d'expression). Une fois le rattrapage fini partout, retirer l'ancien
-  prédicat ET ses deux GIN (révision dédiée) rendra une écriture moins chère qu'avant.
+  deux GIN d'expression). Leur retrait se fait en deux étiquettes. La première pose
+  l'index partiel des lignes vides, `idx_datastore_rows_valeurs_a_remplir (ns_id) WHERE
+  valeurs_texte IS NULL` (révision `20261210_1800_valeurs_a_remplir`), sans rien changer
+  à la lecture. La suivante exigera cet index pour lire les colonnes, puis retirera les
+  deux GIN d'expression : sans index sur la branche « ligne vide », le planificateur ne
+  réunirait plus les branches (`BitmapOr`) et filtrerait tout le tableau.
 
 **`total_max`** (`/rows`) borne en plus le compte : au-delà, `total` vaut `total_max` et
 `total_capped: true` le dit ; absent, le total reste exact (le dashboard pagine et
@@ -4010,6 +4014,9 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   fil) ; `before_id` = le `next_before_id` précédent lit la page plus ancienne.
 - `author` est le sub, `author_email` se résout à la lecture (comme le parcours d'une
   ligne) ; `mine` et `can_delete` sont calculés pour l'appelant.
+- **Face agent** : `body` (fil, écho, aperçu `latest` des comptes) part enclos
+  (`texte_tiers.commentaire`, balise `comment-text`) ; la face REST le rend tel quel
+  (`docs/commentaires-de-procedure.md` §Face agent).
 - `GET /api/datastores/{datastore}/comments/counts?row_ids=a,b,c` (REST seule, `row_ids`
   OBLIGATOIRE, 100 au plus — virgules et/ou paramètre répété, la forme de `fields`) :
   `{row_id: n}` des commentaires vivants de ces lignes, qui existent encore, lignes à
