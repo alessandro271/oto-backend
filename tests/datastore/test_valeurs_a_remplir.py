@@ -1,4 +1,4 @@
-"""La révision `20261210_0823_valeurs_a_remplir` : l'index des lignes vides de la recherche
+"""La révision `20261210_1800_valeurs_a_remplir` : l'index des lignes vides de la recherche
 `values`, première des deux étiquettes du retrait des GIN d'expression. Additive : elle
 pose l'index, ne retire rien, et la lecture ne change pas (`pretes` reste sur les deux
 GIN des colonnes). Jouée sur une vraie base.
@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent.parent
-_PRECEDENTE = "20261209_0948_app_edited_by"
-_REVISION = "20261210_0823_valeurs_a_remplir"
+_PRECEDENTE = "20261210_1700_refus_alertes"
+_REVISION = "20261210_1800_valeurs_a_remplir"
 _GARDES = ("idx_datastore_rows_valeurs_fts", "idx_datastore_rows_valeurs_trgm")
 
 

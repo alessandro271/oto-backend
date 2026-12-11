@@ -2363,7 +2363,7 @@ parallèle : 5,6 s → 53 ms).
 - Le prix : une écriture calcule le texte une fois de plus (le déclencheur, en plus des
   deux GIN d'expression). Leur retrait se fait en deux étiquettes. La première pose
   l'index partiel des lignes vides, `idx_datastore_rows_valeurs_a_remplir (ns_id) WHERE
-  valeurs_texte IS NULL` (révision `20261210_0823_valeurs_a_remplir`), sans rien changer
+  valeurs_texte IS NULL` (révision `20261210_1800_valeurs_a_remplir`), sans rien changer
   à la lecture. La suivante exigera cet index pour lire les colonnes, puis retirera les
   deux GIN d'expression : sans index sur la branche « ligne vide », le planificateur ne
   réunirait plus les branches (`BitmapOr`) et filtrerait tout le tableau.

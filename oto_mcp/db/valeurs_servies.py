@@ -111,7 +111,7 @@ INDEX_TRIGRAMME = IndexConcurrent(nom="idx_datastore_rows_valeurs_texte_trgm", t
 INDEX = (INDEX_VECTEUR, INDEX_TRIGRAMME)
 
 #: La révision qui pose l'index des lignes vides (`INDEX_A_REMPLIR`).
-REVISION_A_REMPLIR = "20261210_0823_valeurs_a_remplir"
+REVISION_A_REMPLIR = "20261210_1800_valeurs_a_remplir"
 #: Les lignes encore vides — nées avant le déclencheur, ou importées par l'export de
 #: périmètre jusqu'à leur rattrapage. La branche « ligne vide » du prédicat
 #: (`valeurs_texte IS NULL AND <ancien prédicat>`) est servie aujourd'hui par les deux GIN

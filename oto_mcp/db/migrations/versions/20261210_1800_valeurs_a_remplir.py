@@ -18,7 +18,7 @@ index avant de lire les colonnes, puis retirera les deux GIN d'expression.
 10 000 lignes : la révision construit sur une petite base ; au-delà (la base servie),
 elle lève `ConstructionManuelleRequise` et le geste est manuel
 (docs/migrations-versionnees.md §5.1) :
-`oto-mcp maintenance index-concurrents 20261210_0823_valeurs_a_remplir`, puis
+`oto-mcp maintenance index-concurrents 20261210_1800_valeurs_a_remplir`, puis
 `oto-mcp migrer upgrade head`. Rejouée après le geste, elle constate l'index valide et
 ne fait rien. Un index INVALIDE lève `IndexInvalide`, jamais pris pour fait.
 
@@ -29,8 +29,8 @@ ne fait rien. Un index INVALIDE lève `IndexInvalide`, jamais pris pour fait.
 
 Retour arrière : `DROP INDEX CONCURRENTLY IF EXISTS`.
 
-Révision : 20261210_0823_valeurs_a_remplir
-Précédente : 20261209_0948_app_edited_by
+Révision : 20261210_1800_valeurs_a_remplir
+Précédente : 20261210_1700_refus_alertes
 """
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ from alembic import op
 
 from oto_mcp.db import index_concurrent, valeurs_servies
 
-revision = "20261210_0823_valeurs_a_remplir"
-down_revision = "20261209_0948_app_edited_by"
+revision = "20261210_1800_valeurs_a_remplir"
+down_revision = "20261210_1700_refus_alertes"
 branch_labels = None
 depends_on = None
 
