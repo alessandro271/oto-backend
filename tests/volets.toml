@@ -67,6 +67,8 @@ tests = [
   "tests/test_decrits.py",
   "tests/test_decrits_consentement.py",
   "tests/test_decrits_carte_drive.py",
+  # Chaque jeton de contexte accepté par chaque outil servi : un outil neuf, où qu'il naisse.
+  "tests/test_jetons_de_contexte_acceptes.py",
 ]
 
 [complete]
@@ -121,6 +123,7 @@ chemins = [
   "oto_mcp/db/jetons_de_lien.py",
   "oto_mcp/jetons_de_lien_rangement.py",
   "oto_mcp/alerte_agents_bloques.py",
+  "oto_mcp/db/refus_alertes_agents.py",
   "oto_mcp/alertes_equipe.py",
   "oto_mcp/medecin_agents.py",
   "oto_mcp/causes_pannes.py",
@@ -255,6 +258,7 @@ chemins = [
   "oto_mcp/capabilities/tools_me.py",
   "oto_mcp/capabilities/tools_visibility.py",
   "oto_mcp/capabilities/user_locale.py",
+  "oto_mcp/capabilities/agent_alert_emails.py",
   "oto_mcp/capabilities/users_admin.py",
   "oto_mcp/capabilities/vault_health.py",
   # La machinerie commune des connecteurs (le propre d'un connecteur est dans la famille).
@@ -659,9 +663,12 @@ sources = [
   "oto_mcp/db/app_versions.py",
   "oto_mcp/db/schema/apps.py",
   "oto_mcp/apps_lecteurs_actifs.py",
+  "oto_mcp/images_connues.py",
+  "oto_mcp/images_connues_worker.py",
+  "oto_mcp/db/images_connues.py",
 ]
 tests = ["tests/test_apps*.py", "tests/test_app_versions_db.py", "tests/test_remplacements.py",
-         "tests/test_migrate_sub_inventory.py"]
+         "tests/test_migrate_sub_inventory.py", "tests/test_images_connues*.py"]
 
 [[volet]]
 nom = "docs et partage"
@@ -718,9 +725,10 @@ sources = [
   "oto_mcp/db/procedure_commentaires.py",
   "oto_mcp/capabilities/commentaires_doc.py",
   "oto_mcp/db/doc_commentaires.py",
+  "oto_mcp/db/suggestions_commentaires.py",
   "oto_mcp/db/schema/procedures.py",
 ]
-tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py", "tests/**/test_commentaires_doc.py"]
+tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py", "tests/**/test_commentaires_doc.py", "tests/**/test_suggestions_commentaires.py", "tests/test_commentaires_face_agent.py", "tests/test_migration_20261210_suggestions.py"]
 
 [[volet]]
 nom = "projets"
@@ -849,7 +857,7 @@ tests = ["tests/**/test_browser*.py", "tests/**/test_substrat_navigateur*.py"]
 
 [[volet]]
 nom = "apollo (révélations)"
-sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
+sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/apollo_releve.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
 
 [[volet]]

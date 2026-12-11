@@ -19,21 +19,21 @@ class _Registre:
 def test_une_org_a_nous_garde_l_instance(monkeypatch):
     monkeypatch.setattr(tenancy, "primary_slug", lambda: "oto")
     monkeypatch.setattr(db, "org_tenant_slug", lambda org_id, conn=None: "oto")
-    assert digest_lecteurs._base_du_refus(7) == (True, None)
+    assert outreach_optout.base_du_refus(7) == (True, None)
 
 
 def test_une_org_de_tenant_prend_l_hote_du_tenant(monkeypatch):
     monkeypatch.setattr(tenancy, "primary_slug", lambda: "oto")
     monkeypatch.setattr(db, "org_tenant_slug", lambda org_id, conn=None: "acme")
     monkeypatch.setattr(tenancy, "current", lambda: _Registre("mcp.acme.example"))
-    assert digest_lecteurs._base_du_refus(7) == (True, "https://mcp.acme.example")
+    assert outreach_optout.base_du_refus(7) == (True, "https://mcp.acme.example")
 
 
 def test_un_tenant_sans_hote_n_envoie_pas(monkeypatch):
     monkeypatch.setattr(tenancy, "primary_slug", lambda: "oto")
     monkeypatch.setattr(db, "org_tenant_slug", lambda org_id, conn=None: "acme")
     monkeypatch.setattr(tenancy, "current", lambda: _Registre(None))
-    assert digest_lecteurs._base_du_refus(7) == (False, None)
+    assert outreach_optout.base_du_refus(7) == (False, None)
 
 
 def test_le_lien_se_pose_sur_la_base_donnee(monkeypatch):

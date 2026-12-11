@@ -39,6 +39,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,10 @@ def poser_au_demarrage(conn, index: IndexConcurrent) -> None:
         if a_construire(index, scalaire_de(conn)):
             conn.execute(index.ddl_demarrage)
     except (IndexInvalide, ConstructionManuelleRequise) as e:
-        logger.error("démarrage : %s", e)
+        # Ce que l'exploitant doit faire se dit depuis l'index, jamais depuis le texte de
+        # l'exception (règle du journal : le type seul).
+        logger.error("démarrage : %s (%s sur %s) — %s", type_de(e), index.nom, index.table,
+                     index.procedure)
 
 
 def poser_par_revision(op, index: IndexConcurrent) -> None:
@@ -261,8 +265,8 @@ def declares() -> tuple[IndexConcurrent, ...]:
     pas le poser : un banc compare cette liste aux déclarations du code.
 
     Import tardif : les modules déclarants importent celui-ci."""
-    from . import (access_shadow, contraintes_create_table, index_releve, projects,
-                   rowlock, runner_jobs, search, valeurs_servies)
+    from . import (access_shadow, contraintes_create_table, credits, index_releve,
+                   projects, rowlock, runner_jobs, search, valeurs_servies)
     return (index_releve.RELEVE, *index_releve.OUVERTURES, index_releve.GESTES_DE_LIGNE,
             index_releve.OUVERTURE_PAR_RUN, index_releve.TOUR_AU_COUT,
             index_releve.TABLEAU_PAR_NOM,
@@ -272,7 +276,8 @@ def declares() -> tuple[IndexConcurrent, ...]:
             *(cle.index for cle in contraintes_create_table.CLES),
             *valeurs_servies.INDEX, valeurs_servies.INDEX_A_REMPLIR,
             runner_jobs.INDEX_DECLENCHEURS,
-            runner_jobs.INDEX_CONCLUS, rowlock.INDEX_PAR_RUN)
+            runner_jobs.INDEX_CONCLUS, rowlock.INDEX_PAR_RUN,
+            credits.INDEX_REGLEMENTS_PAR_TRAVAIL)
 
 
 class RevisionSansIndex(ValueError):

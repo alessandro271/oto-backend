@@ -62,7 +62,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.functions.FUNCTIONS,      # fonctions : code pur exécuté par Oto (ADR 0073)
     schema.transcription.TRANSCRIPTION_JOBS,  # file des travaux de transcription (ADR 0074)
     schema.entitlements.ORG_ENTITLEMENTS,  # droits déclarés par org (ADR 0070 §7)
-    schema.usage.JOURNAL_ARCHIVES,   # mois du journal archivés au froid (#665)
+    schema.usage.JOURNAL_ARCHIVES,   # jours (mois avant le 30/11/2026) du journal archivés au froid (#665)
     schema.billing.CONTRACTS,        # abonnements réglés hors plateforme (#806)
     schema.runs.MODEL_SUBSCRIPTION_LIMITS,  # plafond de consommation des abonnements, par org
     schema.runs.MODEL_SUBSCRIPTION_POOL,  # pool d'org des abonnements : mode et prêts
@@ -107,7 +107,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.guides.GUIDE_REVISIONS,   # versions gardées des guides et readmes, et leur rétention
     schema.connectors.ACCOUNT_RULES,  # règles d'accès des comptes de connecteur, et leur journal
     schema.runs.AGENT_ALERT_SETTINGS,  # où une org est prévenue qu'un agent ne fonctionne plus
-    schema.orgs.ORG_FAVORITES,       # pages et tableaux épinglés pour tous les membres d'une org
+    schema.orgs.ORG_FAVORITES,       # pages, tableaux et apps épinglés dans une org
     schema.usage.USAGE_ORG,          # compteur du jour d'une org sur une clé plateforme à quota par org
     schema.credits.SPEND_BLOCKS,     # blocages du jour poussés par le commerce (limites de dépense)
     schema.runs.AGENT_CAUSES,        # le catalogue des causes de panne d'agent, une par empreinte
@@ -123,6 +123,8 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
     schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
     schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
+    schema.apps.IMAGES_CONNUES,      # images apprises avant lecture d'une app, et leur copie média
+    schema.users.AGENT_ALERT_EMAIL_OPTOUTS,  # refus de recevoir par courriel les alertes de ses agents
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)
