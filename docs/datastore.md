@@ -2361,8 +2361,12 @@ parallèle : 5,6 s → 53 ms).
   changement de schéma qui ne réécrit pas `data` ne change aucun texte servi ; celui qui
   le réécrit (renommage, retrait de colonne) passe par le déclencheur.
 - Le prix : une écriture calcule le texte une fois de plus (le déclencheur, en plus des
-  deux GIN d'expression). Une fois le rattrapage fini partout, retirer l'ancien
-  prédicat ET ses deux GIN (révision dédiée) rendra une écriture moins chère qu'avant.
+  deux GIN d'expression). Leur retrait se fait en deux étiquettes. La première pose
+  l'index partiel des lignes vides, `idx_datastore_rows_valeurs_a_remplir (ns_id) WHERE
+  valeurs_texte IS NULL` (révision `20261210_1800_valeurs_a_remplir`), sans rien changer
+  à la lecture. La suivante exigera cet index pour lire les colonnes, puis retirera les
+  deux GIN d'expression : sans index sur la branche « ligne vide », le planificateur ne
+  réunirait plus les branches (`BitmapOr`) et filtrerait tout le tableau.
 
 **`total_max`** (`/rows`) borne en plus le compte : au-delà, `total` vaut `total_max` et
 `total_capped: true` le dit ; absent, le total reste exact (le dashboard pagine et
