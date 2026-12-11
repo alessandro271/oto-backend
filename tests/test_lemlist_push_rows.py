@@ -216,8 +216,7 @@ def test_une_colonne_inconnue_refuse_le_lot_entier(banc):
 
 
 def _table_sans_suivi(**champ_statut) -> tuple[str, list[str]]:
-    """Un tableau qui ne déclare PAS ses colonnes de suivi — le cas de presque tous les
-    tableaux réels (mesuré sur 30 jours, décision du 11/12/2026)."""
+    """Un tableau qui ne déclare PAS ses colonnes de suivi."""
     from oto_mcp import db
     from oto_mcp.datastore.core import make_store
     ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
@@ -263,25 +262,57 @@ def test_a_blanc_les_colonnes_sont_annoncees_sans_rien_ecrire(banc):
     assert not client.create_lead.called
 
 
-def test_un_appelant_qui_ne_peut_pas_declarer_est_refuse_avant_tout_envoi(banc,
-                                                                          monkeypatch):
-    """La déclaration passe par `patch_schema`, ses gardes et ses droits : quand elle
-    est refusée, rien n'est envoyé et le refus nomme les colonnes à déclarer."""
-    from oto_mcp.datastore.core import DatastorePg
-    from oto_mcp.datastore.errors import SchemaDefinitionError
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_une_declaration_impossible_est_refusee_avant_tout_envoi_dry_run_compris(
+        banc, dry_run):
+    """Une définition ajoutée que les gardes refusent (un point n'est pas un nom de
+    colonne) : rien n'est envoyé, le refus nomme les colonnes à déclarer — et le
+    `dry_run` le dit AUSSI, par le même jugement, sans rien écrire."""
     from oto_mcp.mcp_errors import McpError
     fn, client = banc
     ns, ids = _table_sans_suivi()
-
-    def _refuse(self, *a, **k):
-        raise SchemaDefinitionError("refusé par une garde du schéma")
-    monkeypatch.setattr(DatastorePg, "patch_schema", _refuse)
     with pytest.raises(McpError) as e:
-        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+           status_column="suivi.lemlist", dry_run=dry_run)
     assert e.value.error.data["code"] == "push_rows_unknown_columns"
-    assert e.value.error.data["columns"] == ["lemlist_lead_id", "lemlist_status"]
+    assert e.value.error.data["columns"] == ["lemlist_lead_id", "suivi.lemlist"]
     assert "data_patch_schema" in e.value.error.message
+    assert "lemlist_lead_id" not in _declarees(ns), "rien n'est écrit"
     assert not client.create_lead.called
+
+
+def test_un_schema_herite_qui_ne_passe_plus_set_schema_recoit_ses_colonnes(banc):
+    """Un schéma stocké d'avant un durcissement (deux colonnes `display: "title"`,
+    refusé aujourd'hui par `set_schema`) : `patch_schema` échouerait pour une raison
+    étrangère aux colonnes de suivi. Seules les définitions AJOUTÉES sont jugées : les
+    deux colonnes sont déclarées, le reste repris tel quel, et l'envoi part."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [{"key": c, "type": "text"}
+                                  for c in ("email", "prenom", "nom")]})
+    herite = {"fields": [{"key": "email", "type": "text", "display": "title"},
+                         {"key": "prenom", "type": "text", "display": "title"},
+                         {"key": "nom", "type": "text"}]}
+    db.set_datastore_schema(int(ns), herite)
+    with pytest.raises(ValueError):
+        st.patch_schema(ns, fields=[{"key": "lemlist_lead_id", "type": "text"}])
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+
+    blanc = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+               dry_run=True)
+    assert blanc["would_create_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    out = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+    assert out["created_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    assert out["pushed"] == 3 and out["errors"] == [], out["errors"]
+    champs = (st.get_schema(ns) or {})["fields"]
+    assert champs[:3] == herite["fields"], "le schéma hérité est repris tel quel"
+    assert [(f["key"], f["type"]) for f in champs[3:]] == [
+        ("lemlist_lead_id", "text"), ("lemlist_status", "text")]
+    ligne = _ligne(ns, ids[0])
+    assert ligne["lemlist_lead_id"] == "lea_ada" and ligne["lemlist_status"] == "pushed"
 
 
 def test_une_colonne_de_retour_fermee_aux_agents_refuse_avant_tout_envoi(banc,

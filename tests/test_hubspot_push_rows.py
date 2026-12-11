@@ -202,9 +202,8 @@ def test_la_propriete_de_rapprochement_doit_etre_mappee(banc):
 
 
 def test_les_colonnes_de_suivi_manquantes_sont_declarees_puis_ecrites(banc):
-    """De bout en bout, depuis un tableau sans `hubspot_id` ni `hubspot_status` (le cas
-    de presque tous les tableaux réels) : déclarées AVANT HubSpot, puis chaque ligne
-    sait ce qu'elle est devenue — plus d'enregistrement créé là-bas et inconnu ici."""
+    """De bout en bout, depuis un tableau sans `hubspot_id` ni `hubspot_status` :
+    déclarées AVANT HubSpot, puis chaque ligne sait ce qu'elle est devenue — plus d'enregistrement créé là-bas et inconnu ici."""
     from oto_mcp import db
     from oto_mcp.datastore.core import make_store
     fn, client = banc
