@@ -169,8 +169,10 @@ def test_a_blanc_rien_n_est_ecrit(commanditaire):
 def test_le_plafond_compte_les_commandes_du_jour_de_l_org(commanditaire, monkeypatch):
     from oto_mcp import access, apollo_receiver
     cle = _cle(True)
-    _commande("6011", heures=0.5)
-    _commande("6012", heures=0.5)
+    # Posées à l'instant même (`heures=0`) : « il y a 30 minutes » tombait la veille UTC
+    # entre 00:00Z et 00:30Z, et le test échouait à cette heure-là.
+    _commande("6011", heures=0)
+    _commande("6012", heures=0)
     assert apollo_receiver.commandes_du_jour(cle) == 2
     monkeypatch.setattr(access, "current_org", lambda sub: _AUTRE_ORG)
     assert apollo_receiver.commandes_du_jour(cle) == 0, "une autre org a son propre compte"
