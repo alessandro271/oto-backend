@@ -488,6 +488,33 @@ def test_oto_call_sert_l_admin_et_journalise(marques, cible, ecrit):
     assert {(r["voie"], r["compte"]) for r in ecrit[0]} == {(garde.VOIE_OTO_CALL, COMPTE)}
 
 
+def test_oto_call_journal_en_echec_trace_la_cible_en_echec(marques, cible, monkeypatch):
+    """Le journal est écrit AVANT que la ligne de la cible ne soit tracée : s'il échoue,
+    rien n'est rendu, et la ligne de la cible dit l'échec, avec son code."""
+    from oto_mcp.tools import meta
+    traces = []
+
+    async def tracer(sub, name, args, ok, err, *a, **k):
+        traces.append((name, ok, err))
+    monkeypatch.setattr(meta, "_trace_target_call", tracer)
+    monkeypatch.setattr(journal, "ecrire", lambda l: (_ for _ in ()).throw(OSError("pg")))
+    with pytest.raises(McpError) as r:
+        cible(OUTIL, direct=True)
+    assert _code(r.value) == garde.JOURNAL_EN_ECHEC
+    assert traces == [(OUTIL, False, garde.JOURNAL_EN_ECHEC)]
+
+
+def test_oto_call_journal_ecrit_avant_la_trace_de_la_cible(marques, cible, ecrit, monkeypatch):
+    from oto_mcp.tools import meta
+    traces = []
+
+    async def tracer(sub, name, args, ok, err, *a, **k):
+        traces.append((ok, err, len(ecrit)))
+    monkeypatch.setattr(meta, "_trace_target_call", tracer)
+    assert cible(OUTIL, direct=True).ok
+    assert traces == [(True, None, 1)]
+
+
 def test_oto_call_refuse_qui_n_est_pas_membre_avant_le_connecteur(marques, cible, identite,
                                                                    ecrit):
     identite.sub = HORS
@@ -865,7 +892,15 @@ def test_route_un_compte_n_y_entre_pas(service):
     assert r.value.code == "service_required"
 
 
-def test_route_page_bornee_et_curseur_suivant(monkeypatch):
+@pytest.fixture
+def cluster(monkeypatch):
+    """L'identité du cluster qui sert le journal, sans base : `cluster.k = …`."""
+    etat = SimpleNamespace(k="7311000000000000001")
+    monkeypatch.setattr(journal, "identite_du_cluster", lambda: etat.k)
+    return etat
+
+
+def test_route_page_bornee_et_curseur_suivant(monkeypatch, cluster):
     from oto_mcp.capabilities import lectures_sensibles as cap
     vu = {}
 
@@ -888,7 +923,7 @@ def test_route_page_bornee_et_curseur_suivant(monkeypatch):
 
 
 
-def test_route_le_curseur_est_lie_a_son_filtre():
+def test_route_le_curseur_est_lie_a_son_filtre(cluster):
     """Le filtre `connector` décale la position : un curseur pris sous un filtre ne se
     reprend ni sous un autre, ni sans filtre (et inversement)."""
     from oto_mcp.capabilities import lectures_sensibles as cap
@@ -901,6 +936,28 @@ def test_route_le_curseur_est_lie_a_son_filtre():
         assert r.value.code == "invalid_cursor"
     with pytest.raises(AuthzDenied):
         cap.decoder_curseur(cap.encoder_curseur(ORG, "900", 7), ORG, "fictif")
+
+
+def test_route_un_curseur_d_une_autre_base_est_refuse(cluster):
+    """Un `xact_id` n'a de sens que dans le cluster qui l'a émis : après un déménagement
+    de base, un curseur ancien est refusé (on repart du début), jamais relu. Un curseur
+    qui ne nomme pas sa base est refusé de même."""
+    import base64
+    import json
+
+    from oto_mcp.capabilities import lectures_sensibles as cap
+    from oto_mcp.capabilities._types import AuthzDenied
+    ancien = cap.encoder_curseur(ORG, "900", 7)
+    assert cap.decoder_curseur(ancien, ORG) == ("900", 7)
+    cluster.k = "7311000000000000002"
+    with pytest.raises(AuthzDenied) as r:
+        cap.decoder_curseur(ancien, ORG)
+    assert r.value.code == "invalid_cursor"
+    sans_base = base64.urlsafe_b64encode(json.dumps(
+        {"o": ORG, "x": "900", "i": 7, "c": None}).encode()).decode().rstrip("=")
+    with pytest.raises(AuthzDenied) as r:
+        cap.decoder_curseur(sans_base, ORG)
+    assert r.value.code == "invalid_cursor"
 
 
 # ── la conservation : posée par la plateforme, 180 jours au moins, auditée ──

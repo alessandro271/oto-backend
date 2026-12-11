@@ -294,6 +294,8 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
     started = time.monotonic()
     ok, err = True, None
     echec: Optional[BaseException] = None
+    #: The refusal of a SENSITIVE READ whose log could not be written: nothing is returned.
+    refus_journal: Optional[BaseException] = None
     # A sensitive read, or a tool whose errors are withheld (`garde.erreur_tue`), runs —
     # fails, settles and is logged — under `en_cours`: Sentry then takes neither its
     # message nor its HTTP breadcrumbs, whoever dispatched it (oto_call, a recipe, a
@@ -315,6 +317,13 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # (`session_humaine.hors_session`).
         with session_humaine.relaye(direct):
             result = await tool.run(args)
+        # A SENSITIVE READ is logged — one row per patient served, committed — BEFORE
+        # the target's own row is traced (`finally` below): a failed log refuses the read,
+        # nothing is served, and the target's row says the call failed, with its code.
+        try:
+            await lectures_garde.apres(sensible, result, cible_uid)
+        except lectures_garde.RefusLectureSensible as e:
+            ok, err, echec, refus_journal = False, e.code, e, e
     except ValidationError as e:
         ok, err, echec = False, "invalid_arguments", e
         raise McpError(ErrorData(
@@ -395,12 +404,8 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             # Last: everything above (settlement, log) also ran under `en_cours`.
             taire.close()
 
-    # A SENSITIVE READ is logged — one row per patient served, committed — BEFORE anything
-    # is returned; a failed log refuses the read (nothing is served).
-    try:
-        await lectures_garde.apres(sensible, result, cible_uid)
-    except lectures_garde.RefusLectureSensible as e:
-        raise lectures_garde.vers_mcp(e) from None
+    if refus_journal is not None:
+        raise lectures_garde.vers_mcp(refus_journal) from None
 
     # Target success: a "credits exhausted" mark on ITS key is lifted.
     await connector_health.suivre_appel(target_trace, None)

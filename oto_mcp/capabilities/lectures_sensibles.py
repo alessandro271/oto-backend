@@ -43,7 +43,8 @@ FAIT_RETENTION = "org.connector_reads.retention.set"
 
 _CURSEUR_ILLISIBLE = DeclaredError(
     400, "invalid_cursor", "`after` illisible, tronqué, pris du journal d'une autre org, "
-                           "ou d'une lecture sous un autre filtre `connector`")
+                           "d'une lecture sous un autre filtre `connector`, ou d'une autre "
+                           "base que celle qui sert aujourd'hui le journal")
 _TROP_COURT = DeclaredError(
     400, "retention_below_minimum", f"durée inférieure à {journal.JOURS_MIN} jours")
 _HORS_LISTE = DeclaredError(
@@ -63,12 +64,18 @@ def exiger_org_liee(org_id: int) -> None:
                           f"Ce client de service n'est pas lié à l'org #{org_id}.")
 
 
-# ── le curseur : opaque, il nomme son org ────────────────────────────────────
+# ── le curseur : opaque, il nomme son org, son filtre et sa base ─────────────
+#
+# La position `(xact_id, id)` n'a de sens que dans le cluster PostgreSQL qui a émis le
+# `xact_id` (`db/lectures_sensibles.identite_du_cluster`) : après un déménagement de
+# base, un curseur ancien est refusé, jamais relu — relu, il sauterait les lignes de la
+# nouvelle base dont la transaction est en deçà de sa position.
 
 def encoder_curseur(org_id: int, xact_id: str, ligne_id: int,
                     connecteur: Optional[str] = None) -> str:
     brut = json.dumps({"o": int(org_id), "x": str(xact_id), "i": int(ligne_id),
-                       "c": connecteur or None}, separators=(",", ":")).encode()
+                       "c": connecteur or None, "k": journal.identite_du_cluster()},
+                      separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(brut).decode().rstrip("=")
 
 
@@ -83,7 +90,7 @@ def decoder_curseur(curseur: str, org_id: int,
     try:
         brut = base64.urlsafe_b64decode(curseur + "=" * (-len(curseur) % 4))
         d = json.loads(brut)
-        o, x, i, c = int(d["o"]), str(d["x"]), int(d["i"]), d.get("c")
+        o, x, i, c, k = int(d["o"]), str(d["x"]), int(d["i"]), d.get("c"), str(d["k"])
         if not x.isdigit():
             raise ValueError("xact_id")
     except (binascii.Error, ValueError, TypeError, KeyError, UnicodeDecodeError,
@@ -97,6 +104,11 @@ def decoder_curseur(curseur: str, org_id: int,
         raise AuthzDenied(400, "invalid_cursor",
                           "`after` vient d'une lecture sous un autre filtre `connector` : "
                           "un changement de filtre repart du début (sans `after`).")
+    if k != journal.identite_du_cluster():
+        raise AuthzDenied(400, "invalid_cursor",
+                          "`after` vient d'une autre base que celle qui sert aujourd'hui le "
+                          "journal : repartir du début (sans `after`), en écartant les "
+                          "lignes déjà reçues par leur `id`.")
     return x, i
 
 

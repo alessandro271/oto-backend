@@ -118,6 +118,22 @@ def test_une_transaction_ouverte_retient_les_suivantes(pg_module_dsn, org):
         t2.close()
 
 
+def test_l_identite_du_cluster_se_lit_sans_privilege(pg_module_dsn, live):
+    """Le rôle applicatif n'est pas superutilisateur : `pg_control_system()` doit lui
+    rester lisible, sans quoi la route de service ne pourrait plus poser de curseur."""
+    role = f"lecteur_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(pg_module_dsn, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {role}")
+        try:
+            c.execute(f"SET ROLE {role}")
+            k = c.execute("SELECT system_identifier::text FROM pg_control_system()"
+                          ).fetchone()[0]
+        finally:
+            c.execute("RESET ROLE")
+            c.execute(f"DROP ROLE {role}")
+    assert k and k == journal.identite_du_cluster()
+
+
 def test_le_curseur_nomme_son_org(org):
     journal.ecrire([_ligne(org, "p1")])
     _, curseur = _tout_lire(org)
@@ -201,10 +217,24 @@ def test_la_base_refuse_un_delete_hors_purge(pg_module_dsn, org):
     assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["p1"]
 
 
+def test_la_base_refuse_un_truncate(pg_module_dsn, org):
+    """Un `TRUNCATE` ne passe par aucun déclencheur de ligne : le sien le refuse, même
+    sous le drapeau de la purge, qui n'ouvre qu'un DELETE."""
+    journal.ecrire([_ligne(org, "p1")])
+    with psycopg.connect(pg_module_dsn) as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("TRUNCATE lectures_sensibles")
+    with psycopg.connect(pg_module_dsn) as c:
+        c.execute("SELECT set_config('oto.purge_lectures_sensibles', 'on', true)")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("TRUNCATE lectures_sensibles")
+    assert [r["patient"] for r in journal.page(org, apres=None, limite=10)] == ["p1"]
+
+
 def test_le_declencheur_se_pose_une_fois(pg_module_dsn):
-    """Le démarrage le repose sans rien faire : il existe déjà (aucun verrou pris)."""
+    """Le démarrage les repose sans rien faire : ils existent déjà (aucun verrou pris)."""
     with psycopg.connect(pg_module_dsn, row_factory=psycopg.rows.dict_row) as c:
         assert journal.poser_ajout_seul(c) is False
         n = c.execute("SELECT count(*) AS n FROM pg_trigger WHERE tgrelid = "
                       "'lectures_sensibles'::regclass AND NOT tgisinternal").fetchone()["n"]
-    assert n == 1
+    assert n == 2
