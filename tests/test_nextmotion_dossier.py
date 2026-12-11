@@ -242,7 +242,7 @@ def test_a_treatment_served_without_a_patient_is_refused_by_the_guard():
 
     appel = garde.Appel(marque=marque.marque_de("nextmotion_dossier"), sub="sub-1",
                         courriel=None, token_kind="oauth", org_id=7,
-                        args={"op": "treatments", "patient_id": P})
+                        args={"op": "treatments", "patient_id": P}, voie=garde.VOIE_MCP)
     with pytest.raises(garde.RefusLectureSensible) as e:
         garde.lignes(appel, {"count": 1, "data": [{"id": X, "notes": "n"}]}, "uid-1")
     assert e.value.code == garde.PATIENT_INCONNU

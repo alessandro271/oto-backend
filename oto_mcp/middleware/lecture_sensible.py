@@ -28,10 +28,10 @@ class LectureSensibleMiddleware(Middleware):
             return await call_next(context)
         args = getattr(context.message, "arguments", None) or {}
         try:
-            appel = await garde.avant(name, args, direct=True)
+            appel = await garde.avant(name, args, direct=True, voie=garde.VOIE_MCP)
         except garde.RefusLectureSensible as e:
             raise garde.vers_mcp(e) from None
-        with garde.en_cours(name):
+        with garde.en_cours(name, appel):
             result = await call_next(context)
         g = geste.courant()
         try:

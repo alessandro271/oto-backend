@@ -503,7 +503,7 @@ async def _admettre_lecture_sensible(ctx: ResolvedCtx, inp: "ToolCallInput"):
     with auth_hooks.sub_override(ctx.sub):
         try:
             return await lectures_garde.avant(inp.name, _arguments_du_corps(inp),
-                                              direct=True,
+                                              direct=True, voie=lectures_garde.VOIE_REST,
                                               token_kind=lectures_garde.type_rest())
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_rest(e) from None
@@ -536,7 +536,7 @@ async def _call(ctx: ResolvedCtx, inp: ToolCallInput) -> dict:
         return await run_in_threadpool(lambda: fn(**args))
 
     started = time.monotonic()
-    with auth_hooks.sub_override(ctx.sub), lectures_garde.en_cours(inp.name):
+    with auth_hooks.sub_override(ctx.sub), lectures_garde.en_cours(inp.name, sensible):
         try:
             result = await asyncio.wait_for(_invoke(), timeout=45)
         except asyncio.TimeoutError:

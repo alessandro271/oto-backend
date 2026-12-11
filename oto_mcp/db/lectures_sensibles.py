@@ -92,13 +92,15 @@ COLONNE_XACT = "xact_id"
 
 #: Les colonnes servies par la route de service — jamais `org_id` (la route le porte),
 #: ni `xact_id` (il vit dans le curseur, opaque).
-COLONNES_SERVIES = ("id", "lu_le", "utilisateur_id", "courriel", "token_kind", "outil",
-                    "connecteur", "nature", "dossier", "patient", "call_uid")
+COLONNES_SERVIES = ("id", "lu_le", "utilisateur_id", "courriel", "token_kind", "voie",
+                    "compte", "outil", "connecteur", "nature", "dossier", "patient",
+                    "call_uid")
 
 _INSERT = ("INSERT INTO lectures_sensibles (org_id, utilisateur_id, courriel, token_kind, "
-           "outil, connecteur, nature, dossier, patient, call_uid) "
+           "voie, compte, outil, connecteur, nature, dossier, patient, call_uid) "
            "VALUES (%(org_id)s, %(utilisateur_id)s, %(courriel)s, %(token_kind)s, "
-           "%(outil)s, %(connecteur)s, %(nature)s, %(dossier)s, %(patient)s, %(call_uid)s)")
+           "%(voie)s, %(compte)s, %(outil)s, %(connecteur)s, %(nature)s, %(dossier)s, "
+           "%(patient)s, %(call_uid)s)")
 
 #: L'écriture se fait sur le chemin d'un appel d'outil : bornée, jamais une attente.
 _DELAI_ECRITURE_MS = 5000
@@ -184,7 +186,8 @@ def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
             return conn.execute(
                 "SELECT id, to_char(lu_le AT TIME ZONE 'UTC', "
                 "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS lu_le, utilisateur_id, courriel, "
-                "token_kind, outil, connecteur, nature, dossier, patient, call_uid, "
+                "token_kind, voie, compte, outil, connecteur, nature, dossier, patient, "
+                "call_uid, "
                 "COALESCE(xact_id, '0'::xid8)::text AS xact_id "
                 "FROM lectures_sensibles "
                 "WHERE org_id = %(org)s "

@@ -253,16 +253,21 @@ def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
 
 
 def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
-    """L'outil visé ne laisse pas son message d'erreur : lecture sensible, ou connecteur
-    déclaré `erreurs_tues` (`lectures_sensibles.garde.erreur_tue`)."""
+    """L'appel ne laisse pas son message d'erreur : l'outil visé est une lecture
+    sensible, ou d'un connecteur déclaré `erreurs_tues` (`lectures_sensibles.garde.
+    erreur_tue`) ; ou l'appel attribue son écriture (`via=`) à un outil servi sans
+    conservation — le message d'une écriture refusée, d'une validation d'arguments
+    comprise, recopie les valeurs qu'elle portait (`journal_secrets.args_attribues`)."""
     from .lectures_sensibles import garde
-    return garde.erreur_tue(_outil_vise(tool, arguments))
+    return (garde.erreur_tue(_outil_vise(tool, arguments))
+            or bool(journal_secrets.args_attribues(tool, arguments)))
 
 
 def erreur_journalisable(tool: Optional[str], e: BaseException,
                          arguments: Any = None) -> str:
     """Le texte d'erreur que le journal garde d'un appel : le message, borné — sauf pour
-    une LECTURE SENSIBLE (#2029) ou un outil d'un connecteur qui tait ses erreurs, dont le
+    une LECTURE SENSIBLE (#2029), un outil d'un connecteur qui tait ses erreurs, ou une
+    écriture attribuée à un outil servi sans conservation, dont le
     journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
     l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
     d'une personne."""
@@ -275,7 +280,8 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
 
 def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:
     """Le préfixe d'une erreur tue : `sensitive_read` pour une lecture sensible marquée,
-    `withheld` pour un autre outil d'un connecteur qui tait ses erreurs."""
+    `withheld` pour un autre outil d'un connecteur qui tait ses erreurs, ou pour une
+    écriture attribuée à un outil servi sans conservation."""
     from .lectures_sensibles import marque
     return "sensitive_read" if marque.est_marque(_outil_vise(tool, arguments)) else "withheld"
 

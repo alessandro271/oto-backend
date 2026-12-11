@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from oto_mcp import access, db, org_store, roles, verrou_org
+from oto_mcp import access, db, org_store, roles, session_org, verrou_org
 from oto_mcp.auth import hooks
 from oto_mcp.db import lectures_sensibles as journal
 from oto_mcp.lectures_sensibles import garde, marque
@@ -45,6 +45,8 @@ PLAT_MEMBRE = "u-plateforme-membre"
 _PLATEFORME = {PLAT_HORS, PLAT_MEMBRE}
 #: Le compte de service de l'org (sa clé d'API) : `get_org_role` le rend `org_member`.
 CLE = f"org-{ORG}"
+#: La ref de la clé du coffre qu'un connecteur du banc résout (`instance_refs`).
+COMPTE = f"org:{ORG}:fictif:clinique-a"
 
 
 def _servis_liste(args, charge):
@@ -165,11 +167,12 @@ def test_une_marque_ne_se_pose_qu_une_fois(marques):
 # ── la garde, avant le connecteur ────────────────────────────────────────────
 
 def test_hors_marque_rien_n_est_lu(identite):
-    assert asyncio.run(garde.avant("serper_search", {"q": "x"}, direct=False)) is None
+    assert asyncio.run(garde.avant("serper_search", {"q": "x"}, direct=False,
+                                   voie=garde.VOIE_MCP)) is None
 
 
 def test_admis_pour_l_admin_de_l_org_de_l_appel(marques, identite):
-    appel = asyncio.run(garde.avant(OUTIL, {"op": "visits"}, direct=True))
+    appel = asyncio.run(garde.avant(OUTIL, {"op": "visits"}, direct=True, voie=garde.VOIE_MCP))
     assert (appel.sub, appel.org_id, appel.courriel, appel.token_kind) == (
         ADMIN, ORG, "u-admin@exemple.test", garde.SESSION_OAUTH)
 
@@ -179,14 +182,14 @@ def test_admis_pour_un_simple_membre(marques, identite, sub):
     """Tout membre de l'org de l'appel est servi, admin ou non ; un admin plateforme
     l'est par son appartenance, jamais par son rôle plateforme."""
     identite.sub = sub
-    appel = asyncio.run(garde.avant(OUTIL, {"op": "visits"}, direct=True))
+    appel = asyncio.run(garde.avant(OUTIL, {"op": "visits"}, direct=True, voie=garde.VOIE_MCP))
     assert (appel.sub, appel.org_id) == (sub, ORG)
 
 
 def test_refuse_a_qui_n_est_pas_membre(marques, identite):
     identite.sub = HORS
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.MEMBRE_SEULEMENT
 
 
@@ -196,7 +199,7 @@ def test_aucun_passe_droit_plateforme(marques, identite):
     assert roles.is_org_admin(PLAT_HORS, ORG)     # ce que l'escalade dirait
     identite.sub = PLAT_HORS
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.MEMBRE_SEULEMENT
 
 
@@ -207,7 +210,7 @@ def test_refuse_le_compte_de_service_de_l_org(marques, identite, ecrit):
     assert org_store.get_org_role(ORG, CLE) == roles.ORG_MEMBER   # ce que l'union dirait
     identite.sub = CLE
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.MEMBRE_SEULEMENT
     assert "members of the organization" in str(r.value) and CLE not in str(r.value)
     assert ecrit == []
@@ -226,7 +229,7 @@ def test_refuse_en_voir_en_tant_que(marques, identite, poser):
     jeton = getattr(session_org, poser)(PLAT_HORS if poser.endswith("operator") else MEMBRE)
     try:
         with pytest.raises(garde.RefusLectureSensible) as r:
-            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+            asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     finally:
         getattr(session_org, poser.replace("set_", "reset_"))(jeton)
     assert r.value.code == garde.DIRECT_SEULEMENT
@@ -235,7 +238,7 @@ def test_refuse_en_voir_en_tant_que(marques, identite, poser):
 def test_refuse_hors_appel_direct(marques, identite):
     """Recette, fonction, cascade, agent intégré : `executer_cible` sans `direct`."""
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=False))
+        asyncio.run(garde.avant(OUTIL, {}, direct=False, voie=garde.VOIE_MCP))
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
@@ -244,7 +247,7 @@ def test_refuse_hors_appel_direct(marques, identite):
 def test_refuse_a_un_agent_heberge(marques, identite, axes, travail):
     identite.axes, identite.travail = axes, travail
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
@@ -255,7 +258,7 @@ def test_refuse_un_jeton_qui_ne_nomme_personne(marques, identite, ecrit, genre):
     d'un membre ; rien n'est écrit."""
     identite.sub, identite.axes = MEMBRE, {"token_kind": genre}
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.DIRECT_SEULEMENT and ecrit == []
 
 
@@ -267,7 +270,7 @@ def test_refuse_une_identite_de_la_plateforme(marques, identite, identite_de):
     module.set_current({"sub": MEMBRE})
     try:
         with pytest.raises(garde.RefusLectureSensible) as r:
-            asyncio.run(garde.avant(OUTIL, {}, direct=True))
+            asyncio.run(garde.avant(OUTIL, {}, direct=True, voie=garde.VOIE_MCP))
     finally:
         module.set_current(None)
     assert r.value.code == garde.DIRECT_SEULEMENT
@@ -275,14 +278,14 @@ def test_refuse_une_identite_de_la_plateforme(marques, identite, identite_de):
 
 def test_le_patient_exige_manque(marques, identite):
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(OUTIL_EXIGE, {}, direct=True))
+        asyncio.run(garde.avant(OUTIL_EXIGE, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.PATIENT_REQUIS
 
 
 # ── les lignes : une par patient servi ───────────────────────────────────────
 
 def _admis(outil, args):
-    return asyncio.run(garde.avant(outil, args, direct=True))
+    return asyncio.run(garde.avant(outil, args, direct=True, voie=garde.VOIE_MCP))
 
 
 def test_une_liste_de_n_patients_ecrit_n_lignes_sous_un_call_uid(marques, identite, ecrit):
@@ -293,6 +296,38 @@ def test_une_liste_de_n_patients_ecrit_n_lignes_sous_un_call_uid(marques, identi
     assert [r["dossier"] for r in tx] == ["visit:1", "visit:2", "visit:3"]
     assert {(r["org_id"], r["utilisateur_id"], r["outil"], r["nature"]) for r in tx} == {
         (ORG, ADMIN, OUTIL, "visits")}
+    # aucune clé relevée hors de `en_cours` : la voie est dite, le compte vide
+    assert {(r["voie"], r["compte"]) for r in tx} == {(garde.VOIE_MCP, None)}
+
+
+def test_une_voie_inconnue_est_une_faute_de_l_appelant(marques, identite):
+    with pytest.raises(ValueError):
+        asyncio.run(garde.avant(OUTIL, {}, direct=True, voie="recette"))
+
+
+def test_le_resolveur_releve_la_cle_qui_sert_l_appel_marque(marques, identite):
+    """La clé du coffre résolue PENDANT l'appel marqué est relevée, une fois ; hors de
+    l'appel marqué, rien. Plusieurs clés : toutes, dans l'ordre."""
+    from oto_mcp import instance_refs
+    from oto_mcp.access import resolve
+    from oto_mcp.access.resolved_credential import ResolvedCredential
+
+    def cle(entite, compte=""):
+        return ResolvedCredential(provider="nextmotion", secret="k", is_platform=False,
+                                  mode=entite, entity_type=entite, entity_id=str(ORG),
+                                  account=compte)
+    appel = _admis(OUTIL, {})
+    resolve._note_resolved_instance(cle("org"))            # avant l'appel : ignorée
+    with garde.en_cours(OUTIL, appel):
+        resolve._note_resolved_instance(cle("org"))
+        resolve._note_resolved_instance(cle("org"))
+    resolve._note_resolved_instance(cle("org", "autre"))   # après : ignorée
+    ref = instance_refs.ref_for_credential("org", str(ORG), "nextmotion", "")
+    assert ref and appel.comptes == [ref] and garde.compte_de(appel) == ref
+    with garde.en_cours(OUTIL, appel):
+        resolve._note_resolved_instance(cle("org", "b"))
+    assert garde.compte_de(appel) == ",".join(
+        [ref, instance_refs.ref_for_credential("org", str(ORG), "nextmotion", "b")])
 
 
 def test_une_liste_vide_n_ecrit_rien(marques, identite, ecrit):
@@ -352,10 +387,12 @@ def test_mcp_direct_ecrit_avant_de_rendre(marques, identite, ecrit):
 
     async def connecteur(ctx):
         ordre.append(("connecteur", len(ecrit)))
+        session_org.noter_compte_resolu(COMPTE)   # ce que le résolveur verse
         return _liste("p1", "p2")
     out = asyncio.run(_mw().on_call_tool(_contexte(OUTIL, {}), connecteur))
     assert out == _liste("p1", "p2")
     assert ordre == [("connecteur", 0)] and len(ecrit) == 1 and len(ecrit[0]) == 2
+    assert {(r["voie"], r["compte"]) for r in ecrit[0]} == {(garde.VOIE_MCP, COMPTE)}
 
 
 def test_mcp_direct_refuse_qui_n_est_pas_membre_sans_toucher_le_connecteur(marques, identite,
@@ -435,6 +472,7 @@ def cible(monkeypatch, identite):
 
         async def run(self, args):
             appels.append(dict(args))
+            session_org.noter_compte_resolu(COMPTE)   # ce que le résolveur verse
             return _liste("p1", "p2")
 
     def jouer(nom, *, direct):
@@ -447,6 +485,7 @@ def cible(monkeypatch, identite):
 def test_oto_call_sert_l_admin_et_journalise(marques, cible, ecrit):
     issue = cible(OUTIL, direct=True)
     assert issue.ok and len(ecrit) == 1 and [r["patient"] for r in ecrit[0]] == ["p1", "p2"]
+    assert {(r["voie"], r["compte"]) for r in ecrit[0]} == {(garde.VOIE_OTO_CALL, COMPTE)}
 
 
 def test_oto_call_refuse_qui_n_est_pas_membre_avant_le_connecteur(marques, cible, identite,
@@ -490,8 +529,9 @@ def rest(monkeypatch, identite):
     from oto_mcp.capabilities._types import ResolvedCtx
     appels = []
 
-    async def fn(**kw):
+    def fn(**kw):   # sync : servie en threadpool, le relevé remonte quand même
         appels.append(kw)
+        session_org.noter_compte_resolu(COMPTE)   # ce que le résolveur verse
         return _liste("p1")
     monkeypatch.setattr(tools_me, "is_testable", lambda name: True)
 
@@ -511,6 +551,7 @@ def test_rest_sert_l_admin_et_journalise(marques, rest, ecrit):
     out = rest(ADMIN)
     assert out["ok"] and ecrit[0][0]["token_kind"] == "rest"
     assert ecrit[0][0]["utilisateur_id"] == ADMIN
+    assert (ecrit[0][0]["voie"], ecrit[0][0]["compte"]) == (garde.VOIE_REST, COMPTE)
 
 
 @pytest.mark.parametrize("genre,journalise", [(None, "rest"), ("user", "user")])
@@ -608,6 +649,24 @@ def test_l_erreur_d_un_outil_marque_est_tue_au_journal_d_appels(marques):
     assert "Jeanne" in calllog.erreur_journalisable("serper_search", e)
 
 
+def test_l_erreur_d_une_ecriture_attribuee_a_un_outil_marque_est_tue(marques):
+    """Une écriture qui cite `via=<outil marqué>` est refusée ; le message de son échec
+    — une validation d'arguments comprise — recopie les valeurs qu'elle portait : le
+    journal d'appels n'en garde que la nature, en direct comme sous `oto_call`."""
+    from oto_mcp import calllog
+    e = ValueError("rows[0].nom: 'Jeanne Exemple' is not valid")
+    args = {"datastore": "5", "op": "insert", "rows": [{"nom": "Jeanne Exemple"}],
+            "via": OUTIL}
+    assert "Jeanne" not in calllog.erreur_journalisable("data_write", e, args)
+    assert "Jeanne" not in calllog.erreur_journalisable(
+        "oto_call", e, {"name": "data_write", "arguments": args})
+    assert "Jeanne" in calllog.erreur_journalisable("data_write", e,
+                                                    {**args, "via": "serper_search"})
+    assert "Jeanne" in calllog.erreur_journalisable("data_write", e,
+                                                    {k: v for k, v in args.items()
+                                                     if k != "via"})
+
+
 def test_sentry_n_emporte_rien_sous_une_lecture_sensible(marques):
     from oto_mcp import sentry_setup
     evenement = {"exception": {"values": [{"type": "RuntimeError",
@@ -672,7 +731,7 @@ def test_toute_lecture_marquee_est_reservee():
 def test_un_outil_de_l_instance_refuse_qui_n_est_pas_membre(outil, identite):
     identite.sub = HORS
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(outil, {}, direct=True))
+        asyncio.run(garde.avant(outil, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.MEMBRE_SEULEMENT
 
 
@@ -680,7 +739,7 @@ def test_un_outil_de_l_instance_refuse_qui_n_est_pas_membre(outil, identite):
 def test_un_outil_de_l_instance_refuse_l_appel_indirect(outil, identite):
     """Recette, fonction, cascade, agent intégré : `executer_cible` sans `direct`."""
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(outil, {}, direct=False))
+        asyncio.run(garde.avant(outil, {}, direct=False, voie=garde.VOIE_MCP))
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
@@ -690,7 +749,7 @@ def test_un_outil_de_l_instance_refuse_l_appel_indirect(outil, identite):
 def test_un_outil_de_l_instance_refuse_un_agent_heberge(outil, identite, axes, travail):
     identite.axes, identite.travail = axes, travail
     with pytest.raises(garde.RefusLectureSensible) as r:
-        asyncio.run(garde.avant(outil, {}, direct=True))
+        asyncio.run(garde.avant(outil, {}, direct=True, voie=garde.VOIE_MCP))
     assert r.value.code == garde.DIRECT_SEULEMENT
 
 
