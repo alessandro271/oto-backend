@@ -198,8 +198,9 @@ def register(mcp: FastMCP) -> None:
                 `list_id`) or update (its properties overwritten with the row
                 values). Left untouched, its row gets status `exists`.
             id_column: where the HubSpot id is written back. It and
-                `status_column` must be DECLARED on the table: checked before
-                anything is sent, dry_run included.
+                `status_column` are declared (type text) when the table lacks
+                them, before anything is sent; dry_run only lists them
+                (`would_create_columns`).
             status_column: where created | updated | exists | failed is written
                 back; the code of a failure goes in its `comment` layer.
             batch_size: rows per call with `filter` (1-50).
@@ -224,7 +225,8 @@ def register(mcp: FastMCP) -> None:
             raise pr.refus("push_rows_unknown_columns",
                            f"columns missing from the table: {', '.join(inconnues)}. "
                            "Nothing was sent.", columns=inconnues)
-        pr.refus_colonnes_de_retour(lot, (id_column, status_column))
+        declarees = pr.colonnes_de_retour(
+            lot, {id_column: "text", status_column: "text"}, dry_run=dry_run)
 
         recu = pr.Recu()
         # First pass, no call: what goes out, what is set aside, and why.
@@ -255,7 +257,8 @@ def register(mcp: FastMCP) -> None:
                                traitees=traitees, object_type=object_type,
                                match_property=prop_cle,
                                written_back={"id_column": id_column,
-                                             "status_column": status_column})
+                                             "status_column": status_column},
+                               **pr.colonnes_annoncees(declarees, dry_run=True))
 
         c = _client() if a_pousser else None
         # `pousses` = what joins the list; `ecrits` = what was created or modified
@@ -378,6 +381,7 @@ def register(mcp: FastMCP) -> None:
                            match_property=prop_cle, on_existing=on_existing,
                            written_back={"id_column": id_column,
                                          "status_column": status_column},
+                           **pr.colonnes_annoncees(declarees, dry_run=dry_run),
                            **_avis_existants(recu.comptes.get(EXISTE, 0), on_existing),
                            **({"unknown_properties": proprietes_inconnues}
                               if proprietes_inconnues else {}))

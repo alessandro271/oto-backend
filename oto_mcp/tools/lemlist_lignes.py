@@ -109,8 +109,9 @@ def register(mcp: FastMCP) -> None:
             filter: data_rows filter grammar; `{}` = every row not yet treated.
             deduplicate: skip a lead whose email is already in another campaign.
             id_column: where the lemlist lead id is written back. It and
-                `status_column` must be DECLARED on the table: checked before
-                anything is sent, dry_run included.
+                `status_column` are declared (type text) when the table lacks
+                them, before anything is sent; dry_run only lists them
+                (`would_create_columns`).
             status_column: where pushed | duplicate | failed is written back; the
                 code of a duplicate or a failure goes in its `comment` layer.
             batch_size: rows per call with `filter` (1-50).
@@ -128,7 +129,8 @@ def register(mcp: FastMCP) -> None:
             raise pr.refus("push_rows_unknown_columns",
                            f"columns missing from the table: {', '.join(inconnues)}. "
                            "Nothing was sent.", columns=inconnues)
-        pr.refus_colonnes_de_retour(lot, (id_column, status_column))
+        declarees = pr.colonnes_de_retour(
+            lot, {id_column: "text", status_column: "text"}, dry_run=dry_run)
 
         recu = pr.Recu()
         client = is_platform = None
@@ -207,4 +209,5 @@ def register(mcp: FastMCP) -> None:
         return recu.rendre(lot, selectionnees=len(lot.lignes), dry_run=dry_run,
                            traitees=traitees, campaign_id=campaign_id,
                            written_back={"id_column": id_column,
-                                         "status_column": status_column}, **avis)
+                                         "status_column": status_column},
+                           **pr.colonnes_annoncees(declarees, dry_run=dry_run), **avis)
