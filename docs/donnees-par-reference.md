@@ -107,14 +107,18 @@ porte que son appel au connecteur (`tools/lemlist_lignes.py`, `tools/hubspot_lig
   envoi**, `dry_run` compris (`par_reference.colonnes_de_retour`). Jugée après l'envoi,
   une colonne de retour qui ne s'écrit pas laissait chaque fiche créée chez le
   connecteur puis l'écriture en retour refusée sur CHAQUE ligne : des fiches qu'aucune
-  ligne ne connaît, repoussées au tour suivant. Les tableaux ne déclarent presque
-  jamais ces colonnes (mesuré sur 30 jours : la quasi-totalité des appels), d'où la
-  décision du 11/12/2026 :
-  - **non déclarée** : l'outil la DÉCLARE (type `text`), par `patch_schema` — le chemin
-    de `data_patch_schema`, ses gardes et ses droits, rien d'élargi. `dry_run` n'écrit
-    rien et l'annonce (`would_create_columns`) ; sinon le reçu dit `created_columns`.
-    Si la déclaration est refusée, `push_rows_unknown_columns` nomme les colonnes à
-    déclarer, et rien n'est envoyé ;
+  ligne ne connaît, repoussées au tour suivant. Deux cas :
+  - **non déclarée** : si une colonne de suivi manque, l'outil la déclare (type
+    `text`) avant d'envoyer, par `ajouter_colonnes` — droit
+    d'écriture exigé, gardes appliquées aux SEULES définitions ajoutées (nom, type,
+    vocabulaire, accès agent), une colonne déjà déclarée jamais redéfinie, le reste
+    du schéma stocké repris tel quel et écrit par le même stockage que
+    `data_patch_schema`. `patch_schema` revalide le schéma ENTIER : sur un tableau
+    dont le schéma hérité ne passe plus les gardes d'aujourd'hui, la déclaration
+    échouait pour une raison étrangère, et l'envoi avec. Le reçu dit
+    `created_columns` ; `dry_run` joue le même jugement sans rien écrire
+    (`would_create_columns`). Si la déclaration est refusée, `push_rows_unknown_columns`
+    nomme les colonnes à déclarer, `dry_run` compris, et rien n'est envoyé ;
   - **déclarée mais fermée** à l'appel (`readonly`, formule, `agent_access` `"read"`
     ou `"none"` sur la face agent) : `push_rows_closed_columns`, rien n'est envoyé.
     Jugé sur le schéma STOCKÉ : une colonne masquée aux agents n'est jamais

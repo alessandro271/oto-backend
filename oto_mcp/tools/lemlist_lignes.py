@@ -110,8 +110,8 @@ def register(mcp: FastMCP) -> None:
             deduplicate: skip a lead whose email is already in another campaign.
             id_column: where the lemlist lead id is written back. It and
                 `status_column` are declared (type text) when the table lacks
-                them, before anything is sent; dry_run only lists them
-                (`would_create_columns`).
+                them, before anything is sent; dry_run lists them
+                (`would_create_columns`) or refuses as the real call would.
             status_column: where pushed | duplicate | failed is written back; the
                 code of a duplicate or a failure goes in its `comment` layer.
             batch_size: rows per call with `filter` (1-50).
