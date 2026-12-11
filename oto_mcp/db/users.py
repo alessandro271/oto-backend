@@ -398,6 +398,9 @@ _PK_SUB_TABLES = (
     # Le refus du résumé des LECTEURS d'une procédure partagée — même forme et même
     # raison que les deux refus au-dessus : il suit la personne.
     ("process_readers_digest_optouts", "sub", ()),
+    # Le refus de recevoir par courriel les alertes de ses agents — même forme, même
+    # raison : il suit la personne.
+    ("agent_alert_email_optouts", "sub", ()),
     # Le LECTEUR d'une procédure partagée par lien : PK `(share_id, reader_sub)`. Les
     # deux comptes de la personne ont lu le même lien ⟹ on garde la ligne du canonique.
     ("process_share_readers", "reader_sub", ("share_id",)),
@@ -566,6 +569,9 @@ _SUB_COLUMNS = [
     # Qui a écrit un commentaire de procédure : une signature d'auteur (`mine`, le droit
     # de retirer le sien), hors PK, indexée, UPDATE nu.
     ("procedure_comments", "auteur_sub"),
+    # Qui a accepté ou refusé une suggestion de commentaire : une signature, hors PK,
+    # sans unicité : UPDATE nu (de même sur `doc_comments`, plus bas).
+    ("procedure_comments", "resolved_by"),
     # l'HISTORIQUE de la personne (dossier du 23/08 — ces lignes survivaient au merge
     # rattachées à un identifiant mort, donc invisibles au compte fusionné : déroulés
     # et activité perdus de vue, déclencheurs orphelins) :
@@ -712,6 +718,7 @@ _SUB_COLUMNS = [
     ("datastore_row_comments", "auteur_sub"),
     # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
     ("doc_comments", "auteur_sub"),
+    ("doc_comments", "resolved_by"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.

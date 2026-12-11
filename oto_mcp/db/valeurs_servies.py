@@ -110,6 +110,20 @@ INDEX_TRIGRAMME = IndexConcurrent(nom="idx_datastore_rows_valeurs_texte_trgm", t
                                   revision=REVISION, max_lignes=10_000)
 INDEX = (INDEX_VECTEUR, INDEX_TRIGRAMME)
 
+#: La révision qui pose l'index des lignes vides (`INDEX_A_REMPLIR`).
+REVISION_A_REMPLIR = "20261210_1800_valeurs_a_remplir"
+#: Les lignes encore vides — nées avant le déclencheur, ou importées par l'export de
+#: périmètre jusqu'à leur rattrapage. La branche « ligne vide » du prédicat
+#: (`valeurs_texte IS NULL AND <ancien prédicat>`) est servie aujourd'hui par les deux GIN
+#: d'expression (`search.INDEX_VALEURS`). Le retrait de ces GIN se fait en DEUX étiquettes
+#: (docs/instance-cible.md : le code qui cesse de lire d'abord) : celle-ci pose seulement
+#: cet index, que la suivante exigera (`pretes`) avant de retirer les GIN d'expression —
+#: sans index sur cette branche, le planificateur ne réunirait plus les branches
+#: (`BitmapOr`) et filtrerait le tableau entier. Vide une fois le rattrapage fait.
+INDEX_A_REMPLIR = IndexConcurrent(nom="idx_datastore_rows_valeurs_a_remplir", table=TABLE,
+                                  forme=f"(ns_id) WHERE {COLONNE_TEXTE} IS NULL",
+                                  revision=REVISION_A_REMPLIR, max_lignes=10_000)
+
 SQL_RESTANT = f"SELECT count(*) AS n FROM {TABLE} WHERE {COLONNE_TEXTE} IS NULL"
 
 
@@ -145,12 +159,13 @@ def ordres_a_jouer(scalaire) -> list[str]:
 def poser(conn) -> list[str]:
     """Colonnes, fonction, déclencheur, index — sur la connexion DDL du démarrage.
     Les index suivent le verdict CONCURRENTLY (`index_concurrent`) : construits ici sur
-    une base neuve seulement ; une base servie les reçoit de la révision 0061 ou à la
-    main (`oto-mcp maintenance index-concurrents 0061`). Rend les ordres joués."""
+    une base neuve seulement ; une base servie les reçoit de leur révision (0061, puis
+    `REVISION_A_REMPLIR` pour l'index des lignes vides) ou à la main
+    (`oto-mcp maintenance index-concurrents <révision>`). Rend les ordres joués."""
     ordres = ordres_a_jouer(scalaire_de(conn))
     for ordre in ordres:
         conn.execute(ordre)
-    for index in INDEX:
+    for index in (*INDEX, INDEX_A_REMPLIR):
         poser_au_demarrage(conn, index)
     return ordres
 

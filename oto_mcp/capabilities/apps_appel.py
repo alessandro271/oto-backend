@@ -109,7 +109,7 @@ from typing import Any, Iterator, Literal, Optional
 import psycopg
 from pydantic import BaseModel, Field
 
-from .. import client_trace, config, db, geste, ownership, roles, session_org
+from .. import client_trace, config, db, geste, images_connues, ownership, roles, session_org
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -1267,14 +1267,19 @@ def _noter_run(sub: str, ns: str) -> None:
 
 
 def _call(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
-    if inp.action == "batch":
-        return _lot(ctx, inp)
-    if inp.reads is not None:
-        raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
-    if inp.action in _LECTURES_D_UN_EMPRUNT:
-        with db.reuse_connection():
-            return _appel(ctx, inp)
-    return _appel(ctx, inp)
+    """L'appel d'une app ouverte, tout entier sous `images_connues.geste_d_app` : ce que
+    la page écrit (`add_row`, `write_cell`) n'apprend aucune adresse d'image — sinon elle
+    écrirait une ligne puis afficherait l'image qu'elle y a composée
+    (`oto_mcp/images_connues.py`)."""
+    with images_connues.geste_d_app():
+        if inp.action == "batch":
+            return _lot(ctx, inp)
+        if inp.reads is not None:
+            raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
+        if inp.action in _LECTURES_D_UN_EMPRUNT:
+            with db.reuse_connection():
+                return _appel(ctx, inp)
+        return _appel(ctx, inp)
 
 
 def _lot(ctx: ResolvedCtx, inp: AppCallInput) -> dict:

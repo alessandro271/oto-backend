@@ -24,7 +24,7 @@ Retour arrière : retire les colonnes (le journal ne dit plus la voie ni le comp
 lectures écrites depuis).
 
 Révision : 20261210_1900_lect_voie_compte
-Précédente : 20261210_1200_favoris_apps
+Précédente : 20261210_1800_valeurs_a_remplir
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from alembic import op
 from oto_mcp.db.schema.lectures_sensibles import VOIE_ET_COMPTE
 
 revision = "20261210_1900_lect_voie_compte"
-down_revision = "20261210_1200_favoris_apps"
+down_revision = "20261210_1800_valeurs_a_remplir"
 branch_labels = None
 depends_on = None
 

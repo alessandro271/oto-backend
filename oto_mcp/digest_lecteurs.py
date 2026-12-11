@@ -42,20 +42,6 @@ def _lien_readers(org_id, slug: str, sub: str) -> str | None:
     return f"{base.rstrip('/')}/org/{org_id}/processes/{slug}/readers"
 
 
-def _base_du_refus(org_id) -> tuple[bool, str | None]:
-    """L'hôte du lien de désinscription : `(True, None)` pour une org à nous (l'instance
-    sert le lien), `(True, "https://<hôte>")` pour une org d'un tenant qui déclare un
-    hôte routé vers ce backend, `(False, None)` sinon. Jamais notre domaine dans un mail
-    à la marque d'un partenaire : sans hôte déclaré, le résumé ne part pas (écarté, et
-    dit) plutôt que de renvoyer son destinataire chez nous."""
-    from . import db, tenancy
-    slug = db.org_tenant_slug(int(org_id)) if org_id else tenancy.primary_slug()
-    if slug == tenancy.primary_slug():
-        return True, None
-    hote = tenancy.current().callback_host(slug)
-    return (True, f"https://{hote}") if hote else (False, None)
-
-
 def balayer(*, dry_run: bool = False) -> dict:
     """Envoie les résumés dus. À blanc si `dry_run` OU si le drapeau est fermé."""
     from . import db, email as mailer, org_store, outreach_optout, roles
@@ -92,7 +78,7 @@ def balayer(*, dry_run: bool = False) -> dict:
                 "name": r.get("reader_name"),
                 "company": dom if dom and dom not in FREE_MAIL else None,
                 "copied": r.get("copied_at") is not None})
-        servi, base_refus = _base_du_refus(rows[0]["org_id"])
+        servi, base_refus = outreach_optout.base_du_refus(rows[0]["org_id"])
         if not servi:
             ecartes += 1
             log.warning("résumé des lecteurs non envoyé : le tenant de l'org %s ne déclare "

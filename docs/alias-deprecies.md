@@ -481,7 +481,7 @@ de l'instance (`tool_alias.sert_aussi_l_ancien_nom`, `middleware/alias`).
 
 | Surface | Ancien nom | Nouveau nom | Forme |
 | --- | --- | --- | --- |
-| Outil MCP | `oto_x` (tout outil de la plateforme) | `<préfixe>_x` | les deux listés et appelables, comptes du tenant primaire seulement ; l'ancien porte « ⚠️ Ancien nom, utiliser `<préfixe>_x` » en tête de sa description et de chaque réponse ; `data_*`, `run_*`, `feedback`, connecteurs inchangés ; stockage en canonique |
+| Outil MCP | `oto_x` (tout outil de la plateforme) | `<préfixe>_x` | les deux listés et appelables, comptes du tenant primaire seulement ; l'ancien est listé ALLÉGÉ — sa description est l'avis seul « ⚠️ Ancien nom, utiliser `<préfixe>_x` (même outil, mêmes arguments). », son schéma d'entrée un objet ouvert (le schéma réel valide l'appel côté serveur) — et chaque réponse porte l'avis en tête ; `data_*`, `run_*`, `feedback`, connecteurs inchangés ; stockage en canonique |
 
 ### Champs de réponse de la facturation du cœur (oto-backend#1104, 30/11/2026)
 
