@@ -15,19 +15,23 @@ déjà en base (une flotte déclarée avec un modèle libre avant ce lot) se lit
 toujours ; elle ne voyage simplement pas avec le travail, puisque rien ne sait la
 router.
 
-Pur : aucune dépendance, pour que la base comme les capacités puissent le lire.
+Pur : aucune dépendance (hors la bibliothèque standard), pour que la base comme les
+capacités puissent le lire.
 """
 from __future__ import annotations
 
+import logging
 from typing import NamedTuple, Optional
+
+log = logging.getLogger(__name__)
 
 
 class Modele(NamedTuple):
     id: str
     label: str
     family: str
-    #: L'effort de réflexion — propriété du MODÈLE catalogué, pas un réglage
-    #: par campagne ni par déclencheur (14/09/2026).
+    #: L'effort de réflexion PAR DÉFAUT du modèle catalogué (14/09/2026). Un agent ou un
+    #: passage peut en déclarer un autre parmi `efforts_admis` (29/11/2026, `charge`).
     #: `None` = le fournisseur applique son défaut, comme avant ce champ.
     effort: Optional[str] = None
     #: Le plafond de COMPLÉTION d'un tour — propriété du modèle comme l'effort, parce que
@@ -105,6 +109,23 @@ MODELES: tuple[Modele, ...] = (
     Modele("minimax/minimax-m3", "MiniMax M3", "openrouter",
            effort="medium", max_output_tokens=16000,
            providers=("parasail/fp8", "streamlake/fp8", "gmicloud/fp8")),
+    # ⚠️ Un modèle OUVERT servi par le GPU de L'INSTANCE (famille `self_hosted`) : un
+    # serveur compatible Chat Completions (llama.cpp, vLLM) que l'opérateur fait tourner
+    # lui-même. Aucun dépôt de clé, aucun connecteur : la réservation le remet sur la clé
+    # d'environnement du worker (celle du serveur GPU), sans mesure ni refacturation —
+    # l'instance paie sa machine à l'heure, pas au jeton. Famille PRIVÉE
+    # (`FAMILLES_PRIVEES`) : absente du catalogue des orgs qu'aucun worker de la famille
+    # ne sert, et son worker nomme toujours les orgs qu'il sert (`org_ids`).
+    # Le serveur sert le modèle sous CET id : le runner l'envoie tel quel en `model`
+    # (llama.cpp en mono-modèle l'ignore, vLLM le refuse s'il diffère de
+    # `--served-model-name`).
+    # `effort="none"` : sans lui, le serveur applique le défaut du modèle (niveau 0,9), qui
+    # raisonne longuement — au banc, ~750 jetons de réflexion par réponse courte, pris sur
+    # le plafond de complétion qu'ils partagent avec la réponse. Le runner envoie
+    # `reasoning_effort` tel quel à un hôte qui n'est pas un routeur, `none` compris :
+    # vérifié au rendu du gabarit de llama.cpp seulement, pas sur vLLM.
+    Modele("thinkingmachines/inkling-2-mini:self-hosted", "Inkling 2 Mini (self-hosted)",
+           "self_hosted", effort="none", max_output_tokens=8192),
     # ⚠️ L'ABONNEMENT de la personne (OTO-130), pas une clé : ces travaux tournent
     # dans SON sandbox, sur le programme Claude Code officiel où elle s'est
     # connectée elle-même. La famille est donc un dépôt qu'AUCUNE org ne dépose et
@@ -125,6 +146,17 @@ _PAR_ID = {m.id: m for m in MODELES}
 
 #: Les familles connues — c'est-à-dire les seuls dépôts dont la présence se note.
 FAMILLES = frozenset(m.family for m in MODELES)
+
+
+#: Les familles PRIVÉES : listées au catalogue d'une org seulement quand un worker de la
+#: famille la sert. Un worker GPU de l'instance se limite à quelques orgs
+#: (`OTO_RUNNER_ORGS`) pour un essai ; sans ce filtre, toutes les autres verraient un
+#: modèle « non servi » qu'elles ne pourront jamais choisir.
+FAMILLES_PRIVEES = frozenset({"self_hosted"})
+#: Les ids que tout refus peut NOMMER (`invalid_model`, `model_required`, `unknown_model`) :
+#: le catalogue hors familles privées. Un refus est servi à toutes les orgs ; y lister un
+#: modèle privé l'annoncerait là où il ne sera jamais servi.
+IDS_PUBLICS = tuple(m.id for m in MODELES if m.family not in FAMILLES_PRIVEES)
 
 
 #: Les familles servies par l'abonnement PERSONNEL de quelqu'un. La convention de
@@ -167,6 +199,8 @@ HOTES: dict[str, tuple[str, str]] = {
     "deepinfra": ("DeepInfra", "us"),
     "parasail": ("Parasail", "us"),
     "gmicloud": ("GMI Cloud", "us"),
+    #: Le GPU que l'instance fait tourner elle-même, dans sa région européenne.
+    "self_hosted": ("Self-hosted", "eu"),
 }
 #: Qui a CONSTRUIT le modèle, et son pays (ISO) — distinct d'où il tourne : un modèle
 #: chinois peut tourner aux États-Unis. Clé : la famille, ou le préfixe de l'id
@@ -177,13 +211,14 @@ FABRICANTS: dict[str, tuple[str, str]] = {
     "mistral": ("Mistral AI", "FR"),
     "deepseek": ("DeepSeek", "CN"),
     "minimax": ("MiniMax", "CN"),
+    "thinkingmachines": ("Thinking Machines Lab", "US"),
 }
 #: Le routeur entre l'agent et l'hôte, quand il y en a un : il voit aussi chaque tour.
 #: OpenRouter, Inc. — New York (openrouter.ai/terms, lu le 12/11/2026).
 ROUTEURS: dict[str, tuple[str, str]] = {"openrouter": ("OpenRouter", "us")}
 #: L'hôte d'une famille servie par le seul fournisseur du modèle.
 _HOTE_DE_LA_FAMILLE = {"anthropic": "anthropic", "claude_subscription": "anthropic",
-                       "mistral": "mistral"}
+                       "mistral": "mistral", "self_hosted": "self_hosted"}
 #: Du plus au moins sensible : la région d'un modèle est la PIRE de ses hôtes.
 _ORDRE_DES_REGIONS = ("cn", "us", "eu")
 
@@ -240,7 +275,56 @@ def motif_sans_famille(model: Optional[str]) -> Optional[str]:
             "il ne sera pas exécuté")
 
 
-def charge(model: Optional[str]) -> dict:
+#: Les efforts qu'un AGENT peut demander (`effort` sur un déclencheur ou une flotte),
+#: par famille, puis par modèle quand il s'écarte de sa famille. Vide = le modèle n'en
+#: accepte aucun réglé par l'agent : il garde celui du catalogue. Sources : la
+#: documentation de chaque fournisseur (Anthropic `output_config.effort` low à max ;
+#: OpenRouter `reasoning.effort` none à max) et les bancs notés au catalogue (Haiku 4.5
+#: refuse tout effort ; Mistral Medium/Small : high|none).
+_EFFORTS_FAMILLE: dict[str, tuple[str, ...]] = {
+    "anthropic": ("low", "medium", "high", "xhigh", "max"),
+    "openrouter": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+}
+_EFFORTS_MODELE: dict[str, tuple[str, ...]] = {
+    "claude-haiku-4-5": (),
+    "mistral-medium-2604": ("none", "high"),
+    "mistral-small-2603": ("none", "high"),
+}
+
+def efforts_admis(model: Optional[str]) -> tuple[str, ...]:
+    """Les efforts qu'un agent peut déclarer pour ce modèle (vide = aucun)."""
+    m = _PAR_ID.get(model or "")
+    if not m:
+        return ()
+    if m.id in _EFFORTS_MODELE:
+        return _EFFORTS_MODELE[m.id]
+    return _EFFORTS_FAMILLE.get(m.family, ())
+
+
+#: Tous les efforts qu'un modèle du catalogue admet — ce qu'une retouche qui ne nomme pas
+#: le modèle peut juger sans relire l'agent (le travail écarte ensuite un effort que SON
+#: modèle n'admet pas, cf. `charge`).
+EFFORTS = tuple(dict.fromkeys(e for t in (*_EFFORTS_FAMILLE.values(), *_EFFORTS_MODELE.values())
+                              for e in t))
+
+
+def valider_effort(effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
+    """L'effort à ÉCRIRE sur un agent ou un passage : None (absent) et `""` (retirer : le
+    catalogue reprend) passent ; sinon il doit être admis par `model` quand on le connaît,
+    par un modèle du catalogue sinon. Lève `ValueError` en nommant les valeurs admises."""
+    if effort is None or effort == "":
+        return effort
+    admis = efforts_admis(model) if model else EFFORTS
+    if effort not in admis:
+        if model and not admis:
+            raise ValueError(f"le modèle `{model}` n'accepte pas d'effort réglé par l'agent : "
+                             "il garde celui du catalogue (retire `effort`).")
+        raise ValueError(f"effort `{effort}` non admis" + (f" pour `{model}`" if model else "")
+                         + f" : {', '.join(admis)} — ou `\"\"` pour revenir à celui du catalogue.")
+    return effort
+
+
+def charge(model: Optional[str], effort: Optional[str] = None) -> dict:
     """Ce qu'un travail emporte de son modèle : `{model, model_family}`, plus
     `effort` et `max_output_tokens` (14/09/2026) SI le modèle catalogué les déclare —
     mistral-medium-2604 tourne en effort HAUT sous 16 000 jetons de complétion,
@@ -259,6 +343,17 @@ def charge(model: Optional[str]) -> dict:
         charge["effort"] = m.effort
     if m.max_output_tokens:
         charge["max_output_tokens"] = m.max_output_tokens
+    # L'effort DÉCLARÉ PAR L'AGENT l'emporte sur celui du catalogue — s'il est admis pour
+    # CE modèle. L'écriture le juge déjà contre le modèle de l'agent ; un effort devenu
+    # inadmissible ici (le catalogue a changé depuis) ne part pas, et le journal le dit :
+    # le travail garde celui du catalogue plutôt que de se faire refuser chez le
+    # fournisseur.
+    if effort:
+        if effort in efforts_admis(model):
+            charge["effort"] = effort
+        else:
+            log.warning("effort déclaré %r écarté : le modèle %s ne l'admet pas, le travail "
+                        "garde l'effort du catalogue (%r)", effort, model, m.effort)
     if m.providers:
         charge["providers"] = list(m.providers)
     return charge
@@ -333,4 +428,5 @@ def catalogue(familles_servies, familles_sans_cle=()) -> list[dict]:
     return [{"id": m.id, "label": m.label, "family": m.family,
              "default": m.id == defaut, "served": m.family in servies,
              "hosting": hebergement(m.id)}
-            for m in MODELES]
+            for m in MODELES
+            if m.family not in FAMILLES_PRIVEES or m.family in servies]

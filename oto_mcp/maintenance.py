@@ -23,8 +23,9 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           À BLANC tant que OTO_UNIPILE_FIN_DE_DROIT
                                           n'est pas posé
     oto-mcp maintenance check-boot    rejoue l'ordre du boot en transaction ANNULÉE
-    oto-mcp maintenance apollo-phones retire les reveals de téléphone Apollo reçus
-                                          au-delà de trente jours
+    oto-mcp maintenance apollo-phones facture les reveals de téléphone de la clé
+                                          plateforme que personne n'a relus, puis
+                                          retire ceux reçus au-delà de trente jours
     oto-mcp maintenance digest-lecteurs  résumé quotidien des lecteurs d'une procédure
                                           partagée par lien, à son propriétaire —
                                           À BLANC tant que OTO_DIGEST_LECTEURS
@@ -40,6 +41,8 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           ses jours de dépense de plus de 30 jours
     oto-mcp maintenance app-files     purge des fichiers déposés dans une app depuis
                                           30 jours (l'objet d'abord, puis la ligne)
+    oto-mcp maintenance app-reads     purge du journal des lectures d'app au-delà de
+                                          180 jours (jours UTC)
     oto-mcp maintenance apify-runs    relève le coût des runs Apify de la clé plateforme
                                           que personne n'a relus, sous l'org qui les a
                                           lancés, et compare le mois à ce qu'Apify compte
@@ -87,6 +90,14 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             l'audit ; `--appliquer` les passe en
                                             `contributor`, APRÈS `migrer upgrade head`
                                             — PAS un travail : voir plus bas
+    oto-mcp maintenance images-connues-reprise [--appliquer]
+                                            apprend les images du HTML et du manifeste
+                                            (vivants et brouillons) des apps enregistrées
+                                            avant le lot `images_connues`, rattachées à
+                                            l'org de l'app : à blanc, le compte ;
+                                            `--appliquer` (lot allumé par
+                                            `OTO_IMAGES_CONNUES_ENABLED=1`) les pose au
+                                            registre — PAS un travail : voir plus bas
     oto-mcp maintenance copies-du-coffre
                                             copie le coffre d'un connecteur renommé
                                             sous son nouveau nom — l'étape que le
@@ -94,6 +105,19 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             la joue AVANT `migrer upgrade head`
                                             (une révision de renommage lit ces
                                             copies) — PAS un travail : voir plus bas
+    oto-mcp maintenance agents-sans-office
+                                            compte à blanc (lecture seule) : partages
+                                            d'agents posés d'office encore en écriture,
+                                            leurs agents et orgs, forfaits prêtés,
+                                            réglages d'org qui portent encore une clé
+                                            d'agent, partages en écriture sans marque —
+                                            des nombres, rejouable, PAS un travail
+    oto-mcp maintenance empreintes-2fa [--appliquer]
+                                            pose l'empreinte de double authentification
+                                            des comptes qui n'en ont pas, lue chez
+                                            Logto, sans jamais fermer de session —
+                                            À BLANC par défaut — PAS un travail : voir
+                                            plus bas
     oto-mcp maintenance key-index-rebuild   (#421 — voir plus bas, PAS dans `all`)
     oto-mcp maintenance journal-tokens      purge rétroactive des jetons écrits en
                                             clair dans le journal (#558) — À BLANC
@@ -133,7 +157,7 @@ logger = logging.getLogger("oto_mcp.maintenance")
 # 0 ligne au-delà de 30 j sur 969 314). Ce module ne purge PAS le journal (c'est
 # l'archive qui le fait, après l'avoir exporté) ; il purge à la MÊME borne ce qui
 # n'a pas d'archive : les étiquettes de runs devenues orphelines.
-# 30 jours en ligne depuis le 22/10/2026 (90 avant) ; au-delà, chaque mois clos est
+# 30 jours en ligne depuis le 22/10/2026 (90 avant) ; au-delà, chaque jour clos est
 # archivé sur S3 et lisible à la demande. C'est la SEULE déclaration du défaut : le
 # script d'archive la lit d'ici (`journal_retention_days`), il n'en a pas de copie.
 JOURNAL_RETENTION_DEFAULT_DAYS = 30
@@ -559,7 +583,7 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
     # le nom et la langue de l'INSTANCE, et oubliait l'expéditeur du tenant de l'org.
     from . import email_templates as _gabarits
     from .db import alertes_credential as db_alertes
-    from .alerte_agents_bloques import destinataires
+    from .alerte_agents_bloques import destinataires, sans_refus
     from .db import users as db_users
     from . import alertes_equipe, org_store
 
@@ -569,7 +593,7 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
     equipe: Optional[list] = None
     retraits = {int(g["org_id"]): g for g in db_alertes.a_notifier()}
     cles_ko = _cles_ko_par_org()
-    envoyes, marques, sans_destinataire = 0, 0, 0
+    envoyes, marques, sans_destinataire, refuses = 0, 0, 0, 0
     equipe_partis, equipe_rates = 0, 0
     for org_id in sorted(set(retraits) | set(cles_ko)):
         g, ko = retraits.get(org_id), cles_ko.get(org_id, [])
@@ -594,8 +618,16 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
         # l'instance) — son nom, son expéditeur, sa langue ; la préférence de l'admin
         # (`users.locale`) prime sur la langue de la marque. Le gabarit vit dans
         # `email_templates` et part par `_envoyer`, comme tous les autres.
+        # Les personnes qui ont coupé ces courriels ne reçoivent rien
+        # (`alerte_agents_bloques.sans_refus`). Si TOUS les ont coupés, l'alerte est
+        # marquée quand même (sinon elle partirait, périmée, au jour où l'un d'eux les
+        # réactive) et l'équipe reçoit la sienne.
+        gardes, ecartes = sans_refus(
+            [{"sub": d.sub, "d": d} for d in dest])
+        refuses += ecartes
+        dest = [g["d"] for g in gardes]
         _base, marque = org_store.org_front(org_id)
-        partis = 0
+        partis = concernes = 0
         for d in dest:
             # Un admin reçoit tout. Ce qui relève de l'org (retraits, clés d'org ou
             # d'équipe, gestes d'admin) ne part qu'aux admins : un membre ne reçoit que
@@ -603,13 +635,21 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
             retrait, siennes = (g, ko) if d.admin else (None, _cles_du_membre(org_id, d.sub, ko))
             if not retrait and not siennes:
                 continue
+            concernes += 1
             fiche = db_users.get_user(d.sub) or {}
             partis += bool(_gabarits.send_credential_alert_email(
                 d.adresse, retrait=retrait, cles_ko=siennes, brand=marque,
                 locale=fiche.get("locale"), org_id=org_id, sub=d.sub))
         # Marqué dès qu'UN destinataire l'a reçu : rejouer pour celui qu'un envoi a raté
-        # renverrait le même message à tous les autres.
-        if partis:
+        # renverrait le même message à tous les autres. Marqué aussi quand PERSONNE
+        # n'avait rien à recevoir — ceux qui l'auraient reçue ont coupé ces courriels, et
+        # ceux qui restent ne sont pas concernés (un membre sans clé à lui en panne) :
+        # sinon l'épisode resterait en suspens, recalculé à chaque passage sans que
+        # personne, pas même l'équipe, en soit prévenu.
+        if not concernes:
+            logger.info("alertes-credential : org %s, personne n'a rien à recevoir "
+                        "(%d refus) — épisode marqué, copie d'équipe seule", org_id, ecartes)
+        if partis or not concernes:
             envoyes += 1
             if g:
                 marques += db_alertes.marquer_notifie(list(g["ids"] or []))
@@ -623,7 +663,7 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
             if not equipe:
                 alertes_equipe.signaler_sans_equipe("alertes-credential", org_id)
                 continue
-            entete = alertes_equipe.entete(org_id, partis)
+            entete = alertes_equipe.entete(org_id, partis, ecartes)
             for adresse in equipe:
                 if _gabarits.send_credential_alert_email(
                         adresse, retrait=g, cles_ko=ko, brand=None, locale="fr",
@@ -638,6 +678,7 @@ def alertes_credential(*, dry_run: bool = False) -> dict:
             "envoyes": envoyes, "marques": marques,
             "equipe": equipe_partis, "equipe_rates": equipe_rates,
             "sans_destinataire": sans_destinataire,
+            "refus": refuses,
             "actif": actif,
             "note": (None if actif else
                      f"aucun envoi : {_ENV_ALERTE} n'est pas posé — le mécanisme "
@@ -706,16 +747,26 @@ def cles_plateforme_au_format(*, dry_run: bool = True) -> dict:
 
 
 def apollo_phones(*, dry_run: bool = False) -> dict:
-    """Retire les reveals de téléphone Apollo reçus au-delà de trente jours.
+    """Facture les reveals de téléphone commandés sur la clé plateforme que personne n'a
+    relus (`apollo_releve.py`), puis retire ceux reçus au-delà de trente jours.
 
     La rétention d'Apollo lui-même : passé ce délai, son sondage ne rend plus rien, et
     une commande gardée ici ne servirait qu'à garder des numéros. La lecture filtre
     déjà l'échéance (`db/apollo_reveals.lire`) : ce travail retire ce qu'on ne sert
     plus, il ne décide pas de ce qu'on sert."""
+    from . import apollo_releve
     from .db import apollo_reveals
-    if dry_run:
-        return {"purgeables": apollo_reveals.compter_purgeables()}
-    return {"purged": apollo_reveals.purger()}
+    # Le relevé AVANT la purge : une commande de la clé plateforme que personne n'a
+    # relue est facturée (`apollo_releve.py`) bien avant ses trente jours. Un relevé qui
+    # lève (deux clés plateforme Apollo, `PlusieursClesPlateforme`) lève APRÈS la purge,
+    # jamais à sa place : sinon les numéros reçus resteraient au-delà de trente jours.
+    releve: dict = {}
+    try:
+        releve = apollo_releve.maintenance(dry_run=dry_run)
+    finally:
+        cle, n = (("purgeables", apollo_reveals.compter_purgeables()) if dry_run
+                  else ("purged", apollo_reveals.purger()))
+    return {**releve, cle: n}
 
 
 def slack_agent_posts(*, dry_run: bool = False) -> dict:
@@ -728,6 +779,17 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
     if dry_run:
         return {"purgeables": db_posts.compter_purgeables()}
     return {"purged": db_posts.purger()}
+
+
+def lectures_sensibles(*, dry_run: bool = False) -> dict:
+    """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
+    de la durée posée pour CHAQUE org, ou d'un an sans durée posée — la seule suppression
+    de ce journal en ajout seul. Timer quotidien, prod seulement : la préprod partage la
+    base."""
+    from .db import lectures_sensibles as journal
+    if dry_run:
+        return {"purgeables": journal.compter_purgeables()}
+    return {"purged": journal.purger()}
 
 
 #: Ce que l'agent intégré garde d'une conversation sans vie, et de sa dépense d'un jour.
@@ -781,6 +843,19 @@ def app_files(*, dry_run: bool = False) -> dict:
             "purged": store.delete_files(r["id"] for r in rows)}
 
 
+def app_reads(*, dry_run: bool = False) -> dict:
+    """Purge le journal des lectures d'app (`app_reads`, `docs/apps.md` § Journal des
+    lectures) au-delà de `db.apps.READS_RETENTION_DAYS` jours. La lecture du journal
+    est déjà bornée à cette fenêtre (`oto_apps op=reads`, `days` ≤ 180) : ce travail
+    retire ce qu'on ne sert plus. Une ligne par app, tableau, lecteur, accès et jour :
+    une passe quotidienne retire un jour."""
+    from .db import apps as store
+    jours = store.READS_RETENTION_DAYS
+    if dry_run:
+        return {"retention_days": jours, "purgeables": store.count_purgeable_reads(jours)}
+    return {"retention_days": jours, "purged": store.purge_reads(jours)}
+
+
 def digest_lecteurs(*, dry_run: bool = False) -> dict:
     """Résumé quotidien des lecteurs d'une procédure partagée, un mail par propriétaire.
 
@@ -816,6 +891,14 @@ def journal_jour(*, dry_run: bool = False) -> dict:
     return jj.maintenance(dry_run=dry_run)
 
 
+def effacements(*, dry_run: bool = False) -> dict:
+    """Fait avancer les effacements d'org confirmés dont le délai de grâce est échu
+    (`effacement.travail`, `docs/effacement-d-org.md`). À blanc : la liste de ce qui
+    avancerait, rien d'écrit."""
+    from .effacement import travail
+    return travail.passer(dry_run=dry_run)
+
+
 _TRAVAUX: dict[str, Callable[..., dict]] = {
     "journal-jour": journal_jour,
     "retention": retention,
@@ -836,9 +919,12 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "digest-lecteurs": digest_lecteurs,
     "copilot": copilot,
     "app-files": app_files,
+    "app-reads": app_reads,
     "slack-agent-posts": slack_agent_posts,
     "apify-runs": apify_runs,
     "higgsfield-jobs": higgsfield_jobs,
+    "effacements": effacements,
+    "lectures-sensibles": lectures_sensibles,
 }
 # Travaux dont l'écriture est un ACTE, pas une routine : à blanc par défaut, et
 # c'est `--apply` qui écrit. Ils ne sont dans aucun timer et jamais dans `all`.
@@ -857,11 +943,15 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 # (`OTO_ACTIVATION` vide) il ne lit rien.
 # Elle lit `org_entitlements`, qu'oto-commerce tient seul (#1097) : aucun travail d'ici
 # ne le réaligne avant elle.
+# ⚠️ `effacements` aussi, et c'est le timer quotidien (prod seulement) qui le tire : la
+# préprod partage la base, elle ne doit jamais purger. Une purge attend l'échéance des
+# jetons des comptes supprimés (une heure) : elle se termine au tir du lendemain.
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "apollo-phones", "activation", "digest-lecteurs", "copilot",
-        "app-files", "slack-agent-posts", "apify-runs", "higgsfield-jobs")
+        "app-files", "app-reads", "slack-agent-posts", "apify-runs", "higgsfield-jobs", "effacements",
+        "lectures-sensibles")
 
 
 def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
@@ -1216,6 +1306,113 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
     return LECTEURS_RESTE if lecteurs.reste(rapport) else LECTEURS_FAIT
 
 
+# Codes de sortie d'`images-connues-reprise`. Un geste d'exploitant, joué une fois le lot
+# allumé, depuis le commit.
+REPRISE_IMAGES_FAITE = 0
+REPRISE_IMAGES_ERREUR = 2   # base injoignable, lot éteint, écriture en échec
+REPRISE_IMAGES_A_BLANC = 3  # à blanc : il y a des adresses à apprendre
+
+
+def images_connues_reprise(argv: list[str]) -> int:
+    """`oto-mcp maintenance images-connues-reprise` : les images des apps enregistrées
+    avant le lot (`db/images_connues.reprendre_les_apps`). À blanc par défaut."""
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance images-connues-reprise",
+        description=("Apprend les adresses d'image du HTML et du manifeste (vivants et "
+                     "brouillons) des apps non archivées, rattachées à l'org de l'app. À "
+                     "blanc par défaut ; n'imprime que des comptes."))
+    p.add_argument("--appliquer", action="store_true",
+                   help="pose les adresses au registre ; sans lui, n'écrit rien")
+    args = p.parse_args(argv)
+    from .db import images_connues as reg
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        rapport = reg.reprendre_les_apps(appliquer=args.appliquer)
+    except Exception:
+        logger.error("images-connues-reprise : ERREUR — ce qui est posé le reste (une "
+                     "adresse connue ne bouge pas) ; relancer", exc_info=True)
+        return REPRISE_IMAGES_ERREUR
+    mode = "appliqué" if args.appliquer else "à blanc"
+    print(f"images-connues-reprise : {mode} — {rapport['apps']} app(s) à images, "
+          f"{rapport['adresses']} adresse(s), {rapport['sans_org']} app(s) sans org")
+    if not args.appliquer and rapport["adresses"]:
+        return REPRISE_IMAGES_A_BLANC
+    return REPRISE_IMAGES_FAITE
+
+
+# Codes de sortie d'`agents-sans-office`. Pas un travail : une lecture d'exploitant, jouée
+# sur une instance avant comme après la révision, dont l'issue se lit au code.
+AGENTS_SANS_OFFICE_FAIT = 0
+AGENTS_SANS_OFFICE_ERREUR = 2   # base injoignable ou lecture en échec
+
+
+def agents_sans_office(argv: list[str]) -> int:
+    """`oto-mcp maintenance agents-sans-office` : le compte à blanc des partages d'agents
+    posés d'office encore en écriture et des réglages d'org qui portent encore une clé
+    d'agent (`db.agents_sans_office`). Lecture seule (`READ ONLY`, `statement_timeout`
+    15 s) ; imprime des nombres, jamais un identifiant ni un contenu."""
+    from .db import agents_sans_office as aso
+    argparse.ArgumentParser(
+        prog="oto-mcp maintenance agents-sans-office",
+        description=("Compte à blanc, en lecture seule, avant comme après la révision "
+                     "20261201_1720_agents_sans_office, qui ne touche aucun partage : les "
+                     "partages d'agents posés d'office encore en écriture (marque de la "
+                     "révision 0035 ou de l'ancien réglage d'org), leurs agents, leurs "
+                     "orgs, ceux dont le forfait est prêté, les réglages d'org qui portent "
+                     "encore une clé d'agent, et les partages d'agents à l'org en écriture "
+                     "sans marque (posés par le propriétaire, ou par un autre)."
+                     )).parse_args(argv)
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        compte = aso.compter_a_blanc()
+    except Exception:
+        logger.error("agents-sans-office : ERREUR — lecture en échec", exc_info=True)
+        return AGENTS_SANS_OFFICE_ERREUR
+    print(" ".join(f"{k}={compte[k]}" for k in aso.CLES_DU_COMPTE))
+    return AGENTS_SANS_OFFICE_FAIT
+
+
+# Codes de sortie d'`empreintes-2fa` — ceux d'`orphelins`. Un geste d'exploitant joué
+# une fois depuis le commit, hors `all` et hors timer.
+EMPREINTES_FAIT = 0
+EMPREINTES_ERREUR = 2  # base injoignable, écriture en échec (les empreintes déjà posées
+                       # le restent : la commande est idempotente)
+EMPREINTES_RESTE = 3   # à blanc : il y a des empreintes à poser ; dans les deux cas : un
+                       # compte dont Logto n'a pas rendu les facteurs (relancer, ou
+                       # constater qu'il n'existe plus dans l'annuaire)
+
+
+def empreintes_2fa(argv: list[str]) -> int:
+    """`oto-mcp maintenance empreintes-2fa` : pose l'empreinte de double authentification
+    des comptes qui n'en ont pas (`auth/empreintes_2fa_pose.py`), sans jamais fermer de
+    session. À blanc par défaut."""
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance empreintes-2fa",
+        description=("Pose l'empreinte des facteurs de double authentification des "
+                     "comptes de l'annuaire primaire qui n'en ont pas encore, lue par la "
+                     "Management API de Logto. Ne ferme aucune session, n'écrase aucune "
+                     "empreinte posée. À blanc par défaut ; n'imprime que des nombres."))
+    p.add_argument("--appliquer", action="store_true",
+                   help="écrit ; sans lui, lit et compte, sans rien écrire")
+    args = p.parse_args(argv)
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .auth import empreintes_2fa_pose as pose
+    try:
+        rapport = pose.poser_les_absentes(appliquer=args.appliquer)
+    except Exception:
+        logger.error("empreintes-2fa : ERREUR — les empreintes déjà posées le restent ; "
+                     "relancer à blanc pour voir ce qui reste", exc_info=True)
+        return EMPREINTES_ERREUR
+    print("\n".join(pose.lignes_du_rapport(rapport)))
+    return EMPREINTES_RESTE if pose.reste(rapport) else EMPREINTES_FAIT
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "index-concurrents":
@@ -1232,6 +1429,12 @@ def main(argv: list[str] | None = None) -> int:
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":
         return apps_lecteurs_actifs(argv[1:])
+    if argv and argv[0] == "images-connues-reprise":
+        return images_connues_reprise(argv[1:])
+    if argv and argv[0] == "agents-sans-office":
+        return agents_sans_office(argv[1:])
+    if argv and argv[0] == "empreintes-2fa":
+        return empreintes_2fa(argv[1:])
     p = argparse.ArgumentParser(
         prog="oto-mcp maintenance",
         description="Les travaux de maintenance du backend (ADR 0065, lot 0).")

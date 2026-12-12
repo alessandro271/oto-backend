@@ -34,6 +34,7 @@ accumulate-then-truncate — the lesson of the decompression bomb).
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from html.parser import HTMLParser
 from typing import Optional
@@ -41,7 +42,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from fastmcp import FastMCP
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from fastmcp.utilities.types import Image
 from ..mcp_errors import McpError
 from mcp.types import INVALID_REQUEST, ErrorData, TextContent
@@ -49,7 +50,8 @@ from oto.tools.common.errors import UpstreamHTTPError
 
 from . import cesures
 
-from .. import access, browserbase, egress, session_org, url_perimeter
+from .. import (access, browserbase, egress, egress_transport, session_org,
+                url_perimeter)
 from ..file_content import image_format
 from .lecture import LECTURE
 from ..connectors import health as connector_health
@@ -155,7 +157,7 @@ def check_url_public(url: str) -> None:
     and which let through a range the other refuses. One single seam."""
     try:
         egress.check_url(url, connector="web_read", field="url",
-                         exceptions_declarees=False)
+                         titulaire=egress.AGENT)
     except egress.EgressRefused as e:
         raise _bad(str(e)) from None
 
@@ -210,6 +212,79 @@ def extract_text(html_str: str) -> tuple:
     return texte.strip(), p.title.strip()
 
 
+def _session_gardee() -> requests.Session:
+    """The pinned session of an agent-chosen URL (`egress_transport`): the guard
+    decides at CONNECTION time, on the very addresses the socket opens to — a DNS
+    answer that changes between the check and the connection (rebinding) is refused
+    there, and so is every redirect hop, which opens its own connection."""
+    return egress_transport.session(connector="web_read", field="url",
+                                    titulaire=egress.AGENT)
+
+
+# ── the page's links, on request (#1947) ─────────────────────────────────────
+# The readable text drops every href: a step that must COLLECT links (« every
+# /customers-story/ link and its client name ») had only `as_html`, i.e. the whole
+# raw page (60k+ characters, beyond what a turn reads inline), to grep in a
+# sub-agent. `links=True` returns the anchors themselves, absolute and deduplicated,
+# beside the text — from the HTML on ① and ③, from the scraper's markdown on ②.
+_MAX_LINKS = 500
+_LIEN_MD = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)")
+
+
+class _LinkExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.liens: list = []
+        self._courant: Optional[dict] = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            self._courant = {"href": href, "text": []} if href else None
+
+    def handle_data(self, data):
+        if self._courant is not None:
+            self._courant["text"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._courant is not None:
+            self.liens.append((self._courant["href"], "".join(self._courant["text"])))
+            self._courant = None
+
+
+def _propres(paires, base: str, contient: Optional[str]) -> dict:
+    """`{links: [{href, text}], links_total, links_truncated}` — absolute http(s)
+    hrefs only, deduplicated (the first non-empty text wins), optionally filtered on
+    a substring of the href, capped at `_MAX_LINKS`."""
+    vus: dict = {}
+    for href, texte in paires:
+        absolu = urljoin(base, (href or "").strip())
+        if urlsplit(absolu).scheme not in ("http", "https"):
+            continue
+        absolu = absolu.split("#", 1)[0]
+        if contient and contient not in absolu:
+            continue
+        texte = " ".join((texte or "").split())[:200]
+        if absolu not in vus or (texte and not vus[absolu]):
+            vus[absolu] = texte
+    tous = [{"href": h, "text": t} for h, t in vus.items()]
+    return {"links": tous[:_MAX_LINKS], "links_total": len(tous),
+            "links_truncated": len(tous) > _MAX_LINKS}
+
+
+def extract_links(html_str: str, base: str, contient: Optional[str] = None) -> dict:
+    """The page's anchors. A parser failure is not swallowed: it reaches the caller
+    (the read fails visibly) instead of returning a partial list as if complete."""
+    p = _LinkExtractor()
+    p.feed(html_str)
+    p.close()
+    return _propres(p.liens, base, contient)
+
+
+def extract_links_markdown(md: str, base: str, contient: Optional[str] = None) -> dict:
+    return _propres(((h, t) for t, h in _LIEN_MD.findall(md or "")), base, contient)
+
+
 # ── tier ①: bare HTTP fetch, streamed, guarded ───────────────────────────────
 def _fetch_http(url: str, deadline_s: float = _DEADLINE_S) -> dict:
     """{verdict, ok, status?, html?, final_url?} — redirects are walked
@@ -241,54 +316,57 @@ def _fetch_http(url: str, deadline_s: float = _DEADLINE_S) -> dict:
                             "followed, last target: {}"
                             .format(ecoule, ou, sauts, courante))}
 
-    for _ in range(_MAX_REDIRECTS + 1):
-        reste = budget - (_now() - t0)
-        if reste <= 0:
-            return _delai("before the next hop")
-        check_url_public(courante)
-        try:
-            r = requests.get(courante, stream=True, allow_redirects=False,
-                             timeout=(min(_TIMEOUT[0], reste), min(_TIMEOUT[1], reste)),
-                             headers={"User-Agent": _UA})
-        except requests.Timeout:
-            return {"ok": False,
-                    "verdict": "timeout after {} redirect(s), on {}".format(
-                        sauts, courante)}
-        except requests.RequestException as e:
-            return {"ok": False, "verdict": f"network: {type(e).__name__}"}
-        try:
-            if r.is_redirect or r.is_permanent_redirect:
-                cible = r.headers.get("Location")
-                if not cible:
-                    return {"ok": False, "verdict": "redirect without a target"}
-                courante = urljoin(courante, cible)
-                sauts += 1
-                continue
-            if r.status_code >= 400:
-                return {"ok": False, "verdict": f"HTTP {r.status_code}",
-                        "status": r.status_code}
-            # STREAMED read, cap on DECOMPRESSED bytes, stop DURING.
-            # The budget is rechecked on every chunk: this is where a slow
-            # server held the read for 57 s (#491).
-            morceaux, total = [], 0
-            for chunk in r.iter_content(chunk_size=65536, decode_unicode=False):
-                morceaux.append(chunk)
-                total += len(chunk)
-                if total >= _MAX_FETCH_BYTES:
-                    break
-                if _now() - t0 >= budget:
-                    return _delai("while reading the body")
-            brut = b"".join(morceaux)
-            html_str = brut.decode(r.encoding or "utf-8", errors="replace")
-            # `body`/`content_type`/`capped` serve `web_image`: an image is read as
-            # bytes, and one that reached the cap is REFUSED there, never served cut.
-            return {"ok": True, "status": r.status_code, "html": html_str,
-                    "body": brut, "content_type": r.headers.get("Content-Type", ""),
-                    "capped": total >= _MAX_FETCH_BYTES,
-                    "final_url": courante, "verdict": "read"}
-        finally:
-            r.close()
-    return {"ok": False, "verdict": f"more than {_MAX_REDIRECTS} redirects"}
+    with _session_gardee() as s:
+        for _ in range(_MAX_REDIRECTS + 1):
+            reste = budget - (_now() - t0)
+            if reste <= 0:
+                return _delai("before the next hop")
+            check_url_public(courante)
+            try:
+                r = s.get(courante, stream=True, allow_redirects=False,
+                          timeout=(min(_TIMEOUT[0], reste), min(_TIMEOUT[1], reste)),
+                          headers={"User-Agent": _UA})
+            except egress.EgressRefused as e:     # refused at connection time
+                raise _bad(str(e)) from None
+            except requests.Timeout:
+                return {"ok": False,
+                        "verdict": "timeout after {} redirect(s), on {}".format(
+                            sauts, courante)}
+            except requests.RequestException as e:
+                return {"ok": False, "verdict": f"network: {type(e).__name__}"}
+            try:
+                if r.is_redirect or r.is_permanent_redirect:
+                    cible = r.headers.get("Location")
+                    if not cible:
+                        return {"ok": False, "verdict": "redirect without a target"}
+                    courante = urljoin(courante, cible)
+                    sauts += 1
+                    continue
+                if r.status_code >= 400:
+                    return {"ok": False, "verdict": f"HTTP {r.status_code}",
+                            "status": r.status_code}
+                # STREAMED read, cap on DECOMPRESSED bytes, stop DURING.
+                # The budget is rechecked on every chunk: this is where a slow
+                # server held the read for 57 s (#491).
+                morceaux, total = [], 0
+                for chunk in r.iter_content(chunk_size=65536, decode_unicode=False):
+                    morceaux.append(chunk)
+                    total += len(chunk)
+                    if total >= _MAX_FETCH_BYTES:
+                        break
+                    if _now() - t0 >= budget:
+                        return _delai("while reading the body")
+                brut = b"".join(morceaux)
+                html_str = brut.decode(r.encoding or "utf-8", errors="replace")
+                # `body`/`content_type`/`capped` serve `web_image`: an image is read as
+                # bytes, and one that reached the cap is REFUSED there, never served cut.
+                return {"ok": True, "status": r.status_code, "html": html_str,
+                        "body": brut, "content_type": r.headers.get("Content-Type", ""),
+                        "capped": total >= _MAX_FETCH_BYTES,
+                        "final_url": courante, "verdict": "read"}
+            finally:
+                r.close()
+        return {"ok": False, "verdict": f"more than {_MAX_REDIRECTS} redirects"}
 
 
 def register(mcp: FastMCP) -> None:
@@ -347,7 +425,8 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=LECTURE)
     async def web_read(url: str, browser: bool = False, as_html: bool = False,
-                       max_chars: int = _DEFAULT_MAX_CHARS) -> dict:
+                       max_chars: int = _DEFAULT_MAX_CHARS, links: bool = False,
+                       link_contains: Optional[str] = None) -> dict:
         """Read a PUBLIC web page, escalating until it yields — and always
         saying which path was used.
 
@@ -385,6 +464,12 @@ def register(mcp: FastMCP) -> None:
             as_html: True = raw HTML/DOM instead of readable text (①/③ only —
                 ② returns markdown).
             max_chars: cap on returned content (truncation is flagged).
+            links: True = also return the page's links, `links: [{href, text}]`
+                (absolute, deduplicated, at most 500; `links_total` and
+                `links_truncated` say if more exist) — the readable text
+                carries no href. Use it to collect links instead of `as_html`.
+            link_contains: keep only links whose href contains this text
+                (e.g. "/customers-story/"); implies `links=True`.
         """
         # Project perimeter (#605): resolved ONCE (DB read → outside the loop),
         # applied to the requested URL here and to the URL OBSERVED after redirect
@@ -394,6 +479,7 @@ def register(mcp: FastMCP) -> None:
         url_perimeter.refuse_if_excluded(url, per)
 
         cap = max(1, int(max_chars))
+        avec_liens = bool(links or link_contains)
         tentatives: list = []
         cout = {"serper_credits": 0, "browser_session": False}
         # A TRACED zero until tier ② deducts something: the biller reads an
@@ -404,7 +490,8 @@ def register(mcp: FastMCP) -> None:
         demande = urlsplit(url).hostname or ""
 
         def _sortie(chemin: str, content: str, title: str = "",
-                    final_url: Optional[str] = None) -> dict:
+                    final_url: Optional[str] = None,
+                    liens: Optional[dict] = None) -> dict:
             """Assembles the response — and never ASSERTS the final URL.
 
             Signal #491: this field copied the REQUESTED URL when the tier
@@ -427,6 +514,9 @@ def register(mcp: FastMCP) -> None:
                    "hote": {"demande": demande, "servi": servi,
                             "conforme": conforme},
                    "tentatives": tentatives, "cout": cout}
+            if avec_liens:
+                out.update(liens or {"links": [], "links_total": 0,
+                                     "links_truncated": False})
             if conforme is None:
                 out["avertissement"] = (
                     "Cannot confirm which site answered: the tier "
@@ -460,7 +550,10 @@ def register(mcp: FastMCP) -> None:
             contenu = res["html"] if as_html else texte
             if len(texte) >= _EMPTY_TEXT_CHARS:
                 tentatives.append({"cran": "http", "verdict": "read"})
-                return _sortie("http", contenu, title, res.get("final_url") or None)
+                base = res.get("final_url") or url
+                return _sortie("http", contenu, title, res.get("final_url") or None,
+                               extract_links(res["html"], base, link_contains)
+                               if avec_liens else None)
             tentatives.append({"cran": "http",
                                "verdict": f"empty shell ({len(texte)} useful chars)"})
         else:
@@ -494,7 +587,9 @@ def register(mcp: FastMCP) -> None:
             meta = scrape.get("metadata") or {}
             if len(md.strip()) >= _EMPTY_TEXT_CHARS:
                 tentatives.append({"cran": "serper", "verdict": "read"})
-                return _sortie("serper", md, str(meta.get("title") or ""))
+                return _sortie("serper", md, str(meta.get("title") or ""), None,
+                               extract_links_markdown(md, url, link_contains)
+                               if avec_liens else None)
             tentatives.append({"cran": "serper",
                                "verdict": f"empty shell ({len(md.strip())} chars)"})
 
@@ -509,19 +604,24 @@ def register(mcp: FastMCP) -> None:
             raise _bad("browser=true requested but Browserbase is not configured "
                        "on the platform side — report it (feedback signal=gap).")
         try:
-            page = await browserbase.fetch_page_ephemeral(url, as_html=as_html)
+            # Links need the DOM: fetched as HTML, then read as text here.
+            page = await browserbase.fetch_page_ephemeral(
+                url, as_html=as_html or avec_liens)
         except browserbase.BrowserbaseError as e:
             tentatives.append({"cran": "browser", "verdict": str(e)[:200]})
             raise _bad("The browser session failed too — the page is "
                        f"unreadable by all three tiers. Attempts: {tentatives}")
         cout["browser_session"] = True
         contenu = page.get("content") or ""
-        if not as_html:
-            # innerText is already "text" — no second extraction.
-            pass
+        liens = None
+        if avec_liens:
+            liens = extract_links(contenu, page.get("final_url") or url, link_contains)
+            if not as_html:
+                contenu = extract_text(contenu)[0]
+        # Otherwise innerText is already "text" — no second extraction.
         tentatives.append({"cran": "browser", "verdict": "read"})
         return _sortie("browser", contenu, page.get("title") or "",
-                       page.get("final_url") or None)
+                       page.get("final_url") or None, liens)
 
     @mcp.tool()
     async def web_image(url: str) -> ToolResult:
@@ -535,6 +635,10 @@ def register(mcp: FastMCP) -> None:
         are refused, redirects included. Refused, never cut or converted: an
         image over 3 MB, an SVG, or an answer that is not an image (format read
         from the bytes, not from the Content-Type) — for a page, use `web_read`.
+
+        This only SHOWS the image to you. To KEEP it, for an app page or an
+        email to show: `oto_import(source={"kind": "url", "url": url},
+        target="image")` stores it and returns its public permanent URL.
 
         Args:
             url: absolute public URL (http/https) of the image itself.

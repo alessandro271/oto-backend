@@ -10,7 +10,8 @@ jamais une valeur de la personne.
 3. **Aucune donnée personnelle dans la réponse**, quel que soit le chemin.
 4. Les règles de la file : une ligne tenue par un autre run est écartée AVANT
    l'appel ; le filtre reprend là où le lot s'est arrêté.
-5. Ce qui refuse avant tout envoi : colonne inconnue, `dry_run`.
+5. Ce qui refuse avant tout envoi : colonne inconnue, `dry_run` ; les colonnes de
+   suivi manquantes, déclarées avant l'envoi.
 """
 from __future__ import annotations
 
@@ -56,8 +57,7 @@ def banc(live, monkeypatch):
 def _table(rows=_GENS) -> tuple[str, list[str]]:
     from oto_mcp import db
     from oto_mcp.datastore.core import make_store
-    ns = "leads-" + uuid.uuid4().hex[:6]
-    db.create_datastore("user", SUB, ns)
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
     st = make_store(SUB)
     st.set_schema(ns, {"fields": [{"key": c, "type": "text"} for c in _COLONNES]})
     return ns, [str(st.append_row(ns, dict(r))["_id"]) for r in rows]
@@ -215,6 +215,159 @@ def test_une_colonne_inconnue_refuse_le_lot_entier(banc):
     assert not client.create_lead.called
 
 
+def _table_sans_suivi(**champ_statut) -> tuple[str, list[str]]:
+    """Un tableau qui ne déclare PAS ses colonnes de suivi."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [{"key": c, "type": "text"}
+                                  for c in ("email", "prenom", "nom")]})
+    return ns, [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+
+
+def _declarees(ns) -> dict:
+    from oto_mcp.datastore.core import make_store
+    schema = make_store(SUB).get_schema(ns) or {}
+    return {f["key"]: f.get("type") for f in schema.get("fields") or []}
+
+
+def test_les_colonnes_de_suivi_manquantes_sont_declarees_puis_ecrites(banc):
+    """De bout en bout, depuis un tableau sans `lemlist_lead_id` ni `lemlist_status` :
+    l'outil les déclare AVANT d'envoyer, puis chaque ligne reçoit l'id et l'état —
+    plus de lead créé chez lemlist qu'aucune ligne ne connaît."""
+    fn, client = banc
+    ns, ids = _table_sans_suivi()
+    out = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+    assert out["created_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    assert out["pushed"] == 3 and out["errors"] == [], out["errors"]
+    assert _declarees(ns)["lemlist_lead_id"] == "text"
+    assert _declarees(ns)["lemlist_status"] == "text"
+    ligne = _ligne(ns, ids[0])
+    assert ligne["lemlist_lead_id"] == "lea_ada" and ligne["lemlist_status"] == "pushed"
+    # Le tour suivant ne repousse rien : les lignes savent.
+    client.create_lead.reset_mock()
+    again = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+    assert again["skipped_already_pushed"] == 3 and not client.create_lead.called
+    assert again["created_columns"] == []
+
+
+def test_a_blanc_les_colonnes_sont_annoncees_sans_rien_ecrire(banc):
+    fn, client = banc
+    ns, ids = _table_sans_suivi()
+    out = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+             dry_run=True)
+    assert out["would_create_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    assert "lemlist_lead_id" not in _declarees(ns), "dry_run n'écrit pas le schéma"
+    assert not client.create_lead.called
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_une_declaration_impossible_est_refusee_avant_tout_envoi_dry_run_compris(
+        banc, dry_run):
+    """Une définition ajoutée que les gardes refusent (un point n'est pas un nom de
+    colonne) : rien n'est envoyé, le refus nomme les colonnes à déclarer — et le
+    `dry_run` le dit AUSSI, par le même jugement, sans rien écrire."""
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns, ids = _table_sans_suivi()
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+           status_column="suivi.lemlist", dry_run=dry_run)
+    assert e.value.error.data["code"] == "push_rows_unknown_columns"
+    assert e.value.error.data["columns"] == ["lemlist_lead_id", "suivi.lemlist"]
+    assert "data_patch_schema" in e.value.error.message
+    assert "lemlist_lead_id" not in _declarees(ns), "rien n'est écrit"
+    assert not client.create_lead.called
+
+
+def test_un_schema_herite_qui_ne_passe_plus_set_schema_recoit_ses_colonnes(banc):
+    """Un schéma stocké d'avant un durcissement (deux colonnes `display: "title"`,
+    refusé aujourd'hui par `set_schema`) : `patch_schema` échouerait pour une raison
+    étrangère aux colonnes de suivi. Seules les définitions AJOUTÉES sont jugées : les
+    deux colonnes sont déclarées, le reste repris tel quel, et l'envoi part."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [{"key": c, "type": "text"}
+                                  for c in ("email", "prenom", "nom")]})
+    herite = {"fields": [{"key": "email", "type": "text", "display": "title"},
+                         {"key": "prenom", "type": "text", "display": "title"},
+                         {"key": "nom", "type": "text"}]}
+    db.set_datastore_schema(int(ns), herite)
+    with pytest.raises(ValueError):
+        st.patch_schema(ns, fields=[{"key": "lemlist_lead_id", "type": "text"}])
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+
+    blanc = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+               dry_run=True)
+    assert blanc["would_create_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    out = fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+    assert out["created_columns"] == ["lemlist_lead_id", "lemlist_status"]
+    assert out["pushed"] == 3 and out["errors"] == [], out["errors"]
+    champs = (st.get_schema(ns) or {})["fields"]
+    assert champs[:3] == herite["fields"], "le schéma hérité est repris tel quel"
+    assert [(f["key"], f["type"]) for f in champs[3:]] == [
+        ("lemlist_lead_id", "text"), ("lemlist_status", "text")]
+    ligne = _ligne(ns, ids[0])
+    assert ligne["lemlist_lead_id"] == "lea_ada" and ligne["lemlist_status"] == "pushed"
+
+
+def test_une_colonne_de_retour_fermee_aux_agents_refuse_avant_tout_envoi(banc,
+                                                                        monkeypatch):
+    """Déclarée mais `agent_access: "read"` : l'écriture en retour d'un agent serait
+    refusée, après l'envoi. Refusée avant, `dry_run` compris — jamais redéclarée."""
+    from oto_mcp import db
+    from oto_mcp.datastore import acces_agent
+    from oto_mcp.datastore.core import make_store
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [
+        *({"key": c, "type": "text"} for c in ("email", "prenom", "nom", "lemlist_lead_id")),
+        {"key": "lemlist_status", "type": "text", "agent_access": "read"}]})
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+    monkeypatch.setattr(acces_agent, "appel_d_agent", lambda: True)
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids,
+           dry_run=True)
+    assert e.value.error.data["code"] == "push_rows_closed_columns"
+    assert e.value.error.data["columns"] == ["lemlist_status"]
+    assert not client.create_lead.called
+
+
+def test_une_colonne_masquee_aux_agents_n_est_pas_redeclaree(banc, monkeypatch):
+    """`agent_access: "none"` : absente du schéma SERVI, présente au schéma stocké. La
+    « déclarer » réécrirait son type par la fusion par clé : elle se dit fermée."""
+    from oto_mcp import db
+    from oto_mcp.datastore import acces_agent
+    from oto_mcp.datastore.core import make_store
+    from oto_mcp.mcp_errors import McpError
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "leads-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [
+        *({"key": c, "type": "text"} for c in ("email", "prenom", "nom", "lemlist_status")),
+        {"key": "lemlist_lead_id", "type": "number", "agent_access": "none"}]})
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+    monkeypatch.setattr(acces_agent, "appel_d_agent", lambda: True)
+    with pytest.raises(McpError) as e:
+        fn(datastore=ns, campaign_id="cam_X", field_mapping=_MAPPING, row_ids=ids)
+    assert e.value.error.data["code"] == "push_rows_closed_columns"
+    monkeypatch.setattr(acces_agent, "appel_d_agent", lambda: False)
+    assert _declarees(ns)["lemlist_lead_id"] == "number", "type intact"
+    assert not client.create_lead.called
+
+
+def test_un_refus_d_ecriture_en_retour_n_est_prefixe_qu_une_fois():
+    from oto_mcp.datastore import par_reference as pr
+    assert pr.code_de_retour("writeback_refused") == "writeback_refused"
+    assert pr.code_de_retour("row_locked") == "writeback_row_locked"
+
+
 def test_une_colonne_libre_vide_sur_tout_le_lot_n_est_pas_inconnue(banc):
     """Une colonne vide sur les lignes de ce lot existe quand même dans le tableau."""
     fn, client = banc
@@ -240,6 +393,6 @@ def test_un_tableau_inconnu_est_un_refus_nomme(banc):
     from oto_mcp.mcp_errors import McpError
     fn, client = banc
     with pytest.raises(McpError) as e:
-        fn(datastore="n-existe-pas", campaign_id="cam_X", field_mapping=_MAPPING,
+        fn(datastore="999999999", campaign_id="cam_X", field_mapping=_MAPPING,
            row_ids=["1"])
     assert e.value.error.data["code"] == "datastore_not_found"

@@ -109,12 +109,14 @@ def _serveur():
         from oto_mcp.capabilities import _mcp_adapter
         from oto_mcp.capabilities.registry import CAPABILITIES
         from oto_mcp.middleware.call_context import CallContextMiddleware
+        from oto_mcp.middleware.erreur_en_resultat import ErreurEnResultatMiddleware
         from oto_mcp.tools import register_all
         m = FastMCP("t-procedure-lue")
+        # Le plus externe, comme au serveur : un refus part en résultat `isError`.
+        m.add_middleware(ErreurEnResultatMiddleware())
         register_all(m)
         _mcp_adapter.register(m, CAPABILITIES)
-        m.add_middleware(CallContextMiddleware(
-            _mcp_adapter.reserved_org_tool_names(CAPABILITIES)))
+        m.add_middleware(CallContextMiddleware())
         _SERVEUR["m"] = m
     return _SERVEUR["m"]
 
@@ -128,12 +130,12 @@ def _servi(org: int, payload: dict) -> dict:
 
 def _table(org: int) -> tuple[str, int]:
     from oto_mcp import db
-    ns = "file-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("org", str(org), ns)
+    ns_id = db.create_datastore("org", str(org), "file-" + uuid.uuid4().hex[:6])
     # `statut` déclarée : une colonne non déclarée est refusée à l'écriture (oto#124).
     db.set_datastore_schema(ns_id, {"fields": [{"key": "statut", "type": "text"}]})
     db.datastore_insert_row(ns_id, "r0", {"statut": "a_faire"})
-    return ns, ns_id
+    return str(ns_id), ns_id
+
 
 
 def _valeur(ns_id: int, champ: str):

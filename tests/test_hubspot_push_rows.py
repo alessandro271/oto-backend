@@ -56,8 +56,7 @@ def banc(live, monkeypatch):
 def _table(rows=_GENS) -> tuple[str, list[str]]:
     from oto_mcp import db
     from oto_mcp.datastore.core import make_store
-    ns = "contacts-" + uuid.uuid4().hex[:6]
-    db.create_datastore("user", SUB, ns)
+    ns = str(db.create_datastore("user", SUB, "contacts-" + uuid.uuid4().hex[:6]))
     st = make_store(SUB)
     # Les colonnes lues ET celles où l'outil réécrit l'id et l'état, déclarées.
     st.set_schema(ns, {"fields": [{"key": k} for k in (
@@ -200,6 +199,31 @@ def test_la_propriete_de_rapprochement_doit_etre_mappee(banc):
            row_ids=ids)
     assert e.value.error.data["code"] == "hubspot_match_unmapped"
     assert not client.search_objects.called
+
+
+def test_les_colonnes_de_suivi_manquantes_sont_declarees_puis_ecrites(banc):
+    """De bout en bout, depuis un tableau sans `hubspot_id` ni `hubspot_status` :
+    déclarées AVANT HubSpot, puis chaque ligne sait ce qu'elle est devenue — plus d'enregistrement créé là-bas et inconnu ici."""
+    from oto_mcp import db
+    from oto_mcp.datastore.core import make_store
+    fn, client = banc
+    ns = str(db.create_datastore("user", SUB, "contacts-" + uuid.uuid4().hex[:6]))
+    st = make_store(SUB)
+    st.set_schema(ns, {"fields": [{"key": k} for k in ("email", "prenom", "societe_id")]})
+    ids = [str(st.append_row(ns, dict(r))["_id"]) for r in _GENS]
+
+    blanc = fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING,
+               row_ids=ids, dry_run=True)
+    assert blanc["would_create_columns"] == ["hubspot_id", "hubspot_status"]
+    assert "hubspot_id" not in {f["key"] for f in st.get_schema(ns)["fields"]}
+
+    out = fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING, row_ids=ids)
+    assert out["created_columns"] == ["hubspot_id", "hubspot_status"]
+    assert out["errors"] == [], out["errors"]
+    types = {f["key"]: f.get("type") for f in st.get_schema(ns)["fields"]}
+    assert types["hubspot_id"] == "text" and types["hubspot_status"] == "text"
+    lignes = [_ligne(ns, i) for i in ids]
+    assert all(lg.get("hubspot_id") and lg.get("hubspot_status") for lg in lignes)
 
 
 def test_dry_run_ne_touche_pas_a_hubspot(banc):

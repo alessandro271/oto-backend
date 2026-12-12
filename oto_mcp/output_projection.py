@@ -77,6 +77,17 @@ def project(payload: Any, *, drop: Iterable[str] = (), items_path: Optional[str]
     return out
 
 
+def project_object(payload: Any, *, fields: Optional[Iterable[str]] = None) -> Any:
+    """Un OBJET unique (un message ouvert, une fiche) réduit aux clés `fields` de son
+    premier niveau — le pendant de `project(items_path=…, fields=…)` pour un outil qui
+    rend une chose et non une liste. `fields` omis, ou un payload qui n'est pas un
+    dict : rendu tel quel. Pur, non destructif."""
+    if fields is None or not isinstance(payload, dict):
+        return payload
+    garde = set(fields)
+    return {k: v for k, v in payload.items() if k in garde}
+
+
 def _rows_at(payload: Any, items_path: str) -> list:
     """La liste au bout de `items_path`, ou `[]` si le chemin ne mène à aucune liste."""
     node = payload
@@ -254,7 +265,7 @@ def select_fields(payload: Any, fields: Iterable[str]) -> tuple[Any, Optional[di
         if notice is not None:
             notice = {"items_path": chemin, **notice}
         return project(payload, items_path=chemin, fields=voulus), notice
-    out = {k: v for k, v in payload.items() if k in garde}
+    out = project_object(payload, fields=garde)
     manquants = [f for f in voulus if f not in payload]
     return out, _notice(set(payload) - garde, manquants)
 
@@ -269,3 +280,20 @@ def _notice(ecartes: set[str], manquants: list[str]) -> Optional[dict]:
         notice["missing"] = manquants
     notice["hint"] = _HINT_SELECTION
     return notice
+
+
+def with_notice(out: Any, notice: Optional[dict], key: str = "selection",
+                fallback_key: Optional[str] = None) -> Any:
+    """`out` with the projection notice attached under `key`, never over a field of
+    the response: if `out` already carries `key`, the notice goes under
+    `fallback_key` (default `oto_<key>`). A non-dict result is wrapped as
+    `{"result": out, key: notice}`. No notice → `out` unchanged.
+
+    One seam for every tool that projects (`oto_call fields=`, Linear, Leexi): each
+    used to attach its notice by hand, and one of them forgot the collision guard."""
+    if notice is None:
+        return out
+    if not isinstance(out, dict):
+        return {"result": out, key: notice}
+    cle = key if key not in out else (fallback_key or f"oto_{key}")
+    return {**out, cle: notice}

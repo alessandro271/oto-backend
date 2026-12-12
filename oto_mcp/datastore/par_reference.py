@@ -44,7 +44,7 @@ from .core import (
     RowValidationError,
     make_store,
 )
-from .errors import RevisionConflict
+from .errors import RevisionConflict, TableauParNom
 from .outils import _current_run
 
 logger = logging.getLogger(__name__)
@@ -152,6 +152,8 @@ def ouvrir(datastore: Any, *, row_ids: Optional[list], filter: Optional[dict],
                                      limit=limite)
     except jetons.JetonMalPlace as e:
         raise McpError(ErrorData(code=INVALID_PARAMS, message=str(e)))
+    except TableauParNom as e:
+        raise refus("datastore_by_name", f"{e.indice} Rien n'a été envoyé.")
     except DatastoreNotFound as e:
         indice = getattr(e, "indice", None)
         raise refus("datastore_not_found", f"tableau `{datastore}` inconnu"
@@ -190,6 +192,76 @@ def colonnes_inconnues(lot: Lot, colonnes) -> list[str]:
     ns_id = (lot.store.dernier_tableau or {}).get("ns_id")
     return sorted({c for c in colonnes if c not in vues
                    and not (ns_id is not None and db.datastore_has_column(int(ns_id), c))})
+
+
+def colonnes_de_retour(lot: Lot, types: dict, *, dry_run: bool) -> list[str]:
+    """Prépare les colonnes d'ÉCRITURE EN RETOUR (id, état) AVANT tout envoi au
+    connecteur, `dry_run` compris, et rend celles que ce geste déclare (ou déclarerait).
+
+    `types` = `{colonne: type}` — le type que l'écriture en retour attend. Jugée après
+    l'envoi, une colonne de retour qui ne s'écrit pas laisse une fiche chez le
+    connecteur qu'AUCUNE ligne ne connaît, repoussée au tour suivant. Deux cas :
+
+    - **déclarée mais fermée** à cet appel (`readonly`, formule, ou `agent_access`
+      `"read"`/`"none"` sur la face agent — la règle même de l'écriture,
+      `champs_reserves`) : refus `push_rows_closed_columns`, rien n'est envoyé ;
+    - **non déclarée** : si une colonne de suivi manque, l'outil la déclare avant
+      d'envoyer. Par `ajouter_colonnes` : le droit d'écriture, les gardes
+      sur les SEULES définitions ajoutées, le même stockage que `data_patch_schema` —
+      rien n'est élargi, et un schéma hérité qui ne passerait plus `set_schema` ne
+      bloque pas. Si la déclaration est refusée, `push_rows_unknown_columns` nomme les
+      colonnes à déclarer. En `dry_run`, le même jugement sans rien écrire : les
+      colonnes sont annoncées, et ce qui bloquerait se dit par le même refus.
+
+    Jugé sur le schéma STOCKÉ, pas sur le schéma servi : une colonne masquée aux agents
+    manque au second, et la « déclarer » réécrirait son type par la fusion par clé."""
+    from . import schema as dsv2
+    from .acces_agent import appel_d_agent, fermees as fermees_aux_agents
+    from .colonnes_non_declarees import declarees
+    from .errors import DatastoreForbidden
+    voulues = {c: t for c, t in types.items() if c}
+    stocke = lot.store._schema_of(lot.store._resolve(lot.adresse))
+    connues = declarees(stocke)
+    closes = set(dsv2.readonly_fields(stocke)) | (
+        set(fermees_aux_agents(stocke) or ()) if appel_d_agent() else set())
+    fermees = sorted(c for c in voulues if c in connues and c in closes)
+    if fermees:
+        raise refus("push_rows_closed_columns",
+                    f"write-back columns this call cannot write: {', '.join(fermees)}. "
+                    "Pass `id_column` / `status_column` naming writable columns. "
+                    "Nothing was sent.", columns=fermees)
+    manquantes = [c for c in voulues if c not in connues]
+    if not manquantes:
+        return []
+    try:
+        # Seules les définitions AJOUTÉES sont jugées (`ajouter_colonnes`) : un schéma
+        # stocké qui ne passe plus les gardes de `set_schema` ne bloque pas l'envoi. Le
+        # `dry_run` joue le même jugement, sans écrire : il dit ce qui bloquerait.
+        return lot.store.ajouter_colonnes(
+            lot.adresse, [{"key": c, "type": voulues[c]} for c in manquantes],
+            ecrire=not dry_run)
+    except (ValueError, DatastoreReadOnly, DatastoreForbidden) as e:
+        logger.info("push_rows: write-back columns not declared on %s (%s)",
+                    lot.adresse, type(e).__name__)
+        raise refus("push_rows_unknown_columns",
+                    "write-back columns not declared on the table, and this call "
+                    f"cannot declare them: {', '.join(manquantes)}. Ask the table's "
+                    "owner to declare them (data_patch_schema, type "
+                    "text), or pass `id_column` / `status_column` naming declared "
+                    "columns. Nothing was sent.", columns=manquantes) from None
+    return manquantes
+
+
+def colonnes_annoncees(declarees: list[str], *, dry_run: bool) -> dict:
+    """Ce que le reçu dit des colonnes de retour déclarées par le geste — la même clé
+    que `waterfall_rows` : `would_create_columns` à blanc, `created_columns` sinon."""
+    return {("would_create_columns" if dry_run else "created_columns"): declarees}
+
+
+def code_de_retour(code: str) -> str:
+    """Le code d'un refus d'écriture en retour, préfixé UNE fois : `code_du_refus`
+    rend déjà `writeback_refused`, que `writeback_{code}` doublait."""
+    return code if code.startswith("writeback_") else f"writeback_{code}"
 
 
 def valeur(ligne: dict, colonne: str) -> Any:

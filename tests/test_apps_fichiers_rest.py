@@ -202,3 +202,22 @@ def test_un_lecteur_ne_depose_pas_dans_le_brouillon(client, app_id):
     r = client.post(f"/api/me/apps/{app_id}/files", data={"consent": "x", "draft": "true"},
                     files={"file": ("d.pdf", PDF, "application/pdf")})
     assert (r.status_code, r.json()["error"]) == (403, "draft_editors_only")
+
+
+def test_ecrite_par_un_autre_le_depot_exige_confirmed(client, app_id):
+    """Une version écrite par une autre personne que son auteur (`accord_exige`) : le
+    consentement le dit (`confirm`), et le dépôt sans `confirmed=true` est refusé sans
+    brûler le jeton ; l'hôte le renvoie après l'accord du lecteur."""
+    db.apps.update(app_id, by=MOI, edited_by=AUTRE, html="<p>autre</p>")
+    annonce = {"name": "c.pdf", "size": len(PDF), "media_type": "application/pdf"}
+    r = client.post(f"/api/me/apps/{app_id}/consent",
+                    json={"action": "upload_file", "file": annonce})
+    assert r.status_code == 200, r.text
+    assert r.json()["confirm"] is True
+    jeton = r.json()["consent"]
+    r = client.post(f"/api/me/apps/{app_id}/files", data={"consent": jeton},
+                    files={"file": ("c.pdf", PDF, "application/pdf")})
+    assert (r.status_code, r.json()["error"]) == (403, "confirmation_required")
+    r = client.post(f"/api/me/apps/{app_id}/files", data={"consent": jeton, "confirmed": "true"},
+                    files={"file": ("c.pdf", PDF, "application/pdf")})
+    assert r.status_code == 200, r.text

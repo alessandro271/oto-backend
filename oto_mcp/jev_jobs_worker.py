@@ -34,6 +34,7 @@ import time
 from typing import Optional
 
 from starlette.concurrency import run_in_threadpool
+from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ def _tranche(job: dict) -> str:
     from .access import credits as budget
     from .auth import hooks as auth_hooks
     from .db import jev_jobs as db_jev
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import jev
     from .tools import jev_rows as jr
 
@@ -154,7 +155,7 @@ def _tranche(job: dict) -> str:
                     access.regler_echec(job["sub"], "jev_rows", trace, echec)
                 for reset, jeton in reversed(axes):
                     reset(jeton)
-    except McpError as e:
+    except ErreurAmont as e:
         erreur = _message(e)
     except Exception as e:  # noqa: BLE001 — written on the job, the loop goes on
         logger.warning("jev_jobs_worker: job #%s slice failed", jid, exc_info=True)
@@ -221,7 +222,7 @@ def _un_tour() -> int:
     try:
         _tranche(job)
     except Exception as e:  # noqa: BLE001 — belt: the loop survives whatever happens
-        logger.warning("jev_jobs_worker: job #%s blew up: %s", job.get("id"), e)
+        logger.warning("jev_jobs_worker: job #%s blew up: %s", job.get("id"), type_de(e))
         try:
             db_jev.finish_jev_job(int(job["id"]), "failed",
                                   error=f"internal error ({type(e).__name__}).")
@@ -237,5 +238,5 @@ async def run_jev_jobs_loop(interval: int = _POLL_S) -> None:
             if await run_in_threadpool(_un_tour):
                 continue          # more work may be waiting: no sleep between slices
         except Exception as e:  # noqa: BLE001 — a failed tick doesn't kill the loop
-            logger.warning("jev_jobs_worker: tick failed: %s", e)
+            logger.warning("jev_jobs_worker: tick failed: %s", type_de(e))
         await asyncio.sleep(interval)

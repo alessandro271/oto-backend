@@ -62,7 +62,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.functions.FUNCTIONS,      # fonctions : code pur exécuté par Oto (ADR 0073)
     schema.transcription.TRANSCRIPTION_JOBS,  # file des travaux de transcription (ADR 0074)
     schema.entitlements.ORG_ENTITLEMENTS,  # droits déclarés par org (ADR 0070 §7)
-    schema.usage.JOURNAL_ARCHIVES,   # mois du journal archivés au froid (#665)
+    schema.usage.JOURNAL_ARCHIVES,   # jours (mois avant le 30/11/2026) du journal archivés au froid (#665)
     schema.billing.CONTRACTS,        # abonnements réglés hors plateforme (#806)
     schema.runs.MODEL_SUBSCRIPTION_LIMITS,  # plafond de consommation des abonnements, par org
     schema.runs.MODEL_SUBSCRIPTION_POOL,  # pool d'org des abonnements : mode et prêts
@@ -95,6 +95,11 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.apps.FICHIERS,            # fichiers déposés dans une app par un lecteur, pour ses agents
     schema.apps.FICHIERS_ORIGINE,    # d'où vient un fichier d'app : déposé, ou rendu par un agent
     schema.apps.VERSIONS,            # brouillon d'une app et versions publiées, gardées à part
+    schema.apps.PRET,                # une app qui prête l'accès d'une personne nommée, et le réglage d'org
+    schema.apps.ROLES,               # le rôle d'app d'un partage (resserre le manifeste)
+    schema.apps.ACCES_PAR_L_APP,     # un tableau ouvert à travers une app seulement
+    schema.apps.LECTURES,            # le journal des lectures d'app, en compteurs par jour
+    schema.apps.EDITEUR,             # qui a écrit une app, à côté de son auteur (ses droits la bornent)
     schema.runs.SLACK_AGENT_POSTS,   # messages postés dans Slack par un agent : à qui va une réponse
     schema.usage.APIFY_RUNS,         # runs Apify de la clé plateforme, notés au lancement
     schema.usage.HIGGSFIELD_JOBS,    # travaux Higgsfield de la clé plateforme, notés à la soumission
@@ -102,12 +107,25 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.guides.GUIDE_REVISIONS,   # versions gardées des guides et readmes, et leur rétention
     schema.connectors.ACCOUNT_RULES,  # règles d'accès des comptes de connecteur, et leur journal
     schema.runs.AGENT_ALERT_SETTINGS,  # où une org est prévenue qu'un agent ne fonctionne plus
-    schema.orgs.ORG_FAVORITES,       # pages et tableaux épinglés pour tous les membres d'une org
+    schema.orgs.ORG_FAVORITES,       # pages, tableaux et apps épinglés dans une org
     schema.usage.USAGE_ORG,          # compteur du jour d'une org sur une clé plateforme à quota par org
     schema.credits.SPEND_BLOCKS,     # blocages du jour poussés par le commerce (limites de dépense)
     schema.runs.AGENT_CAUSES,        # le catalogue des causes de panne d'agent, une par empreinte
     schema.connectors.API_APPS,      # applications de Custom API : définition partagée par leurs clés
     schema.runs.AGENT_HEALTH_SETTINGS,  # la réparation automatique des agents d'une org (coupée sans ligne)
+    schema.usage.JOURNAL_ARCHIVE_PASSAGES,  # passages de l'archive du journal : date du dernier réussi
+    schema.orgs.SUBSCRIPTION_STATES,  # état d'abonnement d'une org, poussé par le commerce
+    schema.effacements.EFFACEMENTS,  # demandes d'effacement d'une org, et leur reçu
+    schema.embeddings.EMBED_FILE,    # file d'indexation : réservations, échecs, tokens du jour
+    schema.users.EMPREINTES_2FA,     # empreinte des facteurs de double authentification d'un compte
+    schema.users.REVOCATIONS_COMPTES,  # instant avant lequel les jetons d'un compte sont refusés
+    schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
+    schema.lectures_sensibles.VOIE_ET_COMPTE,  # la voie et le compte de chaque lecture sensible
+    schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
+    schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
+    schema.projects.COMMENTAIRES,    # commentaires des personnes sur une page de mémoire
+    schema.apps.IMAGES_CONNUES,      # images apprises avant lecture d'une app, et leur copie média
+    schema.users.AGENT_ALERT_EMAIL_OPTOUTS,  # refus de recevoir par courriel les alertes de ses agents
     schema.runs.MODEL_SUBSCRIPTION_REPLI_PLATEFORME,  # repli d'un abonnement épuisé sur la clé de plateforme
 )
 

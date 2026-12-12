@@ -69,7 +69,7 @@ def _serveur(monkeypatch, *, sub=SUB, delegation_run=None):
     monkeypatch.setattr(run_org, "_resoudre", _resoudre)
 
     m = FastMCP("t-run-session-830")
-    m.add_middleware(CallContextMiddleware(frozenset()))
+    m.add_middleware(CallContextMiddleware())
     outils_run.register(m)
 
     @m.tool(name="oto_fleet")
@@ -262,13 +262,14 @@ def test_une_reservation_sans_jeton_est_rattachee_au_run_et_liberee(live, monkey
     monkeypatch.setattr(T, "_acting_store", lambda: make_store(SUB))
     monkeypatch.setattr(T, "_ns", lambda ns: ns)
     monkeypatch.setattr(T, "_project_hint", lambda ns: None)
-    ns = "file-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("user", SUB, ns)
+    ns_id = db.create_datastore("user", SUB, "file-" + uuid.uuid4().hex[:6])
+    ns = str(ns_id)
     for i in range(2):
+
         db.datastore_insert_row(ns_id, f"r{i}", {"siren": f"85045{i:04d}"})
 
     m = FastMCP("t-run-session-830-pg")
-    m.add_middleware(CallContextMiddleware(frozenset()))
+    m.add_middleware(CallContextMiddleware())
     register_all(m)
 
     def _bail(row_id):

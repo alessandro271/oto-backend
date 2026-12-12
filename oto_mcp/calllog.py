@@ -55,13 +55,19 @@ def apply_call_trace(row: dict, trace: Optional[dict], traced_args: tuple) -> di
     Le reste du relevé (`resolved_connector`, `resolved_account`…) sert l'ÉCHO rendu à
     l'agent, pas le journal : il n'est pas écrit.
 
-    Hors relevé : un appel arrivé sous un ANCIEN nom d'outil (`deprecations.TOOLS`)
+    Hors liste fermée : un appel arrivé sous un ANCIEN nom d'outil (`deprecations.TOOLS`)
     garde `tool` = le nom d'aujourd'hui, et porte `args.deprecated_name` = le nom
-    demandé — c'est ce qui compte l'usage d'un alias avant son retrait."""
+    demandé ; un appel dont une valeur dépréciée a été réécrite
+    (`deprecations.valeur_canonique`) porte `args.deprecated_value` =
+    `"<champ>=<valeur reçue>"`. C'est ce qui compte l'usage d'un alias : son retrait
+    n'est ouvert que quand ce compte est nul."""
     traced = {k: v for k, v in (trace or {}).items() if k in traced_args}
     ancien = session_org.nom_deprecie_de_l_appel()
     if ancien:
         traced["deprecated_name"] = ancien
+    valeur = (trace or {}).get(session_org.CLE_VALEUR_DEPRECIEE)
+    if valeur:
+        traced[session_org.CLE_VALEUR_DEPRECIEE] = valeur
     if traced:
         row["args"] = {**(row.get("args") or {}), **traced}
     if not trace:
@@ -98,7 +104,7 @@ def emetteur_declare() -> Optional[dict]:
         # Hors requête MCP (REST, script), ou session pas encore établie.
         return None
     params = getattr(session, "client_params", None)
-    info = getattr(params, "clientInfo", None)
+    info = getattr(params, "client_info", None)
     nom = getattr(info, "name", None)
     if not nom:
         return None
@@ -207,6 +213,7 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
         # dans un sous-dictionnaire. Sans reprendre SA déclaration, `oto_call`
         # rouvrirait le canal qu'on vient de fermer.
         caches = caches | journal_secrets.secret_arg_names(arguments.get("name"))
+    caches = caches | journal_secrets.args_attribues(tool, arguments)
     # Avant la mise en texte ci-dessous : l'adresse d'une source de fichier se
     # reconnaît à sa STRUCTURE (`{kind: "url", url}`), que `str(v)` effacerait.
     # `db.insert_tool_call` repasse le même masque (idempotent) pour les écrivains
@@ -236,6 +243,47 @@ MAX_FIELD_CHARS = 64
 
 # Références fortes sur les écritures REST en tâche de fond (anti-GC asyncio).
 _REST_PENDING: set = set()
+
+
+def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
+    """L'outil que l'appel exécute : la CIBLE d'un `oto_call`, sinon l'outil lui-même."""
+    if tool == "oto_call" and isinstance(arguments, dict):
+        return arguments.get("name")
+    return tool
+
+
+def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
+    """L'appel ne laisse pas son message d'erreur : l'outil visé est une lecture
+    sensible, ou d'un connecteur déclaré `erreurs_tues` (`lectures_sensibles.garde.
+    erreur_tue`) ; ou l'appel attribue son écriture (`via=`) à un outil servi sans
+    conservation — le message d'une écriture refusée, d'une validation d'arguments
+    comprise, recopie les valeurs qu'elle portait (`journal_secrets.args_attribues`)."""
+    from .lectures_sensibles import garde
+    return (garde.erreur_tue(_outil_vise(tool, arguments))
+            or bool(journal_secrets.args_attribues(tool, arguments)))
+
+
+def erreur_journalisable(tool: Optional[str], e: BaseException,
+                         arguments: Any = None) -> str:
+    """Le texte d'erreur que le journal garde d'un appel : le message, borné — sauf pour
+    une LECTURE SENSIBLE (#2029), un outil d'un connecteur qui tait ses erreurs, ou une
+    écriture attribuée à un outil servi sans conservation, dont le
+    journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
+    l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
+    d'une personne."""
+    if not _cible_sensible(tool, arguments):
+        return str(e)[:MAX_ERROR_CHARS]
+    data = getattr(getattr(e, "error", None), "data", None)
+    code = data.get("code") if isinstance(data, dict) else None
+    return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
+
+
+def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:
+    """Le préfixe d'une erreur tue : `sensitive_read` pour une lecture sensible marquée,
+    `withheld` pour un autre outil d'un connecteur qui tait ses erreurs, ou pour une
+    écriture attribuée à un outil servi sans conservation."""
+    from .lectures_sensibles import marque
+    return "sensitive_read" if marque.est_marque(_outil_vise(tool, arguments)) else "withheld"
 
 
 def _fields_list(fields: Any) -> list[str]:
@@ -540,7 +588,7 @@ class ToolCallLogger(Middleware):
         # (params sous `.params`), là où `on_call_tool` reçoit directement les params.
         # Le repli sur `msg` couvre une éventuelle normalisation amont.
         params = getattr(context.message, "params", None) or context.message
-        info = getattr(params, "clientInfo", None)
+        info = getattr(params, "client_info", None)
         row: dict[str, Any] = {
             "server": self.server,
             "kind": "protocol",
@@ -550,7 +598,7 @@ class ToolCallLogger(Middleware):
             "args": {
                 "client_name": getattr(info, "name", None),
                 "client_version": getattr(info, "version", None),
-                "protocol_version": getattr(params, "protocolVersion", None),
+                "protocol_version": getattr(params, "protocol_version", None),
             },
         }
         await self._poser_identite(row)
@@ -590,7 +638,9 @@ class ToolCallLogger(Middleware):
         try:
             result = await call_next(context)
         except Exception as e:
-            self._record({**row, "ok": False, "error": str(e)[:MAX_ERROR_CHARS],
+            self._record({**row, "ok": False,
+                          "error": erreur_journalisable(context.message.name, e,
+                                                       context.message.arguments),
                           "error_kind": _error_kind(e)}, t0)
             raise
         finally:
@@ -604,6 +654,10 @@ class ToolCallLogger(Middleware):
             # l'échec relayé (oto-backend#784). `ok` suit désormais la cible : c'est
             # la lecture qu'un lecteur du journal suppose.
             ok, error = _oto_call_outcome(result)
+            if error and _cible_sensible("oto_call", context.message.arguments):
+                # La cible tait ses erreurs : son message ne se garde pas.
+                error = (f"{_nature_tue('oto_call', context.message.arguments)}: "
+                         "target error (message withheld)")
         self._record({**row, "ok": ok, "error": error,
                       "result_size": taille_servie(result),
                       "result_shape": forme_servie(result)}, t0)

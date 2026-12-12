@@ -17,7 +17,7 @@ from fastmcp import Context, FastMCP
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import deprecations, guide_run as dr, run_status
+from .. import guide_run as dr, run_status
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,29 @@ def _run_d_autrui(run_id: str) -> bool:
                        "(fail-closed)", run_id, exc_info=True)
         return True
     return head is not None and head.get("sub") != sub
+
+
+async def _run_ouvert(ctx: Context, run_id: str) -> bool:
+    """Does `run_id` designate a run? The session stack first (no database), then the
+    index, the `run_start` fact or a row it holds (`db.run_connu`). `run_finish` answered `ok` to ANY string:
+    it stamped a `run_finish` row in the journal under the made-up id, released
+    nothing, and noted the outcome on the hosted job (`_noter_sur_le_travail`) — a run
+    nobody opened could set a job's outcome. The REST close already refused it
+    (`run_thread._clore`, 404 `run_not_found`).
+
+    An unreadable database lets the close go through (logged): closing never depends
+    on the index — same rule as the rest of this verb."""
+    if await dr.dans_la_pile(ctx, run_id):
+        return True
+    from starlette.concurrency import run_in_threadpool
+
+    from .. import db
+    try:
+        return await run_in_threadpool(db.run_connu, run_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("run %s: existence unreadable, close allowed (best-effort)",
+                       run_id, exc_info=True)
+        return True
 
 
 def procedure_servie(sub: str, slug: str) -> tuple[dict, str] | None:
@@ -209,14 +232,12 @@ def register(mcp: FastMCP) -> None:
 
         Returns `guide_version` — the version of that procedure frozen for this run
         (null for an ad-hoc run, or if the slug matches no procedure you can read).
-        The response also carries the deprecated `doctrine`/`doctrine_version` keys
-        until 29/10/2026.
 
         Args:
             label: short human description of what this run does (always logged).
             guide: optional — the guide/skill slug being executed (as passed to
                 oto_procedure op=get). Omit for a one-shot/ad-hoc run.
-            doctrine: DEPRECATED alias of `guide`, removed on 30/11/2026 — pass
+            doctrine: DEPRECATED alias of `guide`, removed with prior notice — pass
                 `guide` instead.
         """
         guide = guide if guide is not None else doctrine
@@ -234,9 +255,8 @@ def register(mcp: FastMCP) -> None:
         session_org.note_call_trace(**{db_usage._ARG_PROCEDURE: guide})
         version = await _note_procedure_version(guide)
         await _persist_open(run_id, label, guide)
-        return deprecations.avec_les_deux_noms(
-            {"run_id": run_id, "label": label, "guide": guide,
-             "guide_version": version})
+        return {"run_id": run_id, "label": label, "guide": guide,
+                "guide_version": version}
 
     @mcp.tool()
     async def run_finish(
@@ -262,6 +282,13 @@ def register(mcp: FastMCP) -> None:
         refus = run_status.refus_de_cloture(outcome, note)
         if refus:
             raise McpError(ErrorData(code=INVALID_PARAMS, message=refus[1]))
+        if not await _run_ouvert(ctx, run_id):
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=(f"Refus `run_not_found` : `{run_id}` is not a run: run_start "
+                         "never opened it and it holds no row. Nothing was closed. "
+                         "Pass the exact `run_id` run_start returned."),
+                data={"code": "run_not_found", "retryable": False}))
         # The close belongs to the run it closes: without this stamp, `tool_calls.
         # run_id` stays NULL on this row (the `_run_id=` axis is not advertised on
         # the run verbs) and a run's timeline — `get_run`, which filters on the

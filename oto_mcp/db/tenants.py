@@ -21,10 +21,14 @@ L3bis partielle). Les compteurs les gardent donc SÉPARÉS et nomment l'écart
 """
 from __future__ import annotations
 
+import logging
+
 from .. import tenancy
 from ._conn import _connect
 from . import journal_jour
 from .lecture_bornee import lecture_d_agregat
+
+_log = logging.getLogger(__name__)
 
 # Bornes des listes servies par la fiche d'un tenant : une fiche rend son INDEX,
 # pas la population (cf. §« Ce qu'un outil RENVOIE a un budget »).
@@ -50,6 +54,22 @@ def list_tenant_issuers() -> list:
             "WHERE issuer IS NOT NULL AND btrim(issuer) <> '' ORDER BY id"
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def primary_tenant_tool_prefix() -> str:
+    """Le `tool_prefix` DÉCLARÉ sur la ligne du tenant primaire, ou `""`.
+
+    Lu À PART de `list_tenant_issuers` : la ligne primaire n'y figure pas (son émetteur
+    est l'env, souvent NULL en base), et ce n'est pas un émetteur qu'on lui emprunte —
+    seulement le nom sous lequel ses comptes voient les outils de la plateforme
+    (`tool_alias`). Tel que déclaré : `tool_alias.normalize_prefix` juge, rien ici.
+    Ne rattrape rien : `tenancy.load_primary_tool_prefix` décide du repli (la
+    variable d'instance) ou de l'erreur.
+    """
+    with _connect() as conn:
+        row = conn.execute("SELECT tool_prefix FROM tenants WHERE slug = %s",
+                           (tenancy.primary_slug(),)).fetchone()
+    return str(row["tool_prefix"] or "") if row else ""
 
 
 def tenant_exists(slug: str) -> bool:
@@ -437,6 +457,23 @@ def org_tenant_slug(org_id: int, conn=None) -> str:
         return _lire_org_tenant(c, org_id)
 
 
+def invitation_du_tenant_de(inv: dict, sub: str) -> bool:
+    """L'invitation (ou le partage en attente) `inv` relève-t-elle du tenant du compte
+    `sub` ? Son tenant est celui de son org (`org_tenant_slug`, le juge de
+    `org.invite.claim`), sinon — invitation de plateforme, partage d'un objet — celui de
+    son émetteur. Sert à l'acceptation d'office au premier passage d'un compte, qui
+    n'honore que son tenant ; un écart est journalisé (ids, jamais l'adresse) et
+    l'invitation reste en attente."""
+    attendu = tenancy.current().tenant_of(sub)
+    porte = (org_tenant_slug(int(inv["org_id"])) if inv.get("org_id") is not None
+             else tenancy.current().tenant_of(inv.get("invited_by")))
+    if porte == attendu:
+        return True
+    _log.warning("invitation #%s (tenant %s) non acceptée d'office pour %s (tenant %s) "
+                 ": elle reste en attente", inv.get("id"), porte, sub, attendu)
+    return False
+
+
 def _lire_org_tenant(conn, org_id: int) -> str:
     row = conn.execute(_ORG_TENANT_SQL,
                        {"primary": tenancy.primary_slug(), "oid": int(org_id)}).fetchone()
@@ -466,8 +503,10 @@ def _shape_tenant(row: dict) -> dict:
     out["logto_mgmt"] = dict(mgmt) if isinstance(mgmt, dict) else {}
     # DÉCLARÉ seulement : ce que le process applique vraiment se lit sur le registre
     # (`tenants_admin._decorate` → `tool_prefix_effectif`). Un préfixe posé en base
-    # après le dernier boot, ou refusé par `tool_alias.normalize_prefix`, s'affiche
-    # ici sans être servi — et c'est justement l'écart qu'un suivi doit montrer.
+    # après le dernier chargement du registre (boot ou rechargement), ou refusé par
+    # `tool_alias.normalize_prefix`, s'affiche ici sans être servi — et c'est
+    # justement l'écart qu'un suivi doit montrer. Vaut aussi pour le PRIMAIRE, dont
+    # le préfixe est lu à part (`primary_tenant_tool_prefix`).
     out["tool_prefix"] = (out.get("tool_prefix") or None)
     for k in ("orgs", "orgs_archivees", "comptes", "comptes_actifs", "appels",
               "orgs_desalignees"):

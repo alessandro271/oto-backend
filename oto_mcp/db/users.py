@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Iterator, Optional
 
 import psycopg
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +72,12 @@ class CompteEnPause(RuntimeError):
 
 
 def upsert_user(sub: str, email: Optional[str] = None, name: Optional[str] = None,
-                locale: Optional[str] = None) -> None:
+                locale: Optional[str] = None, *, email_verified: bool = False) -> None:
     """Create the user row if missing, refresh email/name if known.
+
+    `email_verified` : le claim OIDC du jeton qui présente `email` (vrai SEULEMENT si
+    le jeton le dit). Il ouvre, à la naissance du compte, l'acceptation automatique des
+    invitations et partages en attente pour cette adresse — fermée sans lui.
 
     ⚠️ **N'écrit que si une colonne posée CHANGE.** Appelée à chaque requête REST
     authentifiée et à chaque message MCP : l'ancien `INSERT … ON CONFLICT DO UPDATE`
@@ -206,11 +211,17 @@ def upsert_user(sub: str, email: Optional[str] = None, name: Optional[str] = Non
     # et B9 de `docs/silences-2026-08-27.md`) — un compte naissait alors à moitié, et
     # tout ce qui en dépendait échouait plus tard, ailleurs, sans cause remontable.
     manques: list = []
-    if row and row.get("inserted") and email:
+    if row and row.get("inserted") and email and not email_verified:
+        # Une adresse que le jeton ne dit pas vérifiée ne désigne pas une invitation :
+        # rien n'est accepté d'office, tout reste en attente (lien du mail, réclamation).
+        logger.info("upsert_user: adresse non vérifiée par le jeton (sub=%s) — aucune "
+                    "invitation ni aucun partage accepté d'office", sub)
+    if row and row.get("inserted") and email and email_verified:
         # Réconciliation invitation↔signup : un invité d'org qui s'inscrit (par
         # n'importe quel chemin, pas seulement le lien /invite) voit son invitation
-        # d'org en attente honorée par l'email vérifié → il rejoint directement
-        # l'org au lieu de rester avec une invitation orpheline. Synchrone (une
+        # d'org en attente honorée par l'email VÉRIFIÉ (claim du jeton) → il rejoint
+        # directement l'org au lieu de rester avec une invitation orpheline — si elle
+        # relève de son tenant (`org_store.tenant_de_l_invitation`). Synchrone (une
         # fois, au 1er insert).
         try:
             from .. import org_store
@@ -321,6 +332,16 @@ _PK_SUB_TABLES = (
     # lève et fait échouer TOUT le merge. Le compte Unipile de la ligne retirée n'est
     # pas supprimé chez le fournisseur : le relevé des sièges le montre orphelin.
     ("unipile_accounts", "sub", ("org_id", "provider", "slot")),
+    # Un tableau ouvert à une personne À TRAVERS une app (`app_table_access`, PK
+    # `(app_id, ns_id, principal_type, principal_id)`) : il suit la personne. Les deux
+    # comptes tenant la même ligne ⟹ celle du survivant reste. `principal_id` mêle sub et
+    # ids d'org/équipe, mais un sub n'est jamais un entier : seules les lignes user bougent.
+    ("app_table_access", "principal_id", ("app_id", "ns_id", "principal_type")),
+    # Le journal des lectures d'app (`app_reads`, PK `(app_id, day, ns_id, sub, access)`) :
+    # les compteurs suivent le lecteur. Les deux comptes ayant lu le même tableau par la
+    # même app le même jour ⟹ la ligne du survivant reste, ses compteurs seuls (ceux de
+    # l'absorbé pour ce jour-là se perdent : un journal, pas une facture).
+    ("app_reads", "sub", ("app_id", "day", "ns_id", "access")),
     # L'abonnement d'une personne (OTO-130) suit le compte fusionné : sa ligne porte
     # le `sandbox_id`, que le worker relit — le sandbox reste celui où elle s'est connectée.
     ("user_model_subscriptions", "sub", ("famille",)),
@@ -377,6 +398,9 @@ _PK_SUB_TABLES = (
     # Le refus du résumé des LECTEURS d'une procédure partagée — même forme et même
     # raison que les deux refus au-dessus : il suit la personne.
     ("process_readers_digest_optouts", "sub", ()),
+    # Le refus de recevoir par courriel les alertes de ses agents — même forme, même
+    # raison : il suit la personne.
+    ("agent_alert_email_optouts", "sub", ()),
     # Le LECTEUR d'une procédure partagée par lien : PK `(share_id, reader_sub)`. Les
     # deux comptes de la personne ont lu le même lien ⟹ on garde la ligne du canonique.
     ("process_share_readers", "reader_sub", ("share_id",)),
@@ -545,6 +569,9 @@ _SUB_COLUMNS = [
     # Qui a écrit un commentaire de procédure : une signature d'auteur (`mine`, le droit
     # de retirer le sien), hors PK, indexée, UPDATE nu.
     ("procedure_comments", "auteur_sub"),
+    # Qui a accepté ou refusé une suggestion de commentaire : une signature, hors PK,
+    # sans unicité : UPDATE nu (de même sur `doc_comments`, plus bas).
+    ("procedure_comments", "resolved_by"),
     # l'HISTORIQUE de la personne (dossier du 23/08 — ces lignes survivaient au merge
     # rattachées à un identifiant mort, donc invisibles au compte fusionné : déroulés
     # et activité perdus de vue, déclencheurs orphelins) :
@@ -608,6 +635,10 @@ _SUB_COLUMNS = [
     ("usage_signals", "resolved_by"), ("docs", "created_by"),
     ("project_files", "created_by"),
     ("doc_change_requests", "requested_by"), ("doc_change_requests", "resolved_by"),
+    # Le RESPONSABLE d'une page ou d'une procédure (`db/responsables.py`) : la personne à
+    # qui s'adresser. La fusion donne un nouvel identifiant à la MÊME personne — elle
+    # reste responsable de ce qu'on lui avait confié.
+    ("docs", "owner_sub"), ("org_instructions", "owner_sub"),
     ("scheduled_emails", "created_by"), ("connector_credentials", "set_by"),
     ("connector_account_grants", "granted_by"),
     # Le pendant GROUPE (oto#40). Colonne d'AUTEUR, hors PK et SANS FK : elle
@@ -666,8 +697,14 @@ _SUB_COLUMNS = [
     #   UPDATE nu. Laissées, elles désignaient un compte disparu (« inconnu ») ;
     ("docs", "updated_by"), ("docs", "verified_by"), ("doc_revisions", "edited_by"),
     ("apps", "created_by"), ("apps", "updated_by"), ("app_revisions", "edited_by"),
+    ("app_revisions", "author"),
     # l'auteur du brouillon d'une app : il borne son aperçu, il suit la personne.
     ("apps", "draft_by"),
+    # la personne dont l'app PRÊTE l'accès (`op=act_as`) : ses droits, ils la suivent —
+    # laissée, l'app ne prêterait plus rien (l'ancien compte n'est membre de rien).
+    ("apps", "acts_as"),
+    # qui a écrit l'app ou son brouillon sans en être l'auteur : le journal suit la personne.
+    ("apps", "edited_by"), ("apps", "draft_edited_by"),
     # à qui un consentement de geste d'app a été donné — c'est aussi le journal des
     # gestes d'app : il suit la personne. Un consentement non brûlé ne vaut que deux
     # minutes ; repointé, il ne gêne rien (aucune unicité sur `sub`).
@@ -677,9 +714,14 @@ _SUB_COLUMNS = [
     # qui a déposé un fichier dans une app : c'est aussi qui le LIT (lui seul, et ses
     # runs) — il suit la personne, sinon ses fichiers lui deviendraient illisibles.
     ("app_files", "sub"),
+    # qui a ouvert un tableau à travers une app : attribution, hors PK, UPDATE nu.
+    ("app_table_access", "granted_by"),
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit
     #   de retirer le sien se lisent par elle), hors PK, indexée, UPDATE nu.
     ("datastore_row_comments", "auteur_sub"),
+    # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
+    ("doc_comments", "auteur_sub"),
+    ("doc_comments", "resolved_by"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.
@@ -1037,7 +1079,7 @@ def reconcile_tenant_migration(new_sub: str, email_hint: Optional[str] = None) -
             # que nous n'administrons pas. Rien à réconcilier ici — et on le dit en
             # une ligne (sans traceback) plutôt qu'à chaque requête de l'user, ce
             # chemin étant sur le trajet chaud d'`upsert_user`.
-            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, e)
+            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, type_de(e))
             return False
         if not email:
             return False
@@ -1117,17 +1159,30 @@ def set_user_role(sub: str, role: str) -> None:
 
 @lecture_d_appel
 def get_suspension(sub: str) -> Optional[dict]:
-    """L'état de pause d'un compte : `None` s'il est vivant (le cas de tout le monde).
+    """L'état d'ENTRÉE d'un compte — sa pause et son instant « révoqué avant » —, ou
+    `None` s'il n'a ni l'une ni l'autre (le cas de tout le monde).
 
-    Lecture d'un seul champ décisif (`suspended_at`) sur la clé primaire. C'est la
-    SOURCE UNIQUE du prédicat — le seam `account_suspension` est le seul appelant
-    prévu, et les deux faces passent par lui. Ne jamais dériver « en pause » d'autre
-    chose (une absence de ligne, un rôle, une appartenance) : ce sont des faits
+    `{sub, suspended_at, suspended_by, suspended_reason, revoque_avant}` : les trois
+    premiers champs disent la pause (`suspended_at` NULL = pas en pause), le dernier
+    l'instant avant lequel tout jeton du compte est refusé (`revocations_comptes`,
+    `session_revoquee.py`), en secondes depuis l'époque, NULL s'il n'y en a pas. En
+    nombre, pas en date : la fabrique de lignes rend une date en texte à la seconde,
+    et la comparaison veut la microseconde.
+
+    UNE lecture sur deux clés primaires, la seule que la garde d'identité fait par
+    requête : la date de révocation y est jointe pour ne coûter aucun aller-retour de
+    plus sur le chemin de chaque appel. C'est la SOURCE UNIQUE des deux prédicats — le
+    seam `account_suspension` est le seul appelant prévu. Ne jamais dériver « en pause »
+    d'autre chose (une absence de ligne, un rôle, une appartenance) : ce sont des faits
     différents, et le compte en pause a précisément une ligne et un rôle intacts."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT sub, suspended_at, suspended_by, suspended_reason FROM users "
-            "WHERE sub = %s AND suspended_at IS NOT NULL", (sub,)).fetchone()
+            "SELECT k.sub, u.suspended_at, u.suspended_by, u.suspended_reason, "
+            "EXTRACT(EPOCH FROM r.revoque_avant)::float8 AS revoque_avant "
+            "FROM (SELECT %s::text AS sub) k "
+            "LEFT JOIN users u ON u.sub = k.sub AND u.suspended_at IS NOT NULL "
+            "LEFT JOIN revocations_comptes r ON r.sub = k.sub "
+            "WHERE u.sub IS NOT NULL OR r.sub IS NOT NULL", (sub,)).fetchone()
     return dict(row) if row else None
 
 

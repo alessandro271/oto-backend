@@ -57,8 +57,9 @@ def _run() -> str:
 
 def _table(n: int):
     from oto_mcp import db
-    ns = "file-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("user", SUB, ns)
+    ns_id = db.create_datastore("user", SUB, "file-" + uuid.uuid4().hex[:6])
+    ns = str(ns_id)
+
     for i in range(n):
         db.datastore_insert_row(ns_id, f"r{i}", {"siren": f"5511100{i}", "statut": "a_enrichir"})
     return ns, ns_id
@@ -88,7 +89,7 @@ def _claim(ns: str, run: str) -> dict:
         return await outil.run(c.message.arguments)
 
     async def _go():
-        return await CallContextMiddleware(frozenset()).on_call_tool(ctx, _next)
+        return await CallContextMiddleware().on_call_tool(ctx, _next)
 
     return asyncio.run(_go()).structured_content
 
@@ -148,8 +149,12 @@ def test_fermer_le_run_libere_la_ligne_qu_il_tenait(surface, outcome):
 
 def test_fermer_un_autre_run_ne_libere_rien(surface):
     """La clause `claimed_run = run` : un run qui se ferme ne rend que ce qu'IL tenait."""
+    from oto_mcp import db
     ns, ns_id = _table(1)
     run_r, run_q = _run(), _run()
+    # Q est un VRAI run (indexé) : un id que rien n'a ouvert et qui ne tient rien est
+    # refusé `run_not_found` (test_run_finish_run_inconnu.py).
+    db.insert_run(run_q, sub=None, org_id=None, label="q", guide=None)
 
     ligne = _claim(ns, run_r)["row"]
     assert ligne

@@ -40,10 +40,10 @@ from starlette.concurrency import run_in_threadpool
 from .. import geste, outils_du_travail
 from ..auth.hooks import current_user_sub_from_token
 from ..datastore import par_reference as pr
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont
 from ..waterfall import entrees, qualification
 from ..waterfall.etape import _runnable
-from ..waterfall.moteur import _limits, _run_cascade, juger_comptes
+from ..waterfall.moteur import PaidSteps, _limits, _run_cascade, juger_comptes
 from ..waterfall.plan import STEPS_BY_NAMESPACE
 from .lecture import ACTE, documente
 
@@ -311,7 +311,7 @@ async def fill_rows(mcp: FastMCP, ns: str, *, datastore, inputs: dict, output: d
         valeurs = {k: pr.valeur(ligne, col) for k, col in colonnes.items()}
         try:
             entree = _entrees(ns, valeurs, appel)
-        except McpError:
+        except ErreurAmont:
             # The row's own value is wrong (a SIREN of 8 digits…): its verdict, so it is
             # written — never the message, which can quote the value.
             recu.echec(rid, "invalid_input")
@@ -368,7 +368,7 @@ async def fill_rows(mcp: FastMCP, ns: str, *, datastore, inputs: dict, output: d
                 out = await _run_cascade(
                     mcp, ns, kind, steps, entree, providers, False, limits, qualify,
                     deadline_at=debut + CASCADE_S, synchronous_only=True)
-            except McpError:
+            except ErreurAmont:
                 for rid in rids:
                     recu.echec(rid, "invalid_input")
                     await run_in_threadpool(pr.ecrire, lot, rid, {
@@ -423,7 +423,7 @@ async def fill_rows(mcp: FastMCP, ns: str, *, datastore, inputs: dict, output: d
         for rid in rids:
             code = await run_in_threadpool(_ecrire_par, fournisseur, lot, rid, patch)
             if code:
-                recu.echec(rid, f"writeback_{code}")
+                recu.echec(rid, pr.code_de_retour(code))
             else:
                 recu.compter(cle)
 
@@ -469,7 +469,7 @@ _DOC = """Run the {label} waterfall over a TABLE's rows, on the server — op `u
 
         Args:
             op: `update_rows`.
-            datastore: the table, by name or number.
+            datastore: the table, by its NUMBER (`ns_id`) — a name is refused.
             inputs: {{input: column}} — inputs are {entrees}. Map every column
                 you have: more inputs open more (and cheaper) steps.
             output: {{field of the find: column}} — {champs}, or `provider`.
@@ -539,7 +539,7 @@ def register(mcp: FastMCP) -> None:
             filter: Optional[dict] = None,
             batch_size: int = LOT_DEFAUT,
             providers: Optional[list[str]] = None,
-            max_paid_steps: Optional[int] = None, apify_max_usd: Optional[float] = None,
+            max_paid_steps: PaidSteps = None, apify_max_usd: Optional[float] = None,
             qualify: Optional[dict] = None, qualify_min: Optional[float] = None,
             roles: Optional[list[str]] = None, people_per_row: int = 10,
             technologies: Optional[list[str]] = None,

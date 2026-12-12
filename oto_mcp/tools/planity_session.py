@@ -35,7 +35,8 @@ from typing import TYPE_CHECKING, Optional
 from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
+from ..journal_erreurs import type_de
 
 if TYPE_CHECKING:  # the annotation only — never evaluated at runtime
     from oto.tools.planity import PlanityClient
@@ -217,11 +218,11 @@ def avertir_au_demarrage() -> None:
             ", ".join(manquantes), _COMMANDE)
     try:
         _coeur()
-    except McpError as e:
+    except ErreurAmont as e:
         log.warning(
             "planity: connector mounted but the core is not installable — "
             "install the `oto-core[planity]` extra (httpx + websockets). The "
-            "`planity_*` tools will refuse and say so. Detail: %s", e)
+            "`planity_*` tools will refuse and say so. Detail: %s", type_de(e))
 
 #: A client unused for this long is closed. Long enough for an entire
 #: conversation to reuse the same session, short enough not to hold a WebSocket
@@ -283,7 +284,7 @@ def _refus_planity(e: BaseException, geste: str) -> McpError:
     closed BEFORE having an incident to tell. We therefore return the TYPE and, if
     it exists, the HTTP status — never the message. What we lose in diagnosis, the
     server log has."""
-    if isinstance(e, McpError):
+    if isinstance(e, ErreurAmont):
         return e            # already actionable — retranslating it would impoverish it
     statut = getattr(getattr(e, "response", None), "status_code", None)
     if statut in (400, 401, 403):

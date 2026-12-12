@@ -51,7 +51,7 @@ def _journaliser(lg, exc):
         lg.exception("Error calling tool 'serper_scrape'")
 
 
-def test_un_refus_explicite_perd_sa_trace_et_garde_son_message(journal):
+def test_un_refus_explicite_perd_sa_trace_et_s_ecrit_par_son_code(journal):
     lg, collecte = journal
     refus = McpError(ErrorData(code=INVALID_REQUEST,
                                message="Scrape impossible : cette page n'existe pas"))
@@ -60,7 +60,8 @@ def test_un_refus_explicite_perd_sa_trace_et_garde_son_message(journal):
 
     (r,) = collecte.records
     assert r.exc_info is None and r.levelno == logging.INFO
-    assert "Scrape impossible : cette page n'existe pas" in r.getMessage()
+    assert "refus : INVALID_REQUEST" in r.getMessage()
+    assert "Scrape impossible" not in r.getMessage()   # rédigé par l'outil : au client seul
 
 
 def test_une_panne_habillee_en_refus_garde_son_nom_sur_la_ligne(journal):
@@ -76,7 +77,22 @@ def test_une_panne_habillee_en_refus_garde_son_nom_sur_la_ligne(journal):
 
     (r,) = collecte.records
     assert r.exc_info is None and r.levelno == logging.INFO
-    assert "refus : SIREN introuvable — cause : KeyError('siren')" in r.getMessage()
+    assert "refus : INVALID_PARAMS — cause : KeyError" in r.getMessage()
+    assert "siren" not in r.getMessage().lower()
+
+
+def test_une_panne_enveloppee_ne_laisse_pas_son_message(journal):
+    """Une panne amont ou SQL relevée en refus : ni son message ni celui du refus."""
+    lg, collecte = journal
+    try:
+        try:
+            raise RuntimeError("SENTINELLE-2067 dans la réponse amont")
+        except RuntimeError as e:
+            raise McpError(ErrorData(code=INVALID_PARAMS, message=f"échec : {e}")) from e
+    except McpError:
+        lg.exception("Error calling tool 'fr_get'")
+    (r,) = collecte.records
+    assert "SENTINELLE" not in r.getMessage() and "cause : RuntimeError" in r.getMessage()
 
 
 def test_un_refus_sans_origine_ne_nomme_aucune_cause(journal):
@@ -132,3 +148,23 @@ def test_sur_un_serveur_monte_le_refus_s_ecrit_sur_une_ligne_et_arrive_au_client
     echecs = [r for r in collecte.records if "Error calling tool" in r.getMessage()]
     assert echecs, "fastmcp doit journaliser l'échec de l'outil"
     assert all(r.exc_info is None and r.levelno == logging.INFO for r in echecs)
+
+
+def test_des_arguments_invalides_ne_gardent_que_l_emplacement_et_le_type(journal):
+    """La ligne de fastmcp sur des arguments d'outil invalides recopiait la valeur reçue
+    (`input`) et le message de pydantic : seuls l'emplacement et le type restent."""
+    lg, collecte = journal
+    detail = [{"type": "string_type", "loc": ("arguments", "patient_id"),
+               "msg": "Input should be a valid string SENTINELLE",
+               "input": {"secret": "SENTINELLE"}}]
+    lg.warning(refus_journal.ARGUMENTS_INVALIDES, "outil_x", detail)
+    lg.warning(refus_journal.ARGUMENTS_INVALIDES, "outil_y", "texte SENTINELLE")
+    lignes = [r.getMessage() for r in collecte.records]
+    assert lignes == ["Invalid arguments for tool 'outil_x': arguments.patient_id: string_type",
+                      "Invalid arguments for tool 'outil_y': détail retiré"]
+
+
+def test_poser_les_filtres_deux_fois_n_en_pose_qu_un_de_chaque(journal):
+    lg, _ = journal
+    refus_journal.installer()
+    assert sum(isinstance(f, refus_journal.ArgumentsSansValeur) for f in lg.filters) == 1

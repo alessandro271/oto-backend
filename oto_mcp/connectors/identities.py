@@ -723,11 +723,12 @@ def _keyed_list(sub: str, connector: str, scope: str = "member") -> list[dict]:
     ent = keyed_entity(sub, scope)
     if ent is None:
         return []
-    from .. import group_store
+    from .. import access, group_store
     rows = (group_store.list_group_accounts(int(ent[1]), connector) if ent[0] == "group"
             else credentials_store.list_accounts(ent[0], ent[1], connector))
     out = []
-    for row in rows:
+    # The default at the head, the loans last (`access.ordre_d_affichage`).
+    for row in sorted(rows, key=access.ordre_d_affichage):
         acct = row["account"]
         meta = row.get("meta") or {}
         entry = {
@@ -865,9 +866,12 @@ def _register_google_services() -> None:
         if con.credential_of != "google":
             continue
         # `_s` captured by value: without the argument default, the six backends
-        # would close over the same loop variable (hence over the last service).
+        # would close over the same loop variable (hence over the last service). A
+        # described connector that borrows a card (`google_service`) offers the accounts
+        # that authorized THAT card: its calls take its consent.
         _LISTERS[con.name] = (
-            lambda sub, scope="member", _s=con.name: _google_list(sub, service=_s))
+            lambda sub, scope="member", _s=con.google_service or con.name:
+            _google_list(sub, service=_s))
         _SELECTORS[con.name] = _google_select
 
 

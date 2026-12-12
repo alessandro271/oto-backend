@@ -41,14 +41,29 @@ endpoint queries, NOT on read/write:
   even though none costs a credit. Do not confuse them with `people/*`,
   which query the shared database: a person found there is a contact here
   only if the team has saved them.
-- **The REVEALS** (`apollo_reveal_phone`, and `apollo_match_person(reveal_personal_emails=True)`):
-  byo-only too, but for a THIRD reason — COST, not the data
-  boundary. They do query the shared database, so nothing would prevent the
-  common key; what prevents it is that the counter (`units`, settled per call) debits
-  1 unit per call, the price of a bare match, whereas Apollo bills a surcharge
-  on top (~9 credits for a phone; plan-dependent scale, not measured, for
-  personal emails). `platform_quota` would lie by a factor we cannot
-  name, and it is the only figure a batch worker stops on.
+- **The REVEALS** query the shared database too, so nothing in the DATA prevents
+  the common key; what decides is COST — Apollo bills a surcharge on top of the
+  match. Two different answers:
+  - `apollo_reveal_phone` runs on the caller's own key when it has one, ELSE on the
+    platform key. Its cost is MEASURED: 8 Apollo credits for a person whose number is
+    found, 0 when none is, plus 1 for the match — 9 at worst — and Apollo DECLARES the
+    8 in the `credits_consumed` of the delivered envelope. On the platform key:
+    - the order checks and debits the common key's quota at that worst case (9 units),
+      and is refused past a per-ORG daily cap (`OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY`)
+      that unlimited orgs do not escape;
+    - the read that collects it traces the declared figure as `quantity`, under the
+      order's id (`apollo_reveal_request_id`) so a biller counts it once; a cost
+      Apollo did not declare is a NAMED refusal (`apollo_cost_undeclared`), never a
+      silent zero;
+    - an order nobody collects is billed all the same, by the daily settlement
+      (`apollo_releve.py`), at the declared figure or the worst case;
+    - a delivered reveal is filed under the ORG that ordered it
+      (`apollo_receiver.portee`): the key is shared, its reveals are not.
+  - `apollo_match_person(reveal_personal_emails=True)` and a batch reveal
+    (`apollo_bulk_match`) stay byo-only: Apollo bills personal emails on a pot whose
+    scale depends on the plan, not measured, and a batch's phones per PERSON —
+    `platform_quota` would lie by a factor we cannot name, and it is the only
+    figure a batch worker stops on.
 
 ⚠️ Apollo doc (not verified from this environment, no key available here):
 `add_contact_ids` and `/emailer_messages/{id}/activities` (email stats) require
@@ -61,18 +76,49 @@ its write remains possible without the catalog (degraded validation, announced).
 from __future__ import annotations
 
 import logging
-import warnings
+import os
 from typing import Any, Literal, Optional
 
 from fastmcp import FastMCP
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, apollo_receiver, output_projection, session_org
+from .. import access, apollo_receiver, apollo_releve, output_projection, session_org
 from .lecture import ACTE, LECTURE
 from ..datastore.identite import AdresseJson as Adresse
 
 logger = logging.getLogger(__name__)
+
+
+# --- the per-org daily cap on the platform key's phone reveals ---------------
+# A per-ORG ceiling on the platform key's phone reveals a day — counted on the
+# orders themselves (`apollo_phone_reveals`), so the `platform_unmetered` right that
+# lifts the per-person quota does not lift it: an unlimited org's runaway batch
+# stops here, not on the Apollo account's yearly credits.
+_ENV_PLAFOND_ORG = "OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY"
+_PLAFOND_ORG_DEFAUT = 100
+
+
+def plafond_reveals_org() -> int:
+    """`OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY`: phone reveals one org orders a UTC
+    day on the platform key; absent = 100, `0` = none. Anything but a whole number
+    ≥ 0 raises — at startup (`verifier_reglages`), never read as the default."""
+    lu = os.environ.get(_ENV_PLAFOND_ORG)
+    if lu is None or not lu.strip():
+        return _PLAFOND_ORG_DEFAUT
+    try:
+        n = int(lu.strip())
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise ValueError(f"{_ENV_PLAFOND_ORG}={lu!r}: unreadable value, expected a "
+                         "whole number (0 or more)")
+    return n
+
+
+def verifier_reglages() -> None:
+    """Startup guard: an unreadable cap refuses to start, never read as the default."""
+    plafond_reveals_org()
 
 
 def _bad(msg: str) -> McpError:
@@ -120,28 +166,24 @@ def register(mcp: FastMCP) -> None:
         "data): Apollo search and enrichment remain usable "
         "without your own key.")
 
-    # Apollo's REVEALS — phone AND personal emails — are byo-only for
-    # a DIFFERENT reason than everything else in this module: it is not a data
-    # boundary, it is COST. A reveal makes Apollo bill a
-    # SURCHARGE on top of the match, while the platform counter
-    # (`units`, settled per call) debits 1 unit per call — the price of a bare match,
-    # whatever happens. Yet `platform_quota` exists precisely so that a batch worker
-    # stops BEFORE the wall (oto-backend#710): letting it lie would break
-    # the only measure it relies on.
+    # Apollo's REVEALS bill a SURCHARGE on top of the match, while the platform
+    # counter (`units`) is what a batch worker stops on BEFORE the wall
+    # (oto-backend#710): a reveal on the common key must debit what it really costs.
     #
-    # ⚠️ The SAME rule for both, deliberately. What separates them is
-    # the size of the gap, not its nature: for the phone it is measured (~9
-    # credits where a bare match costs 1); for personal emails it is not
-    # — Apollo bills them on a separate pot whose scale depends on the
-    # plan, and none of our measurements quantifies it. An unknown factor is not
-    # a zero factor: opening the common key to the only reveal whose
-    # multiplier we do not know would amount to saying the counter lies less when we do not
-    # know by how much. The day the gap is measured AND the counter knows how to debit
-    # it, that is when the rule can change — not before.
-    _BYO_REVEAL_TELEPHONE = (
-        "the phone reveal NEVER goes through the platform key (Apollo bills it "
-        "~9 credits when a bare match costs 1): set your own Apollo key. "
-        "Search and `apollo_match_person` keep working without it.")
+    # The PHONE reveal now does. Its gap was the condition written here ("the day the
+    # gap is measured AND the counter knows how to debit it"), and both are met:
+    # measured on a real account on 2026-11-22 — 8 Apollo credits for a person whose
+    # number is found, 0 when none is, plus 1 for the match, as Apollo's usage log
+    # shows — and Apollo DECLARES the 8 in the delivered envelope (`credits_consumed`).
+    # So on the platform key the order checks and debits the worst case
+    # (`_UNITES_REVEAL_TELEPHONE` = 8 + the match), and the read that collects it — or
+    # the daily settlement, for an order nobody collects — traces the declared figure
+    # for the biller.
+    #
+    # Personal emails stay byo-only: Apollo bills them on a separate pot whose scale
+    # depends on the plan, and none of our measurements quantifies it. An unknown
+    # factor is not a zero factor.
+    _UNITES_REVEAL_TELEPHONE = 9
     _BYO_REVEAL_EMAILS_PERSO = (
         "`reveal_personal_emails=True` NEVER goes through the platform key: "
         "Apollo bills this reveal ON TOP of the match, on a pot whose scale "
@@ -172,7 +214,7 @@ def register(mcp: FastMCP) -> None:
         and read back under the key that pays for it (`apollo_receiver.portee`)."""
         try:
             return access.resolve_credential("apollo", want="byo")
-        except McpError as e:
+        except ErreurAmont as e:
             msg = e.error.message or ""
             if "credential configured for" in msg:
                 # Only THIS generic message (total absence of a BYO credential) is
@@ -181,6 +223,17 @@ def register(mcp: FastMCP) -> None:
                 raise McpError(ErrorData(
                     code=INVALID_PARAMS, message=f"{msg} — {precision}"))
             raise
+
+    def _cle_telephone(*, lecture: bool = False):
+        """The Apollo key a PHONE reveal runs on: the caller's own key when it has one,
+        else the platform key — the usual cascade, platform tier included (see the
+        comment above `_UNITES_REVEAL_TELEPHONE`). An order checks the common key's
+        quota for the reveal's worst case; a READ consumes nothing at Apollo and checks
+        no quota (like `fullenrich_result`, #943): an order already paid must stay
+        readable the day the quota runs out."""
+        if lecture:
+            return access.resolve_credential("apollo", check_usage=False)
+        return access.resolve_credential("apollo", units=_UNITES_REVEAL_TELEPHONE)
 
     @mcp.tool(annotations=LECTURE)
     def apollo_search_organizations(
@@ -551,9 +604,9 @@ def register(mcp: FastMCP) -> None:
         different source, no credit burned on a call that would just fail.
 
         ⚠️ NO MOBILE OR DIRECT DIAL HERE: Apollo never returns those synchronously.
-        apollo_reveal_phone orders them, on your own Apollo key.
+        apollo_reveal_phone orders them.
 
-        ⚠️ `reveal_personal_emails=True` needs YOUR OWN Apollo key too: Apollo bills
+        ⚠️ `reveal_personal_emails=True` needs YOUR OWN Apollo key: Apollo bills
         that reveal ON TOP of the match, and the shared key's meter can only charge a
         plain match. Same rule as apollo_reveal_phone.
 
@@ -619,21 +672,18 @@ def register(mcp: FastMCP) -> None:
     # (`exclude_args`): a procedure written before this batch still passes it, and
     # refusing it ("Unexpected keyword argument") would break a reveal that worked.
     # It is IGNORED — Apollo's URL is ours — and the response says so.
-    # ⚠️ `exclude_args` has been deprecated since FastMCP 2.14; the day it disappears,
+    # FastMCP 4 removed `exclude_args`: the argument stays in the signature (so a call
+    # that still carries it validates) and is deleted from the SERVED schema after
+    # registration (`_masquer_du_schema`) — the same effect.
     # `test_apollo_receveur.py` goes red on the call that still carries it.
     _WEBHOOK_URL_RETIREE = (
         "`webhook_url` is no longer used and was ignored: oto receives Apollo's "
         "numbers itself. Collect them with apollo_reveal_phone_result.")
-    # The choice is MADE and written here: the deprecation warning, emitted on
-    # each mount, would say nothing more and would drown out the others. Filter to the WORD
-    # — any other FastMCP warning stays visible.
-    warnings.filterwarnings("ignore", message=r"The `exclude_args` parameter is deprecated",
-                            category=DeprecationWarning)
 
     def _avec_avis(out: dict, webhook_url: Optional[str]) -> dict:
         return {**out, "deprecation": _WEBHOOK_URL_RETIREE} if webhook_url else out
 
-    @mcp.tool(exclude_args=["webhook_url"])
+    @mcp.tool
     def apollo_reveal_phone(
         person_id: Optional[str] = None,
         linkedin_url: Optional[str] = None,
@@ -657,19 +707,33 @@ def register(mcp: FastMCP) -> None:
         agent will look (a datastore row, the run journal). Lose it and the credits
         are spent with nothing to collect.
 
-        ⚠️ Your own Apollo key only: a reveal costs ~9 Apollo credits where a plain
-        match costs 1, so it never runs on the shared platform key.
+        Cost: 8 Apollo credits for a person whose number is found, none when it is
+        not, plus 1 for the match. Runs on your own Apollo key when you have one, else
+        on the shared platform key — where an organization orders at most a daily
+        number of reveals, and each is billed whether or not you collect it.
 
         Args:
             full: keep the employer's tech stack, the employment history and the
                 Apollo CRM account record. Off by default: a real reveal came back
                 at 65 374 characters and the client refused it outright. Same price.
         """
-        cle = _cle_byo(_BYO_REVEAL_TELEPHONE)
+        cle = _cle_telephone()
         client = ApolloClient(api_key=cle.key)
         # The order is born BEFORE the call: Apollo may POST before handing control
-        # back to us. If it cannot be born, nothing is paid yet — we raise.
-        jeton, destination = apollo_receiver.commander(cle)
+        # back to us. If it cannot be born, nothing is paid yet — we raise. On the
+        # platform key it is born only under the org's daily cap, counted and written
+        # in one locked transaction (parallel orders cannot overshoot it).
+        try:
+            jeton, destination = apollo_receiver.commander(
+                cle, plafond=plafond_reveals_org() if cle.is_platform else None)
+        except apollo_receiver.PlafondDuJour as p:
+            raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+                f"Refusal `apollo_phone_daily_cap`: your organization has ordered "
+                f"{p.used} phone reveals today on the shared Apollo key, its daily "
+                f"cap is {p.limit}. It resets at midnight UTC — or set your own "
+                "Apollo key, which has no such cap."),
+                data={"code": "apollo_phone_daily_cap", "used": p.used,
+                      "limit": p.limit, "retryable": False}))
         try:
             out = client.match_person(
                 person_id=person_id, linkedin_url=linkedin_url, email=email,
@@ -682,6 +746,19 @@ def register(mcp: FastMCP) -> None:
         except BaseException:
             apollo_receiver.abandonner(jeton)
             raise
+
+        # What the ORDER costs, on the two counters. The common key's quota debits the
+        # worst case of a matched reveal (the match, plus a number found) — the real
+        # figure only exists when the numbers arrive, and a quota is a wall to stop
+        # BEFORE, not an invoice; a reveal that matched nobody debits the match alone,
+        # like `apollo_match_person`. The BILLED line (`quantity`) is the match, same
+        # rule as `apollo_match_person` (unconditional, common key OR own); the phone
+        # itself is billed on the read that collects it, at the figure Apollo declares.
+        trouve = bool(out.get("person"))
+        if cle.is_platform:
+            session_org.note_call_trace(units=_UNITES_REVEAL_TELEPHONE if trouve else 1)
+        session_org.note_call_trace(quantity=_credits_billed(
+            out, "apollo_reveal_phone", 1 if trouve else 0))
 
         # ⚠️ APOLLO FOUND NOBODY ≠ APOLLO ACCEPTED THE REVEAL. The oto-core client
         # translates the 404 into `None` (and a body can come back without
@@ -746,8 +823,11 @@ def register(mcp: FastMCP) -> None:
         phone_column: str = "phone",
     ) -> dict:
         """Collect the numbers ordered with apollo_reveal_phone or apollo_bulk_match.
-        0 Apollo credits. Readable through the Apollo key that paid for the reveal:
-        whoever reaches the connector with that same key, nobody else.
+        Checking costs nothing. Readable through the Apollo key that paid for the
+        reveal — on the shared platform key, by the organization that ordered it —
+        nobody else. Once done, the response's `result.credits_consumed` is what
+        Apollo charged for the reveal (8 for a person whose number is found, 0 when
+        none was).
 
         `done: false` carries `retry_after_seconds` — wait that long, call again.
         When done, the numbers are at `result.webhook_result.people[].phone_numbers[]`
@@ -768,8 +848,8 @@ def register(mcp: FastMCP) -> None:
                 default (same cut as apollo_reveal_phone): ~15 000 characters per
                 person otherwise, and a batch of 50 fits in no context. Numbers
                 and person identity are kept either way. Still 0 credits.
-            datastore: write the numbers into this table (name or number) and
-                return counts only.
+            datastore: write the numbers into this table (its NUMBER, `ns_id` —
+                a name is refused) and return counts only.
             row_id: with `datastore`, the row of the ONE person revealed.
             match_column: with `datastore`, for a batch: the column holding each
                 person's Apollo id — every row whose value matches gets the number.
@@ -779,15 +859,29 @@ def register(mcp: FastMCP) -> None:
         # that paid for it, and nobody else (`apollo_receiver.portee`). Then what
         # Apollo delivered TO US, with no call; Apollo polling is only the fallback
         # — POST not yet arrived, refused, or order placed before this batch.
-        cle = _cle_byo(_BYO_REVEAL_TELEPHONE)
+        cle = _cle_telephone(lecture=True)
         result = apollo_receiver.resultat_recu(request_id, cle)
         if result is None:
+            # ⚠️ On the SHARED key, polling Apollo is only for an order THIS org
+            # placed: `webhook_result/{id}` answers whoever holds the key, and every
+            # org holds the platform one — a guessed or leaked id would hand over
+            # another org's numbers. Own keys keep the fallback for orders placed
+            # before the receiver existed.
+            if cle.is_platform and not apollo_receiver.commande_connue(request_id, cle):
+                session_org.note_call_trace(quantity=0)
+                raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+                    f"No phone reveal `{request_id}` ordered by your organization on "
+                    "the shared Apollo key (or it expired after 30 days): order it "
+                    "with apollo_reveal_phone, then collect the id it returns.")))
             client = ApolloClient(api_key=cle.key)
             try:
                 out = client.poll_webhook_result(request_id)
             except ValueError as e:
                 raise McpError(ErrorData(code=INVALID_PARAMS, message=str(e)))
             if not out.get("done"):
+                # A check consumed nothing at Apollo: a TRACED zero, not an absence
+                # (a metering consumer reads absence as 1) — as `fullenrich_result`.
+                session_org.note_call_trace(quantity=0)
                 wait = out.get("retry_after_seconds")
                 return {
                     "done": False,
@@ -796,6 +890,36 @@ def register(mcp: FastMCP) -> None:
                                   f"again in ~{wait or 10}s."),
                 }
             result = out.get("result") or {}
+        # The BILLED line of the PHONE: what Apollo charged for this order, as it
+        # DECLARES it in the delivered envelope (`credits_consumed`: 8 for a person
+        # whose number is found, 0 when none was, measured on a real account on
+        # 2026-11-22). Traced under the order's id (`apollo_reveal_request_id`, the
+        # billing lens's `job_id`): every read of a done order traces the same figure,
+        # and the consumer counts it ONCE per id.
+        cout = apollo_releve.cout_declare(result)
+        if cout is None:
+            if cle.is_platform:
+                # An unreadable cost never becomes zero: the read is REFUSED, by name,
+                # and the order stays unsettled — the daily settlement bills it at the
+                # worst case (`apollo_releve.py`).
+                session_org.note_call_trace(quantity=0)
+                raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+                    f"Refusal `apollo_cost_undeclared`: Apollo delivered reveal "
+                    f"`{request_id}` without saying what it charged "
+                    f"(credits_consumed={result.get('credits_consumed')!r}). On the "
+                    "shared Apollo key a reveal is only served with its cost: it is "
+                    "billed at its worst case. Do not order it again."),
+                    data={"code": "apollo_cost_undeclared", "retryable": False}))
+            # Your own key: Apollo bills you, nothing is billed here.
+            logger.warning("apollo_reveal_phone_result: `credits_consumed` missing or "
+                           "unreadable (%r) on an own key — nothing to bill",
+                           result.get("credits_consumed"))
+            session_org.note_call_trace(apollo_reveal_request_id=str(request_id))
+        else:
+            session_org.note_call_trace(apollo_reveal_request_id=str(request_id),
+                                        quantity=cout)
+            if cle.is_platform:
+                apollo_receiver.marquer_releve(request_id, cle)
         # ⚠️ DONE IS NOT DELIVERED. Apollo closes an order it could not honour with a
         # `failure_reason` — "you ran out of mobile number credits" on an empty
         # account (signal #1283) — and an envelope with no number. Served as is, the
@@ -843,7 +967,7 @@ def register(mcp: FastMCP) -> None:
         "PERSON — set your own Apollo key. Without it, the batch still works, "
         "it simply returns the records without these reveals.")
 
-    @mcp.tool(exclude_args=["webhook_url"])
+    @mcp.tool
     def apollo_bulk_match(
         people: list[dict],
         reveal_personal_emails: bool = False,
@@ -1094,7 +1218,7 @@ def register(mcp: FastMCP) -> None:
         """
         try:
             index = _field_index(_custom_fields())
-        except McpError:
+        except ErreurAmont:
             raise
         # noqa: SILENT — the "ids not verified" warning is returned to the agent
         except Exception as e:  # noqa: BLE001 — the catalog is a CONVENIENCE, not a lock
@@ -1314,7 +1438,7 @@ def register(mcp: FastMCP) -> None:
                         for i, d in index.items()
                         if (d.get("name") or d.get("label")) == label
                         and (d.get("modality") or "contact") == modality]
-            except McpError:
+            except ErreurAmont:
                 raise
             # noqa: SILENT — the "duplicates not verified" warning is returned to the agent
             except Exception as e:  # noqa: BLE001
@@ -1408,6 +1532,145 @@ def register(mcp: FastMCP) -> None:
         # verify" is information about the call, not about the response.
         return ({**result, "field_validation": note} if isinstance(result, dict)
                 else {"result": result, "field_validation": note})
+
+    # ------------------------------------------------------------------
+    # Tasks — the team's to-dos on its contacts (a call to place, a manual
+    # email, a LinkedIn step). BYO only, like contacts: a task lives in the
+    # workspace of the team that holds the key. 0 credit. Reading is
+    # `apollo_tasks`; creating is `apollo_act(op="create_task")` (convention act:
+    # an op with an effect lives in `<ns>_act` once the connector has one).
+    # ------------------------------------------------------------------
+
+    # The nested records a task carries: a whole contact and account each time.
+    _TASK_NOISE = ("contact", "account", "person", "organization")
+    #: Contacts one `create_task` may carry. The tool cannot delete a task, so a wrong
+    #: batch is undone by hand in Apollo: the ceiling bounds that cleanup, and matches
+    #: the platform's default batch (`effets.LOT_MAX`).
+    _TASK_BULK_MAX = 50
+    #: Apollo caps a page at 100 tasks and shows at most 500 pages (422 beyond).
+    _TASK_PER_PAGE_MAX = 100
+    _TASK_PAGE_MAX = 500
+    _TASK_TYPES = ("call", "outreach_manual_email", "linkedin_step_connect",
+                   "linkedin_step_message", "linkedin_step_view_profile",
+                   "linkedin_step_interact_post", "action_item")
+
+    def _task_run(fn):
+        """`_contact_run`, with the 403 said for tasks. Apollo answers 403 for two
+        different reasons — a key that is not Master (nor carries the task scopes),
+        or a plan that does not open the endpoint — and only its own message tells
+        which: it is kept first, and both ways out are named."""
+        try:
+            return fn()
+        except ApolloError as e:
+            if e.status_code == 403:
+                raise _bad(
+                    f"{e} — Apollo refused the task endpoint (403). Two causes, Apollo's "
+                    "message above says which: (1) the key is not a **Master** key (nor "
+                    "carries the task scopes): regenerate it as Master in Apollo → "
+                    "Settings → Integrations → API, then update it in oto; (2) the "
+                    "Apollo plan does not include this endpoint: that is settled with "
+                    "Apollo, a new key changes nothing.")
+            raise
+        except ValueError as e:
+            raise _bad(str(e))
+
+    def _create_task(user_id, contact_id, contact_ids, task_type, due_at, priority,
+                     title, note, dry_run) -> dict:
+        """`apollo_act(op="create_task")`: one task on `contact_id`, or the same task on
+        each of `contact_ids` (Apollo's bulk endpoint). Every refusal happens before any
+        key is resolved."""
+        if task_type not in _TASK_TYPES:
+            raise _bad(f'op=create_task: task_type "{task_type}" unknown — expected: '
+                       f'{", ".join(_TASK_TYPES)}')
+        # One contact OR a list: a caller who passed both meant one of them, and
+        # creating on the other would be a guess.
+        if contact_id and contact_ids:
+            raise _bad("op=create_task takes `contact_id` (one task) OR `contact_ids` (the "
+                       "same task on each), not both.")
+        missing = [n for n, v in (("user_id", user_id), ("due_at", due_at)) if not v]
+        if not contact_id and not contact_ids:
+            missing.append("contact_id or contact_ids")
+        if missing:
+            raise _bad(f"op=create_task: {', '.join(missing)} required. user_id is read on "
+                       "apollo_email_accounts; contact ids on apollo_contact(op=\"search\").")
+        if contact_id:
+            payload = {k: v for k, v in (
+                ("user_id", user_id), ("contact_id", contact_id), ("task_type", task_type),
+                ("due_at", due_at), ("priority", priority), ("title", title),
+                ("note", note)) if v is not None}
+            if dry_run:
+                return {"dry_run": True, "action": "create_task", "tasks_to_create": 1,
+                        "payload": payload}
+            return _task_run(lambda: _client_byo().create_task(**payload))
+
+        if title:
+            raise _bad("op=create_task with `contact_ids` takes no title (Apollo's bulk "
+                       "endpoint has none): one call per `contact_id` for a titled task.")
+        if len(contact_ids) > _TASK_BULK_MAX:
+            raise _bad(f"op=create_task: {len(contact_ids)} contacts, at most "
+                       f"{_TASK_BULK_MAX} per call. No tool deletes an Apollo task: split "
+                       "the list and send it in several calls.")
+        payload = {k: v for k, v in (
+            ("user_id", user_id), ("contact_ids", contact_ids), ("task_type", task_type),
+            ("due_at", due_at), ("priority", priority), ("note", note)) if v is not None}
+        if dry_run:
+            return {"dry_run": True, "action": "create_task",
+                    "tasks_to_create": len(contact_ids), "payload": payload}
+        return _task_run(lambda: _client_byo().bulk_create_tasks(**payload))
+
+    @mcp.tool(annotations=LECTURE)
+    def apollo_tasks(
+        sort_by_field: Optional[Literal["task_due_at", "task_priority"]] = None,
+        count_by_type: bool = False,
+        per_page: int = 25,
+        page: int = 1,
+        full: bool = False,
+    ) -> dict:
+        """READ one page of the TASKS of YOUR Apollo workspace — calls to place,
+        manual emails, LinkedIn steps, action items — assigned to the users of the
+        team. BYO key only, 0 Apollo credit. Creating a task is
+        `apollo_act(op="create_task")`.
+
+        A CALL task is what Apollo's dialer works through, and its `note` is shown on
+        the task while the call is placed (the call brief).
+
+        ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS: before a run that may replay a creation,
+        read the open tasks here and skip the contacts that already have one of that
+        type. Apollo documents no filter by contact, type or status: read the pages
+        and filter on each task.
+
+        ⚠️ NEEDS AN APOLLO **MASTER** API KEY (or the task scopes) and answers 403
+        otherwise — or when the Apollo plan does not include the endpoint; Apollo's
+        message says which.
+
+        Args by field:
+        - `sort_by_field`: `task_due_at` (latest due first) or `task_priority`.
+        - `count_by_type=True` adds a count per task type.
+        - `per_page` (1 to 100), `page` (1 to 500).
+        - Each task comes without the nested contact and account records (its
+          `contact_id` stays); `full=True` returns them.
+        """
+        if not 1 <= per_page <= _TASK_PER_PAGE_MAX:
+            raise _bad(f"per_page must be between 1 and {_TASK_PER_PAGE_MAX} "
+                       f"(got {per_page}); Apollo refuses more.")
+        if not 1 <= page <= _TASK_PAGE_MAX:
+            raise _bad(f"page must be between 1 and {_TASK_PAGE_MAX} "
+                       f"(got {page}); Apollo shows no page beyond.")
+        found = _task_run(lambda: _client_byo().search_tasks(
+            sort_by_field=sort_by_field,
+            open_factor_names=["task_types"] if count_by_type else None,
+            per_page=per_page, page=page))
+        if full or not isinstance(found, dict):
+            return found
+        out = output_projection.project(
+            found, items_path="tasks", item_drop=_TASK_NOISE)
+        out["projection"] = {
+            "dropped": list(_TASK_NOISE),
+            "why": "the nested contact and account records weigh more than the task; "
+                   "`contact_id` and `account_id` stay",
+            "how_to_get_everything": "full=True",
+        }
+        return out
 
     # ------------------------------------------------------------------
     # Email accounts & schedules — read prerequisite, 0 credit, but BYO
@@ -1720,23 +1983,66 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=ACTE)
     def apollo_act(
-        op: Literal["send_email"],
-        message_id: str,
+        op: Literal["send_email", "create_task"],
+        message_id: Optional[str] = None,
         surface: Optional[str] = None,
+        user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
+        contact_ids: Optional[list[str]] = None,
+        task_type: Literal["call", "outreach_manual_email", "linkedin_step_connect",
+                           "linkedin_step_message", "linkedin_step_view_profile",
+                           "linkedin_step_interact_post", "action_item"] = "call",
+        due_at: Optional[str] = None,
+        priority: Optional[Literal["high", "medium", "low"]] = None,
+        title: Optional[str] = None,
+        note: Optional[str] = None,
         dry_run: bool = False,
     ) -> dict:
-        """⚠️ ACTS at Apollo, in the key owner's name: `send_email` sends a one-off
-        email prepared by `apollo_email(op="draft")` — IRREVERSIBLE, it reaches a real
-        person. Preparing, following and reading emails is `apollo_email`.
+        """⚠️ ACTS at Apollo, in the key owner's name (BYO key only, 0 credit).
 
-        Args:
-            op: "send_email".
-            message_id: the draft's id (from `apollo_email(op="draft")`'s response).
-            surface: optional sending surface.
-            dry_run: True validates the call and sends nothing.
+        Args by op:
+        - `send_email`: sends a one-off email prepared by `apollo_email(op="draft")` —
+          IRREVERSIBLE, it reaches a real person. `message_id` (the draft's id, from
+          `apollo_email(op="draft")`'s response) required; `surface` optional.
+          Preparing, following and reading emails is `apollo_email`.
+        - `create_task`: a TASK assigned to a user of the team — a call to place, a
+          manual email, a LinkedIn step, an action item. Nothing leaves Apollo, but
+          NO TOOL DELETES A TASK: a wrong one is removed by hand in Apollo. `user_id`
+          (the Apollo USER who will work it: each mailbox of apollo_email_accounts
+          carries its `user_id`), `due_at` (ISO 8601 with its offset, e.g.
+          `2026-12-08T09:00:00-06:00`; GMT without one) required, and EITHER
+          `contact_id` (one task; `title` allowed) OR `contact_ids` (the same task on
+          each, at most 50 per call, no title). `task_type` (default `call`),
+          `priority` (`high`, `medium`, `low`), `note`. A CALL task is what Apollo's
+          dialer works through and its `note` is shown while the call is placed: a
+          brief written per contact = one call per `contact_id`.
+          ⚠️ APOLLO DOES NOT DEDUPLICATE TASKS: the same create twice makes two tasks;
+          read the open ones first (`apollo_tasks`).
+          ⚠️ `contact_id` IS A CONTACT ID of your workspace (apollo_contact
+          op="search", or `person.contact.id` of apollo_match_person), never a person
+          id from apollo_search_people.
+          ⚠️ Needs an Apollo **MASTER** API key (or the task scopes): 403 otherwise,
+          or when the Apollo plan does not include the endpoint.
+
+        `dry_run=True` validates the call and sends or creates nothing.
         """
-        if op != "send_email":
-            raise _bad(f'unknown op "{op}" — expected: send_email')
+        if op not in ("send_email", "create_task"):
+            raise _bad(f'unknown op "{op}" — expected: send_email, create_task')
+        # An argument of the OTHER op is refused rather than dropped: the caller meant
+        # something this op will not do.
+        autre = ([n for n, v in (("message_id", message_id), ("surface", surface)) if v]
+                 if op == "create_task" else
+                 [n for n, v in (("user_id", user_id), ("contact_id", contact_id),
+                                 ("contact_ids", contact_ids), ("due_at", due_at),
+                                 ("priority", priority), ("title", title), ("note", note))
+                  if v])
+        if autre:
+            raise _bad(f"op={op} does not take {', '.join(autre)}: "
+                       + ("those prepare a task (op=\"create_task\")." if op == "send_email"
+                          else "those send an email draft (op=\"send_email\")."))
+        if op == "create_task":
+            return _create_task(user_id, contact_id, contact_ids, task_type, due_at,
+                                priority, title, note, dry_run)
         if not message_id:
             raise _bad("op='send_email': message_id required")
         if dry_run:
@@ -1808,3 +2114,24 @@ def register(mcp: FastMCP) -> None:
                 return client.get_conversations_export(export_id)
         except ValueError as e:
             raise _bad(str(e))
+
+    _masquer_du_schema(mcp, ("apollo_reveal_phone", "apollo_bulk_match"), "webhook_url")
+
+
+def _masquer_du_schema(mcp: FastMCP, outils: tuple, argument: str) -> None:
+    """Retire `argument` du schéma SERVI de chaque outil nommé, sans le retirer de sa
+    signature : un appel qui le porte encore est accepté (ce que faisait `exclude_args`,
+    retiré par FastMCP 4). Lit le magasin du fournisseur local (FastMCP 4.2, épinglé
+    `<4.3`) ; un outil absent lève, jamais un schéma laissé tel quel en silence."""
+    from fastmcp.tools import Tool
+    par_nom = {c.name: c for c in mcp.local_provider._components.values()
+               if isinstance(c, Tool)}
+    for nom in outils:
+        outil = par_nom[nom]
+        schema = dict(outil.parameters)
+        schema["properties"] = {k: v for k, v in schema.get("properties", {}).items()
+                                if k != argument}
+        if argument in schema.get("required", ()):
+            schema["required"] = [r for r in schema["required"] if r != argument]
+        object.__setattr__(outil, "parameters", schema)
+

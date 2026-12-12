@@ -23,7 +23,7 @@ from typing import Iterator, Optional
 from fastmcp.exceptions import NotFoundError
 from . import outils_retires
 from .bornes_processus import DelaiOutilDepasse
-from .mcp_errors import McpError
+from .mcp_errors import ErreurAmont, McpError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from pydantic import ValidationError
 
@@ -114,7 +114,7 @@ def _is_user_input_error(exc) -> bool:
     """True if the chain carries an `McpError` with a user input/config code
     (INVALID_PARAMS / INVALID_REQUEST) — explicit refusal, not a backend bug."""
     for e in _chain(exc):
-        if isinstance(e, McpError) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
+        if isinstance(e, ErreurAmont) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
             return True
     return False
 
@@ -518,7 +518,7 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
     # what the envelope reads to mark the served key (`connectors.health`).
     if upstream_status_in_chain(exc) == 402:
         curated = next((((getattr(e.error, "message", None) or "").strip())
-                        for e in _chain(exc) if isinstance(e, McpError)), "")
+                        for e in _chain(exc) if isinstance(e, ErreurAmont)), "")
         return ErrorInfo("quota_exhausted", False,
                          curated or scrub(_first_upstream_message(exc))
                          or "Credits exhausted on the upstream service.",
@@ -541,7 +541,7 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
 
     # (1) McpError curated by a tool/capability: message already agent-facing.
     for e in _chain(exc):
-        if isinstance(e, McpError):
+        if isinstance(e, ErreurAmont):
             jcode = getattr(e.error, "code", None)
             msg = (getattr(e.error, "message", None) or "").strip()
             if jcode in _USER_INPUT_CODES:
@@ -666,8 +666,35 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
                 return ErrorInfo("invalid_input", False,
                                  str(e) or "Request refused by the upstream service.")
 
+    # (4c) The VAULT could not read the call's key back (signal 1465): an envelope that
+    # does not open under this row's AAD or the current master key, or a stored secret
+    # that does not unpack. Both messages are written by us and cite no secret; they
+    # say the one gesture left (set the key again). Served "Internal server error.",
+    # they read as an outage, and the agent retried a call that could never pass.
+    # Still a fault on OUR side: it stays reported to Sentry (`_is_expected_error`
+    # does not list it).
+    illisible = _vault_unreadable(exc)
+    if illisible is not None:
+        return ErrorInfo("credential_unreadable", False, str(illisible),
+                         "set the connector's key again from the dashboard (or "
+                         "reconnect it): the stored copy can no longer be read")
+
     # (5) The rest = bug/internal error: NO echo of str(exc) (anti-leak).
     return ErrorInfo("internal", False, "Internal server error.")
+
+
+#: The vault's own refusals to read a stored key back — recognized by NAME, like the
+#: other typed errors here: the taxonomy imports neither `crypto` nor the store.
+_VAULT_UNREADABLE = frozenset({"EnveloppeIndechiffrable", "SecretUnpackError"})
+
+
+def _vault_unreadable(exc) -> Optional[BaseException]:
+    """The first vault read refusal in the chain (`crypto.EnveloppeIndechiffrable`,
+    `credentials_store.SecretUnpackError`), else None."""
+    for e in _chain(exc):
+        if type(e).__name__ in _VAULT_UNREADABLE and str(e).strip():
+            return e
+    return None
 
 
 def jsonrpc_code(info: ErrorInfo) -> int:

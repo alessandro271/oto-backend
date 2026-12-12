@@ -52,6 +52,10 @@ _KNOWN: dict[str, str] = {
     "/api/microsoft/oauth/callback": NATURE,
     "/api/ubersuggest/oauth/callback": NATURE,
     "/api/jefacture/oauth/callback": NATURE,
+    "/api/custom-api/oauth/callback": NATURE,
+    # Client ID Metadata Document read, unauthenticated, by a remote MCP server's
+    # authorization server (`auth/mcp_discovery.py`) — its URL is our client id.
+    "/api/custom-api/oauth/client.json": NATURE,
     "/api/linkedin_ads/oauth/callback": NATURE,
     # Écran d'autorisation WordPress (mot de passe d'application) : même geste de
     # navigateur, sans code à échanger.
@@ -61,10 +65,8 @@ _KNOWN: dict[str, str] = {
     # --- Webhooks : un tiers appelle, non authentifié côté Logto.
     # (`/api/unipile/webhook` a quitté cette liste le 2026-08-29, #581 : dormant depuis
     #  la v2 du fournisseur — plus aucun appelant légitime, donc plus de route.)
-    "/api/billing/webhook": NATURE,
     # Le webhook des AGENTS (12/09/2026) : un tiers — un CRM, un formulaire, un
-    # n8n — POSTe pour démarrer un agent hébergé. Même nature que celui de Mollie,
-    # et impossible en capacité pour une raison de fond : il accepte un corps JSON
+    # n8n — POSTe pour démarrer un agent hébergé. Impossible en capacité pour une raison de fond : il accepte un corps JSON
     # LIBRE, que l'adaptateur refuserait champ par champ (`unknown_fields`). Son
     # authentification est un secret par déclencheur (`Authorization: Bearer
     # otoh_…`), pas un jeton Logto.
@@ -85,6 +87,10 @@ _KNOWN: dict[str, str] = {
     # reveal qu'oto a commandé. Corps libre (la forme d'Apollo, pas la nôtre) et
     # aucun JWT : l'autorisation est le jeton du chemin, propre à une commande.
     "/api/receivers/apollo/phones/{token}": NATURE,
+    # Le RECEVEUR des imports de sociétés Pipecorn (08/12/2026) : Pipecorn EXIGE une
+    # `webhook_url` et y POSTe l'import ; oto le relit par `GET /lists/{id}`. La route
+    # accuse réception et ne garde rien — l'autorisation n'a rien à protéger.
+    "/api/receivers/pipecorn/accounts/{token}": NATURE,
     # --- Lien de DÉSINSCRIPTION d'une relance : un NAVIGATEUR suit un lien depuis un
     # webmail, sans en-tête d'auth, et reçoit une page HTML. Même nature qu'un
     # callback — et exiger une session la demanderait à celui-là même qui ne veut plus
@@ -97,6 +103,9 @@ _KNOWN: dict[str, str] = {
     # Désinscription du résumé des LECTEURS d'une procédure partagée — même régime que
     # les deux lignes au-dessus, route, `typ` de jeton et table distincts.
     "/o/r/{token}": NATURE,
+    # Désinscription des ALERTES D'AGENTS par courriel — même régime, route, `typ` de
+    # jeton et table distincts (le réglage lui-même est une capacité, `me.agent_alert_emails`).
+    "/o/a/{token}": NATURE,
     # --- APIs consommées par un PROGRAMME externe (oto-core / oto-cli), chemins
     # gelés par contrat : `SireneStock` HTTP client, repli CLI des accords quand le
     # transport MCP est indisponible. Un tool MCP existe en parallèle, mais c'est un
@@ -199,6 +208,12 @@ _KNOWN: dict[str, str] = {
     # foi (sub/org/cible, TTL, usage unique). Appelée par un `curl` d'agent (PUT) ou
     # le formulaire humain (POST/GET) — un tiers, hors session dashboard.
     "/api/upload/{token}": NATURE,
+    # Le dépôt d'un GROS fichier par parties (`large_uploads`) : même nature (jeton
+    # `typ="upload_large"` dans l'URL, aucun JWT, appelé par un `curl` ou la page
+    # d'upload) ; les octets vont au stockage, ces routes n'en voient aucun.
+    "/api/upload/large/{token}": NATURE,
+    "/api/upload/large/{token}/part/{n:int}": NATURE,
+    "/api/upload/large/{token}/complete": NATURE,
     # Sa SŒUR, le relais d'upload vers la GED Pennylane (cabinet) : même nature (jeton
     # `typ="relay"` dans l'URL, aucun JWT, corps multipart d'un `curl -F`), et un
     # corps qui ne passe pas en mémoire — c'est la raison d'être d'une route à part.
@@ -211,6 +226,12 @@ _KNOWN: dict[str, str] = {
     # à qui l'agent l'a donné), sans en-tête d'auth, et reçoit une redirection 302 vers
     # le CDN de WTTJ — pas du JSON. Le jeton signé `typ="wttj_resume"` EST l'autorisation.
     "/api/wttj/resume/{token}": NATURE,
+    # Les liens de fichiers SIGNÉS servis par l'instance (`OTO_MCP_FILES_BASE_URL`) : un
+    # agent, un navigateur ou un fournisseur de modèle les suit sans en-tête d'auth, le
+    # jeton (`typ="file_get"` / `"file_part"`) EST l'autorisation, et la réponse est le
+    # fichier lui-même relayé en flux (ou le `PUT` brut d'une partie) — pas du JSON.
+    "/api/files/{token}": NATURE,
+    "/api/files/part/{token}": NATURE,
     # Icône de marque servie au NAVIGATEUR (l'endpoint MCP n'a pas de page racine) :
     # du SVG, pas du JSON, pas d'autz à tenir. Ce n'est pas une opération d'API.
     "/favicon.svg": NATURE,
@@ -253,16 +274,8 @@ _KNOWN: dict[str, str] = {
     "/api/me/apps/{app_id:int}/files": NATURE,           # POST multipart
     "/api/copilot/attachments": NATURE,  # POST multipart (fichier joint à l'agent intégré) ; GET = capacité
     "/api/me/projects/{id}/export": NATURE,              # réponse application/zip
-    # Le PDF d'une facture (#488). Même raison que l'export ci-dessus, et elle est
-    # STRUCTURELLE, pas de la dette : un handler de capacité rend un `dict` que
-    # l'adaptateur emballe en `JSONResponse` — il ne peut pas servir des octets.
-    # La LISTE des factures, elle, est bien une capacité
-    # (`me.billing.invoices.list`). Montée en toutes circonstances, gate ou pas :
-    # une route qui apparaît selon l'environnement ferait mentir ce cliquet sur une
-    # machine et pas sur l'autre. Le dark launch vit dans le handler (404).
-    "/api/me/billing/invoices/{id}/pdf": NATURE,         # réponse application/pdf
     # L'export CSV d'un tableau entier (`api/datastore_export.py`) — même raison
-    # STRUCTURELLE que les deux au-dessus : `text/csv`, pas du JSON. STREAMÉ
+    # STRUCTURELLE que celle au-dessus : `text/csv`, pas du JSON. STREAMÉ
     # plutôt que matérialisé (un tableau peut porter des dizaines de milliers de
     # lignes, à la différence d'une facture ou d'un export projet), via
     # `base._file_stream` — même garde CORS que `_file`, cf.
@@ -286,19 +299,8 @@ _KNOWN: dict[str, str] = {
     # LLM) — mais une capacité peut être REST-only (`mcp=None`), c'était donc bien de la
     # dette et pas une nature. Le pendant AGENT du même geste existe et c'est
     # `me.connector_connect` (`POST /api/me/connectors/{name}/connect`).
-    # --- NATURE — ALIAS DÉPRÉCIÉS, retrait le 30/11/2026 (#519, retrait suivi en
-    # #526). Ces chemins ne portent AUCUN métier : ils répondent 308 vers le chemin
-    # d'aujourd'hui, et s'en vont à une date écrite (`oto_mcp/deprecations.REST`).
-    # Ce n'est donc pas de la dette — il n'y a rien à migrer, il y a une date à
-    # tenir. Ils quittent cette liste au lot D, avec le module qui les déclare.
-    # Montés EN DERNIER dans `make_routes` : un alias ne capture que ce que rien
-    # d'autre ne sert.
-    "/api/me/doctrines/library": NATURE,
-    "/api/me/doctrines/library/{slug}": NATURE,
-    "/api/me/doctrines/library/{id}": NATURE,
-    "/api/me/doctrines/publish": NATURE,
-    "/api/me/doctrines/fork": NATURE,
-    "/api/me/doctrines/{doctrine_id}": NATURE,
+    # (Les six anciens chemins du lot #519 — 308 vers `/api/me/guide-library…` et
+    # `/api/me/guides/{guide_id}` — sont RETIRÉS avec le lot D, #526.)
     #
     # (Le palier admin — clés plateforme et jetons émis pour un tiers — a migré le
     #  2026-08-27 avec le palier membre ci-dessus. `api_routes_admin.py` a été SUPPRIMÉ.

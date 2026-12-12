@@ -98,7 +98,7 @@ def register(mcp: FastMCP) -> None:
         lead waits for review until lemlist_launch_lead.
 
         Args:
-            datastore: the table, by name or number.
+            datastore: the table, by its NUMBER (`ns_id`) — a name is refused.
             campaign_id: lemlist campaign id WITH its `cam_` prefix.
             field_mapping: {lead field: column}. Lead fields are those of
                 lemlist_create_lead (email, first_name, last_name, company_name,
@@ -108,7 +108,10 @@ def register(mcp: FastMCP) -> None:
             row_ids: the rows to push (at most 50). Exclusive with `filter`.
             filter: data_rows filter grammar; `{}` = every row not yet treated.
             deduplicate: skip a lead whose email is already in another campaign.
-            id_column: where the lemlist lead id is written back.
+            id_column: where the lemlist lead id is written back. It and
+                `status_column` are declared (type text) when the table lacks
+                them, before anything is sent; dry_run lists them
+                (`would_create_columns`) or refuses as the real call would.
             status_column: where pushed | duplicate | failed is written back; the
                 code of a duplicate or a failure goes in its `comment` layer.
             batch_size: rows per call with `filter` (1-50).
@@ -126,6 +129,8 @@ def register(mcp: FastMCP) -> None:
             raise pr.refus("push_rows_unknown_columns",
                            f"columns missing from the table: {', '.join(inconnues)}. "
                            "Nothing was sent.", columns=inconnues)
+        declarees = pr.colonnes_de_retour(
+            lot, {id_column: "text", status_column: "text"}, dry_run=dry_run)
 
         recu = pr.Recu()
         client = is_platform = None
@@ -175,7 +180,7 @@ def register(mcp: FastMCP) -> None:
                                                  f"{status_column}.comment":
                                                      f"lemlist_http_{statut}"})
                 if ecrit:
-                    recu.echec(rid, f"writeback_{ecrit}")
+                    recu.echec(rid, pr.code_de_retour(ecrit))
                 continue
             lead_id = cree.get("_id") if isinstance(cree, dict) else None
             if not lead_id:
@@ -189,7 +194,7 @@ def register(mcp: FastMCP) -> None:
                 status_column: POUSSE})
             if ecrit:
                 # The lead EXISTS at lemlist: this code says the row does not know it.
-                recu.echec(rid, f"writeback_{ecrit}")
+                recu.echec(rid, pr.code_de_retour(ecrit))
 
         poussees = recu.comptes.get("pushed", 0)
         if not dry_run:
@@ -204,4 +209,5 @@ def register(mcp: FastMCP) -> None:
         return recu.rendre(lot, selectionnees=len(lot.lignes), dry_run=dry_run,
                            traitees=traitees, campaign_id=campaign_id,
                            written_back={"id_column": id_column,
-                                         "status_column": status_column}, **avis)
+                                         "status_column": status_column},
+                           **pr.colonnes_annoncees(declarees, dry_run=dry_run), **avis)

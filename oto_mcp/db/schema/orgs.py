@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS orgs (
     -- gagné des agents (`time_saved.py`) : `{"record": 2, …}`. NULL = les défauts.
     -- Base existante : révision `0066_orgs_time_saved_minutes`.
     time_saved_minutes JSONB,
-    -- Ce qu'un objet NEUF de l'org reçoit d'office, par type (`{"agent": "lecture"}`,
+    -- Ce qu'un objet NEUF de l'org reçoit d'office, par type (`{"app": "lecture"}`,
     -- `capabilities/orgs/partage_par_defaut.py`). NULL = rien. Base existante :
     -- révision `20261024_1101_default_sharing`.
     default_sharing JSONB,
@@ -89,9 +89,6 @@ CREATE TABLE IF NOT EXISTS org_members (
     org_role TEXT NOT NULL DEFAULT 'org_member',
     is_active BOOLEAN NOT NULL DEFAULT FALSE,
     joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    -- Ses agents neufs naissent partagés à l'org (`capabilities/preset_agents.py`).
-    -- Base existante : révision `20261031_0040_agent_preset`.
-    agent_preset_shared BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (org_id, sub)
 );
 CREATE INDEX IF NOT EXISTS idx_org_members_sub ON org_members(sub);
@@ -249,22 +246,24 @@ CREATE TABLE IF NOT EXISTS org_service_accounts (
 );
 """
 
-# les FAVORIS d'une org : pages et tableaux épinglés pour tous ses membres, ou pour soi
+# les FAVORIS d'une org : pages, tableaux et apps épinglés pour tous ses membres, ou pour soi
 ORG_FAVORITES = """
 -- Les favoris d'une org (`capabilities/orgs/favoris.py`, 13/11/2026) : une page
--- (`kind = 'doc'`, `ref_id` = `docs.id`) ou un tableau (`kind = 'table'`, `ref_id` =
--- `user_datastores.id`) épinglé dans l'org. `owner_sub` NULL = favori PARTAGÉ, que tous
+-- (`kind = 'doc'`, `ref_id` = `docs.id`), un tableau (`kind = 'table'`, `ref_id` =
+-- `user_datastores.id`) ou une app (`kind = 'app'`, `ref_id` = `apps.id`, révision
+-- 20261210_1200_favoris_apps) épinglé dans l'org. `owner_sub` NULL = favori PARTAGÉ, que tous
 -- les membres voient ; `owner_sub` posé = favori PERSONNEL de ce membre dans cette org,
 -- que lui seul voit — retiré quand il quitte l'org (`org_store.remove_org_member`) ou
 -- quand son compte disparaît (FK). Chacun n'en LIT que ce que ses droits lui ouvrent :
 -- un favori n'accorde rien. `added_by` = l'auteur du geste (colonne d'AUTEUR). Aucune
 -- FK vers l'objet : supprimer une page ou un tableau retire ses lignes dans la même
--- transaction (`db/favoris.purger`) ; une ligne morte restée est retirée à la lecture.
+-- transaction (`db/favoris.purger`) ; une ligne morte restée (une app n'a pas de
+-- suppression : seules les purges d'org ou de tenant en retirent) part à la lecture.
 -- Unicité NULLS NOT DISTINCT : un seul favori partagé par objet et par org.
 CREATE TABLE IF NOT EXISTS org_favorites (
     org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
     owner_sub TEXT REFERENCES users(sub) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('doc', 'table')),
+    kind TEXT NOT NULL CHECK (kind IN ('doc', 'table', 'app')),
     ref_id BIGINT NOT NULL,
     added_by TEXT,
     added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -275,4 +274,27 @@ CREATE INDEX IF NOT EXISTS idx_org_favorites_owner ON org_favorites(owner_sub)
 CREATE INDEX IF NOT EXISTS idx_org_favorites_cible ON org_favorites(kind, ref_id);
 CREATE INDEX IF NOT EXISTS idx_org_favorites_added_by ON org_favorites(added_by)
     WHERE added_by IS NOT NULL;
+"""
+
+# L'ÉTAT D'ABONNEMENT d'une org, poussé par le commerce (`service.org.subscription_state`,
+# `db/etat_abonnement.py`) : le commerce facture, le cœur le SERT tel quel (fiche d'admin
+# d'org, bloc `billing`) et n'agit pas dessus. Une ligne par org, remplacée à chaque envoi.
+# `status = 'none'` = le commerce n'a AUCUN abonnement pour l'org : un fait poussé, à ne
+# pas confondre avec l'absence de ligne (« jamais poussé »), que la fiche refuse.
+# `block_code` / `block_since` : l'échéance que le commerce ne peut pas débiter, et depuis
+# quand. `emitted_at` = l'instant où le commerce a lu l'état : un envoi plus ancien que
+# celui déjà reçu est refusé (deux envois croisés ne remontent pas le temps).
+SUBSCRIPTION_STATES = """
+CREATE TABLE IF NOT EXISTS subscription_states (
+    org_id BIGINT PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('none', 'incomplete', 'active', 'past_due', 'canceled')),
+    block_code TEXT,
+    block_since TIMESTAMPTZ,
+    current_period_end TIMESTAMPTZ,
+    grace_until TIMESTAMPTZ,
+    canceled_at TIMESTAMPTZ,
+    emitted_at TIMESTAMPTZ NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK ((block_code IS NULL) = (block_since IS NULL))
+);
 """

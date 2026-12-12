@@ -17,7 +17,7 @@ from typing import Literal, Optional
 import requests
 
 from fastmcp import FastMCP
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, output_projection, session_org
@@ -109,6 +109,31 @@ _DEAD_COMPANY_FILTERS: dict[str, dict[str, str]] = {
 }
 
 
+# ── Plain-list matchers given bare (#1937, 23/11/2026) ──────────────────────────
+# `account={"domain": ["example.com"]}` answered a bare 400 from AI Ark: these keys take
+# an include/exclude MATCHER, `{"any": {"include": [...]}}`, and a list or a string
+# alone skips the envelope. The intent is unambiguous, so the envelope is added here,
+# only for the keys documented in this module as plain-list matchers. Anything else
+# (a RANGE, the SMART wrapper of `name`) is passed as given.
+_LIST_MATCHERS: dict[str, tuple[str, ...]] = {
+    "account": ("domain", "location"),
+    "contact": ("location", "seniority"),
+}
+
+
+def _wrap_bare_matchers(side: str, filters: Optional[dict]) -> Optional[dict]:
+    if not isinstance(filters, dict):
+        return filters
+    out = dict(filters)
+    for key in _LIST_MATCHERS.get(side, ()):
+        v = out.get(key)
+        if isinstance(v, str):
+            v = [v]
+        if isinstance(v, list):
+            out[key] = {"any": {"include": v}}
+    return out
+
+
 def _reject_dead_filters(table: dict[str, dict[str, str]] = _DEAD_FILTERS,
                          **blocks) -> None:
     """Refuses a filter that AI Ark would accept without applying it (see `_DEAD_FILTERS`,
@@ -152,11 +177,14 @@ def _slim_company(company: object) -> object:
     return out
 
 
-def _slim_person(row: object) -> object:
+def _slim_person(row: object, with_photo: bool = False) -> object:
     if not isinstance(row, dict):
         return row
     out = {k: v for k, v in row.items() if k not in _PERSON_DROP}
-    for bloc, drop in (("profile", _PROFILE_DROP), ("link", _LINK_DROP),
+    # `with_photo=True` (opt-in, 26/11/2026): `profile.picture` stays — the face an app
+    # or a CRM row shows. The `background` banner leaves either way.
+    profil_drop = tuple(k for k in _PROFILE_DROP if k != "picture") if with_photo else _PROFILE_DROP
+    for bloc, drop in (("profile", profil_drop), ("link", _LINK_DROP),
                        ("location", _LOCATION_DROP), ("department", _DEPARTMENT_DROP)):
         if isinstance(sous := out.get(bloc), dict):
             out[bloc] = {k: v for k, v in sous.items() if k not in drop}
@@ -165,7 +193,8 @@ def _slim_person(row: object) -> object:
     return out
 
 
-def _shape(payload: object, op: str, full: bool, fields: Optional[list[str]]) -> object:
+def _shape(payload: object, op: str, full: bool, fields: Optional[list[str]],
+           with_photo: bool = False) -> object:
     """Tightened AI Ark page. `full=True` = the raw page, `fields=[…]` = only those keys.
 
     The name carries the intent (ADR 0047): `full=True` says what you get, where
@@ -180,9 +209,11 @@ def _shape(payload: object, op: str, full: bool, fields: Optional[list[str]]) ->
     rows = payload.get("content")
     if not isinstance(rows, list):
         return payload
-    slim = _slim_person if op == "people" else _slim_company
     out = dict(payload)
-    out["content"] = [slim(r) for r in rows]
+    if op == "people":
+        out["content"] = [_slim_person(r, with_photo) for r in rows]
+    else:
+        out["content"] = [_slim_company(r) for r in rows]
     if fields:
         out = output_projection.project(out, items_path="content", fields=fields)
     return out
@@ -295,7 +326,7 @@ def register(mcp: FastMCP) -> None:
         client, is_platform = _client()
         try:
             result = _appel_avec_reprise(fn, client)
-        except McpError:
+        except ErreurAmont:
             raise
         except requests.exceptions.Timeout:
             # DO NOT wrap: as is, the taxonomy returns `upstream_timeout` /
@@ -363,6 +394,7 @@ def register(mcp: FastMCP) -> None:
         size: int = 10,
         full: bool = False,
         fields: Optional[list[str]] = None,
+        with_photo: bool = False,
     ) -> dict:
         """Search LinkedIn-sourced B2B data through AI Ark (bought data, per-credit).
 
@@ -397,6 +429,9 @@ def register(mcp: FastMCP) -> None:
                 - employee size: {"employeeSize": {"type": "RANGE", "range": [{"start": 1000, "end": 5000}]}}
                 - a company's site: {"domain": {"any": {"include": ["example.com"]}}}
                   — plain list, NOT the SMART wrapper (that one is for `name` only).
+                  A bare list or string on `domain`/`location` (and on contact
+                  `location`/`seniority`) is wrapped into `{"any": {"include": […]}}`
+                  for you.
                 Combine keys in one object. Keys MEASURED to bite on
                 op="companies": `domain`, `employeeSize`, `location`.
                 `industries`, `technologies`, `naics` answered 400 under the forms
@@ -437,6 +472,10 @@ def register(mcp: FastMCP) -> None:
                 returned ~3 M characters, past any tool-result cap; measured
                 10/09/2026, 53 % of what the sourcing view still carried was read
                 by nobody.
+            with_photo: op="people" — True = `profile.picture` stays in the default
+                view (the person's photo, `{"source": url}`), to show faces in an app
+                or store them on a row. Default False: image URLs are dropped.
+                Refused with op="companies".
             fields: keep ONLY these keys on each record; the envelope (totals,
                 pagination, trackId) always stays — without it you would think you
                 saw everything. Combine with `full=True` to project the raw record.
@@ -455,12 +494,18 @@ def register(mcp: FastMCP) -> None:
                 projection — it is the block repeated identically on every person
                 of the same company.
         """
+        account = _wrap_bare_matchers("account", account)
+        contact = _wrap_bare_matchers("contact", contact)
         _reject_dead_filters(account=account, contact=contact)
         if op == "people":
             result = _run(lambda c: c.search_people(
                 account=account, contact=contact, lists=lists, page=page, size=size))
         elif op == "companies":
             _reject_dead_filters(_DEAD_COMPANY_FILTERS, account=account)
+            if with_photo:
+                raise McpError(ErrorData(code=INVALID_PARAMS, message=(
+                    "`with_photo` applies to op=\"people\" only: a company record "
+                    "carries no person's photo. Drop it, or search people.")))
             result = _run(lambda c: c.search_companies(
                 account=account, lists=lists,
                 lookalike_domains=lookalike_domains, page=page, size=size))
@@ -475,7 +520,7 @@ def register(mcp: FastMCP) -> None:
         content = result.get("content") if isinstance(result, dict) else None
         if isinstance(content, list):
             session_org.note_call_trace(quantity=len(content))
-        return _shape(result, op, full, fields)
+        return _shape(result, op, full, fields, with_photo)
 
     @mcp.tool(annotations=LECTURE)
     def linkedin_aiark_person(

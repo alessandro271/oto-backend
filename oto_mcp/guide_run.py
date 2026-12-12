@@ -1,8 +1,7 @@
 """Runs — pile de runs en état de session (ADR 0017, barreau 1-2).
 
 Un **run** = un déroulé borné (`run_start` → `run_finish`) : soit l'exécution d'une
-guide nommé (champ `guide`, servi aussi sous son nom d'hier `doctrine` jusqu'au
-29/10/2026), soit un run one-shot/ad-hoc (sans lui).
+guide nommé (champ `guide`), soit un run one-shot/ad-hoc (sans lui).
 Le `run_id` actif vit dans l'**état de session FastMCP** (session-scopé, TTL natif),
 sous forme de **pile** (runs imbriqués : un run peut en démarrer un autre).
 
@@ -59,6 +58,11 @@ async def pop_run(ctx: Any, run_id: str) -> Optional[dict]:
             break
     await ctx.set_state(_STACK_KEY, stack)
     return removed
+
+
+async def dans_la_pile(ctx: Any, run_id: str) -> bool:
+    """Ce run est-il ouvert dans la pile de CETTE session ? Sans la modifier."""
+    return any(e.get("run_id") == run_id for e in await _read_stack(ctx))
 
 
 async def active_run_id(ctx: Any) -> Optional[str]:
