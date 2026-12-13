@@ -34,7 +34,10 @@ class SearchHit(BaseModel):
     title: str
     description: Optional[str] = None
     passage: Optional[str] = None                # extrait surligné, absent si non pertinent
-    updated_at: Optional[str] = None
+    updated_at: Optional[str] = None             # face MCP : le jour seul (AAAA-MM-JJ)
+    # Pages et sources : relue depuis sa dernière écriture (« encore vraie »). Face MCP :
+    # présent SEULEMENT dans ce cas, au jour. Pèse dans le classement (`BONUS_VERIFIEE`).
+    verified_at: Optional[str] = None
     matched_by: Optional[str] = None             # lexical | semantic
     project_id: Optional[int] = None
     project_name: Optional[str] = None
@@ -163,11 +166,14 @@ async def _search(ctx: ResolvedCtx, inp: SearchInput) -> dict:
                 embeddings.embed_query(q), asyncio.get_running_loop()).result
             if want_semantic else None)
 
-    return await run_in_threadpool(
+    out = await run_in_threadpool(
         search_mod.search,
         ctx.sub, ctx.org_id, q, scope=inp.scope, project_id=inp.project,
         kinds=inp.kinds, limit=inp.limit, connectors_catalog=catalog,
         query_embedding=qvec, apps_catalog=apps)
+    # Face MCP : un agent lit chaque octet — dates au jour, `verified_at` seulement
+    # quand il dit quelque chose. Le dashboard (REST) garde l'ISO complet.
+    return search_mod.compacter_pour_agent(out) if getattr(ctx, "channel", None) == "mcp" else out
 
 
 CAPABILITIES += [
@@ -178,14 +184,14 @@ CAPABILITIES += [
         Output=SearchResults,
         authz=SUB_ONLY,
         description=(
-            "SEARCH across everything readable in the active org — one query, ranked "
+            "SEARCH across everything readable in the active org, ranked "
             "together: project pages & briefs (passages with highlighted fragment), "
             "procedures, guides, containers by name (tableaux, files, connectors), AND "
             "datastore ROWS by content (kind=ligne — find the row where a value appears, "
             "not just the table's name), and apps by title (kind=app, the apps the org's "
             "app list shows you). "
-            "Lexical (French stemming, accent-insensitive); reformulate with the exact "
-            "words if 0 hits. `scope='project'`+`project=<id>` narrows to one project. "
+            "Recent and verified pages rank higher (`updated_at`, `verified_at` by day); "
+            "0 hits: reformulate. `scope='project'`+`project=<id>` narrows to one project. "
             "`count` is what this response holds; when the cut bit, `total` says how "
             "many were FOUND and `truncated` is true — 20 hits out of 300 must not "
             "read as « that is all there is ». "

@@ -146,6 +146,24 @@ gracieuse** : sans `MISTRAL_API_KEY` ou sur échec → lexical seul, jamais un p
 pgvector 0.8.2 sur l'instance PG managée (`CREATE EXTENSION vector` AVANT `_SCHEMA` car halfvec en
 dépend). Le **golden set** cale désormais la QUALITÉ (plus le *si*).
 
+## Fraîcheur dans le classement (12/12/2026)
+
+Après la fusion RRF, le score de chaque hit est multiplié par un facteur de fraîcheur tiré
+de son `updated_at` : `0.5 ** (âge / 180 j)`, jamais sous **0,6** (une page de référence
+ancienne sort encore), puis **× 1,2** quand la page a été relue (`verified_at`, signal
+#1087) depuis sa dernière écriture. Un hit sans date (tableau, connecteur) garde 1.
+Constantes en tête de `search.py` (`FRAICHEUR_*`, `BONUS_VERIFIEE`). ⚠️ L'échelle compte :
+d'une source à l'autre le RRF va de 1/61 à 1/110 (× 1,8), le facteur de 0,6 à 1,2 (× 2) —
+un hit frais de rang ~40 passe devant un hit très ancien de rang 1 (figé par
+`test_search_fraicheur.py`). **Pas de reranker** : aucun fournisseur n'est branché et la
+recherche ne fait aucun appel de modèle hormis l'embedding de la requête ; il se
+brancherait sur `ordered`, avant la coupe.
+
+Chaque hit page/source porte `verified_at`. **Face MCP seulement** (`ctx.channel ==
+"mcp"`, `compacter_pour_agent`) : dates au jour (`2026-11-03`, pas l'ISO à la
+microseconde) et `verified_at` présent seulement si la relecture vaut pour le texte
+actuel — la réponse est PLUS COURTE qu'avant. Le dashboard (REST) garde l'ISO complet.
+
 ## Ce que l'indexation dépense (23/11/2026)
 
 Novembre 2026 : 6,4 milliards de tokens `mistral-embed` en 23 jours (548 € HT), contre

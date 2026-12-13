@@ -589,7 +589,7 @@ def search_docs_fts(q: str, project_ids: list[int], *, limit: int = 20,
         return []
     return _prose_query(
         "docs", DOCS_TEXT,
-        "id, project_id, title, description, updated_at",
+        "id, project_id, title, description, updated_at, verified_at",
         "coalesce(body_md,'')",
         f"project_id = ANY(%s) AND archived_at IS NULL AND {_genre_des_pages(sources)}",
         (project_ids,), q, limit, rank_vec=rank_expr("docs"))
@@ -685,7 +685,7 @@ def search_docs_semantic(query_literal: str, project_ids: list[int], *,
         "), best AS ("
         "  SELECT doc_id, min(distance) AS distance FROM cand WHERE distance < %s GROUP BY doc_id"
         ") "
-        "SELECT d.id, d.project_id, d.title, d.description, d.updated_at, "
+        "SELECT d.id, d.project_id, d.title, d.description, d.updated_at, d.verified_at, "
         "left(d.body_md, 400) AS body_excerpt, b.distance "
         "FROM best b JOIN docs d ON d.id = b.doc_id "
         "ORDER BY b.distance LIMIT %s"

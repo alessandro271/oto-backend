@@ -40,6 +40,7 @@ import contextvars
 import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
 from typing import Callable, Optional, Union
 
 from . import db, org_origin, ownership
@@ -47,6 +48,17 @@ from . import db, org_origin, ownership
 logger = logging.getLogger(__name__)
 
 _RRF_K = 60
+# Fraîcheur (12/12/2026) : après la fusion RRF, le score d'un hit est multiplié par un
+# facteur tiré de son `updated_at` — décroissance exponentielle de demi-vie
+# `FRAICHEUR_DEMI_VIE_JOURS`, jamais sous `FRAICHEUR_PLANCHER` (une page de référence
+# ancienne doit encore sortir) — puis par `BONUS_VERIFIEE` quand la page a été relue
+# (`verified_at`) depuis sa dernière écriture. Un hit sans date (tableau, connecteur)
+# garde le facteur 1. Pas de reranker : aucun fournisseur de rerank n'est branché, et
+# la recherche ne fait aucun appel de modèle de plus que l'embedding de la requête —
+# un reranker se brancherait ICI, sur `ordered`, avant la coupe.
+FRAICHEUR_DEMI_VIE_JOURS = 180.0
+FRAICHEUR_PLANCHER = 0.6
+BONUS_VERIFIEE = 1.2
 KINDS = ("page", "brief", "procedure", "guide", "tableau", "ligne", "fichier", "connecteur",
          "app")
 # Les genres parcourus SEULEMENT quand on les demande (`kinds`), jamais par défaut :
@@ -142,7 +154,8 @@ def search(sub: str, org_id: int, q: str, *,
            kinds: Optional[list[str]] = None, limit: int = 20,
            connectors_catalog: Optional[list[dict]] = None,
            query_embedding: Vecteur = None,
-           apps_catalog: Optional[list[dict]] = None) -> dict:
+           apps_catalog: Optional[list[dict]] = None,
+           now: Optional[datetime] = None) -> dict:
     """Le verbe « retrouver ». `scope='project'` restreint à UN projet (déjà validé
     accessible par le caller) ; défaut = tous les projets accessibles de l'org.
     `query_embedding` (fourni par le handler async, hors event loop) active la
@@ -179,7 +192,8 @@ def search(sub: str, org_id: int, q: str, *,
             "kind": "page", "ref": r["id"], "title": r["title"],
             "project_id": r["project_id"], "description": r.get("description") or None,
             "passage": r["headline"] if _headline_ok(r.get("headline")) else None,
-            "updated_at": r.get("updated_at"), "matched_by": "lexical"})
+            "updated_at": r.get("updated_at"), "verified_at": r.get("verified_at"),
+            "matched_by": "lexical"})
         # Sémantique (lot 3) : les pages proches du sens de la requête, fusionnées au
         # lexical par RRF (une page trouvée par les DEUX cumule ses deux rangs → remonte).
         _source(lambda v: db.search_docs_semantic(_pg(v), pids, limit=per_source),
@@ -189,7 +203,8 @@ def search(sub: str, org_id: int, q: str, *,
                            # de repli = début du corps (à défaut, le chapô), pour juger la
                            # pertinence sans ouvrir la page (oto-backend#6).
                            "passage": _snippet(r.get("body_excerpt") or r.get("description") or "") or None,
-                           "updated_at": r.get("updated_at"), "matched_by": "semantic"},
+                           "updated_at": r.get("updated_at"),
+                           "verified_at": r.get("verified_at"), "matched_by": "semantic"},
                 semantique=True)
     if "brief" in wanted:
         _source(lambda: db.search_project_briefs(q, pids, limit=per_source), lambda r: {
@@ -289,7 +304,9 @@ def search(sub: str, org_id: int, q: str, *,
             fused[key] = (prev_s + score, merged)
         else:
             fused[key] = (score, hit)
-    ordered = sorted(fused.values(), key=lambda t: t[0], reverse=True)
+    instant = now or datetime.now(timezone.utc)
+    ordered = sorted(((s * facteur_fraicheur(h, instant), h) for s, h in fused.values()),
+                     key=lambda t: t[0], reverse=True)
     hits = [h for _, h in ordered[:limit]]
     projects = db.project_labels(sorted({h["project_id"] for h in hits if h.get("project_id")}))
     for h in hits:
@@ -332,6 +349,60 @@ def search(sub: str, org_id: int, q: str, *,
     return out
 
 
+def _instant(v) -> Optional[datetime]:
+    """Un horodatage de hit (datetime, date ou ISO) en datetime UTC ; None sinon."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, str):
+        try:
+            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if isinstance(v, date):
+        return datetime(v.year, v.month, v.day, tzinfo=timezone.utc)
+    return None
+
+
+def verifiee(hit: dict) -> bool:
+    """La page a-t-elle été relue (`verified_at`) depuis sa dernière écriture ?"""
+    v, u = _instant(hit.get("verified_at")), _instant(hit.get("updated_at"))
+    return v is not None and (u is None or v >= u)
+
+
+def facteur_fraicheur(hit: dict, now: datetime) -> float:
+    """Le multiplicateur de fraîcheur d'un hit : `0.5 ** (âge / demi-vie)` borné par
+    `FRAICHEUR_PLANCHER`, × `BONUS_VERIFIEE` si `verifiee`. Sans `updated_at` : 1."""
+    u = _instant(hit.get("updated_at"))
+    f = 1.0
+    if u is not None:
+        age_j = max(0.0, (now - u).total_seconds() / 86400.0)
+        f = max(FRAICHEUR_PLANCHER, 0.5 ** (age_j / FRAICHEUR_DEMI_VIE_JOURS))
+    return f * BONUS_VERIFIEE if verifiee(hit) else f
+
+
+def _jour(v) -> Optional[str]:
+    i = _instant(v)
+    return i.date().isoformat() if i else None
+
+
+def compacter_pour_agent(out: dict) -> dict:
+    """La réponse telle qu'un AGENT la lit (face MCP) : les dates au JOUR
+    (`2026-11-03`, pas l'horodatage ISO complet à la microseconde) et `verified_at`
+    seulement quand la page est relue depuis sa dernière écriture — absent sinon.
+    Rend la réponse plus courte qu'avant l'ajout des dates de relecture : la face
+    REST (le dashboard) garde l'ISO complet."""
+    for h in out.get("hits") or []:
+        relue = verifiee(h)
+        v = h.pop("verified_at", None)
+        if "updated_at" in h:
+            h["updated_at"] = _jour(h["updated_at"])
+        if relue:
+            h["verified_at"] = _jour(v)
+    return out
+
+
 def _rangs_des_sources(q: str, pids: list[int], limit: int) -> list[tuple[float, dict]]:
     """Les sources brutes du périmètre qui portent la requête, en `(rang réciproque, hit)`
     pour la fusion RRF. Lexical seul : une source se retrouve par ses mots (un nom, un
@@ -346,7 +417,8 @@ def _hit_source(r: dict) -> dict:
     return {"kind": "source", "ref": r["id"], "title": r["title"],
             "project_id": r["project_id"], "description": r.get("description") or None,
             "passage": r["headline"] if _headline_ok(r.get("headline")) else None,
-            "updated_at": r.get("updated_at"), "matched_by": "lexical"}
+            "updated_at": r.get("updated_at"), "verified_at": r.get("verified_at"),
+            "matched_by": "lexical"}
 
 
 def _sources_non_parcourues(wanted: set, pids: list[int]) -> dict:
