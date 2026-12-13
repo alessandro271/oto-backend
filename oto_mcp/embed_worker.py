@@ -199,8 +199,8 @@ def _profils() -> Source:
 
 def sources() -> tuple[Source, ...]:
     # L'index élargi du 12/12/2026 (procédures, profils, fichiers ; la note passe par
-    # `node`) vient APRÈS les sources d'avant : à chaque tour elles sont servies d'abord,
-    # et un plafond atteint en cours de tour coupe les nouvelles, pas elles.
+    # `node`) vient APRÈS les sources d'avant, dans chaque tour. Le plafond du jour est
+    # UN compteur commun : il borne la dépense totale, pas la part de chacune.
     return (_docs(), _aux("brief"), _aux(db.NODE_KIND), _lignes(),
             _aux(db.PROCEDURE_KIND, db.list_dirty_procedures), _profils(),
             _aux(db.FILE_KIND, db.list_dirty_files))

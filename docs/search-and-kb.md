@@ -160,10 +160,11 @@ un hit frais de rang ~40 passe devant un hit très ancien de rang 1 (figé par
 recherche ne fait aucun appel de modèle hormis l'embedding de la requête ; il se
 brancherait sur `ordered`, avant la coupe.
 
-Chaque hit page/source porte `verified_at`. **Face MCP seulement** (`ctx.channel ==
-"mcp"`, `compacter_pour_agent`) : dates au jour (`2026-11-03`, pas l'ISO à la
-microseconde) et `verified_at` présent seulement si la relecture vaut pour le texte
-actuel — la réponse est PLUS COURTE qu'avant. Le dashboard (REST) garde l'ISO complet.
+Un hit page/source porte `verified_at` seulement si la relecture vaut pour le texte
+actuel. **Toute face sauf REST** (`compacter_pour_agent`) : `updated_at` au jour, suivi de
+` ✓` pour une page relue (`2026-11-03 ✓`), et plus de clé `verified_at` — chaque hit est
+PLUS COURT qu'avant (`2026-11-03 14:07:12` → `2026-11-03`), quelle que soit la part de
+pages relues. Le dashboard (REST) garde l'horodatage complet et `verified_at`.
 
 ## L'index élargi : procédures, fichiers, sources, note et profil (12/12/2026)
 
@@ -182,8 +183,10 @@ même dont `oto_profile` rend la fiche) est dans le SQL, jamais un filtre après
 un autre membre, ni un admin d'org, ni un admin de plateforme ne les trouvent
 (`tests/test_index_elargi.py`). Elles se cherchent dans toute org (elles suivent la
 personne, comme leur injection au handshake), jamais dans une recherche bornée à un
-projet. La note sort en `kind='guide'`, `ref={scope:'user', slug:'readme'}` ; la fiche en
-`kind='profil'`, `ref='me'`. Une recherche qui ne demande qu'un genre à sémantique
+projet. La note sort en `kind='guide'`, `ref={scope:'user', slug:'readme', delivery:'init'}` ; la fiche en
+`kind='profil'`, `ref='me'` ; la note s'ouvre par `oto_guide op=read scope=user
+delivery=init`. Source d'une seule ligne, donc au premier rang dès qu'elle passe le seuil :
+leur seuil sémantique est plus serré (`MOI_DISTANCE_MAX` = 0,5, non calibré). Une recherche qui ne demande qu'un genre à sémantique
 (procédure, fichier, source, profil) embarque désormais sa requête (quelques tokens).
 
 ## Ce que l'indexation dépense (23/11/2026)

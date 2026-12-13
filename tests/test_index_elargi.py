@@ -152,7 +152,7 @@ def _a_moi(out) -> set:
                                          and h["ref"].get("scope") == "user")}
 
 
-_NOTE = ("guide", str({"scope": "user", "slug": "readme"}))
+_NOTE = ("guide", str({"scope": "user", "slug": "readme", "delivery": "init"}))
 _FICHE = ("profil", "me")
 
 

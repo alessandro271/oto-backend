@@ -5,6 +5,7 @@ quelque chose). DB stubée."""
 from datetime import datetime, timedelta, timezone
 
 import pydantic_core
+import pytest
 
 from oto_mcp import search as S
 
@@ -74,20 +75,35 @@ def test_plancher_garde_un_premier_rang_ancien_devant_un_rang_lointain(monkeypat
     assert 30 <= pos <= 45
 
 
-def test_face_mcp_dates_au_jour_et_plus_courte(monkeypatch):
+def _horodatage(d: datetime) -> str:
+    """La forme que la base rend (`db._conn._str_dict_row`) : `AAAA-MM-JJ HH:MM:SS`."""
+    return d.replace(tzinfo=None, microsecond=0).isoformat(sep=" ")
+
+
+@pytest.mark.parametrize("part_relue", [0, 3, 1])   # aucune, un tiers, toutes
+def test_face_agent_toujours_plus_courte_qu_avant(monkeypatch, part_relue):
     rows = [{"id": i, "project_id": 1, "title": f"Page {i}", "headline": "<b>x</b> y",
-             "updated_at": _il_y_a(i), "verified_at": _il_y_a(i - 1) if i % 3 == 0 else None}
+             "updated_at": _horodatage(_il_y_a(i)),
+             "verified_at": (_horodatage(_il_y_a(i - 0.5))
+                             if part_relue and i % part_relue == 0 else None)}
             for i in range(1, 21)]
     _stub_sources(monkeypatch, lexical=rows)
     out = S.search("u1", 7, "x", now=NOW)
-    # Avant ce lot : mêmes hits, `updated_at` ISO complet, aucun `verified_at`.
+    # Avant ce lot : mêmes hits, horodatage complet, aucune clé `verified_at`.
     avant = {**out, "hits": [{k: v for k, v in h.items() if k != "verified_at"}
                              for h in out["hits"]]}
     taille_avant = len(pydantic_core.to_json(avant))
     compacte = S.compacter_pour_agent(out)
-    taille_apres = len(pydantic_core.to_json(compacte))
-    assert taille_apres < taille_avant
-    h3 = next(h for h in compacte["hits"] if h["ref"] == 3)
-    assert h3["updated_at"] == _il_y_a(3).date().isoformat()
-    assert h3["verified_at"] == _il_y_a(2).date().isoformat()
-    assert "verified_at" not in next(h for h in compacte["hits"] if h["ref"] == 1)
+    assert len(pydantic_core.to_json(compacte)) < taille_avant
+    assert all("verified_at" not in h for h in compacte["hits"])
+    h2 = next(h for h in compacte["hits"] if h["ref"] == 2)
+    attendu = _il_y_a(2).date().isoformat()
+    assert h2["updated_at"] == (attendu + S.MARQUE_VERIFIEE if part_relue in (1,) else attendu)
+
+
+def test_verified_at_absent_quand_la_relecture_ne_vaut_plus(monkeypatch):
+    rows = [{"id": 1, "project_id": 1, "title": "A", "headline": "<b>x</b>",
+             "updated_at": _horodatage(_il_y_a(1)), "verified_at": _horodatage(_il_y_a(9))}]
+    _stub_sources(monkeypatch, lexical=rows)
+    out = S.search("u1", 7, "x", now=NOW)
+    assert "verified_at" not in out["hits"][0]

@@ -166,9 +166,9 @@ def test_each_source_gets_its_predicate(monkeypatch):
     monkeypatch.setattr(S.db, "search_profile_fts",
                         lambda q, sub: rec.setdefault("profil", sub) and [])
     monkeypatch.setattr(S.db, "search_note_semantic",
-                        lambda v, sub: rec.setdefault("note_sem", sub) and [])
+                        lambda v, sub, **k: rec.setdefault("note_sem", sub) and [])
     monkeypatch.setattr(S.db, "search_profile_semantic",
-                        lambda v, sub: rec.setdefault("profil_sem", sub) and [])
+                        lambda v, sub, **k: rec.setdefault("profil_sem", sub) and [])
     # Le sémantique des procédures et des fichiers : le MÊME périmètre que leur lexical.
     monkeypatch.setattr(S.db, "search_procedures_semantic",
                         lambda v, org, limit: rec.setdefault("proc_sem_org", org) and [])

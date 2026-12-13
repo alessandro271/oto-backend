@@ -34,9 +34,11 @@ class SearchHit(BaseModel):
     title: str
     description: Optional[str] = None
     passage: Optional[str] = None                # extrait surligné, absent si non pertinent
-    updated_at: Optional[str] = None             # face MCP : le jour seul (AAAA-MM-JJ)
-    # Pages et sources : relue depuis sa dernière écriture (« encore vraie »). Face MCP :
-    # présent SEULEMENT dans ce cas, au jour. Pèse dans le classement (`BONUS_VERIFIEE`).
+    # Face agent (tout sauf REST) : le jour seul, suivi de « ✓ » quand la page est relue
+    # depuis sa dernière écriture (`2026-11-03 ✓`). REST : l'horodatage complet.
+    updated_at: Optional[str] = None
+    # REST seulement, pages et sources : relue depuis sa dernière écriture (« encore
+    # vraie »), absent sinon. Pèse dans le classement (`BONUS_VERIFIEE`).
     verified_at: Optional[str] = None
     matched_by: Optional[str] = None             # lexical | semantic
     project_id: Optional[int] = None
@@ -173,9 +175,9 @@ async def _search(ctx: ResolvedCtx, inp: SearchInput) -> dict:
         ctx.sub, ctx.org_id, q, scope=inp.scope, project_id=inp.project,
         kinds=inp.kinds, limit=inp.limit, connectors_catalog=catalog,
         query_embedding=qvec, apps_catalog=apps)
-    # Face MCP : un agent lit chaque octet — dates au jour, `verified_at` seulement
-    # quand il dit quelque chose. Le dashboard (REST) garde l'ISO complet.
-    return search_mod.compacter_pour_agent(out) if getattr(ctx, "channel", None) == "mcp" else out
+    # Un agent lit chaque octet : dates au jour, relecture en une marque. Seul le
+    # dashboard (REST) garde l'horodatage complet et `verified_at`.
+    return out if getattr(ctx, "channel", None) == "rest" else search_mod.compacter_pour_agent(out)
 
 
 CAPABILITIES += [
@@ -192,7 +194,7 @@ CAPABILITIES += [
             "datastore ROWS by content (kind=ligne — find the row where a value appears, "
             "not just the table's name), and apps by title (kind=app, the apps the org's "
             "app list shows you). "
-            "Recent and verified pages rank higher (`updated_at`, `verified_at` by day); "
+            "Recent and verified pages rank higher (`updated_at`: day, ✓ = verified); "
             "0 hits: reformulate. `scope='project'`+`project=<id>` narrows to one project. "
             "`count` is what this response holds; when the cut bit, `total` says how "
             "many were FOUND and `truncated` is true — 20 hits out of 300 must not "

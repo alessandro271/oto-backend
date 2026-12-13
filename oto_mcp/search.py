@@ -61,6 +61,10 @@ _RRF_K = 60
 FRAICHEUR_DEMI_VIE_JOURS = 180.0
 FRAICHEUR_PLANCHER = 0.6
 BONUS_VERIFIEE = 1.2
+# Note et fiche : une source d'UNE ligne, donc toujours au premier rang dès qu'elle
+# passe le seuil — un seuil plus serré que les 0,6 des autres sources, pour qu'elles
+# ne sortent pas à chaque recherche. Non calibré sur de vrais vecteurs (décision ouverte).
+MOI_DISTANCE_MAX = 0.5
 KINDS = ("page", "brief", "procedure", "guide", "tableau", "ligne", "fichier", "connecteur",
          "app", "profil")
 # Les genres parcourus SEULEMENT quand on les demande (`kinds`), jamais par défaut :
@@ -261,11 +265,12 @@ def search(sub: str, org_id: int, q: str, *,
     moi = scope != "project"
     if "guide" in wanted and moi:
         _source(lambda: db.search_note_fts(q, sub), lambda r: _hit_note(r, "lexical"))
-        _source(lambda v: db.search_note_semantic(_pg(v), sub),
+        _source(lambda v: db.search_note_semantic(_pg(v), sub, max_distance=MOI_DISTANCE_MAX),
                 lambda r: _hit_note(r, "semantic"), semantique=True)
     if "profil" in wanted and moi:
         _source(lambda: db.search_profile_fts(q, sub), lambda r: _hit_profil(r, "lexical"))
-        _source(lambda v: db.search_profile_semantic(_pg(v), sub),
+        _source(lambda v: db.search_profile_semantic(_pg(v), sub,
+                                                     max_distance=MOI_DISTANCE_MAX),
                 lambda r: _hit_profil(r, "semantic"), semantique=True)
 
     # ── conteneurs ──────────────────────────────────────────────────────────
@@ -345,6 +350,10 @@ def search(sub: str, org_id: int, q: str, *,
     ordered = sorted(((s * facteur_fraicheur(h, instant), h) for s, h in fused.values()),
                      key=lambda t: t[0], reverse=True)
     hits = [h for _, h in ordered[:limit]]
+    for h in hits:
+        # `verified_at` ne voyage que s'il vaut pour le texte actuel.
+        if "verified_at" in h and not verifiee(h):
+            del h["verified_at"]
     projects = db.project_labels(sorted({h["project_id"] for h in hits if h.get("project_id")}))
     for h in hits:
         if h.get("project_id") in projects:
@@ -424,19 +433,21 @@ def _jour(v) -> Optional[str]:
     return i.date().isoformat() if i else None
 
 
+# La marque d'une page relue depuis sa dernière écriture, accolée à sa date (face agent).
+MARQUE_VERIFIEE = " ✓"
+
+
 def compacter_pour_agent(out: dict) -> dict:
-    """La réponse telle qu'un AGENT la lit (face MCP) : les dates au JOUR
-    (`2026-11-03`, pas l'horodatage ISO complet à la microseconde) et `verified_at`
-    seulement quand la page est relue depuis sa dernière écriture — absent sinon.
-    Rend la réponse plus courte qu'avant l'ajout des dates de relecture : la face
-    REST (le dashboard) garde l'ISO complet."""
+    """La réponse telle qu'un AGENT la lit (toute face sauf REST) : `updated_at` au JOUR
+    (`2026-11-03`, pas `2026-11-03 14:07:12`), suivi de `MARQUE_VERIFIEE` quand la page
+    est relue depuis sa dernière écriture — jamais de clé `verified_at`. Chaque hit est
+    donc PLUS COURT qu'avant ce lot, quelle que soit la part de pages relues. La face
+    REST (le dashboard) garde l'horodatage complet et `verified_at`."""
     for h in out.get("hits") or []:
         relue = verifiee(h)
-        v = h.pop("verified_at", None)
-        if "updated_at" in h:
-            h["updated_at"] = _jour(h["updated_at"])
-        if relue:
-            h["verified_at"] = _jour(v)
+        h.pop("verified_at", None)
+        if h.get("updated_at") is not None:
+            h["updated_at"] = (_jour(h["updated_at"]) or "") + (MARQUE_VERIFIEE if relue else "")
     return out
 
 
@@ -459,8 +470,8 @@ def _hit_source(r: dict, matched_by: str = "lexical") -> dict:
 
 def _hit_note(r: dict, matched_by: str) -> dict:
     """Ma note personnelle : un guide du palier `user` (livraison `init`), que
-    `oto_guide` ouvre par `{scope, slug}`."""
-    return {"kind": "guide", "ref": {"scope": "user", "slug": r["slug"]},
+    `oto_guide op=read` ouvre par `{scope, slug, delivery}`."""
+    return {"kind": "guide", "ref": {"scope": "user", "slug": r["slug"], "delivery": "init"},
             "title": "Note personnelle", "passage": _passage(r, matched_by),
             "updated_at": r.get("updated_at"), "matched_by": matched_by}
 
