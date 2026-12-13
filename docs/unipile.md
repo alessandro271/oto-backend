@@ -709,6 +709,28 @@ compte sur la propre clé du client (`platform_seat = false`) n'est jamais regar
   siège en service dont aucune org n'a plus le droit, et refuse toujours (409
   `seat_in_use`) celui dont l'org a le droit.
 
+## Les comptes orphelins de la clé plateforme (#2211)
+
+Un compte créé sur la clé plateforme que la réconciliation n'a pas rattaché (refus
+`ambiguous_candidates` ou `proof_required`, parcours abandonné) n'a **aucune** ligne
+`unipile_accounts` : la fin de droit ne le voit pas, et il se paie indéfiniment. Passé la
+vie d'une demande de liaison (1 h, purge de `unipile_pending`) plus la marge d'horloge de
+la garde (`unipile_binding.MARGE_HORLOGE`), plus personne ne peut le rattacher : la garde
+exige une ligne du réclamant, ou une création postérieure à une demande encore vivante.
+
+- **Le travail** : `oto-mcp maintenance unipile-orphelins` (`oto_mcp/maintenance.py`),
+  dans le timer quotidien, prod seulement. Candidat = listé par l'instance de la clé
+  plateforme, dans l'état `orphan` de `unipile_seats._seat_state` (aucune ligne, morte
+  comprise), créé depuis plus d'1 h plus la marge, et après la borne. Il est supprimé par
+  `unipile_seats.liberer`, le geste de `release`. Chaque suppression est journalisée.
+- ⚠️ **Fermé par défaut** : sans `OTO_UNIPILE_ORPHELINS=1`, le passage journalise ce qu'il
+  supprimerait et ne supprime rien.
+- ⚠️ **Borne de mise en service** : `OTO_UNIPILE_ORPHELINS_DEPUIS` (ISO 8601, UTC si sans
+  fuseau). Un compte créé avant elle n'est jamais touché : les sièges plus anciens restent
+  à la console. Sans défaut : absente ou illisible, le travail lève dès qu'une clé
+  plateforme existe. Une date de création absente ou illisible épargne le compte
+  (`date_illisible`).
+
 ## Délier un canal rend le siège plateforme
 
 Un compte branché sur la **clé plateforme** se paie chez unipile tant qu'il y EXISTE.

@@ -1136,6 +1136,18 @@ _REGLAGES: tuple[Variable, ...] = (
              "Jours entre le premier constat de la perte du droit `unipile` et la "
              "suppression du compte chez unipile. Entier ≥ 1, sinon le travail lève.",
              ("oto_mcp/unipile_fin_de_droit.py:70",)),
+    Variable("OTO_UNIPILE_ORPHELINS", Classe.REGLAGE, "",
+             "Ouvre le travail `unipile-orphelins` (#2211) : suppression chez unipile "
+             "des comptes de la clé plateforme qu'aucune ligne `unipile_accounts` ne "
+             "rattache, créés depuis plus d'1 h (plus la marge d'horloge) et après "
+             "`OTO_UNIPILE_ORPHELINS_DEPUIS`. Absente : le travail journalise ce qu'il "
+             "supprimerait, ne supprime rien.", ("oto_mcp/maintenance.py:743",)),
+    Variable("OTO_UNIPILE_ORPHELINS_DEPUIS", Classe.REGLAGE, None,
+             "Borne de mise en service du travail `unipile-orphelins`, en ISO 8601 "
+             "(`AAAA-MM-JJ` ou `AAAA-MM-JJThh:mm:ss`, UTC si sans fuseau) : un compte "
+             "créé chez unipile avant elle n'est jamais touché. Sans défaut : absente "
+             "ou illisible, le travail lève dès qu'une clé plateforme unipile existe, "
+             "à blanc compris.", ("oto_mcp/maintenance.py:751",)),
     # -- secrets / URLs optionnels (absence = dégradation propre) -------------
     Variable("BLS_API_KEY", Classe.REGLAGE, None,
              "Clé d'enregistrement BLS de l'exploitant — lève le quota de l'API publique "
