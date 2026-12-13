@@ -129,7 +129,8 @@ def _fiches(conn, appliquer: bool) -> int:
             via["share_id"] = int(share["id"])
         conn.execute(
             "UPDATE user_account_profile SET profile = jsonb_set(profile, "
-            "'{acquired_via}', %s::jsonb), updated_at = NOW() WHERE sub = %s",
+            "'{acquired_via}', %s::jsonb), updated_at = NOW(), embed_dirty = TRUE "
+            "WHERE sub = %s",
             (json.dumps(via), r["sub"]))
     return len(rows)
 

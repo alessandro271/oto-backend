@@ -1297,7 +1297,7 @@ def update_account_profile(sub: str, fields: Optional[dict] = None) -> dict:
             VALUES (%s, %s::jsonb, NOW())
             ON CONFLICT (sub) DO UPDATE SET
                 profile = user_account_profile.profile || EXCLUDED.profile,
-                updated_at = NOW()
+                updated_at = NOW(), embed_dirty = TRUE
             """,
             (sub, patch),
         )

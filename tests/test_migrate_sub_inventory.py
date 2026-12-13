@@ -137,6 +137,10 @@ def test_migrate_sub_sub_bearing_columns_are_triaged():
         # Le COMPTE DE SERVICE d'une org (clés d'org, #1188) n'est pas une identité Logto :
         # aucune bascule de tenant ni fusion de comptes ne le vise, il n'a rien à suivre.
         ("org_service_accounts", "sub"),
+        # Le vecteur de la fiche profil (`profile_embeddings`, index élargi du 12/12/2026)
+        # pend à `user_account_profile(sub)` par une FK ON UPDATE/DELETE CASCADE : le
+        # repointage de la fiche (étape 1 bis) l'emporte, le DELETE du canonique aussi.
+        ("profile_embeddings", "sub"),
         # L'ENTITÉ du coffre entre dans l'AAD : jamais d'UPDATE nu (la ligne serait
         # indéchiffrable). Elle SUIT pourtant la personne depuis #439 — rechiffrée,
         # pas repointée : `credentials_store.rekey_personal_credentials`, appelé par

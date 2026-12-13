@@ -652,7 +652,8 @@ def search_guides_fts(q: str, org_id: Optional[int], sub: Optional[str], *,
 
 
 def search_docs_semantic(query_literal: str, project_ids: list[int], *,
-                         limit: int = 20, max_distance: float = 0.6) -> list[dict]:
+                         limit: int = 20, max_distance: float = 0.6,
+                         sources: bool = False) -> list[dict]:
     """kNN sémantique (lot 3) : pages des projets accessibles les plus PROCHES du
     vecteur de requête (distance cosine `<=>` sur l'index HNSW). Scopé accès comme le
     lexical (mêmes `project_ids`). `query_literal` = littéral halfvec `[...]`.
@@ -663,10 +664,14 @@ def search_docs_semantic(query_literal: str, project_ids: list[int], *,
     (début du corps) sert de passage de repli pour un hit sémantique pur (sans
     surlignage lexical). Une page archivée n'en sort pas, comme au lexical, ni une
     source brute : le sémantique ne parcourt que les pages de TRAVAIL (la recherche des
-    sources est lexicale, `search_docs_fts(sources=True)`)."""
+    sources est lexicale, `search_docs_fts(sources=True)`).
+
+    `sources=True` (12/12/2026) : les sources brutes SEULES, jamais avec les pages —
+    même partage que `search_docs_fts`. Elles étaient déjà embarquées par le worker des
+    pages ; seule cette lecture les ignorait."""
     if not project_ids:
         return []
-    genre = _genre_des_pages(False, "d")
+    genre = _genre_des_pages(sources, "d")
     # Une page matche si son embedding PRINCIPAL (doc_embeddings) OU un chunk de
     # DÉBORDEMENT (doc_chunk_embeddings, #6 C — pages longues) est proche. Deux kNN
     # INDEXÉS (chacun ORDER BY <=> LIMIT → HNSW), unis, dédupliqués par doc (distance min).

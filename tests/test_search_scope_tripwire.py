@@ -159,7 +159,29 @@ def test_each_source_gets_its_predicate(monkeypatch):
     monkeypatch.setattr(S.db, "sources_presentes",
                         lambda pids: rec.setdefault("sources_pids", pids) and False)
 
-    S.search("u1", 7, "prospection")
+    # Ma note et ma fiche (12/12/2026) : le SEUL `sub` de l'appel, au lexical comme au
+    # sémantique — jamais une org, jamais un autre compte.
+    monkeypatch.setattr(S.db, "search_note_fts",
+                        lambda q, sub: rec.setdefault("note", sub) and [])
+    monkeypatch.setattr(S.db, "search_profile_fts",
+                        lambda q, sub: rec.setdefault("profil", sub) and [])
+    monkeypatch.setattr(S.db, "search_note_semantic",
+                        lambda v, sub: rec.setdefault("note_sem", sub) and [])
+    monkeypatch.setattr(S.db, "search_profile_semantic",
+                        lambda v, sub: rec.setdefault("profil_sem", sub) and [])
+    # Le sémantique des procédures et des fichiers : le MÊME périmètre que leur lexical.
+    monkeypatch.setattr(S.db, "search_procedures_semantic",
+                        lambda v, org, limit: rec.setdefault("proc_sem_org", org) and [])
+    monkeypatch.setattr(S.db, "search_files_semantic",
+                        lambda v, pids, limit: rec.setdefault("files_sem_pids", pids) and [])
+    for n in ("search_docs_semantic", "search_briefs_semantic", "search_guides_semantic"):
+        monkeypatch.setattr(S.db, n, lambda *a, **k: [])
+    monkeypatch.setattr(S, "_match_rows_semantic", lambda ns, v: [])
+
+    S.search("u1", 7, "prospection", query_embedding=[0.1] * 3)
+    assert rec["note"] == rec["profil"] == rec["note_sem"] == rec["profil_sem"] == "u1"
+    assert rec["proc_sem_org"] == 7
+    assert rec["files_sem_pids"] == [11, 12]
     assert rec["want"] == "read"
     # docs/briefs/fichiers : le MÊME ensemble accessible (jamais un scope à part)
     assert (rec["docs_pids"] == rec["briefs_pids"] == rec["files_pids"]

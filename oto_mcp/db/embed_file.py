@@ -25,7 +25,7 @@ from typing import Optional
 from ._conn import _connect
 
 # Les noms de source du worker. Ils entrent dans du SQL (`hors_bail_sql`) : liste fermée.
-SOURCES = ("doc", "brief", "node", "row")
+SOURCES = ("doc", "brief", "node", "row", "procedure", "file", "profil")
 
 _JOUR = "(NOW() AT TIME ZONE 'UTC')::date"
 

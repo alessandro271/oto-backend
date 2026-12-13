@@ -108,3 +108,32 @@ CREATE TABLE IF NOT EXISTS embed_consommation (
     plafond_atteint_at TIMESTAMPTZ
 );
 """
+
+# L'index sémantique élargi (12/12/2026) : procédures, fichiers, note et profil — fragment
+# séparé : la révision Alembic `20261212_1200_index_elargi` l'exécute tel quel, et le
+# démarrage d'une base neuve le pose avec le reste (en fin d'assemblage : les tables
+# qu'il touche existent déjà).
+INDEX_ELARGI = """
+-- Drapeaux d'indexation. Défaut CONSTANT : catalogue seul, aucune réécriture (PG ≥ 11).
+-- Procédures et profils : TRUE, les existants entrent dans la file du worker, qui les
+-- draine SOUS son plafond du jour (petits textes, premier morceau seul). Textes de
+-- fichier : FALSE, seule une extraction réussie le lève — aucun rattrapage.
+-- Pas d'index partiel : tables petites (procédures, profils), ou lue seulement sur
+-- extraction récente ; un CREATE INDEX au démarrage verrouillerait des tables servies.
+ALTER TABLE org_instructions ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE user_account_profile ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE project_file_texts ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Le vecteur de la fiche profil d'une personne — keyé par `sub` (la fiche n'a pas
+-- d'id numérique). CASCADE : la fiche effacée emporte son vecteur, et la bascule de
+-- compte (`users.merge`, qui réécrit `sub`) le suit. Pas de HNSW : on ne lit jamais
+-- que la ligne de l'appelant.
+CREATE TABLE IF NOT EXISTS profile_embeddings (
+    sub TEXT PRIMARY KEY REFERENCES user_account_profile(sub)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    content_sha TEXT NOT NULL,
+    embedding halfvec(1024) NOT NULL,
+    model TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""

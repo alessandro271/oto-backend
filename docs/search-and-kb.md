@@ -24,7 +24,8 @@ sur la saisie BRUTE) ∪ tableaux/fichiers/connecteurs (conteneurs, matchés en 
 sur le seul **nom du namespace + les labels de colonnes** ; `ligne` = le CONTENU des
 tableaux (#67 V2.1, `_match_rows`), FTS sur les lignes elles-mêmes. Chercher « tableau »
 seul ne trouvera donc jamais une valeur DANS une ligne — c'est `ligne` qu'il faut. Un
-**fichier** reste matché sur `filename+title+description`, **jamais son contenu**.
+**fichier** est matché sur `filename+title+description`, son contenu extrait (#298), et au
+sémantique sur le début de ce contenu (12/12/2026).
 **Invariant « cherchable ⇔ lisible »** : docs/briefs/fichiers scopés
 `ownership.accessible_project_ids` (factorisation du scoping d'`op=list` — JAMAIS
 `can_access`, cross-org) ; **tripwire par source = critère de merge**
@@ -163,6 +164,27 @@ Chaque hit page/source porte `verified_at`. **Face MCP seulement** (`ctx.channel
 "mcp"`, `compacter_pour_agent`) : dates au jour (`2026-11-03`, pas l'ISO à la
 microseconde) et `verified_at` présent seulement si la relecture vaut pour le texte
 actuel — la réponse est PLUS COURTE qu'avant. Le dashboard (REST) garde l'ISO complet.
+
+## L'index élargi : procédures, fichiers, sources, note et profil (12/12/2026)
+
+| genre | vecteur | file | périmètre de lecture |
+|---|---|---|---|
+| procédure | `aux_embeddings(kind='procedure', ref=org_instructions.id)` | `org_instructions.embed_dirty` (levé à chaque version) | = lexical : org active, vivante, hors `claude_md` — seules celles-ci sont payées |
+| fichier | `aux_embeddings(kind='file', ref=project_files.id)` : nom + vitrine + début du texte | `project_file_texts.embed_dirty`, levé à une extraction **réussie** seulement — **aucun rattrapage** des fichiers extraits avant | projets accessibles |
+| source brute | `doc_embeddings` — **déjà** payées par le worker des pages, seule la lecture les ignorait | — | `kinds` qui demande `source` |
+| note personnelle | `aux_embeddings(kind='node')`, la couche `init` du palier `user` seule (`aux_embed.NOTE_SQL`) | `props.embed_dirty`, levé par `set_init_guide_db` | **sa propriétaire seule** |
+| fiche profil | `profile_embeddings(sub)`, CASCADE sur la fiche (effacement, bascule de compte) | `user_account_profile.embed_dirty` | **sa propriétaire seule** |
+
+Toutes passent par le même worker, APRÈS les sources d'avant, sous le même plafond du
+jour, **premier morceau seul** (≤ 6 000 octets) : aucune ne peut faire exploser la
+dépense. ⚠️ **Note et fiche** : le prédicat de propriété (`sub` de l'appel, le principal
+même dont `oto_profile` rend la fiche) est dans le SQL, jamais un filtre après coup ; ni
+un autre membre, ni un admin d'org, ni un admin de plateforme ne les trouvent
+(`tests/test_index_elargi.py`). Elles se cherchent dans toute org (elles suivent la
+personne, comme leur injection au handshake), jamais dans une recherche bornée à un
+projet. La note sort en `kind='guide'`, `ref={scope:'user', slug:'readme'}` ; la fiche en
+`kind='profil'`, `ref='me'`. Une recherche qui ne demande qu'un genre à sémantique
+(procédure, fichier, source, profil) embarque désormais sa requête (quelques tokens).
 
 ## Ce que l'indexation dépense (23/11/2026)
 

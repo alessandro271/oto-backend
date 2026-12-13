@@ -29,7 +29,7 @@ class SearchHit(BaseModel):
     désigner (le même slug peut exister en plateforme, en org et en perso).
     `matched_by` dit par quel chemin le hit est remonté — un même document trouvé
     par les deux voies est dédupliqué, ses rangs sommés (RRF)."""
-    kind: str                                    # page | brief | procedure | guide | tableau | ligne | fichier | connecteur | app | source
+    kind: str                                    # page | brief | procedure | guide | tableau | ligne | fichier | connecteur | app | profil | source
     ref: object
     title: str
     description: Optional[str] = None
@@ -156,10 +156,12 @@ async def _search(ctx: ResolvedCtx, inp: SearchInput) -> dict:
     catalog, apps = await run_in_threadpool(_preparer, ctx, inp)
 
     # Vecteur de requête (fusion sémantique) — None si désactivé/échec → lexical seul.
-    # Calculé dès qu'UNE source à sémantique est demandée : page/brief/guide + ligne (#67 V2.2).
+    # Calculé dès qu'UNE source à sémantique est demandée : toutes sauf tableau, connecteur
+    # et app (12/12/2026 : procédure, fichier, source et profil s'y ajoutent).
     # Lancé sur la boucle SANS l'attendre : la recherche (au threadpool) joue ses sources
     # lexicales pendant ce temps, et n'attend le vecteur que pour les sémantiques.
-    _semantic_kinds = {"page", "brief", "guide", "ligne"}
+    _semantic_kinds = {"page", "brief", "guide", "ligne", "procedure", "fichier", "source",
+                       "profil"}
     want_semantic = not inp.kinds or bool(_semantic_kinds & set(inp.kinds))
     from .. import embeddings
     qvec = (asyncio.run_coroutine_threadsafe(
@@ -196,20 +198,21 @@ CAPABILITIES += [
             "many were FOUND and `truncated` is true — 20 hits out of 300 must not "
             "read as « that is all there is ». "
             "`kinds` filters (page|brief|procedure|guide|tableau|ligne|fichier|connecteur|app|"
-            "source). A project's RAW SOURCES (transcripts, imports: kind=source) are NOT "
+            "profil|source; your note/profile: you only). "
+            "A project's RAW SOURCES (transcripts, imports: kind=source) are NOT "
             "searched unless `kinds` lists `source`; `page` covers working pages only. "
             "When they were skipped and exist, the response says so: `sources_skipped` "
             "and `hint_sources`. "
             "Every hit carries WHERE the object lives, not how you reach it: "
-            "`origin_org_id` (the org it lives in) and `other_org` — true = it lives in "
+            "`origin_org_id` (its org) and `other_org` — true = it lives in "
             "ANOTHER org than the active one (a share: never present it as the active "
             "org's own); false = it lives in the active org, or in no org (platform "
             "guide, connector); null = UNKNOWN (a personal table/row or personal note "
             "does not record its org yet) — say so, do not guess. "
-            "SEARCH when you know what you're looking for; NAVIGATE (oto_project op=get "
-            "include=['spine']) when the question is structural. Then open the hit: "
+            "SEARCH what you know; NAVIGATE (oto_project op=get include=['spine']) for "
+            "structure. Then open the hit: "
             "oto_doc op=get (page, source), data_rows (tableau/ligne), oto_procedure op=get, "
-            "oto_apps op=get app_id=<ref> (app)."),
+            "oto_apps op=get app_id=<ref> (app), oto_profile (profil)."),
         mcp="oto_search",
         rest=RestBinding("GET", "/api/me/search"),
     ),
