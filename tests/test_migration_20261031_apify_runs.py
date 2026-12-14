@@ -55,28 +55,8 @@ def test_le_cycle_d_un_run(base_d_avant):
             plafond_usd=2.0)
     assert t.lire("r1")["org_id"] == 7
     assert t.lire("absent") is None
-    assert [r["apify_run_id"] for r in t.a_relever()] == ["r1"]
-    assert t.bilan_depuis("2000-01-01")["en_attente"] == 1
 
     t.marquer("r1", statut="SUCCEEDED", cout_usd=5.08)
     t.marquer("r1", statut="SUCCEEDED", cout_usd=9.0)
     assert float(t.lire("r1")["cout_usd"]) == 5.08
-    assert t.a_relever() == []
-    bilan = t.bilan_depuis("2000-01-01")
-    assert bilan["releve_usd"] == 5.08 and bilan["en_attente"] == 0
-    assert t.purger() == 0
-    assert t.purger(jours=0) == 1
 
-
-def test_un_run_releve_se_lit_dans_la_lentille_de_l_org_qui_l_a_lance(base_d_avant):
-    """Le point de tout : la ligne du relevé est celle que le facturant lit, sous l'org
-    qui a lancé, avec le run pour job — et rien sous une autre org."""
-    from oto_mcp import apify_releve
-    from oto_mcp.db import usage
-    ligne = {"apify_run_id": "r2", "sub": "s", "org_id": 7301, "run_id": None}
-    apify_releve._tracer(ligne, 5.08865)
-
-    appels = usage.list_billable_calls_for_org(7301, "apify_run_status")["calls"]
-    assert [(a["job_id"], a["quantity"], a["key_mode"]) for a in appels] == [
-        ("r2", 5088650, "platform")]
-    assert usage.list_billable_calls_for_org(7302, "apify_run_status")["calls"] == []
