@@ -64,6 +64,11 @@ log = logging.getLogger(__name__)
 # What a sourcing sweep reads on a job / a company (`full=True` returns everything).
 _JOB_FIELDS = ("company", "job_title", "date_posted", "url", "location")
 _COMPANY_FIELDS = ("name", "domain", "employee_count", "industry", "technology_names")
+# What a name → id lookup needs (`theirstack_catalog`, `full=True` returns everything).
+_CATALOG_FIELDS = {
+    "industries": ("industry_id", "industry", "hierarchy"),
+    "locations": ("id", "display_name", "country_code", "feature_code"),
+}
 
 
 def _bad(msg: str) -> McpError:
@@ -479,6 +484,7 @@ def register(mcp: FastMCP) -> None:
         ids: Optional[list[int]] = None,
         limit: int = 10,
         page: int = 0,
+        full: bool = False,
     ) -> dict:
         """Look up TheirStack ids by name, for the id-based search filters: turn
         "Software" into an `industry_id` and "Paris" into a location `id`. No record
@@ -493,9 +499,10 @@ def register(mcp: FastMCP) -> None:
           best match comes first (ranked by job volume). Use the `id` values in
           `job_location_or` / `job_location_not` as `[{"id": n}]` (jobs search only).
 
-        Returns `{kind, data: [...]}`: industries → `{industry_id, industry, hierarchy,
-        description, parent_id, companies, jobs}`; locations → `{id, name, display_name,
-        admin1_name, country_code, country_name, feature_code, feature_name}`.
+        Returns `{kind, data: [...]}`: industries → `{industry_id, industry, hierarchy}`;
+        locations → `{id, display_name, country_code, feature_code}`. `full=True` returns
+        the raw records (industries + description, parent_id, companies, jobs;
+        locations + name, admin1_name, country_name, feature_name).
 
         Args:
             kind: "industries" or "locations".
@@ -504,6 +511,7 @@ def register(mcp: FastMCP) -> None:
             ids: locations only — read these location ids back.
             limit: results per page (default 10).
             page: 0-based page number.
+            full: return the raw catalog records instead of the projected ones.
         """
         if kind not in ("industries", "locations"):
             raise _bad('`kind` must be "industries" or "locations".')
@@ -531,4 +539,4 @@ def register(mcp: FastMCP) -> None:
             session_org.note_call_trace(quantity=0, units=0)
         else:
             session_org.note_call_trace(quantity=0)
-        return {"kind": kind, "data": data or []}
+        return _project({"kind": kind, "data": data or []}, _CATALOG_FIELDS[kind], full)

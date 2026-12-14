@@ -943,8 +943,9 @@ teamtailor_job_applications	-	0c55a73ff968ddb5
 teamtailor_jobs	-	f5a72026d86bda3f
 telegram	list read	1abb142cbe0c642e
 telegram_act	send	096861208f2f5bad
-theirstack_companies_search	-	b882228d1be27996
-theirstack_jobs_search	-	3e8bf6751dc7666c
+theirstack_catalog	-	6c741817f32fecf4
+theirstack_companies_search	-	c4f39ab1ebc03770
+theirstack_jobs_search	-	8c21a1a157779e12
 threecx_act	call create delete update	24004b1a5732f938
 threecx_call	export list	ff8ef086f94f79af
 threecx_config	catalog function read schema	8d90efdbf521e2b6

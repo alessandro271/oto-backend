@@ -478,7 +478,8 @@ def test_catalog_industries_searches_by_name():
         inst.list_industries.return_value = {"metadata": {}, "data": [_INDUSTRY]}
         out = _tool(CATALOG_TOOL).fn(kind="industries", query=" Software ", limit=5, page=1)
     inst.list_industries.assert_called_once_with(industry="Software", page=1, limit=5)
-    assert out == {"kind": "industries", "data": [_INDUSTRY]}
+    assert out == {"kind": "industries", "data": [
+        {"industry_id": 4, "industry": "Software Development", "hierarchy": "Technology"}]}
 
 
 def test_catalog_locations_maps_query_country_and_offset():
@@ -489,7 +490,19 @@ def test_catalog_locations_maps_query_country_and_offset():
                                      limit=3, page=2)
     inst.list_locations.assert_called_once_with(name="Paris", ids=None, country_code="FR",
                                                 offset=6, limit=3)
-    assert out == {"kind": "locations", "data": [_LOCATION]}
+    assert out == {"kind": "locations", "data": [
+        {"id": 2988507, "display_name": "Paris, Île-de-France, France", "country_code": "FR",
+         "feature_code": "PPLC"}]}
+
+
+@pytest.mark.parametrize("kind,meth,raw,rec", [
+    ("industries", "list_industries", {"metadata": {}, "data": [_INDUSTRY]}, _INDUSTRY),
+    ("locations", "list_locations", [_LOCATION], _LOCATION)])
+def test_catalog_full_returns_raw_records(kind, meth, raw, rec):
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        getattr(cls.return_value, meth).return_value = raw
+        out = _tool(CATALOG_TOOL).fn(kind=kind, query="x", full=True)
+    assert out == {"kind": kind, "data": [rec]}
 
 
 def test_catalog_refuses_bad_args_before_any_call():
