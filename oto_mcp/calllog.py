@@ -391,13 +391,15 @@ def _insert_rest(row: dict) -> None:
         logger.warning("insert tool_call rest en échec (%s)", row.get("tool"), exc_info=True)
 
 
-def _error_kind(exc: BaseException) -> Optional[str]:
+def error_kind(exc: BaseException) -> Optional[str]:
     """Résultat de la taxonomie (`error_taxonomy.classify(exc).code`) pour la colonne
     `tool_calls.error_kind` (oto#25 lot b1) : un refus d'authentification amont
     (ex. `not_authorized`) devient un FAIT structuré, en plus du texte tronqué déjà
     porté par `error`. Appelé sur l'exception CAPTURÉE, avant que
     `ErrorEnvelopeMiddleware` ne la normalise pour l'agent (calllog voit toujours le
-    brut, comme Sentry).
+    brut, comme Sentry). Public : la ligne de la cible d'`oto_call`
+    (`tools/meta._trace_target_call`), écrite hors de ce middleware, prend la même
+    catégorie par cette même fonction (oto-backend#2216).
 
     Import local : `error_taxonomy` importe `mcp_errors`/`mcp.types`, et ce module
     est chargé très tôt (identité/middleware) — éviter tout risque de cycle au
@@ -607,7 +609,7 @@ class ToolCallLogger(Middleware):
             result = await call_next(context)
         except Exception as e:
             self._record({**row, "ok": False, "error": str(e)[:MAX_ERROR_CHARS],
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         self._record({**row, "ok": True, "error": None}, t0)
         return result
@@ -641,7 +643,7 @@ class ToolCallLogger(Middleware):
             self._record({**row, "ok": False,
                           "error": erreur_journalisable(context.message.name, e,
                                                        context.message.arguments),
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         finally:
             geste.retirer(jeton_geste)

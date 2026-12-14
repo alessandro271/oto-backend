@@ -113,7 +113,8 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
                              trace: Optional[dict] = None,
                              org_id: object = _UNSET,
                              run_id: Optional[str] = None,
-                             call_uid: Optional[str] = None) -> None:
+                             call_uid: Optional[str] = None,
+                             error_kind: Optional[str] = None) -> None:
     """Logs the dispatched call UNDER THE TARGET NAME (ADR 0036 §5 / 0017): without this
     only `oto_call` shows up in `tool_calls` and the usage inventory goes blind
     to the latent catalog. Best-effort — never blocking.
@@ -140,6 +141,9 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
             "server": "oto", "kind": "mcp", "sub": sub, "tool": name,
             "args": calllog.truncated_args(args, tool=name),
             "ok": ok, "error": error, "duration_ms": duration_ms,
+            # The taxonomy's category, as the middleware writes it for a direct call
+            # (`calllog.error_kind`): without it, a dispatched failure stayed unclassified.
+            "error_kind": error_kind,
             "session_id": session_id, "run_id": run_id,
             # The org UNDER WHICH THE TARGET RESOLVED, read by `oto_call` before undoing
             # its axes — not the home org we would re-read afterwards.
@@ -399,7 +403,12 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             await _trace_target_call(sub, name, args, ok, err,
                                      int((time.monotonic() - started) * 1000),
                                      trace=target_trace, org_id=target_org,
-                                     run_id=target_run, call_uid=cible_uid)
+                                     run_id=target_run, call_uid=cible_uid,
+                                     # Same rule as the middleware: an `Exception` is
+                                     # classified, a cancellation is not.
+                                     error_kind=(calllog.error_kind(echec)
+                                                 if isinstance(echec, Exception)
+                                                 else None))
         finally:
             # Last: everything above (settlement, log) also ran under `en_cours`.
             taire.close()
