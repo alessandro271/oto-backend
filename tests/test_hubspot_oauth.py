@@ -155,8 +155,10 @@ def test_les_scopes_viennent_de_la_reference():
         # Events and tickets optional: a portal without them still installs.
         assert "business-intelligence" in opt and "crm.objects.tickets.read" in opt
         assert "crm.objects.custom.read" in opt
-    # Lists: required for the org, optional for a person (reps often lack the right).
-    assert "crm.lists.write" in org_req and "crm.lists.write" in perso_opt
+    # Lists: required for the org, never asked by the personal app — HubSpot's Lists
+    # API refuses user-level OAuth tokens whatever they carry.
+    assert "crm.lists.write" in org_req
+    assert not any(s.startswith("crm.lists.") for s in (*perso_req, *perso_opt))
     # Writing fields: an admin's gesture, the org app only.
     assert "crm.schemas.contacts.write" in org_opt
     assert not any(".write" in s and "schemas" in s for s in (*perso_req, *perso_opt))
@@ -888,3 +890,74 @@ def test_un_echec_de_desinstallation_est_un_refus_nomme_et_garde_la_ligne(monkey
         appel()
     assert (e.value.status, e.value.code) == (502, "hubspot_uninstall_failed")
     assert effaces == []
+
+
+# ── Lists: HubSpot refuses them to a personal (user-level) connection ──────
+
+def _lists_env(env, monkeypatch, perso_meta, org_meta=None, held=("org",)):
+    """The member's row resolves by the cascade; the org's row only when pinned
+    (`_shared_credential` pins it as an explicit instance)."""
+    from oto_mcp import credentials_store, session_org
+
+    def resoudre(*a, **k):
+        pin = session_org.current_call_instance()
+        if pin is not None and pin.level == "org":
+            return types.SimpleNamespace(key="org-secret", config=dict(org_meta or {}),
+                                         entity_type="org", entity_id=str(ORG), account="")
+        return _rc("rt-perso", perso_meta)
+
+    monkeypatch.setattr("oto_mcp.access.resolve_credential", resoudre)
+    monkeypatch.setattr(credentials_store, "entities_holding",
+                        lambda etype, ids, conn: set(ids) if etype in held else set())
+    monkeypatch.setattr("oto_mcp.access.guard_instance_access", lambda sub, ref: ORG)
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: SUB)
+
+
+def test_lists_on_a_pasted_key_serve_it(env, monkeypatch):
+    _lists_env(env, monkeypatch, None, held=())
+    assert env.hs.bearer_for_lists() == "rt-perso"
+    assert not env.appels
+
+
+def test_lists_on_a_personal_connection_use_the_org_connection(env, monkeypatch):
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "owner_id": "owner-7"},
+               {"auth": "oauth", "app": "account"})
+    env.coffre.lignes[("org", str(ORG), "")] = {"secret": "org-secret", "meta": {"auth": "oauth", "app": "account"},
+                                                "set_by": SUB}
+    env.reponses[env.hs.TOKEN_URL] = [_Reponse(200, {
+        "access_token": "at-org", "expires_in": 1800})]
+    assert env.hs.bearer_for_lists() == "at-org"
+    # Renewed with the ORG app, never the personal one; no personal default owner.
+    assert env.appels[0][1]["client_id"] == "cid"
+    assert env.hs.default_owner("contacts", {}) == {}
+
+
+def test_lists_on_a_personal_connection_use_an_org_pasted_key(env, monkeypatch):
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user"}, None)
+    assert env.hs.bearer_for_lists() == "org-secret"
+    assert not env.appels
+
+
+def test_lists_on_a_personal_connection_alone_are_refused_up_front(env, monkeypatch):
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user"}, held=())
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "org level" in str(e.value) and "private-app key" in str(e.value)
+    assert not env.appels       # no token minted, nothing sent to HubSpot
+
+
+def test_lists_never_override_an_explicit_personal_pin(env, monkeypatch):
+    from oto_mcp import instance_refs, session_org
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user"})
+    jeton = session_org.set_call_instance(instance_refs.InstanceRef(
+        level="member", connector="hubspot", org_id=ORG, sub=SUB))
+    try:
+        with pytest.raises(McpError):
+            env.hs.bearer_for_lists()
+    finally:
+        session_org.reset_call_instance(jeton)
+    assert not env.appels

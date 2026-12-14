@@ -336,6 +336,11 @@ def register(mcp: FastMCP) -> None:
         key = hubspot_auth.bearer()
         return HubSpotClient(api_key=key)
 
+    def _lists_client() -> HubSpotClient:
+        """The Lists API refuses a personal (user-level) OAuth token: the team's or
+        org's connection serves, else an actionable refusal up front."""
+        return HubSpotClient(api_key=hubspot_auth.bearer_for_lists())
+
     def _bad(msg: str) -> McpError:
         return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
 
@@ -821,7 +826,7 @@ def register(mcp: FastMCP) -> None:
             processing_types: op="search" — only these kinds: any of MANUAL,
                 DYNAMIC, SNAPSHOT.
         """
-        c = _client()
+        c = _lists_client()
         # Same rule for the search-only arguments: read on another op, they would
         # be dropped without a word.
         if op != "search" and (offset is not None or count is not None

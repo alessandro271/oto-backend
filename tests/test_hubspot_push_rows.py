@@ -47,6 +47,7 @@ def banc(live, monkeypatch):
     client.get_list.return_value = {"list": {"processingType": "MANUAL"}}
     monkeypatch.setattr(access, "current_user_sub_or_raise", lambda: SUB)
     monkeypatch.setattr("oto_mcp.auth.hubspot.bearer", lambda *a, **k: "k")
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer_for_lists", lambda *a, **k: "k")
     monkeypatch.setattr(hubspot_client, "HubSpotClient", lambda **kw: client)
     m = FastMCP("t")
     hubspot_lignes.register(m)

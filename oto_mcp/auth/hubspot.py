@@ -121,8 +121,10 @@ _CUSTOM = ("crm.objects.custom.read", "crm.objects.custom.write",
            "crm.schemas.custom.read")
 
 #: Per app: (required, optional). The personal app REQUIRES less: HubSpot lets a user
-#: install it only if their own permissions cover every required scope, and a sales
-#: rep often has no list rights — lists are optional there. Field writes
+#: install it only if their own permissions cover every required scope. It asks no
+#: lists scope at all: HubSpot's Lists API refuses every user-level OAuth token
+#: ("user level OAuth not allowed"), so `bearer_for_lists` hands lists to the team's or
+#: org's connection. Field writes
 #: (`hubspot_property` create/update/delete) are an admin's job: org app only.
 SCOPES_BY_APP: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     APP_ACCOUNT: (
@@ -135,7 +137,7 @@ SCOPES_BY_APP: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     APP_USER: (
         (*_from(("contacts", "companies", "deals"), write=True),
          *_from(("owners",), write=False), *_SCHEMAS_READ),
-        (*_from(("lists",), write=True), *_TICKETS, "business-intelligence", *_CUSTOM),
+        (*_TICKETS, "business-intelligence", *_CUSTOM),
     ),
 }
 
@@ -741,7 +743,11 @@ def bearer(account: Optional[str] = None) -> str:
     an OAuth row is turned into an access token."""
     from .. import access
 
-    rc = access.resolve_credential(CONNECTOR, want="auto", account=account)
+    return _serve(access.resolve_credential(CONNECTOR, want="auto", account=account))
+
+
+def _serve(rc) -> str:
+    """The Bearer of a resolved row — and the call's `_SERVED_BY`/`_OWNER` with it."""
     if not is_oauth(rc):
         _SERVED_BY.set("key")
         _OWNER.set("")
@@ -750,6 +756,72 @@ def bearer(account: Optional[str] = None) -> str:
     owner = (rc.config or {}).get("owner_id") if app_of(rc) == APP_USER else None
     _OWNER.set(str(owner) if owner else "")
     return access_token_for(rc)
+
+
+def is_personal_oauth(rc) -> bool:
+    """A row minted by the user-level app (a personal "Connect HubSpot")."""
+    return is_oauth(rc) and app_of(rc) == APP_USER
+
+
+#: HubSpot's Lists API refuses every user-level OAuth token ("user level OAuth not
+#: allowed", 403), whatever scopes it carries.
+LISTS_NEED_ORG = (
+    "HubSpot lists need an org-level HubSpot connection or a private-app key: HubSpot "
+    "refuses lists to a personal (user-level) connection. Connect HubSpot at org "
+    "level in Connectors, or paste a private-app key there.")
+
+
+def _shared_credential(sub: str):
+    """The team's, else the org's HubSpot row — resolved as an explicit instance
+    (same access guard as `_instance=`), or None when neither level holds one."""
+    from .. import access, instance_refs, session_org
+    from ..mcp_errors import McpError as _McpError
+
+    org = access.current_org(sub)
+    group = access.current_group(sub)
+    levels = []
+    if group is not None:
+        levels.append(("group", str(group), instance_refs.InstanceRef(
+            level="group", connector=CONNECTOR, group_id=group)))
+    if org is not None:
+        levels.append(("org", str(org), instance_refs.InstanceRef(
+            level="org", connector=CONNECTOR, org_id=org)))
+    for etype, eid, ref in levels:
+        if eid not in credentials_store.entities_holding(etype, [eid], CONNECTOR):
+            continue
+        try:
+            access.guard_instance_access(sub, ref)
+        except _McpError:
+            continue          # not readable by this caller: try the next level
+        token = session_org.set_call_instance(ref)
+        try:
+            return access.resolve_credential(CONNECTOR, want="byo")
+        finally:
+            session_org.reset_call_instance(token)
+    return None
+
+
+def bearer_for_lists(account: Optional[str] = None) -> str:
+    """The Bearer for the Lists API (`hubspot_list`, `hubspot_push_rows list_id=`).
+    Same as `bearer()`, except that a PERSONAL OAuth connection — which HubSpot's
+    Lists API refuses — hands over to the team's or org's connection (private-app key
+    or org OAuth) when one exists; with none, the call is refused up front with what
+    to do, instead of HubSpot's bare 403. An explicit `_instance=` pin on the personal
+    row is never overridden (no acting under another identity than the one asked)."""
+    from .. import access, session_org
+    from ..mcp_errors import McpError as _McpError
+    from mcp.types import ErrorData, INVALID_PARAMS
+
+    rc = access.resolve_credential(CONNECTOR, want="auto", account=account)
+    if not is_personal_oauth(rc):
+        return _serve(rc)
+    pinned = session_org.current_call_instance()
+    shared = None
+    if pinned is None or getattr(pinned, "connector", None) != CONNECTOR:
+        shared = _shared_credential(access.current_user_sub_or_raise())
+    if shared is None or is_personal_oauth(shared):
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=LISTS_NEED_ORG))
+    return _serve(shared)
 
 
 

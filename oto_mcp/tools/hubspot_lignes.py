@@ -260,6 +260,10 @@ def register(mcp: FastMCP) -> None:
                                              "status_column": status_column},
                                **pr.colonnes_annoncees(declarees, dry_run=True))
 
+        # The list's client FIRST: a personal connection is refused before anything is
+        # written, and `bearer()` (records) sets the call's default owner last.
+        lc = (HubSpotClient(api_key=hubspot_auth.bearer_for_lists())
+              if a_pousser and list_id else None)
         c = _client() if a_pousser else None
         # `pousses` = what joins the list; `ecrits` = what was created or modified
         # in HubSpot (the billed quantity). An existing record left intact (`list_only`)
@@ -269,7 +273,7 @@ def register(mcp: FastMCP) -> None:
         proprietes_inconnues: list[str] = []
         try:
             if c is not None and list_id:
-                fiche = c.get_list(list_id) or {}
+                fiche = lc.get_list(list_id) or {}
                 if (fiche.get("list") or fiche).get("processingType") == "DYNAMIC":
                     raise pr.refus("hubspot_list_dynamic",
                                    f"list {list_id} is DYNAMIC: its members are "
@@ -368,7 +372,7 @@ def register(mcp: FastMCP) -> None:
         if list_id and pousses:
             try:
                 for i in range(0, len(pousses), _PAGE):
-                    c.add_list_memberships(list_id, pousses[i:i + _PAGE])
+                    lc.add_list_memberships(list_id, pousses[i:i + _PAGE])
                 recu.compter("added_to_list", len(pousses))
             except UpstreamHTTPError as e:
                 recu.arret = recu.arret or f"hubspot_list_http_{getattr(e, 'status_code', None)}"
