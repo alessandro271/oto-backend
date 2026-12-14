@@ -7,6 +7,15 @@ create a personal access token (`sbp_…`) in [Supabase](https://supabase.com) (
 
 drive your Supabase projects via the Management API: list, auth config, log queries.
 - "list my Supabase projects"
-- "show the auth config of project `doeb…` (site_url, redirect allow-list, providers)"
+- "show the auth config of project `abcd…` (site_url, redirect allow-list, providers)"
 - "pull the latest `auth_logs` of the project"
 - "query the `postgres_logs` over the last 2 hours"
+
+## writes — `supabase_act` (access level `full`)
+
+off by default: an org admin sets the Supabase access level to `full`. writes run on the project's Postgres as its privileged role (Row Level Security does not apply), each one confirmed.
+- "insert these 3 rows into `public.leads` of project `abcd…`" (`insert_rows`; `upsert_rows` with `on_conflict`)
+- "set `status = 'won'` on the row where `id = 42`" (`update_rows`, `match` required)
+- "delete the rows where `email = …`" (`delete_rows`, `match` required — never a whole table)
+- "add a column `score int` to `leads`" (`execute_sql`, one statement; UPDATE/DELETE without WHERE and TRUNCATE refused)
+- prepare with `dry_run=true`: the SQL it would run, and for update/delete how many rows match today

@@ -1045,6 +1045,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "stripe_checkout": {"lire": "list_links get_link link_line_items list_sessions get_session session_line_items", "ecrire": "create_link", "detruire": "update_link"},
     "stripe_customer": {"lire": "list get payment_methods", "ecrire": "create update"},
     "stripe_invoice": {"lire": "list get lines totals list_items", "ecrire": "create_draft add_item update"},
+    # writes on the project's Postgres as its privileged role; update/delete/execute_sql
+    # overwrite or drop what no rerun gives back (decided: destroys)
+    "supabase_act": {"ecrire": "insert_rows upsert_rows", "detruire": "update_rows delete_rows execute_sql"},
     "supabase_auth_config": "lire",
     "supabase_list_projects": "lire",
     "supabase_query_logs": "lire",
