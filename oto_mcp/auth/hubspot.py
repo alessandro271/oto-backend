@@ -773,7 +773,9 @@ LISTS_NEED_ORG = (
 
 def _shared_credential(sub: str):
     """The team's, else the org's HubSpot row — resolved as an explicit instance
-    (same access guard as `_instance=`), or None when neither level holds one."""
+    (same access guard as `_instance=`), or None when neither level holds one. The
+    account at a level is picked as the cascade picks it (single > default >
+    ambiguity refusal naming `_account=`)."""
     from .. import access, instance_refs, session_org
     from ..mcp_errors import McpError as _McpError
 
@@ -781,14 +783,16 @@ def _shared_credential(sub: str):
     group = access.current_group(sub)
     levels = []
     if group is not None:
-        levels.append(("group", str(group), instance_refs.InstanceRef(
-            level="group", connector=CONNECTOR, group_id=group)))
+        levels.append(("group", str(group), dict(group_id=group), "for your team"))
     if org is not None:
-        levels.append(("org", str(org), instance_refs.InstanceRef(
-            level="org", connector=CONNECTOR, org_id=org)))
-    for etype, eid, ref in levels:
-        if eid not in credentials_store.entities_holding(etype, [eid], CONNECTOR):
+        levels.append(("org", str(org), dict(org_id=org), "for your org"))
+    for etype, eid, where_ids, where in levels:
+        if not credentials_store.list_accounts(etype, eid, CONNECTOR):
             continue
+        account = access.cascade._shared_auto_account(etype, eid, CONNECTOR, where,
+                                                      scope=etype)
+        ref = instance_refs.InstanceRef(level=etype, connector=CONNECTOR,
+                                        account=account, **where_ids)
         try:
             access.guard_instance_access(sub, ref)
         except _McpError:
@@ -796,6 +800,8 @@ def _shared_credential(sub: str):
         token = session_org.set_call_instance(ref)
         try:
             return access.resolve_credential(CONNECTOR, want="byo")
+        except _McpError:
+            continue          # the row went between the listing and the read
         finally:
             session_org.reset_call_instance(token)
     return None
@@ -821,6 +827,14 @@ def bearer_for_lists(account: Optional[str] = None) -> str:
         shared = _shared_credential(access.current_user_sub_or_raise())
     if shared is None or is_personal_oauth(shared):
         raise _McpError(ErrorData(code=INVALID_PARAMS, message=LISTS_NEED_ORG))
+    mine, theirs = ((x.config or {}).get("hub_id") for x in (rc, shared))
+    if mine and theirs and str(mine) != str(theirs):
+        # Lists of another portal than the person's records: ids would not match.
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
+            f"Your personal HubSpot connection is on portal {mine}, but your org's "
+            f"connection is on portal {theirs}: lists would not hold your records. "
+            "Connect HubSpot at org level on the same portal, or paste a private-app "
+            "key of your portal.")))
     return _serve(shared)
 
 

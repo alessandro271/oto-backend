@@ -79,7 +79,7 @@ from .lecture import LECTURE
 from .hubspot_pipelines import (
     add_labels, compact_property, fill_pipeline_options, filter_properties)
 from .hubspot_scopes import (measure_scopes, missing_scopes_refusal, report_from_granted,
-                             translate)
+                             summary, translate)
 
 
 #: The keys that `batch_read_objects` ALWAYS returns, both of them, never
@@ -321,7 +321,15 @@ def _verify_oauth(refresh_token: str, config: dict | None = None) -> dict:
     if kind == hubspot_auth.APP_USER:
         identity["default_owner_id"] = config.get("owner_id") or (
             "none: no HubSpot owner for you, created records stay unassigned")
-    return {"scopes": report_from_granted(set(granted), "introspection"),
+    report = report_from_granted(set(granted), "introspection")
+    if kind == hubspot_auth.APP_USER:
+        # HubSpot refuses lists to a personal connection whatever it holds: no scope
+        # to tick, lists go through the team's or org's connection (`bearer_for_lists`).
+        report["families"].pop("lists", None)
+        report["missing_scopes"].pop("lists", None)
+        report["summary"] = summary(report["families"])
+        identity["lists"] = "through your team's or org's HubSpot connection"
+    return {"scopes": report,
             "identity": {k: v for k, v in identity.items() if v not in (None, "")}}
 
 

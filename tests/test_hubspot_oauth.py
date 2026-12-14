@@ -473,6 +473,12 @@ def test_la_sonde_perso_introspecte_avec_son_app_et_dit_l_owner(env):
     assert env.appels[0][1]["client_id"] == "ucid"
     assert out["identity"]["connection"] == "personal"
     assert out["identity"]["default_owner_id"] == "owner-7"
+    # No "lists scope missing" on a personal connection: HubSpot refuses lists to it
+    # whatever it holds, they go through the org's connection.
+    assert "lists" not in out["scopes"]["families"]
+    assert "lists" not in out["scopes"]["missing_scopes"]
+    assert "lists" not in out["scopes"]["summary"]
+    assert "org" in out["identity"]["lists"]
     out = tools_hubspot._verify({"key": "rt-1"}, {"auth": "oauth", "app": "user"})
     assert out["identity"]["default_owner_id"].startswith("none")
 
@@ -907,8 +913,9 @@ def _lists_env(env, monkeypatch, perso_meta, org_meta=None, held=("org",)):
         return _rc("rt-perso", perso_meta)
 
     monkeypatch.setattr("oto_mcp.access.resolve_credential", resoudre)
-    monkeypatch.setattr(credentials_store, "entities_holding",
-                        lambda etype, ids, conn: set(ids) if etype in held else set())
+    monkeypatch.setattr(credentials_store, "list_accounts",
+                        lambda etype, eid, conn: [{"account": "", "meta": {}}]
+                        if etype in held else [])
     monkeypatch.setattr("oto_mcp.access.guard_instance_access", lambda sub, ref: ORG)
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: SUB)
 
@@ -961,3 +968,46 @@ def test_lists_never_override_an_explicit_personal_pin(env, monkeypatch):
     finally:
         session_org.reset_call_instance(jeton)
     assert not env.appels
+
+
+def test_lists_refuse_an_org_connection_on_another_portal(env, monkeypatch):
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 1},
+               {"hub_id": 2})
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "portal" in str(e.value)
+    assert not env.appels
+
+
+def test_lists_hand_over_through_the_real_pinned_resolution(env, monkeypatch):
+    """No stub on the pinned resolution: the org row (a named account, as a pasted
+    key may be) is read by `_resolve_pinned_instance`, under the pin it set."""
+    from oto_mcp import access, credentials_store, session_org
+    from oto_mcp.access import scope
+
+    vraie = access.resolve_credential
+    lus = []
+
+    def resoudre(*a, **k):
+        if session_org.current_call_instance() is not None:
+            return vraie(*a, **k)
+        return _rc("rt-perso", {"auth": "oauth", "app": "user"})
+
+    def lire(etype, eid, provider, account=""):
+        lus.append((etype, eid, provider, account))
+        return "pat-org" if (etype, eid, account) == ("org", str(ORG), "main") else None
+
+    monkeypatch.setattr("oto_mcp.access.resolve_credential", resoudre)
+    monkeypatch.setattr(credentials_store, "list_accounts",
+                        lambda etype, eid, conn: [{"account": "main", "meta": {}}]
+                        if etype == "org" else [])
+    monkeypatch.setattr(credentials_store, "get_credential", lire)
+    monkeypatch.setattr("oto_mcp.access.guard_instance_access", lambda sub, ref: ORG)
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: SUB)
+    monkeypatch.setattr(scope, "current_user_sub_or_raise", lambda: SUB)
+    monkeypatch.setattr(access.prets, "exiger_service_prete", lambda *a, **k: None)
+    assert env.hs.bearer_for_lists() == "pat-org"
+    assert lus == [("org", str(ORG), "hubspot", "main")]
+    assert session_org.current_call_instance() is None   # the pin does not leak
