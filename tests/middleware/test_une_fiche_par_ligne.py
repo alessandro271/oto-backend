@@ -69,8 +69,9 @@ def test_sous_le_seuil_rien_ne_change():
     assert json.loads(texte) == petite
 
 
-def test_sans_liste_de_fiches_rien_ne_change():
-    assert une_fiche_par_ligne.rendu(json.dumps({"blob": "x" * 30_000})) is None
+def test_sans_liste_de_fiches_ni_longue_chaine_rien_ne_change():
+    assert une_fiche_par_ligne.rendu(json.dumps({"blob": "x" * 7_990, "b": "y" * 7_990,
+                                                 "c": "z" * 7_990})) is None
     assert une_fiche_par_ligne.rendu(json.dumps({"ids": list(range(10_000))})) is None
     assert une_fiche_par_ligne.rendu("pas du json " + "x" * 30_000) is None
 
@@ -161,3 +162,64 @@ def test_la_redaction_tourne_avant(monkeypatch):
     texte, _ = _servir(_banc(page))
     assert "NE-DOIT-PAS-SORTIR" not in texte
     assert len(texte.splitlines()) > 100
+
+
+def _rejoint(valeur):
+    """Le JSON d'origine : chaque `{"_morceaux": [...]}` recollé."""
+    if isinstance(valeur, dict):
+        if list(valeur) == [une_fiche_par_ligne.CLE_MORCEAUX]:
+            return "".join(valeur[une_fiche_par_ligne.CLE_MORCEAUX])
+        return {c: _rejoint(v) for c, v in valeur.items()}
+    if isinstance(valeur, list):
+        return [_rejoint(v) for v in valeur]
+    return valeur
+
+
+def test_une_chaine_de_130k_se_sert_en_morceaux_un_par_ligne_sans_perte():
+    """Signal #2435 : une transcription de 130 000 caractères restait UNE ligne."""
+    phrase = "Bonjour, je vous appelle au sujet de la proposition — d'accord ? "
+    long = (phrase * (130_000 // len(phrase) + 1))[:130_000]
+    charge = {"title": "Appel", "content": long, "truncated": False}
+
+    def page() -> dict:
+        return charge
+
+    texte, err = _servir(_banc(page))
+    assert not err
+    lignes = texte.splitlines()
+    assert len(lignes) >= 130_000 // une_fiche_par_ligne.MORCEAU
+    assert max(len(ligne) for ligne in lignes) <= une_fiche_par_ligne.MORCEAU + 10
+    parse = json.loads(texte)
+    morceaux = parse["content"]["_morceaux"]
+    assert all(len(m) <= une_fiche_par_ligne.MORCEAU for m in morceaux)
+    assert all(m.endswith(" ") for m in morceaux[:-1]), "coupé sur une espace"
+    assert _rejoint(parse) == charge
+
+
+def test_une_chaine_seule_et_le_style_de_la_redaction():
+    long = "é" * 30_000
+    texte = une_fiche_par_ligne.rendu(json.dumps(long))
+    assert texte is not None and "é" not in texte, "les échappements restent"
+    assert _rejoint(json.loads(texte)) == long
+    lignes = texte.splitlines()
+    assert max(len(ligne) for ligne in lignes) <= une_fiche_par_ligne.MORCEAU + 10, \
+        "la ligne se mesure échappée (é = 6 caractères)"
+    assert len(lignes) > 6 * 30_000 // une_fiche_par_ligne.MORCEAU
+
+
+def test_une_charge_leexi_imbriquee_se_deplie():
+    """`{"data": {...}}` : la transcription par paragraphes (liste de fiches) et le
+    texte long, sous une enveloppe, se déplient eux aussi."""
+    paragraphes = [{"speaker": i % 2, "start": i * 7.5, "text": "On en parle. " * 12}
+                   for i in range(300)]
+    charge = {"data": {"uuid": "c-1", "facettes": [{"k": "a"}, {"k": "b"}],
+                       "simple_transcript": paragraphes,
+                       "summary": "Résumé. " * 3_000}}
+    texte = une_fiche_par_ligne.rendu(_compact(charge))
+    assert texte is not None
+    assert _rejoint(json.loads(texte)) == charge
+    lignes = texte.splitlines()
+    assert len(lignes) > 300
+    assert max(len(ligne) for ligne in lignes) < 2 * une_fiche_par_ligne.MORCEAU
+    assert '"facettes":[{"k":"a"},{"k":"b"}]' in texte, "la petite liste reste sur sa ligne"
+    assert json.loads(lignes[1].rstrip(",")) == paragraphes[0]
