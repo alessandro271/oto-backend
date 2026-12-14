@@ -12,11 +12,20 @@ two TheirStack lines on the website ("Get hiring signals", "tech stack") could n
 The platform tier stays **grant-only** (`default_quota=0,
 platform_key_open=False`): an org only gets in through an explicit grant.
 
-Two operations, read-only:
+Three operations, read-only:
 - `theirstack_jobs_search`: the job postings published by one or more companies (or by
   country / title / tech) — the "who is hiring what, where, since when" signal.
 - `theirstack_companies_search`: the firmographic record + the detected technologies
   (technographics: ERP, CRM, e-commerce…) of named or filtered companies.
+- `theirstack_catalog`: name → id lookups (industries, locations) for the id-based
+  filters TheirStack now asks for (`industry_id_or`, `job_location_or`). Free: no record
+  is bought, so it notes no quantity and debits nothing.
+
+Deprecated upstream (TheirStack request, 12/2026): `industry_or`/`industry_not` (names),
+`job_location_pattern_or`/`_not` (regex) and `order_by` on jobs search. The first two
+still work upstream and pass through `extra` untouched (no auto-translation yet); the
+docstrings never recommend them. `order_by` is stripped from jobs search (with a warning
+in the response): it is the one TheirStack asked integrators to stop sending.
 
 The agent-facing contract is PROJECTED by default (what a sourcing sweep reads:
 company, title, date, url, location / name, domain, headcount, industry, technologies);
@@ -39,7 +48,8 @@ makes them verifiable by the version-skew probe (`test_tools_client_methods_exis
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+import logging
+from typing import Any, Literal, Optional
 
 from fastmcp import FastMCP
 from ..mcp_errors import McpError
@@ -48,6 +58,8 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from .. import access, output_projection, session_org
 from .lecture import LECTURE
 from ..connectors import verify as connector_verify
+
+log = logging.getLogger(__name__)
 
 # What a sourcing sweep reads on a job / a company (`full=True` returns everything).
 _JOB_FIELDS = ("company", "job_title", "date_posted", "url", "location")
@@ -119,6 +131,47 @@ def _clean_names(names: Optional[list[str]], what: str) -> list[str]:
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise _bad(f"`{what}` must be a list of strings.")
     return [n.strip() for n in names if n and n.strip()]
+
+
+#: `employment_statuses_or` (TheirStack `Commitment` enum, OpenAPI 14/12/2026).
+_EMPLOYMENT_STATUSES = frozenset({
+    "full_time", "part_time", "temporary", "internship", "contract", "freelance",
+    "co_founder", "apprenticeship", "seasonal", "volunteer", "other"})
+#: `company_type` (jobs + companies search).
+_COMPANY_TYPES = frozenset({"recruiting_agency", "direct_employer", "all"})
+
+_ORDER_BY_WARNING = (
+    "`order_by` is deprecated by TheirStack on jobs search and was NOT sent: results "
+    "come in TheirStack's default order (most recent first).")
+
+
+def _check_enum(values: list[str], allowed: frozenset, what: str) -> list[str]:
+    bad = sorted({v for v in values if v not in allowed})
+    if bad:
+        raise _bad(f"`{what}`: unknown value(s) {bad} — allowed: {sorted(allowed)}.")
+    return values
+
+
+def _common_filters(payload: dict, company_type: Optional[str],
+                    company_description_pattern_or: Optional[list[str]],
+                    company_description_pattern_not: Optional[list[str]],
+                    company_description_pattern_accent_insensitive: Optional[bool]) -> None:
+    """The typed filters shared by jobs and companies search. Unset → no key (the
+    payload stays exactly what it was before these arguments existed)."""
+    if company_type is not None:
+        if company_type not in _COMPANY_TYPES:
+            raise _bad(f"`company_type` must be one of {sorted(_COMPANY_TYPES)}, "
+                       f"not {company_type!r}.")
+        payload["company_type"] = company_type
+    inc = _clean_names(company_description_pattern_or, "company_description_pattern_or")
+    exc = _clean_names(company_description_pattern_not, "company_description_pattern_not")
+    if inc:
+        payload["company_description_pattern_or"] = inc
+    if exc:
+        payload["company_description_pattern_not"] = exc
+    if company_description_pattern_accent_insensitive is not None:
+        payload["company_description_pattern_accent_insensitive"] = bool(
+            company_description_pattern_accent_insensitive)
 
 
 def _merge_extra(payload: dict, extra: Optional[dict]) -> dict:
@@ -228,6 +281,11 @@ def register(mcp: FastMCP) -> None:
         company_names: Optional[list[str]] = None,
         posted_at_max_age_days: int = 90,
         job_country_code_or: Optional[list[str]] = None,
+        employment_statuses_or: Optional[list[str]] = None,
+        company_type: Optional[str] = None,
+        company_description_pattern_or: Optional[list[str]] = None,
+        company_description_pattern_not: Optional[list[str]] = None,
+        company_description_pattern_accent_insensitive: Optional[bool] = None,
         limit: int = 25,
         page: int = 0,
         extra: Optional[dict] = None,
@@ -256,6 +314,10 @@ def register(mcp: FastMCP) -> None:
         a dedup table keyed on the domain then lets that record through SILENTLY —
         key on the company name too, never on the domain alone.
 
+        Industry and location filters take IDS (`industry_id_or`, `job_location_or`
+        in `extra`), not names: resolve "Software" / "Paris" with `theirstack_catalog`
+        first.
+
         Args:
             company_names: exact company names, CASE-SENSITIVE (`company_name_or`) —
                 pass the name as TheirStack spells it. For looser matching put
@@ -265,13 +327,27 @@ def register(mcp: FastMCP) -> None:
                 0 = today only). TheirStack REQUIRES a date filter or a company
                 identifier — this default satisfies it.
             job_country_code_or: ISO2 codes of the job location (e.g. ["FR"]).
+            employment_statuses_or: any of full_time, part_time, temporary, internship,
+                contract, freelance, co_founder, apprenticeship, seasonal, volunteer,
+                other.
+            company_type: "direct_employer" (drops recruiting agencies), "recruiting_agency"
+                or "all".
+            company_description_pattern_or: case-insensitive patterns, the hiring
+                company's description must match ANY of them.
+            company_description_pattern_not: patterns that EXCLUDE the company.
+            company_description_pattern_accent_insensitive: True → "é" matches "e".
             limit: results per page (default 25) — this is the cost bound.
             page: 0-based page number.
             extra: any other TheirStack filter, merged LAST (overrides the typed args):
                 `job_title_or` (keywords), `job_title_pattern_or` (regex),
                 `job_technology_slug_or`, `company_technology_slug_or`,
-                `company_country_code_or`, `min_employee_count`, `industry_or`,
-                `job_seniority_or`, `workplace_types_or`, `include_total_results`…
+                `company_country_code_or`, `min_employee_count`,
+                `industry_id_or` / `industry_id_not` (integer ids),
+                `job_location_or` / `job_location_not` (`[{"id": 2988507}]`, city or
+                region ids), `job_seniority_or`, `workplace_types_or`,
+                `include_total_results`… Industry and location NAMES are not accepted:
+                get the ids with `theirstack_catalog` (kind="industries" / "locations").
+                `order_by` is deprecated on jobs search: it is dropped (see `warnings`).
             full: return the raw TheirStack records (description, salary, hiring_team,
                 company_object, technology_slugs…). Default: each item is projected to
                 {company, job_title, date_posted, url, location}; the `metadata`
@@ -289,18 +365,37 @@ def register(mcp: FastMCP) -> None:
             payload["company_name_or"] = names
         if job_country_code_or:
             payload["job_country_code_or"] = list(job_country_code_or)
+        statuses = _clean_names(employment_statuses_or, "employment_statuses_or")
+        if statuses:
+            payload["employment_statuses_or"] = _check_enum(
+                statuses, _EMPLOYMENT_STATUSES, "employment_statuses_or")
+        _common_filters(payload, company_type, company_description_pattern_or,
+                        company_description_pattern_not,
+                        company_description_pattern_accent_insensitive)
         payload = _merge_extra(payload, extra)
+        warnings: list[str] = []
+        if "order_by" in payload:
+            payload.pop("order_by")
+            warnings.append(_ORDER_BY_WARNING)
+            log.warning("theirstack_jobs_search: deprecated `order_by` stripped from extra")
         client, is_platform = _client()
         result = _run(lambda: client.search_jobs(payload))
         _poser_units(result, is_platform)
         _trace_quantity(result)
-        return _with_credit_estimate(_project(result, _JOB_FIELDS, full),
-                                     _CREDITS_PAR_OFFRE, "job")
+        out = _with_credit_estimate(_project(result, _JOB_FIELDS, full),
+                                    _CREDITS_PAR_OFFRE, "job")
+        if warnings and isinstance(out, dict):
+            out = {**out, "warnings": warnings}
+        return out
 
     @mcp.tool(annotations=LECTURE)
     def theirstack_companies_search(
         company_names: Optional[list[str]] = None,
         company_country_code_or: Optional[list[str]] = None,
+        company_type: Optional[str] = None,
+        company_description_pattern_or: Optional[list[str]] = None,
+        company_description_pattern_not: Optional[list[str]] = None,
+        company_description_pattern_accent_insensitive: Optional[bool] = None,
         limit: int = 25,
         page: int = 0,
         extra: Optional[dict] = None,
@@ -326,18 +421,30 @@ def register(mcp: FastMCP) -> None:
         returned) — sum it to track a budget; the real balance is on the
         TheirStack dashboard.
 
+        Industry filters take IDS (`industry_id_or` / `industry_id_not` in `extra`), not
+        names: resolve "Software" with `theirstack_catalog(kind="industries")` first.
+
         Args:
             company_names: exact company names, CASE-SENSITIVE (`company_name_or`).
                 For looser matching put `company_name_case_insensitive_or` /
                 `company_name_partial_match_or` / `company_domain_or` in `extra`.
             company_country_code_or: ISO2 codes of the HQ country (e.g. ["FR"]).
+            company_type: "direct_employer" (drops recruiting agencies), "recruiting_agency"
+                or "all".
+            company_description_pattern_or: case-insensitive patterns, the company
+                description must match ANY of them (e.g. ["grossiste", "distributeur"]).
+            company_description_pattern_not: patterns that EXCLUDE the company.
+            company_description_pattern_accent_insensitive: True → "é" matches "e".
             limit: results per page (default 25) — the cost bound.
             page: 0-based page number.
             extra: any other TheirStack filter, merged LAST (overrides the typed args):
                 `company_technology_slug_or` (companies using a tech),
-                `min_employee_count` / `max_employee_count`, `industry_or`,
+                `min_employee_count` / `max_employee_count`,
+                `industry_id_or` / `industry_id_not` (integer ids — get them from
+                `theirstack_catalog(kind="industries", query=…)`, names are not accepted),
                 `company_name_partial_match_or`, `job_filters` + `min_num_jobs_found`
-                (hiring signals), `expand_technology_slugs`, `include_total_results`…
+                (hiring signals), `expand_technology_slugs`, `order_by`,
+                `include_total_results`…
             full: return the raw records (technology_slugs, jobs_found,
                 technologies_found, linkedin_url, revenue, funding…). Default: each
                 item is projected to {name, domain, employee_count, industry,
@@ -353,6 +460,9 @@ def register(mcp: FastMCP) -> None:
             payload["company_name_or"] = names
         if company_country_code_or:
             payload["company_country_code_or"] = list(company_country_code_or)
+        _common_filters(payload, company_type, company_description_pattern_or,
+                        company_description_pattern_not,
+                        company_description_pattern_accent_insensitive)
         payload = _merge_extra(payload, extra)
         client, is_platform = _client()
         result = _run(lambda: client.search_companies(payload))
@@ -360,3 +470,64 @@ def register(mcp: FastMCP) -> None:
         _trace_quantity(result)
         return _with_credit_estimate(_project(result, _COMPANY_FIELDS, full),
                                      _CREDITS_PAR_ENTREPRISE, "company")
+
+    @mcp.tool(annotations=LECTURE)
+    def theirstack_catalog(
+        kind: Literal["industries", "locations"],
+        query: Optional[str] = None,
+        country_code: Optional[str] = None,
+        ids: Optional[list[int]] = None,
+        limit: int = 10,
+        page: int = 0,
+    ) -> dict:
+        """Look up TheirStack ids by name, for the id-based search filters: turn
+        "Software" into an `industry_id` and "Paris" into a location `id`. Free: no
+        record is bought, nothing is billed.
+
+        - kind="industries": `query` is matched (case-insensitive) against the industry
+          name, hierarchy and description. Use the `industry_id` values in
+          `industry_id_or` / `industry_id_not` (jobs and companies search, via `extra`).
+        - kind="locations": `query` is a place name (city, region, country), optionally
+          narrowed by `country_code` (ISO2) — or pass `ids` to read locations back. The
+          best match comes first (ranked by job volume). Use the `id` values in
+          `job_location_or` / `job_location_not` as `[{"id": n}]` (jobs search only).
+
+        Returns `{kind, data: [...]}`: industries → `{industry_id, industry, hierarchy,
+        description, parent_id, companies, jobs}`; locations → `{id, name, display_name,
+        admin1_name, country_code, country_name, feature_code, feature_name}`.
+
+        Args:
+            kind: "industries" or "locations".
+            query: name to search (empty → the first page of the catalog).
+            country_code: locations only — ISO2 country filter (e.g. "FR").
+            ids: locations only — read these location ids back.
+            limit: results per page (default 10).
+            page: 0-based page number.
+        """
+        if kind not in ("industries", "locations"):
+            raise _bad('`kind` must be "industries" or "locations".')
+        if limit is None or limit <= 0:
+            raise _bad("`limit` must be ≥ 1.")
+        if page is None or page < 0:
+            raise _bad("`page` is 0-based (≥ 0).")
+        q = query.strip() if isinstance(query, str) else None
+        client, is_platform = _client()
+        if kind == "industries":
+            if country_code or ids:
+                raise _bad("`country_code` / `ids` only apply to kind=\"locations\".")
+            raw = _run(lambda: client.list_industries(industry=q or None, page=page,
+                                                      limit=limit))
+            data = raw.get("data", []) if isinstance(raw, dict) else raw
+        else:
+            raw = _run(lambda: client.list_locations(
+                name=q or None, ids=list(ids) if ids else None,
+                country_code=(country_code or "").strip().upper() or None,
+                offset=page * limit, limit=limit))
+            data = raw if isinstance(raw, list) else (raw or {}).get("data", [])
+        # Free lookup: the metering says so explicitly (no `units` on our key, no
+        # `quantity` for the partner grid), rather than leaving the settlement to guess.
+        if is_platform:
+            session_org.note_call_trace(quantity=0, units=0)
+        else:
+            session_org.note_call_trace(quantity=0)
+        return {"kind": kind, "data": data or []}

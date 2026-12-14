@@ -18,6 +18,8 @@ from oto_mcp.connectors import verify as connector_verify
 from oto_mcp.tool_visibility import namespace_of
 
 EXPECTED_TOOLS = {"theirstack_jobs_search", "theirstack_companies_search"}
+# Lookup gratuit : hors EXPECTED_TOOLS (dont les descriptions portent la facturation).
+CATALOG_TOOL = "theirstack_catalog"
 
 
 @pytest.fixture(scope="module")
@@ -70,7 +72,8 @@ def test_theirstack_has_onboarding_doc():
 # --- surface MCP --------------------------------------------------------------
 
 def test_theirstack_tools_register_under_namespace(all_tools):
-    assert EXPECTED_TOOLS <= set(all_tools)
+    assert EXPECTED_TOOLS | {CATALOG_TOOL} <= set(all_tools)
+    assert all_tools[CATALOG_TOOL].description
     assert all(namespace_of(t) == "theirstack"
                for t in all_tools if t.startswith("theirstack_"))
 
@@ -98,7 +101,8 @@ def test_verify_probe_registered(all_tools):
 
 def test_client_exposes_methods_called_by_tools():
     from oto.tools.theirstack.client import TheirStackClient
-    for meth in ("search_jobs", "search_companies", "credit_balance"):
+    for meth in ("search_jobs", "search_companies", "credit_balance",
+                 "list_industries", "list_locations"):
         assert callable(getattr(TheirStackClient, meth, None)), \
             f"TheirStackClient.{meth} manquant"
 
@@ -356,3 +360,157 @@ def test_verify_probe_without_usage_reads_the_allocation():
         cls.return_value.credit_balance.return_value = {"api_credits": 10}
         from oto_mcp.tools import theirstack
         assert theirstack._verify({"key": "k"}, {})["quota"]["restant"] == 10
+
+
+# --- filtres typés (TheirStack, 12/2026) --------------------------------------
+
+def test_jobs_search_new_typed_filters_land_in_the_payload():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.search_jobs.return_value = {"metadata": {}, "data": []}
+        _tool("theirstack_jobs_search").fn(
+            company_names=["X"], employment_statuses_or=["full_time", "contract"],
+            company_type="direct_employer", company_description_pattern_or=["grossiste", " "],
+            company_description_pattern_not=["agence"],
+            company_description_pattern_accent_insensitive=True)
+    payload = inst.search_jobs.call_args.args[0]
+    assert payload["employment_statuses_or"] == ["full_time", "contract"]
+    assert payload["company_type"] == "direct_employer"
+    assert payload["company_description_pattern_or"] == ["grossiste"]
+    assert payload["company_description_pattern_not"] == ["agence"]
+    assert payload["company_description_pattern_accent_insensitive"] is True
+
+
+def test_companies_search_new_typed_filters_land_in_the_payload():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.search_companies.return_value = {"metadata": {}, "data": []}
+        _tool("theirstack_companies_search").fn(
+            company_type="recruiting_agency", company_description_pattern_or=["négoce"],
+            company_description_pattern_accent_insensitive=False,
+            extra={"company_type": "all", "order_by": [{"field": "employee_count"}]})
+    payload = inst.search_companies.call_args.args[0]
+    assert payload["company_type"] == "all"                       # `extra` prime toujours
+    assert payload["company_description_pattern_or"] == ["négoce"]
+    assert payload["company_description_pattern_accent_insensitive"] is False
+    assert payload["order_by"] == [{"field": "employee_count"}]   # companies garde order_by
+    assert "employment_statuses_or" not in payload
+
+
+def test_unset_new_filters_add_no_key():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.search_jobs.return_value = {"metadata": {}, "data": []}
+        _tool("theirstack_jobs_search").fn(company_names=["X"])
+    assert set(inst.search_jobs.call_args.args[0]) == {
+        "page", "limit", "posted_at_max_age_days", "company_name_or"}
+
+
+def test_enum_values_are_validated_before_any_call():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        with pytest.raises(McpError, match="employment_statuses_or"):
+            _tool("theirstack_jobs_search").fn(employment_statuses_or=["fulltime"])
+        with pytest.raises(McpError, match="company_type"):
+            _tool("theirstack_jobs_search").fn(company_type="agency")
+        with pytest.raises(McpError, match="company_type"):
+            _tool("theirstack_companies_search").fn(company_type="Direct_Employer")
+        with pytest.raises(McpError):
+            _tool("theirstack_companies_search").fn(company_description_pattern_or="x")
+    cls.return_value.search_jobs.assert_not_called()
+    cls.return_value.search_companies.assert_not_called()
+
+
+def test_extra_stays_unvalidated_passthrough():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.search_jobs.return_value = {"metadata": {}, "data": []}
+        _tool("theirstack_jobs_search").fn(
+            extra={"employment_statuses_or": ["new_upstream_value"], "industry_or": ["Software"]})
+    payload = inst.search_jobs.call_args.args[0]
+    assert payload["employment_statuses_or"] == ["new_upstream_value"]
+    assert payload["industry_or"] == ["Software"]       # déprécié mais servi : pas de traduction
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_jobs_search_strips_order_by_and_warns(full):
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.search_jobs.return_value = {"metadata": {}, "data": [_JOB]}
+        out = _tool("theirstack_jobs_search").fn(
+            company_names=["X"], full=full,
+            extra={"order_by": [{"field": "date_posted", "desc": True}]})
+    assert "order_by" not in inst.search_jobs.call_args.args[0]
+    assert len(out["warnings"]) == 1 and "order_by" in out["warnings"][0]
+    assert out["credits_estimes"] == 1
+
+
+def test_jobs_search_without_order_by_has_no_warnings():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        cls.return_value.search_jobs.return_value = {"metadata": {}, "data": []}
+        out = _tool("theirstack_jobs_search").fn(company_names=["X"])
+    assert "warnings" not in out
+
+
+def test_search_docstrings_point_to_ids_never_to_deprecated_fields(all_tools):
+    for name in EXPECTED_TOOLS:
+        # Corps servi + docstring complète (les Args partent dans le schéma des paramètres).
+        assert "industry_id_or" in all_tools[name].description
+        assert "theirstack_catalog" in all_tools[name].description
+        d = _tool(name).fn.__doc__
+        assert "industry_id_or" in d
+        assert "industry_or`" not in d.replace("industry_id_or`", "")
+        assert "job_location_pattern" not in d
+    assert "job_location_or" in _tool("theirstack_jobs_search").fn.__doc__
+
+
+# --- catalogue (lookup gratuit) -----------------------------------------------
+
+_INDUSTRY = {"industry_id": 4, "industry": "Software Development", "hierarchy": "Technology",
+             "description": "…", "parent_id": 6, "companies": 10, "jobs": 20}
+_LOCATION = {"id": 2988507, "name": "Paris", "display_name": "Paris, Île-de-France, France",
+             "admin1_name": "Île-de-France", "country_code": "FR", "country_name": "France",
+             "feature_code": "PPLC", "feature_name": "capital"}
+
+
+def test_catalog_industries_searches_by_name():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.list_industries.return_value = {"metadata": {}, "data": [_INDUSTRY]}
+        out = _tool(CATALOG_TOOL).fn(kind="industries", query=" Software ", limit=5, page=1)
+    inst.list_industries.assert_called_once_with(industry="Software", page=1, limit=5)
+    assert out == {"kind": "industries", "data": [_INDUSTRY]}
+
+
+def test_catalog_locations_maps_query_country_and_offset():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        inst = cls.return_value
+        inst.list_locations.return_value = [_LOCATION]
+        out = _tool(CATALOG_TOOL).fn(kind="locations", query="Paris", country_code="fr",
+                                     limit=3, page=2)
+    inst.list_locations.assert_called_once_with(name="Paris", ids=None, country_code="FR",
+                                                offset=6, limit=3)
+    assert out == {"kind": "locations", "data": [_LOCATION]}
+
+
+def test_catalog_refuses_bad_args_before_any_call():
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        with pytest.raises(McpError):
+            _tool(CATALOG_TOOL).fn(kind="technologies", query="x")
+        with pytest.raises(McpError):
+            _tool(CATALOG_TOOL).fn(kind="industries", country_code="FR")
+        with pytest.raises(McpError):
+            _tool(CATALOG_TOOL).fn(kind="locations", limit=0)
+    cls.return_value.list_industries.assert_not_called()
+    cls.return_value.list_locations.assert_not_called()
+
+
+@pytest.mark.parametrize("is_platform", [True, False])
+def test_catalog_is_free_on_any_key(monkeypatch, is_platform):
+    monkeypatch.setattr("oto_mcp.access.resolve_api_key",
+                        lambda provider, account=None: ("k", is_platform))
+    noted = []
+    monkeypatch.setattr("oto_mcp.session_org.note_call_trace", lambda **kw: noted.append(kw))
+    with patch("oto.tools.theirstack.client.TheirStackClient") as cls:
+        cls.return_value.list_locations.return_value = [_LOCATION] * 3
+        _tool(CATALOG_TOOL).fn(kind="locations", query="Paris")
+    assert noted == ([{"quantity": 0, "units": 0}] if is_platform else [{"quantity": 0}])
