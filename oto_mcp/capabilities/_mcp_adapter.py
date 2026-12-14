@@ -121,10 +121,16 @@ def _make_tool(cap: Capability):
             # de token, contexte FastMCP) sont lues normalement depuis le thread.
             ctx, result = await execute(cap.handler, _amont)
         except AuthzDenied as d:
+            # TOUT refus nommé porte, en données, son code et son statut de référence :
+            # le journal d'appels garde le code (`calllog.erreur_journalisable`), la
+            # taxonomie lit le statut (`error_taxonomy.classify` : un 502 ou un 504 est
+            # une panne, pas un appel à corriger). Avant, seul un refus à `retry_after`
+            # les portait, et le reste se lisait `invalid_input` sans code (#2218).
+            donnees = {"code": d.code, "status": d.status}
             # Un refus qui passe (`retry_after`) dit aussi QUAND réessayer, en données :
             # l'équivalent MCP de l'en-tête `Retry-After` de la face REST.
-            donnees = ({"code": d.code, "retry_after_seconds": d.retry_after}
-                       if d.retry_after is not None else None)
+            if d.retry_after is not None:
+                donnees["retry_after_seconds"] = d.retry_after
             raise McpError(ErrorData(code=INVALID_PARAMS, message=d.message or d.code,
                                      data=donnees))
         if isinstance(result, NotModified):

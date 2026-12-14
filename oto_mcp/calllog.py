@@ -271,11 +271,29 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
     l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
     d'une personne."""
+    code = _code_nomme(e)
     if not _cible_sensible(tool, arguments):
-        return str(e)[:MAX_ERROR_CHARS]
-    data = getattr(getattr(e, "error", None), "data", None)
-    code = data.get("code") if isinstance(data, dict) else None
+        texte = str(e)
+        # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
+        # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218).
+        if code and code not in texte:
+            texte = f"{code}: {texte}"
+        return texte[:MAX_ERROR_CHARS]
     return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
+
+
+def _code_nomme(e: BaseException) -> Optional[str]:
+    """Le code d'un refus nommé : le `data.code` de la première erreur MCP de la chaîne
+    (l'erreur elle-même, ou celle qu'enveloppe le `ToolError` de FastMCP), sinon None.
+
+    Import local, même raison qu'`error_kind` (ce module est chargé très tôt)."""
+    from .error_taxonomy import _chain
+    for x in _chain(e):
+        data = getattr(getattr(x, "error", None), "data", None)
+        code = data.get("code") if isinstance(data, dict) else None
+        if isinstance(code, str) and code:
+            return code
+    return None
 
 
 def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:
