@@ -34,6 +34,10 @@ CE QU'IL REFUSE
 - un facultatif déclaré qui n'est pas un secret de l'inventaire, ou qui ne doit jamais
   entrer dans le serveur (`env_secrets.HORS_SERVEUR`).
 
+UN REFUS PASSAGER NE SUFFIT PAS : chaque lecture est tentée jusqu'à 4 fois (pauses de 2, 4 et 8 s),
+quel que soit le code reçu, réseau compris ; chaque échec est journalisé (code HTTP ou erreur
+réseau, numéro de l'essai), le refus final vient après le 4e.
+
 Il n'écrit jamais une valeur : le journal nomme les secrets tirés, pas leur contenu.
 
 CE QU'IL DÉMARRE — une seule chose par appel, choisie par son PREMIER argument :
@@ -64,6 +68,7 @@ import base64
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -80,6 +85,8 @@ API = ("https://api.scaleway.com/secret-manager/v1beta1/regions/{region}"
 CONFIGURATION = ("OTO_SECRETS_REGION", "OTO_SECRETS_PROJET", "OTO_SECRETS_CHEMIN")
 OPTIONNELS = "OTO_SECRETS_OPTIONNELS"
 DELAI_S = 15
+ESSAIS = 4
+PAUSES_S = (2, 4, 8)  # entre deux essais : au pire 14 s de pauses par secret
 
 
 class Refus(Exception):
@@ -140,27 +147,48 @@ def jeton(env: dict) -> str:
     return valeur
 
 
-def tirer(nom: str, region: str, projet: str, chemin: str, cle: str,
-          ouvrir=urllib.request.urlopen) -> str:
+def _lire(nom: str, region: str, projet: str, chemin: str, cle: str, ouvrir) -> bytes:
+    """Une tentative de lecture : le corps de la réponse, ou l'échec (HTTP, réseau) levé tel quel."""
     requete = urllib.request.Request(
         API.format(region=urllib.parse.quote(region, safe="")) + "?"
         + urllib.parse.urlencode({"project_id": projet, "secret_name": nom,
                                   "secret_path": chemin}),
         headers={"X-Auth-Token": cle})
+    with ouvrir(requete, timeout=DELAI_S) as reponse:
+        return reponse.read()
+
+
+def tirer(nom: str, region: str, projet: str, chemin: str, cle: str,
+          ouvrir=urllib.request.urlopen, pause=None) -> str:
+    """Lit un secret, jusqu'à `ESSAIS` fois (pauses `PAUSES_S`), quel que soit le code reçu,
+    réseau compris : un refus passager de l'API ne doit pas empêcher un démarrage. Chaque échec
+    est journalisé (code HTTP ou erreur réseau, numéro de l'essai), jamais une valeur."""
+    dormir = pause or time.sleep
+    for essai in range(1, ESSAIS + 1):
+        try:
+            brut = _lire(nom, region, projet, chemin, cle, ouvrir)
+            break
+        except urllib.error.HTTPError as erreur:
+            cause = f"HTTP {erreur.code}"
+            final = Refus(f"{nom} introuvable dans {chemin} ({cause}) après {ESSAIS} essais")
+        except (urllib.error.URLError, OSError) as erreur:
+            cause = f"erreur réseau {type(erreur).__name__}: {erreur}"
+            final = Refus(f"{nom} : lecture impossible ({cause}) après {ESSAIS} essais")
+        print(f"lanceur : {nom} : {cause} — essai {essai} sur {ESSAIS}", file=sys.stderr)
+        if essai == ESSAIS:
+            raise final
+        dormir(PAUSES_S[essai - 1])
     try:
-        with ouvrir(requete, timeout=DELAI_S) as reponse:
-            donnee = json.loads(reponse.read().decode("utf-8"))["data"]
+        donnee = json.loads(brut.decode("utf-8"))["data"]
         valeur = base64.b64decode(donnee).decode("utf-8").rstrip("\r\n")
-    except urllib.error.HTTPError as erreur:
-        raise Refus(f"{nom} introuvable dans {chemin} (HTTP {erreur.code})") from erreur
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as erreur:
+    except (ValueError, KeyError, TypeError) as erreur:
         raise Refus(f"{nom} : lecture impossible ({type(erreur).__name__}: {erreur})") from erreur
     if not valeur:
         raise Refus(f"{nom} est vide dans {chemin}")
     return valeur
 
 
-def preparer(env: dict, ouvrir=urllib.request.urlopen) -> tuple[dict, list[str]]:
+def preparer(env: dict, ouvrir=urllib.request.urlopen, pause=None) -> tuple[dict, list[str]]:
     """L'environnement du serveur, secrets compris, et la liste de ce qui a été tiré."""
     noms = a_tirer(env)
     verifier_sans_secret(env, noms)
@@ -168,7 +196,7 @@ def preparer(env: dict, ouvrir=urllib.request.urlopen) -> tuple[dict, list[str]]
     cle = jeton(env)
     complet = dict(env)
     for nom in noms:
-        complet[nom] = tirer(nom, region, projet, chemin, cle, ouvrir)
+        complet[nom] = tirer(nom, region, projet, chemin, cle, ouvrir, pause)
     return complet, noms
 
 
