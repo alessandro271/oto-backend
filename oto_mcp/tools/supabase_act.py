@@ -52,8 +52,9 @@ _USES: dict[str, tuple[str, ...]] = {
     "execute_sql": ("query", "parameters"),
 }
 
-#: Rows one insert/upsert call sends at most (one request, one statement).
-MAX_ROWS = 1000
+#: Rows one insert/upsert call sends at most — the platform's batch cap
+#: (`effets.LOT_MAX`, declared in `effets.LOTS`).
+MAX_ROWS = 50
 #: Rows echoed back in the answer at most; `count` always says how many there were.
 MAX_RETURNED = 50
 
@@ -250,7 +251,7 @@ def register(mcp: FastMCP) -> None:
 
         `op`:
         - "insert_rows" (`table`, `rows`; optional `schema`, default "public"): inserts
-          up to 1000 rows `[{column: value}]`. A column given in one row and absent from
+          up to 50 rows `[{column: value}]`. A column given in one row and absent from
           another gets NULL there (not its default): send rows with the same keys.
         - "upsert_rows" (`table`, `rows`, `on_conflict`): inserts, or on a conflict on the
           `on_conflict` columns (a unique key or the primary key) updates the other given

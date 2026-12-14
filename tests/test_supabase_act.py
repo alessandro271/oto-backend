@@ -130,8 +130,8 @@ def test_refusals(calls, kw, match):
 
 
 def test_too_many_rows_refused(calls):
-    _refused("1000 rows per call", op="insert_rows", table="t",
-             rows=[{"a": i} for i in range(1001)])
+    _refused("50 rows per call", op="insert_rows", table="t",
+             rows=[{"a": i} for i in range(51)])
 
 
 # --- execute_sql --------------------------------------------------------------

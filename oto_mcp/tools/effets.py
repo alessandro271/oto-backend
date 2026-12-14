@@ -1397,6 +1397,8 @@ LOTS: dict[str, Lot] = {
     "fireflies_transcript:update_channel": Lot("transcript_ids", max=5),
     "fireflies_transcript:share": Lot("emails"),
     "folk_record:create": Lot("items"),
+    "supabase_act:insert_rows": Lot("rows"),
+    "supabase_act:upsert_rows": Lot("rows"),
     "folk_record:add_to_group": Lot("ids"),
     "folk_record:mark_done": Lot("ids"),
     "folk_record:mark_todo": Lot("ids"),
@@ -1519,6 +1521,8 @@ LOTS: dict[str, Lot] = {
 
 #: Tool → its list arguments that are NOT a batch of records (fields, tags, sorts…).
 PAS_UN_LOT: dict[str, str] = {
+    # the conflict columns of an upsert, the values bound to $1, $2… of one statement
+    "supabase_act": "on_conflict parameters",
     "affinity_entity": "fields",
     "affinity_list_entry": "fields",
     "affinity_note": "person_ids company_ids opportunity_ids",

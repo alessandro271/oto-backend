@@ -11,7 +11,7 @@ drive your Supabase projects via the Management API: list, auth config, log quer
 - "pull the latest `auth_logs` of the project"
 - "query the `postgres_logs` over the last 2 hours"
 
-## writes — `supabase_act` (access level `full`)
+## usage — writes with `supabase_act` (access level `full`)
 
 off by default: an org admin sets the Supabase access level to `full`. writes run on the project's Postgres as its privileged role (Row Level Security does not apply), each one confirmed.
 - "insert these 3 rows into `public.leads` of project `abcd…`" (`insert_rows`; `upsert_rows` with `on_conflict`)
