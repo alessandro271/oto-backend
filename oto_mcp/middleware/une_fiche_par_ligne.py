@@ -27,9 +27,10 @@ Ne s'applique qu'à, À TOUTE PROFONDEUR :
   retours à la ligne s'ajoutent : le JSON parsé ne change pas.
 - une chaîne de plus de `MORCEAU` caractères (une transcription, une page lue : 63k à
   130k caractères mesurés, signaux #2435/#2445/#2446/#2447), qui restait UNE ligne
-  illisible : elle devient `{"_morceaux": ["…", "…"]}`, un morceau par ligne, coupé de
-  préférence sur un retour à la ligne ou une espace. Sans perte : la chaîne d'origine
-  est `"".join(_morceaux)`. Ici le JSON parsé du canal TEXTE change de forme ; le canal
+  illisible : elle devient `{"_note": NOTE_MORCEAUX, "_morceaux": ["…", "…"]}`, un
+  morceau par ligne, coupé de préférence sur un retour à la ligne ou une espace. Sans
+  perte : la chaîne d'origine est `"".join(_morceaux)` — et la note le dit au lecteur,
+  qui ne connaît pas la clé `_morceaux`. Ici le JSON parsé du canal TEXTE change de forme ; le canal
   STRUCTURÉ, lui, garde la chaîne entière.
 Sous le seuil, rien ne change : un petit résultat reste dans le contexte, et chaque
 retour à la ligne y coûterait un jeton pour rien.
@@ -55,6 +56,8 @@ SEUIL_THREAD = 1_000_000
 # Une chaîne plus longue se sert en morceaux de cette taille, un par ligne (#2435).
 MORCEAU = 8_000
 CLE_MORCEAUX = "_morceaux"
+CLE_NOTE = "_note"
+NOTE_MORCEAUX = "long string split into pieces, one per line: concatenate _morceaux in order"
 
 
 # Les sérialisations que la chaîne sert : compacte (fastmcp, `MarkdownBody`) et
@@ -116,7 +119,8 @@ def rendu(texte: str) -> str | None:
             # La LIGNE se mesure sérialisée : échappée (`ensure_ascii`), une lettre
             # accentuée en pèse 6 — la taille d'un morceau suit ce rapport.
             taille = max(1, len(valeur) * MORCEAU // len(servie))
-            return ("{" + ser(CLE_MORCEAUX) + deux_points + "[\n"
+            return ("{" + ser(CLE_NOTE) + deux_points + ser(NOTE_MORCEAUX) + virgule
+                    + ser(CLE_MORCEAUX) + deux_points + "[\n"
                     + ",\n".join(ser(m) for m in _decoupe(valeur, taille)) + "\n]}")
         if isinstance(valeur, dict):
             return "{" + virgule.join(

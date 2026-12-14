@@ -165,9 +165,10 @@ def test_la_redaction_tourne_avant(monkeypatch):
 
 
 def _rejoint(valeur):
-    """Le JSON d'origine : chaque `{"_morceaux": [...]}` recollé."""
+    """Le JSON d'origine : chaque `{"_note": …, "_morceaux": [...]}` recollé."""
     if isinstance(valeur, dict):
-        if list(valeur) == [une_fiche_par_ligne.CLE_MORCEAUX]:
+        if list(valeur) == [une_fiche_par_ligne.CLE_NOTE, une_fiche_par_ligne.CLE_MORCEAUX]:
+            assert valeur[une_fiche_par_ligne.CLE_NOTE] == une_fiche_par_ligne.NOTE_MORCEAUX
             return "".join(valeur[une_fiche_par_ligne.CLE_MORCEAUX])
         return {c: _rejoint(v) for c, v in valeur.items()}
     if isinstance(valeur, list):
@@ -223,3 +224,25 @@ def test_une_charge_leexi_imbriquee_se_deplie():
     assert max(len(ligne) for ligne in lignes) < 2 * une_fiche_par_ligne.MORCEAU
     assert '"facettes":[{"k":"a"},{"k":"b"}]' in texte, "la petite liste reste sur sa ligne"
     assert json.loads(lignes[1].rstrip(",")) == paragraphes[0]
+
+
+def test_des_lignes_dont_une_cellule_de_63k_se_lisent_ligne_a_ligne():
+    """Signal #2447 : une liste de lignes (data_rows, sheets) dont UNE cellule porte une
+    chaîne de 63 000 caractères — aucune ligne servie ne dépasse la limite, et les
+    morceaux recollés rendent la cellule d'origine."""
+    cellule = ("Compte rendu : le client veut relancer la campagne. " * 1_300)[:63_000]
+    lignes_tableau = [{"id": i, "nom": f"Ligne {i}", "notes": "court"} for i in range(40)]
+    lignes_tableau[17]["notes"] = cellule
+    charge = {"rows": lignes_tableau, "total": 40}
+
+    def page() -> dict:
+        return charge
+
+    texte, err = _servir(_banc(page))
+    assert not err
+    lignes = texte.splitlines()
+    assert max(len(ligne) for ligne in lignes) <= une_fiche_par_ligne.MORCEAU + 100
+    assert une_fiche_par_ligne.NOTE_MORCEAUX in texte, "le lecteur sait qu'il faut recoller"
+    parse = json.loads(texte)
+    assert "".join(parse["rows"][17]["notes"]["_morceaux"]) == cellule
+    assert _rejoint(parse) == charge
