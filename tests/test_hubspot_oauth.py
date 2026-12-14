@@ -109,6 +109,7 @@ def env(monkeypatch):
 
     monkeypatch.setattr(hs, "_verrou_ligne", faux_verrou)
     hs._TOKENS.clear()
+    hs._PORTALS.clear()
     # `bearer()` records which shape served the call in a ContextVar: in production a
     # call's context ends with it; a test run shares one, so it is put back here.
     jeton = hs._SERVED_BY.set("")
@@ -927,8 +928,9 @@ def test_lists_on_a_pasted_key_serve_it(env, monkeypatch):
 
 
 def test_lists_on_a_personal_connection_use_the_org_connection(env, monkeypatch):
-    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "owner_id": "owner-7"},
-               {"auth": "oauth", "app": "account"})
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "owner_id": "owner-7",
+                                  "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7})
     env.coffre.lignes[("org", str(ORG), "")] = {"secret": "org-secret", "meta": {"auth": "oauth", "app": "account"},
                                                 "set_by": SUB}
     env.reponses[env.hs.TOKEN_URL] = [_Reponse(200, {
@@ -940,8 +942,58 @@ def test_lists_on_a_personal_connection_use_the_org_connection(env, monkeypatch)
 
 
 def test_lists_on_a_personal_connection_use_an_org_pasted_key(env, monkeypatch):
-    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user"}, None)
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7}, None)
+    lus = []
+
+    def lire_compte(url, headers, timeout):
+        lus.append(headers["Authorization"])
+        return _Reponse(200, {"portalId": 7})
+
+    monkeypatch.setattr(env.hs.requests, "get", lire_compte)
+    # A pasted key names no portal: read once, then cached — not one read per call.
     assert env.hs.bearer_for_lists() == "org-secret"
+    assert env.hs.bearer_for_lists() == "org-secret"
+    assert lus == ["Bearer org-secret"]
+    assert not env.appels
+
+
+@pytest.mark.parametrize("reponse", [_Reponse(200, {}), _Reponse(401, {"portalId": 7}),
+                                     _Reponse(200, {"portalId": 8})])
+def test_lists_refuse_a_pasted_org_key_whose_portal_is_not_confirmed(env, monkeypatch,
+                                                                     reponse):
+    """No portal named (or another one): refused, never a silent "same portal"."""
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7}, None)
+    monkeypatch.setattr(env.hs.requests, "get", lambda url, headers, timeout: reponse)
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "portal" in str(e.value)
+
+
+def test_lists_without_rights_on_the_shared_connection_are_refused(env, monkeypatch):
+    """The team/org row exists but the caller may not use it: the lists refusal, and
+    that row is never even read."""
+    from oto_mcp import session_org
+    from oto_mcp.mcp_errors import McpError
+    from mcp.types import ErrorData, INVALID_PARAMS
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7})
+    monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: 9)
+
+    def refuser(sub, ref):
+        raise McpError(ErrorData(code=INVALID_PARAMS, message="no access"))
+
+    epingles = []
+    vrai_pin = session_org.set_call_instance
+    monkeypatch.setattr("oto_mcp.access.guard_instance_access", refuser)
+    monkeypatch.setattr(session_org, "set_call_instance",
+                        lambda ref: epingles.append(ref) or vrai_pin(ref))
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert str(e.value) == env.hs.LISTS_NEED_ORG or env.hs.LISTS_NEED_ORG in str(e.value)
+    assert epingles == []
     assert not env.appels
 
 
@@ -993,7 +1045,10 @@ def test_lists_hand_over_through_the_real_pinned_resolution(env, monkeypatch):
     def resoudre(*a, **k):
         if session_org.current_call_instance() is not None:
             return vraie(*a, **k)
-        return _rc("rt-perso", {"auth": "oauth", "app": "user"})
+        return _rc("rt-perso", {"auth": "oauth", "app": "user", "hub_id": 7})
+
+    monkeypatch.setattr(env.hs.requests, "get",
+                        lambda url, headers, timeout: _Reponse(200, {"portalId": 7}))
 
     def lire(etype, eid, provider, account=""):
         lus.append((etype, eid, provider, account))

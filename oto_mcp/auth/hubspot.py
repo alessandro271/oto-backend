@@ -807,6 +807,38 @@ def _shared_credential(sub: str):
     return None
 
 
+ACCOUNT_INFO_URL = f"{_API}/account-info/v3/details"
+#: sha256(bearer) → portal id, for a pasted key (it carries no `hub_id`): one
+#: account read per key and process, not one per `hubspot_list` call.
+_PORTALS: dict[str, str] = {}
+
+
+def _portal_of(bearer_token: str) -> Optional[str]:
+    """The portal a Bearer belongs to (`GET /account-info/v3/details`), cached; None
+    when HubSpot does not say — the caller refuses, never assumes "same portal"."""
+    k = hashlib.sha256(bearer_token.encode()).hexdigest()
+    with _LOCK:
+        hit = _PORTALS.get(k)
+    if hit:
+        return hit
+    try:
+        r = requests.get(ACCOUNT_INFO_URL, timeout=_TIMEOUT,
+                         headers={"Authorization": f"Bearer {bearer_token}"})
+        body = r.json() if r.status_code < 400 else {}
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("hubspot: portal of a lists connection unreadable: %s",
+                       type(e).__name__)
+        return None
+    portal = body.get("portalId") if isinstance(body, dict) else None
+    if not portal:
+        logger.warning("hubspot: portal of a lists connection not named (HTTP %s)",
+                       r.status_code)
+        return None
+    with _LOCK:
+        _PORTALS[k] = str(portal)
+    return str(portal)
+
+
 def bearer_for_lists(account: Optional[str] = None) -> str:
     """The Bearer for the Lists API (`hubspot_list`, `hubspot_push_rows list_id=`).
     Same as `bearer()`, except that a PERSONAL OAuth connection — which HubSpot's
@@ -827,16 +859,22 @@ def bearer_for_lists(account: Optional[str] = None) -> str:
         shared = _shared_credential(access.current_user_sub_or_raise())
     if shared is None or is_personal_oauth(shared):
         raise _McpError(ErrorData(code=INVALID_PARAMS, message=LISTS_NEED_ORG))
-    mine, theirs = ((x.config or {}).get("hub_id") for x in (rc, shared))
-    if mine and theirs and str(mine) != str(theirs):
+    token = _serve(shared)
+    mine = (rc.config or {}).get("hub_id") or _portal_of(access_token_for(rc))
+    theirs = (shared.config or {}).get("hub_id") or _portal_of(token)
+    if not mine or not theirs:
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
+            "Could not confirm that your org's HubSpot connection is on the same portal "
+            "as your personal one (HubSpot did not name the portal): nothing was sent. "
+            "Retry; if it persists, check the org's HubSpot connection in Connectors.")))
+    if str(mine) != str(theirs):
         # Lists of another portal than the person's records: ids would not match.
         raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
             f"Your personal HubSpot connection is on portal {mine}, but your org's "
             f"connection is on portal {theirs}: lists would not hold your records. "
             "Connect HubSpot at org level on the same portal, or paste a private-app "
             "key of your portal.")))
-    return _serve(shared)
-
+    return token
 
 
 # --- the return: the callback hands over, the front completes (`auth/flow.py`) ------
