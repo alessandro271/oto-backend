@@ -46,33 +46,20 @@ def verbe(outil: str, op: Optional[str]) -> str:
     return (texte or "").split("_", 1)[0].lower()
 
 
-def _classe_declaree(outil: str, op: Optional[str]) -> Optional[str]:
-    """La classe que `tools/effets.EFFETS` déclare pour cet appel, ou `None` : un outil
-    déclaré entier (sans op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op
-    non déclarée retombe sur le verbe (#2449 : `minari_analytics` op `users` lit)."""
+def _lit_selon_effets(outil: str, op: Optional[str]) -> bool:
+    """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier (sans
+    op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée : non."""
     from ..tools import effets as effets_declares
     try:
         par_op = effets_declares.classes_par_op(outil)
     except effets_declares.EffetNonDeclare:
-        return None
+        return False
     if None in par_op:
-        return par_op[None]
-    return par_op.get(op) if op else None
+        return par_op[None] == "lire"
+    return bool(op) and par_op.get(op) == "lire"
 
 
-def classer(outil: str, op: Optional[str]) -> str:
-    """`lire`, `ecrire`, `envoyer` ou `detruire` — jamais `lire` sur un verbe inconnu. Un outil
-    servi par le lecteur générique (`tools/decrits.py`) se classe par sa DESCRIPTION (classe,
-    `act`, `effect` : `connectors/descriptions.classe`), jamais par un verbe : une op qu'il ne
-    sert pas lève. Sinon, la déclaration op par op de `tools/effets.EFFETS` d'abord, relue
-    une fois en revue ; le verbe seulement pour ce qu'elle ne déclare pas."""
-    from ..connectors import descriptions
-    decrite = descriptions.classe_d_un_appel(outil, op)
-    if decrite is not None:
-        return decrite
-    declaree = _classe_declaree(outil, op)
-    if declaree is not None:
-        return declaree
+def _par_le_verbe(outil: str, op: Optional[str]) -> str:
     v = verbe(outil, op)
     if v in DESTRUCTION:
         return "detruire"
@@ -81,3 +68,28 @@ def classer(outil: str, op: Optional[str]) -> str:
     if v in LIRE:
         return "lire"
     return "ecrire"
+
+
+def classer_par_verbe(outil: str, op: Optional[str]) -> str:
+    """Le classement sans `EFFETS` : la description d'un outil du lecteur générique, sinon
+    le verbe. Une déclaration `writes` n'est refusée « lit » que sur ce classement-là."""
+    from ..connectors import descriptions
+    decrite = descriptions.classe_d_un_appel(outil, op)
+    return decrite if decrite is not None else _par_le_verbe(outil, op)
+
+
+def classer(outil: str, op: Optional[str]) -> str:
+    """`lire`, `ecrire`, `envoyer` ou `detruire` — jamais `lire` sur un verbe inconnu. Un outil
+    servi par le lecteur générique (`tools/decrits.py`) se classe par sa DESCRIPTION (classe,
+    `act`, `effect` : `connectors/descriptions.classe`), jamais par un verbe : une op qu'il ne
+    sert pas lève. Sinon le verbe, que `tools/effets.EFFETS` (relu op par op en revue) ne
+    peut qu'ASSOUPLIR : une op qu'il déclare `lire` lit (#2449 : `minari_analytics` op
+    `users`) ; il ne rend jamais une op plus stricte que son verbe."""
+    from ..connectors import descriptions
+    decrite = descriptions.classe_d_un_appel(outil, op)
+    if decrite is not None:
+        return decrite
+    classe = _par_le_verbe(outil, op)
+    if classe != "lire" and _lit_selon_effets(outil, op):
+        return "lire"
+    return classe
