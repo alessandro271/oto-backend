@@ -107,3 +107,12 @@ def test_verified_at_absent_quand_la_relecture_ne_vaut_plus(monkeypatch):
     _stub_sources(monkeypatch, lexical=rows)
     out = S.search("u1", 7, "x", now=NOW)
     assert "verified_at" not in out["hits"][0]
+
+
+def test_skills_et_guides_ne_declinent_pas():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    vieux = (now - timedelta(days=900)).isoformat()
+    for kind in ("procedure", "guide"):
+        assert S.facteur_fraicheur({"kind": kind, "updated_at": vieux}, now) == 1.0
+    assert S.facteur_fraicheur({"kind": "page", "updated_at": vieux}, now) == S.FRAICHEUR_PLANCHER

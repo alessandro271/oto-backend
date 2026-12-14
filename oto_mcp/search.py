@@ -60,6 +60,9 @@ _RRF_K = 60
 # un reranker se brancherait ICI, sur `ordered`, avant la coupe.
 FRAICHEUR_DEMI_VIE_JOURS = 180.0
 FRAICHEUR_PLANCHER = 0.6
+# Les skills et les guides sont des règles stables : leur âge ne dit rien de leur
+# justesse, ils ne déclinent jamais (« procédure d'abord »).
+FRAICHEUR_EXEMPTES = frozenset({"procedure", "guide"})
 BONUS_VERIFIEE = 1.2
 # Note et fiche : une source d'UNE ligne, donc toujours au premier rang dès qu'elle
 # passe le seuil — un seuil plus serré que les 0,6 des autres sources, pour qu'elles
@@ -422,7 +425,7 @@ def facteur_fraicheur(hit: dict, now: datetime) -> float:
     `FRAICHEUR_PLANCHER`, × `BONUS_VERIFIEE` si `verifiee`. Sans `updated_at` : 1."""
     u = _instant(hit.get("updated_at"))
     f = 1.0
-    if u is not None:
+    if u is not None and hit.get("kind") not in FRAICHEUR_EXEMPTES:
         age_j = max(0.0, (now - u).total_seconds() / 86400.0)
         f = max(FRAICHEUR_PLANCHER, 0.5 ** (age_j / FRAICHEUR_DEMI_VIE_JOURS))
     return f * BONUS_VERIFIEE if verifiee(hit) else f
