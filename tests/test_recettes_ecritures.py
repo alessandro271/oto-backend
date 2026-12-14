@@ -196,6 +196,8 @@ def test_effets_assouplit_par_la_declaration(outil, op, classe):
     # EFFETS plus contraignant que le verbe : le verbe reste (jamais plus strict).
     ("pennylane_invoice", "update", "ecrire"),
     ("lemlist_lead", "resume", "ecrire"),
+    # Classe jugée sur les arguments (`ingest=true` écrit) : EFFETS n'assouplit pas.
+    ("urba_reglement", "texte", "ecrire"),
 ])
 def test_effets_ne_durcit_jamais(outil, op, classe):
     assert effets.classer(outil, op) == classe

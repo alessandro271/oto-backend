@@ -48,8 +48,11 @@ def verbe(outil: str, op: Optional[str]) -> str:
 
 def _lit_selon_effets(outil: str, op: Optional[str]) -> bool:
     """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier (sans
-    op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée : non."""
+    op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée, ou un outil jugé sur ses arguments (`JUGES`) : non."""
     from ..tools import effets as effets_declares
+    if outil in effets_declares.JUGES:
+        # Sa classe dépend des ARGUMENTS (`urba_reglement` `ingest=true` écrit) : le verbe.
+        return False
     try:
         par_op = effets_declares.classes_par_op(outil)
     except effets_declares.EffetNonDeclare:
