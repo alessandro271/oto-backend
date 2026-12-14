@@ -176,6 +176,26 @@ def test_effets_classe_par_le_verbe(outil, op, classe):
     assert effets.classer(outil, op) == classe
 
 
+@pytest.mark.parametrize("outil,op,classe", [
+    # #2449 : `users` n'est pas un verbe de lecture, mais EFFETS le déclare `lire`.
+    ("minari_analytics", "users", "lire"),
+    ("minari_analytics", "overview", "lire"),
+    # #2361 : les lectures Pennylane aux verbes inconnus.
+    ("pennylane_invoice", "matched_transactions", "lire"),
+    ("pennylane_ledger_entry", "lettered", "lire"),
+    # La déclaration prime aussi quand elle est plus contraignante que le verbe.
+    ("pennylane_invoice", "update", "ecrire"),
+    ("lemlist_lead", "resume", "envoyer"),
+])
+def test_effets_suit_la_declaration_par_op(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+def test_minari_users_se_lit_au_pont_sans_declaration():
+    assert ec.classer_appel("minari_analytics", {"op": "users"}, multiplexe=True) == \
+        ("lire", "minari_analytics:users")
+
+
 @pytest.mark.parametrize("nom", ["slack_act:send", "hubspot_object:create",
                                  "slack_post_message", "notion_act:create_page"])
 def test_une_ecriture_de_connecteur_se_declare(nom):

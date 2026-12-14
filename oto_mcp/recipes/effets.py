@@ -46,15 +46,33 @@ def verbe(outil: str, op: Optional[str]) -> str:
     return (texte or "").split("_", 1)[0].lower()
 
 
+def _classe_declaree(outil: str, op: Optional[str]) -> Optional[str]:
+    """La classe que `tools/effets.EFFETS` déclare pour cet appel, ou `None` : un outil
+    déclaré entier (sans op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op
+    non déclarée retombe sur le verbe (#2449 : `minari_analytics` op `users` lit)."""
+    from ..tools import effets as effets_declares
+    try:
+        par_op = effets_declares.classes_par_op(outil)
+    except effets_declares.EffetNonDeclare:
+        return None
+    if None in par_op:
+        return par_op[None]
+    return par_op.get(op) if op else None
+
+
 def classer(outil: str, op: Optional[str]) -> str:
     """`lire`, `ecrire`, `envoyer` ou `detruire` — jamais `lire` sur un verbe inconnu. Un outil
     servi par le lecteur générique (`tools/decrits.py`) se classe par sa DESCRIPTION (classe,
     `act`, `effect` : `connectors/descriptions.classe`), jamais par un verbe : une op qu'il ne
-    sert pas lève."""
+    sert pas lève. Sinon, la déclaration op par op de `tools/effets.EFFETS` d'abord, relue
+    une fois en revue ; le verbe seulement pour ce qu'elle ne déclare pas."""
     from ..connectors import descriptions
     decrite = descriptions.classe_d_un_appel(outil, op)
     if decrite is not None:
         return decrite
+    declaree = _classe_declaree(outil, op)
+    if declaree is not None:
+        return declaree
     v = verbe(outil, op)
     if v in DESTRUCTION:
         return "detruire"
