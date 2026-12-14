@@ -481,8 +481,9 @@ def register(mcp: FastMCP) -> None:
         page: int = 0,
     ) -> dict:
         """Look up TheirStack ids by name, for the id-based search filters: turn
-        "Software" into an `industry_id` and "Paris" into a location `id`. Free: no
-        record is bought, nothing is billed.
+        "Software" into an `industry_id` and "Paris" into a location `id`. No record
+        is bought, so oto bills nothing (industries: free per TheirStack's spec;
+        locations: a catalog read, not a priced record).
 
         - kind="industries": `query` is matched (case-insensitive) against the industry
           name, hierarchy and description. Use the `industry_id` values in
