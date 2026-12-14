@@ -311,7 +311,7 @@ def test_la_face_mcp_porte_retry_after_dans_ses_donnees():
     except Exception as e:  # noqa: BLE001 — la forme dépend du client : on lit l'erreur
         erreur = getattr(e, "error", None)
         assert erreur is not None, repr(e)
-        assert erreur.data == {"code": "sandbox_busy",
+        assert erreur.data == {"code": "sandbox_busy", "status": 429,
                                "retry_after_seconds": places.ATTENTE_S}
         return
     assert rendu.isError

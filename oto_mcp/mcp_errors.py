@@ -63,6 +63,14 @@ class McpError(_ErreurAmont):
             super().__init__(donnees)
 
 
+class RefusDeCapacite(McpError):
+    """Le refus nommé d'une capacité, levé par son adaptateur MCP
+    (`capabilities/_mcp_adapter.py`) et par lui seul : son `data.code` est le jeton
+    d'un `AuthzDenied`, écrit par nous. C'est à ce type que le journal d'appels
+    reconnaît, dans une chaîne d'exceptions, un code qu'il peut garder même quand il
+    tait le message (`calllog.erreur_journalisable`)."""
+
+
 ErreurAmont = _ErreurAmont
 
-__all__ = ["McpError", "ErreurAmont", "UrlElicitationRequiredError"]
+__all__ = ["McpError", "RefusDeCapacite", "ErreurAmont", "UrlElicitationRequiredError"]
