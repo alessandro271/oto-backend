@@ -271,8 +271,9 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
     l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
     d'une personne."""
-    code = _code_nomme(e)
-    if not _cible_sensible(tool, arguments):
+    sensible = _cible_sensible(tool, arguments)
+    code = _code_nomme(e, sensible=sensible)
+    if not sensible:
         texte = str(e)
         # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
         # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218).
@@ -282,17 +283,33 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
 
 
-def _code_nomme(e: BaseException) -> Optional[str]:
-    """Le code d'un refus nommé : le `data.code` de la première erreur MCP de la chaîne
-    (l'erreur elle-même, ou celle qu'enveloppe le `ToolError` de FastMCP), sinon None.
+#: La forme d'un code nommé : un jeton court, jamais une phrase.
+_CODE_NOMME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _code_nomme(e: BaseException, *, sensible: bool) -> Optional[str]:
+    """Le code d'un refus nommé (`data.code` d'une erreur MCP), s'il a la forme d'un
+    jeton (`_CODE_NOMME`), sinon None.
+
+    Hors appel sensible : la première erreur MCP de la chaîne qui en porte un (celle
+    qu'enveloppe le `ToolError` de FastMCP comprise) — le message est gardé de toute
+    façon. Appel SENSIBLE, dont le journal tait le message : seulement une erreur à nous,
+    l'erreur elle-même (`McpError`) ou, plus bas dans la chaîne, le refus de
+    l'adaptateur des capacités (`RefusDeCapacite`). Jamais une erreur amont, dont le
+    `data.code` peut être du texte libre.
 
     Import local, même raison qu'`error_kind` (ce module est chargé très tôt)."""
     from .error_taxonomy import _chain
-    for x in _chain(e):
+    from .mcp_errors import McpError, RefusDeCapacite
+    for rang, x in enumerate(_chain(e)):
+        if sensible and not (isinstance(x, RefusDeCapacite)
+                             or (rang == 0 and isinstance(x, McpError))):
+            continue
         data = getattr(getattr(x, "error", None), "data", None)
         code = data.get("code") if isinstance(data, dict) else None
-        if isinstance(code, str) and code:
-            return code
+        if code is None:
+            continue
+        return code if isinstance(code, str) and _CODE_NOMME.fullmatch(code) else None
     return None
 
 

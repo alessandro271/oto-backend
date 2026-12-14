@@ -2,8 +2,8 @@
 
 Boucle sur le registre et monte un tool FastMCP par capacité ayant un binding
 `mcp`. Chaque tool applique, avant le handler : validation `Input` → autz →
-handler. L'`AuthzDenied` neutre est traduit en `McpError`. Le schéma du tool
-est aplati (params plats) via `apply_flat_signature`.
+handler. L'`AuthzDenied` neutre est traduit en `McpError` (`RefusDeCapacite`). Le
+schéma du tool est aplati (params plats) via `apply_flat_signature`.
 
 ⚠️ **Ce qui est SYNC part en threadpool, et c'est le point du montage.** FastMCP
 route un `@mcp.tool` sync en threadpool tout seul — mais le tool qu'on monte ici est
@@ -27,7 +27,7 @@ from typing import Optional
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
 from starlette.concurrency import run_in_threadpool
-from ..mcp_errors import McpError
+from ..mcp_errors import RefusDeCapacite
 from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import session_org
@@ -131,8 +131,8 @@ def _make_tool(cap: Capability):
             # l'équivalent MCP de l'en-tête `Retry-After` de la face REST.
             if d.retry_after is not None:
                 donnees["retry_after_seconds"] = d.retry_after
-            raise McpError(ErrorData(code=INVALID_PARAMS, message=d.message or d.code,
-                                     data=donnees))
+            raise RefusDeCapacite(ErrorData(code=INVALID_PARAMS,
+                                            message=d.message or d.code, data=donnees))
         if isinstance(result, NotModified):
             # MCP n'a pas de code d'état : « rien n'a changé » doit être une DONNÉE,
             # sinon une réponse vide se lit comme un résultat vide. On rend le `rev`

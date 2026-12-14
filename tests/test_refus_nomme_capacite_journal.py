@@ -146,3 +146,64 @@ async def test_la_ligne_du_journal_garde_le_code_et_la_categorie(
     assert ligne["ok"] is False
     assert ligne["error"] == f"{code}: {message}"
     assert ligne["error_kind"] == kind
+
+
+# --- Un appel SENSIBLE ne garde qu'un code à nous, en forme de jeton ------------------
+# Le journal d'un appel sensible tait le message et ne garde que la nature de l'erreur.
+# Un `data.code` venu d'ailleurs (une erreur amont, du texte libre, un code trop long)
+# ne doit pas y faire entrer ce que la rédaction devait taire.
+
+SECRET = "Jeanne Martin, née le 02/03/1961"
+
+
+def _sensible(monkeypatch):
+    monkeypatch.setattr(calllog, "_cible_sensible", lambda tool, arguments=None: True)
+    monkeypatch.setattr(calllog, "_nature_tue", lambda tool, arguments=None: "withheld")
+
+
+def _amont(code) -> Exception:
+    """Une erreur MCP qui n'est pas à nous (celle du SDK ou de FastMCP)."""
+    from mcp.types import ErrorData
+    from oto_mcp.mcp_errors import ErreurAmont, McpError
+    if ErreurAmont is McpError:  # pragma: no cover — le SDK n'a pas de base distincte
+        pytest.skip("pas de base d'erreur amont distincte dans ce SDK")
+    try:
+        return ErreurAmont(ErrorData(code=INVALID_PARAMS, message=SECRET,
+                                     data={"code": code}))
+    except TypeError:
+        return ErreurAmont(INVALID_PARAMS, SECRET, {"code": code})
+
+
+@pytest.mark.parametrize("code", [
+    f"refused for {SECRET}",          # une phrase
+    "a" * 65,                          # trop long
+    "Jeanne_Martin",                   # majuscule : pas la forme d'un jeton
+])
+def test_un_code_qui_n_est_pas_un_jeton_ne_passe_pas(monkeypatch, code):
+    _sensible(monkeypatch)
+    from mcp.types import ErrorData
+    erreur = McpError(ErrorData(code=INVALID_PARAMS, message=SECRET, data={"code": code}))
+    texte = calllog.erreur_journalisable("t_sensible", erreur)
+    assert texte == "withheld: McpError (message withheld)"
+    assert "Jeanne" not in texte and "aaaa" not in texte
+
+
+def test_le_code_d_une_erreur_amont_ne_passe_pas(monkeypatch):
+    _sensible(monkeypatch)
+    amont = _amont("patient_jeanne_martin")
+    try:
+        raise ToolError("Error calling tool 't_sensible'") from amont
+    except ToolError as enveloppe:
+        texte = calllog.erreur_journalisable("t_sensible", enveloppe)
+    assert texte == "withheld: ToolError (message withheld)"
+    assert "jeanne" not in texte.lower()
+
+
+def test_le_code_d_un_refus_de_capacite_passe_meme_enveloppe(monkeypatch):
+    erreur = _refus_servi(monkeypatch, 504, "recipe_timeout", SECRET)
+    _sensible(monkeypatch)
+    try:
+        raise ToolError(f"Error calling tool 't_sensible': {erreur}") from erreur
+    except ToolError as enveloppe:
+        texte = calllog.erreur_journalisable("t_sensible", enveloppe)
+    assert texte == "withheld: recipe_timeout (message withheld)"
