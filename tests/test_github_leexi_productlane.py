@@ -730,3 +730,13 @@ def test_leexi_get_a_plat_aussi():
     assert "transcript" not in out and out["uuid"] == "c-1"
     assert "transcript" in plat, "l'original n'est pas modifié"
     assert _sans_transcript_mots({"data": {"uuid": "x"}}) == {"data": {"uuid": "x"}}
+
+
+@pytest.mark.parametrize("paragraphes", ["absent", None, [], ""])
+def test_leexi_get_garde_les_mots_sans_paragraphes(paragraphes):
+    appel = {"uuid": "c-2", "transcript": [{"word": "Bonjour.", "start": 0.1, "end": 0.6}]}
+    if paragraphes != "absent":
+        appel["simple_transcript"] = paragraphes
+    with _with("oto.tools.leexi.client.LeexiClient", _Fake(retour={"data": appel})):
+        out = _call("leexi", "leexi_calls", op="get", call_uuid="c-2")
+    assert out == {"data": appel}, "sans paragraphes, les mots sont le seul texte"

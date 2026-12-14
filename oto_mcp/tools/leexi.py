@@ -81,11 +81,14 @@ _HINT_MOTS = ("Word-level `transcript` (per-word timestamps) omitted; the paragr
 
 
 def _sans_transcript_mots(payload: Any) -> Any:
-    """`op='get'` without the word-level `transcript` (flat call or `{"data": {...}}`)."""
+    """`op='get'` without the word-level `transcript` (flat call or `{"data": {...}}`).
+
+    Dropped ONLY when a non-empty `simple_transcript` carries the text: a call whose
+    paragraphs are missing or empty keeps its word-level transcript, the only text left."""
     if not isinstance(payload, dict):
         return payload
     appel = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    if "transcript" not in appel:
+    if "transcript" not in appel or not appel.get("simple_transcript"):
         return payload
     allege = {k: v for k, v in appel.items() if k != "transcript"}
     out = {**payload, "data": allege} if appel is not payload else allege
@@ -204,7 +207,8 @@ def register(mcp: FastMCP) -> None:
 
         This is where you find what was SAID: `op='get'` returns the call with
         its topics and paragraph transcript (`simple_transcript`; the word-level
-        `transcript` only with `with_word_transcript=True`), whereas
+        `transcript` only with `with_word_transcript=True`, or when the
+        paragraphs are missing), whereas
         `op='search'` returns a light view: the heavy columns (`prompts`,
         `chapters`, `tasks`, `mentioned_tasks`, `scorecards`, `feedbacks`) come
         back as their size (`<key>_length`), named in `projection.omitted`.
@@ -240,7 +244,8 @@ def register(mcp: FastMCP) -> None:
                 (`simple_transcript`, served whole: heavy response).
             with_word_transcript: op='get' — also return the word-level
                 `transcript` (per-word timestamps; several times heavier, same
-                text as `simple_transcript`). Off by default.
+                text as `simple_transcript`). Off by default; kept anyway
+                when `simple_transcript` is missing or empty.
             fields: op='search' — a LIST of keys kept on each call (`uuid`
                 always kept), `["*"]` for every column. op='create' — the call
                 body, an OBJECT (direction, external_id, performed_at,
