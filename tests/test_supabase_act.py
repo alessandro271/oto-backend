@@ -5,10 +5,13 @@ What this file locks:
      parameter, never spliced into the SQL;
   2. the refusals: an argument the op does not use, no rows, no/empty `match`, upsert
      without its conflict columns, a bad project ref, an identifier that tries to escape;
-  3. `execute_sql`: one statement, UPDATE/DELETE without WHERE and TRUNCATE refused —
-     the scanner reads past strings, dollar-quotes and comments;
-  4. `dry_run` writes nothing (update/delete count read-only);
-  5. the gates that are ours: `ACTE`, and the `read` access level — the default — does
+  3. the connection's reach: only the projects it lists (none listed, none open), only
+     `public` and the schemas it opens, for the table ops and `execute_sql` alike;
+  4. `execute_sql` goes through the statement check (`_supabase_sql`, its own file
+     `test_supabase_sql.py`), and so does the SQL the table ops build;
+  5. `dry_run` writes nothing (update/delete count read-only);
+  6. a Supabase error body is cut, JSON or text;
+  7. the gates that are ours: `ACTE`, and the `read` access level — the default — does
      not cover any op; the values leave masked in the log.
 The request body itself is tested client-side, in the connectors lib.
 """
@@ -19,10 +22,28 @@ import pytest
 from oto_mcp.mcp_errors import McpError
 
 REF = "abcdefghijklmnopqrst"
+OTHER = "tsrqponmlkjihgfedcba"
+
+
+class _Resolved:
+    """What `access.resolve_credential` returns: the vault's key, the `meta` as config."""
+
+    def __init__(self, key, config=None):
+        self.key, self.config = key, config or {}
 
 
 @pytest.fixture
-def calls(monkeypatch):
+def connection(monkeypatch):
+    """The Supabase connection's non-secret fields; a test changes them in place."""
+    config = {"projects": REF, "schemas": "crm"}
+    monkeypatch.setattr("oto_mcp.access.resolve_credential",
+                        lambda provider, want="auto", account=None:
+                        _Resolved("sbp_x", config))
+    return config
+
+
+@pytest.fixture
+def calls(monkeypatch, connection):
     seen = []
 
     def fake(project_ref, query, parameters=None, read_only=False, token=None):
@@ -34,7 +55,6 @@ def calls(monkeypatch):
 
     # `raising=False`: the shared venv may carry a lib tag older than `run_query`.
     monkeypatch.setattr("oto.tools.supabase.client.run_query", fake, raising=False)
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key", lambda service: ("sbp_x", None))
     return seen
 
 
@@ -106,6 +126,16 @@ def test_identifiers_are_quoted_not_spliced(calls):
     assert '"x""; drop table y; --"' in q and '"a""b"' in q
 
 
+def test_the_built_sql_goes_through_the_statement_check(calls, monkeypatch):
+    from oto_mcp.tools import _supabase_sql
+
+    seen = []
+    real = _supabase_sql.check
+    monkeypatch.setattr(_supabase_sql, "check", lambda q, s: seen.append(q) or real(q, s))
+    _act(op="update_rows", table="leads", values={"a": 1}, match={"id": 1}, dry_run=True)
+    assert [q.split()[0] for q in seen] == ["SELECT", "UPDATE"]
+
+
 # --- refusals -----------------------------------------------------------------
 
 @pytest.mark.parametrize("kw,match", [
@@ -134,32 +164,72 @@ def test_too_many_rows_refused(calls):
              rows=[{"a": i} for i in range(51)])
 
 
+# --- the connection's reach -----------------------------------------------------
+
+def test_no_project_listed_opens_none(calls, connection):
+    connection["projects"] = ""
+    _refused("no Supabase project is open to writes", op="delete_rows", table="t",
+             match={"id": 1})
+    assert calls == []
+
+
+def test_a_project_outside_the_list_is_refused(calls, connection):
+    connection["projects"] = f"{REF}, abcdabcdabcdabcdabcd"
+    _refused(f"project {OTHER} is not open to writes", project_ref=OTHER,
+             op="execute_sql", query="select 1")
+    assert calls == []
+    _act(op="execute_sql", query="select 1")
+    assert calls[0]["ref"] == REF
+
+
+@pytest.mark.parametrize("schema", ["auth", "storage", "other"])
+def test_a_table_op_in_a_schema_not_open_is_refused(calls, schema):
+    _refused(f"schema '{schema}' is not open", op="insert_rows", schema=schema, table="t",
+             rows=[{"a": 1}])
+    assert calls == []
+
+
+def test_a_reserved_schema_in_the_connection_is_refused(calls, connection):
+    connection["schemas"] = "crm, auth"
+    _refused("cannot be opened", op="execute_sql", query="select 1")
+    assert calls == []
+
+
+def test_a_query_in_a_schema_not_open_is_refused(calls):
+    _refused("schema auth, which is not open", op="execute_sql",
+             query="select id from auth.users where true")
+    assert calls == []
+
+
 # --- execute_sql --------------------------------------------------------------
 
 @pytest.mark.parametrize("q", [
-    "alter table leads add column score int",
-    "update leads set n = $1 where id = $2;",
-    "delete from leads where id = 1 -- ; truncate",
-    "insert into t (a) values ('x; delete from y')",
-    "select $tag$ ; update t set a=1 $tag$",
-    "with d as (delete from t where id = 1 returning *) select count(*) from d",
+    "update public.leads set n = $1 where id = $2;",
+    "delete from crm.leads where id = 1 -- ; truncate",
+    "insert into public.t (a) values ('x; delete from y')",
+    "select count(*) from public.leads where created_at > now() - interval '7 days'",
 ])
-def test_execute_sql_accepts_one_filtered_statement(calls, q):
+def test_execute_sql_accepts_one_row_statement(calls, q):
     _act(op="execute_sql", query=q, parameters=[1, 2])
     assert calls[0]["query"] == q and calls[0]["parameters"] == [1, 2]
 
 
 @pytest.mark.parametrize("q,match", [
-    ("delete from leads", "DELETE without WHERE"),
-    ("UPDATE leads SET n = 0", "UPDATE without WHERE"),
-    ("update t set a = 'where'", "UPDATE without WHERE"),
-    ("truncate leads", "TRUNCATE is refused"),
-    ("select 1; delete from t where true", "ONE statement"),
-    ("insert into t values ('x)", "unterminated"),
+    ("alter table public.leads add column score int", "not ALTER TABLE"),
+    ("delete from public.leads", "DELETE without WHERE"),
+    ("UPDATE public.leads SET n = 0", "UPDATE without WHERE"),
+    ("truncate public.leads", "not TRUNCATE"),
+    ("select 1; delete from public.t where true", "ONE statement"),
+    ("insert into public.t values ('x)", "not a valid Postgres statement"),
     ("  ;  ", "no statement"),
 ])
 def test_execute_sql_refusals(calls, q, match):
     _refused(match, op="execute_sql", query=q)
+    assert calls == []
+
+
+def test_execute_sql_needs_a_query(calls):
+    _refused("needs query", op="execute_sql")
     assert calls == []
 
 
@@ -179,7 +249,7 @@ def test_dry_run_insert_calls_nothing(calls):
     assert calls == []
 
 
-def test_upstream_sql_error_is_named(monkeypatch):
+def test_upstream_sql_error_is_named(monkeypatch, connection):
     from oto.tools.common.errors import UpstreamHTTPError
 
     def boom(*a, **k):
@@ -187,8 +257,21 @@ def test_upstream_sql_error_is_named(monkeypatch):
                                 service="supabase")
 
     monkeypatch.setattr("oto.tools.supabase.client.run_query", boom, raising=False)
-    monkeypatch.setattr("oto_mcp.access.resolve_api_key", lambda service: ("sbp_x", None))
-    _refused("does not exist", op="execute_sql", query="select * from nope")
+    _refused("does not exist", op="execute_sql", query="select * from public.nope")
+
+
+@pytest.mark.parametrize("body", ["x" * 5000, {"message": "x" * 5000}])
+def test_upstream_error_body_is_cut_text_or_json(monkeypatch, connection, body):
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp.tools.supabase_act import MAX_ERROR_CHARS
+
+    def boom(*a, **k):
+        raise UpstreamHTTPError(400, body, service="supabase")
+
+    monkeypatch.setattr("oto.tools.supabase.client.run_query", boom, raising=False)
+    with pytest.raises(McpError) as e:
+        _act(op="execute_sql", query="select 1")
+    assert len(e.value.error.message) <= len("Supabase 400: ") + MAX_ERROR_CHARS
 
 
 # --- our gates ----------------------------------------------------------------

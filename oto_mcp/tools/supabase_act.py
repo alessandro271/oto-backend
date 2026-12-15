@@ -1,4 +1,4 @@
-"""Supabase — EVERY write, in one tool: `supabase_act` (14/12/2026).
+"""Supabase — the ROW writes, in one tool: `supabase_act` (14/12/2026).
 
 `tools/supabase.py` only reads (projects, auth config, logs) and stays that way: the
 writes live in their OWN tool, because an MCP client authorizes TOOLS, not ops (`ACTE`,
@@ -9,21 +9,30 @@ Same credential as the reads — the Management API PAT (`sbp_…`) — and one 
 project's privileged role: Row Level Security does NOT apply. No PostgREST: it would need
 a second credential (the project's service key).
 
+Decided 15/12/2026: the tool writes ROWS, never the structure or the rights of the
+database. Every statement it sends — the one `execute_sql` receives and the ones the
+table ops build — goes through `_supabase_sql.check`, which judges Postgres's own parse
+tree: one SELECT, INSERT, UPDATE or DELETE, no write hidden in a CTE, no SELECT INTO,
+UPDATE/DELETE with a WHERE, tables in an open schema, functions from a list of usual
+side-effect-free ones.
+
 - `insert_rows` / `upsert_rows`: rows into a table; `upsert_rows` names its conflict
   columns (`on_conflict`), the other given columns are updated.
 - `update_rows`: `values` on the rows equal to `match` (required, non-empty).
 - `delete_rows`: the rows equal to `match` (required, non-empty) — never a whole table.
-- `execute_sql`: ONE statement, values bound by `parameters` ($1, $2…). An UPDATE or
-  DELETE without WHERE, and TRUNCATE, are refused: a mass delete goes through a filter.
+- `execute_sql`: ONE statement on rows, values bound by `parameters` ($1, $2…).
 
 The table ops never splice a value into the SQL: the identifiers are quoted, the values
 travel as ONE JSON parameter read through `json_populate_record(set)` typed by the table's
 own row type, so Postgres casts each value to its column's type.
 
-⚠️ Gates: the org's access level (`providers/supabase.ACCESS_LEVELS`): `read` — the
-DEFAULT, so every PAT installed while Supabase was read-only keeps reading — serves none of
-these ops; an org admin sets `full`. Then the MCP client's confirmation (`ACTE`). The real
-boundary is the PAT's owner: a Management API token reaches every project they can.
+⚠️ Gates, in order: the org's access level (`providers/supabase.ACCESS_LEVELS`): `read` —
+the DEFAULT, so every PAT installed while Supabase was read-only keeps reading — serves
+none of these ops; an org admin sets `full`. Then the connection's own reach, set by
+whoever sets the PAT (non-secret fields, `providers/supabase.py`): the PROJECTS open to
+writes — none listed, none open, since a Management API token reaches every project of
+its owner — and the schemas open besides `public`, Supabase's own never among them. Then
+the MCP client's confirmation (`ACTE`).
 
 `dry_run=True` runs every check and returns the SQL it WOULD run without running it; for
 `update_rows` / `delete_rows` it also counts, read-only, the rows `match` selects today.
@@ -39,6 +48,7 @@ from mcp.types import INVALID_PARAMS, ErrorData
 
 from .. import access
 from ..mcp_errors import McpError
+from . import _supabase_sql as policy
 from .lecture import ACTE
 
 _OPS = ("insert_rows", "upsert_rows", "update_rows", "delete_rows", "execute_sql")
@@ -57,6 +67,12 @@ _USES: dict[str, tuple[str, ...]] = {
 MAX_ROWS = 50
 #: Rows echoed back in the answer at most; `count` always says how many there were.
 MAX_RETURNED = 50
+#: Characters of a Supabase error body kept in the message, JSON or text alike.
+MAX_ERROR_CHARS = 800
+
+#: The connection's non-secret fields (`providers/supabase.py`, kept in `meta`).
+PROJECTS_FIELD = "projects"
+SCHEMAS_FIELD = "schemas"
 
 
 def _bad(msg: str) -> McpError:
@@ -72,89 +88,40 @@ def _ident(name: Optional[str], what: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _table(schema: Optional[str], table: Optional[str]) -> str:
-    return f"{_ident(schema or 'public', 'schema')}.{_ident(table, 'table')}"
+def _table(schema: Optional[str], table: Optional[str], open_schemas: frozenset[str]) -> str:
+    """`"schema"."table"`, the schema one the connection opens (`public` by default)."""
+    name = policy.PUBLIC if schema is None else schema
+    if name not in open_schemas:
+        raise _bad(f"schema {name!r} is not open to this tool (open: "
+                   f"{', '.join(sorted(open_schemas))}); an org admin opens a schema of its "
+                   "own in the Supabase connection")
+    return f"{_ident(name, 'schema')}.{_ident(table, 'table')}"
+
+
+def _project_open(project_ref: str, config: dict) -> None:
+    """The project is one the connection lists — none listed, none open."""
+    listed = policy.names(config.get(PROJECTS_FIELD))
+    if not listed:
+        raise _bad("no Supabase project is open to writes: an org admin lists the project "
+                   "refs this tool may write to in the Supabase connection (field "
+                   "'Projects open to writes')")
+    if project_ref not in listed:
+        raise _bad(f"project {project_ref} is not open to writes (open: {', '.join(listed)}); "
+                   "an org admin adds it in the Supabase connection")
+
+
+def _checked(sql: str, open_schemas: frozenset[str], what: str) -> str:
+    try:
+        policy.check(sql, open_schemas)
+    except policy.Refused as e:
+        raise _bad(f"{what}: {e}") from None
+    return sql
 
 
 def _columns(d: dict, what: str) -> list[str]:
     if not isinstance(d, dict) or not d:
         raise _bad(f"{what} must be a non-empty object {{column: value}}")
     return list(d)
-
-
-# --- execute_sql: one statement, no unfiltered mass write ---------------------
-
-_DOLLAR = re.compile(r"\$([A-Za-z_][A-Za-z_0-9]*)?\$")
-
-
-def _code_only(sql: str) -> str:
-    """`sql` with its strings, quoted identifiers, dollar-quoted bodies and comments
-    blanked to spaces — what is left is the statement's own words and punctuation."""
-    out, i, n = [], 0, len(sql)
-    while i < n:
-        c = sql[i]
-        if c == "-" and sql.startswith("--", i):
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
-            out.append(" ")
-        elif c == "/" and sql.startswith("/*", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if sql.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif sql.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            if depth:
-                raise _bad("execute_sql: unterminated /* comment")
-            i = j
-            out.append(" ")
-        elif c in ("'", '"'):
-            j = i + 1
-            while True:
-                j = sql.find(c, j)
-                if j < 0:
-                    raise _bad(f"execute_sql: unterminated {c} quote")
-                if sql.startswith(c * 2, j):
-                    j += 2
-                    continue
-                break
-            i = j + 1
-            out.append(" ")
-        elif c == "$" and (m := _DOLLAR.match(sql, i)):
-            tag = m.group(0)
-            j = sql.find(tag, m.end())
-            if j < 0:
-                raise _bad(f"execute_sql: unterminated {tag} quote")
-            i = j + len(tag)
-            out.append(" ")
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
-def _check_statement(query: Optional[str]) -> str:
-    if not isinstance(query, str) or not query.strip():
-        raise _bad("op='execute_sql' needs query")
-    code = _code_only(query).strip()
-    body = code.rstrip(";").strip()
-    if not body:
-        raise _bad("execute_sql: query holds no statement")
-    if ";" in body:
-        raise _bad("execute_sql: ONE statement per call (split them, each one confirmed)")
-    words = body.lower().split()
-    first = words[0]
-    if first == "truncate":
-        raise _bad("execute_sql: TRUNCATE is refused — delete_rows with a match, or a "
-                   "DELETE with a WHERE")
-    # A data-modifying CTE (`WITH d AS (DELETE …)`) is checked on its own words too.
-    for verb in ("update", "delete"):
-        if verb in words and not re.search(r"\bwhere\b", body, re.IGNORECASE):
-            raise _bad(f"execute_sql: {verb.upper()} without WHERE is refused — a mass "
-                       "write goes through a filter (WHERE true if you truly mean every row)")
-    return query
 
 
 # --- the table ops, as one parameterised statement each -------------------------
@@ -216,20 +183,16 @@ def _answer(op: str, rows: list) -> dict:
 def register(mcp: FastMCP) -> None:
     from oto.tools.supabase import client as sb
 
-    def _token() -> str:
-        key, _ = access.resolve_api_key("supabase")
-        return key
-
-    def _run(project_ref: str, query: str, parameters: Optional[list],
+    def _run(token: str, project_ref: str, query: str, parameters: Optional[list],
              read_only: bool = False) -> list:
         from oto.tools.common.errors import UpstreamHTTPError
 
         try:
             return sb.run_query(project_ref, query, parameters=parameters,
-                                read_only=read_only, token=_token())
+                                read_only=read_only, token=token)
         except UpstreamHTTPError as e:
-            body = e.body if isinstance(e.body, str) else json.dumps(e.body)[:800]
-            raise _bad(f"Supabase {e.status_code}: {body}") from None
+            body = e.body if isinstance(e.body, str) else json.dumps(e.body, default=str)
+            raise _bad(f"Supabase {e.status_code}: {body[:MAX_ERROR_CHARS]}") from None
 
     @mcp.tool(annotations=ACTE)
     def supabase_act(
@@ -245,9 +208,15 @@ def register(mcp: FastMCP) -> None:
         parameters: Optional[list] = None,
         dry_run: bool = False,
     ) -> Any:
-        """⚠️ WRITES into a Supabase project's Postgres database, as its privileged role
-        (Row Level Security does NOT apply). Reading the projects is
-        `supabase_list_projects`; prepare with dry_run=true and show it first.
+        """⚠️ WRITES rows into a Supabase project's Postgres database, as its privileged
+        role (Row Level Security does NOT apply). Rows only: the structure and the rights
+        of the database (tables, columns, indexes, roles, grants, settings) stay out of
+        reach. Reading the projects is `supabase_list_projects`; prepare with
+        dry_run=true and show it first.
+
+        Reach, set in the org's Supabase connection: only the projects it lists as open to
+        writes (none listed = none open), and only the `public` schema plus the schemas it
+        opens (Supabase's own schemas — auth, storage… — never).
 
         `op`:
         - "insert_rows" (`table`, `rows`; optional `schema`, default "public"): inserts
@@ -261,9 +230,14 @@ def register(mcp: FastMCP) -> None:
           `match` is required and non-empty.
         - "delete_rows" (`table`, `match`): deletes the rows equal to `match` (required,
           non-empty — never a whole table).
-        - "execute_sql" (`query`; optional `parameters` bound to $1, $2…): ONE statement
-          (DDL, DML, a function call). UPDATE/DELETE without WHERE and TRUNCATE are
-          refused. Put values in `parameters`, never in the query text.
+        - "execute_sql" (`query`; optional `parameters` bound to $1, $2…): ONE SELECT,
+          INSERT, UPDATE or DELETE, read by Postgres's own parser. Tables are qualified
+          by their schema (public.leads). Refused: any other statement (CREATE, ALTER,
+          DROP, TRUNCATE, GRANT, roles, settings, COPY…), a CTE that writes, SELECT INTO,
+          row locks (FOR UPDATE), UPDATE or DELETE without WHERE (WHERE true means every
+          row), a schema not open, a function outside the usual side-effect-free ones
+          (text, numbers, dates, JSON, arrays, aggregates). Put values in `parameters`,
+          never in the query text.
 
         Answer: `count` (rows written / returned) and up to 50 of them (`rows`).
         dry_run=true returns the SQL and parameters it would run without running them;
@@ -276,14 +250,14 @@ def register(mcp: FastMCP) -> None:
         Args:
             op: the write to make.
             project_ref: the project ref (20 lowercase letters), from
-                supabase_list_projects.
+                supabase_list_projects; one the connection opens to writes.
             table: table name (table ops).
-            schema: schema name, default "public".
+            schema: schema name, default "public"; another one must be open.
             rows: insert_rows / upsert_rows — the rows, [{column: value}].
             on_conflict: upsert_rows — the conflict columns, e.g. ["id"] or ["email"].
             values: update_rows — {column: new value}.
             match: update_rows / delete_rows — {column: value} every targeted row equals.
-            query: execute_sql — one SQL statement.
+            query: execute_sql — one SELECT, INSERT, UPDATE or DELETE.
             parameters: execute_sql — values bound to $1, $2… in query.
             dry_run: check everything and return the SQL, without writing.
         """
@@ -299,11 +273,21 @@ def register(mcp: FastMCP) -> None:
             if name not in _USES[op] and v is not None:
                 raise _bad(f"op='{op}' does not use {name}")
 
+        rc = access.resolve_credential("supabase", want="auto")
+        config = rc.config or {}
+        _project_open(project_ref, config)
+        try:
+            open_schemas = policy.schemas_open(config.get(SCHEMAS_FIELD))
+        except policy.Refused as e:
+            raise _bad(str(e)) from None
+
         count_sql: Optional[str] = None
         if op == "execute_sql":
-            sql, params = _check_statement(query), parameters
+            if not isinstance(query, str) or not query.strip():
+                raise _bad("op='execute_sql' needs query")
+            sql, params = _checked(query, open_schemas, "execute_sql"), parameters
         else:
-            t = _table(schema, table)
+            t = _table(schema, table, open_schemas)
             if op in ("insert_rows", "upsert_rows"):
                 if not isinstance(rows, list) or not rows:
                     raise _bad(f"op='{op}' needs rows, a non-empty list of {{column: value}}")
@@ -326,13 +310,15 @@ def register(mcp: FastMCP) -> None:
                 else:
                     sql = _delete_sql(t, match)
                     params = [json.dumps(match, default=str)]
-                count_sql = _count_sql(t, match)
+                count_sql = _checked(_count_sql(t, match), open_schemas, f"op='{op}'")
+            # The SQL built here goes through the same check as a query received.
+            _checked(sql, open_schemas, f"op='{op}'")
 
         if dry_run:
             out: dict = {"dry_run": True, "op": op, "project_ref": project_ref,
                          "query": sql, "parameters": params}
             if count_sql is not None:
-                n = _run(project_ref, count_sql, [params[-1]], read_only=True)
+                n = _run(rc.key, project_ref, count_sql, [params[-1]], read_only=True)
                 out["would_affect"] = (n[0] or {}).get("n") if n else 0
             return out
-        return _answer(op, _run(project_ref, sql, params))
+        return _answer(op, _run(rc.key, project_ref, sql, params))
