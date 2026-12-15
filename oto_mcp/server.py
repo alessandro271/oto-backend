@@ -976,18 +976,11 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
         ToolCallLogger(_calllog_sink, server="oto", identity=_calllog_identity)
     )
 
-    # Le tampon de compatibilité (`deprecations`) : une ancienne forme d'argument
-    # allumée sur l'instance est traduite ICI — sous le journal (l'appel traduit y a sa
-    # ligne et sa trace), après le contexte de l'appel (org, run). Cf. `middleware/compat`.
-    from .middleware.compat import CompatMiddleware
-    instance.add_middleware(CompatMiddleware())
-
     # Les LECTURES SENSIBLES (#2029, `lectures_sensibles/garde.py`) : la garde avant
     # l'appel d'un outil marqué (direct, admin de l'org de l'appel) et le journal écrit
     # AVANT de rendre. Sous le journal d'appels (le refus y a sa ligne, le `call_uid`
-    # du geste relie les deux journaux) et sous le tampon de compatibilité (la garde lit
-    # les arguments traduits) ; au-dessus du délai et de Sentry (un appel coupé n'écrit
-    # rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
+    # du geste relie les deux journaux) ; au-dessus du délai et de Sentry (un appel
+    # coupé n'écrit rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
     from .middleware.lecture_sensible import LectureSensibleMiddleware
     instance.add_middleware(LectureSensibleMiddleware())
 
@@ -1232,11 +1225,6 @@ def main():
     # `egress.verifier_reglages`.
     from . import egress
     egress.verifier_reglages()
-
-    # Les réglages du tampon de compatibilité (`OTO_MCP_COMPAT_*`) : une valeur
-    # illisible refuse le démarrage ici. Cf. `deprecations.verifier_reglages`.
-    from . import deprecations
-    deprecations.verifier_reglages()
 
     # Le trousseau du coffre : les modes de clé sont DÉCLARÉS (plate, Key Manager) ; une
     # déclaration incohérente, aucune clé, ou Key Manager injoignable refuse le démarrage

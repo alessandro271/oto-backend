@@ -30,7 +30,7 @@ from starlette.routing import Route
 
 logger = logging.getLogger(__name__)
 
-from .. import client_trace, deprecations, geste
+from .. import client_trace, geste
 from ..auth import hooks as auth_hooks
 from ..datastore.errors import (CODE_TABLEAU_PAR_NOM, est_un_nom_de_tableau,
                                refus_tableau_par_nom)
@@ -141,8 +141,7 @@ def _make_handler(cap: Capability, binding, verifier, authenticate, json_respons
                 f"Octet NUL refusé dans le(s) paramètre(s) : "
                 f"{', '.join(repr(c) for c in avec_nul)}.")
         # Même refus pour un paramètre de CHEMIN (`/rows/%00/claim`) : la valeur part au
-        # SQL comme celle d'un filtre — et avant le tampon `deprecations`, qui lit la
-        # base avec l'adresse du chemin. Le corps, lui, est jugé par `read_json_body`.
+        # SQL comme celle d'un filtre. Le corps, lui, est jugé par `read_json_body`.
         chemin_nul = sorted(ph for ph, v in request.path_params.items()
                             if isinstance(v, str) and "\x00" in v)
         if chemin_nul:
@@ -183,17 +182,6 @@ def _make_handler(cap: Capability, binding, verifier, authenticate, json_respons
         for ph, value in request.path_params.items():
             field = (binding.path_map or {}).get(ph, ph)
             data[field] = value
-        # Le tampon de compatibilité (`deprecations`) : une ancienne forme d'argument
-        # allumée sur l'instance — un tableau désigné par son NOM, dans le chemin ou un
-        # champ déclaré du corps — est traduite ICI, avant le handler, par la même
-        # fonction que la face MCP (`middleware/compat`).
-        surface = cap.mcp or cap.key
-        if deprecations.a_traduire(surface, data):
-            from starlette.concurrency import run_in_threadpool
-            try:
-                await run_in_threadpool(deprecations.traduire_arguments, surface, data, sub)
-            except deprecations.TableauIntrouvable as e:
-                return json_error(request, 404, "datastore_not_found", str(e))
         # Un tableau désigné par son NOM dans le chemin est refusé (08/11/2026), avant
         # tout handler : le même code et la même phrase sur toutes les routes
         # `/api/datastores/{datastore}/…`, aucun repli.

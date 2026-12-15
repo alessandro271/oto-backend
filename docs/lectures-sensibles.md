@@ -77,7 +77,7 @@ Un seul code pour les trois chemins qui exécutent un outil :
 
 | Chemin | Où |
 | --- | --- |
-| MCP direct | `middleware/lecture_sensible.py`, sous `ToolCallLogger` et le tampon de compatibilité, au-dessus du délai d'outil et de Sentry |
+| MCP direct | `middleware/lecture_sensible.py`, sous `ToolCallLogger`, au-dessus du délai d'outil et de Sentry |
 | `oto_call` (et tout ce qui passe par `executer_cible`) | `tools/meta.executer_cible`, après les gardes d'activation et de niveau d'accès |
 | REST (`POST /api/me/tools/{name}/call`) | `capabilities/tools_me._call`, avant tout le reste |
 
