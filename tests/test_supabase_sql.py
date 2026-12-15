@@ -209,7 +209,7 @@ def test_functions_outside_the_list_are_refused(q, fn):
 
 def test_an_operator_from_another_schema_is_refused():
     _refused("select * from public.leads where a operator(public.===) b",
-             "operator public.===")
+             "public.===: only Postgres's own operators")
 
 
 def test_the_function_list_holds_no_side_effect_function():
@@ -220,3 +220,77 @@ def test_the_function_list_holds_no_side_effect_function():
 def test_names_splits_on_commas_semicolons_and_blanks():
     assert names(" a, b ;c\nd ") == ["a", "b", "c", "d"]
     assert names(None) == [] and names("") == [] and names(["a", " b "]) == ["a", "b"]
+
+
+# --- what is sent ----------------------------------------------------------------
+
+@pytest.mark.parametrize("q,sent", [
+    ("select lower(name) from public.leads", "select pg_catalog.lower(name) from public.leads"),
+    ('select "upper"(name), count(*) from public.leads',
+     'select pg_catalog."upper"(name), pg_catalog.count(*) from public.leads'),
+    ("select 'é' || lower(name) from public.leads",
+     "select 'é' || pg_catalog.lower(name) from public.leads"),
+    ("select pg_catalog.lower(name) from public.leads",
+     "select pg_catalog.lower(name) from public.leads"),
+    ("select $1::uuid, text 'a', 1::int", "select $1::pg_catalog.uuid, pg_catalog.text 'a', 1::int"),
+    ("select * from pg_catalog.json_to_recordset($1::json) as r(a uuid)",
+     "select * from pg_catalog.json_to_recordset($1::json) as r(a pg_catalog.uuid)"),
+    ("select null::public.leads", "select null::public.leads"),
+])
+def test_functions_and_types_are_sent_qualified(q, sent):
+    assert check(q, OPEN).sql == sent
+
+
+def test_the_sent_text_passes_the_check_unchanged():
+    sent = check("select lower(name), $1::uuid from public.leads", OPEN).sql
+    assert check(sent, OPEN).sql == sent
+
+
+@pytest.mark.parametrize("q,expected", [
+    ("select 'x'::public.leads", "type public.leads"),
+    ("select cast('x' as crm.status)", "type crm.status"),
+    ("select * from pg_catalog.json_to_recordset($1::json) as r(a crm.status)",
+     "type crm.status"),
+    ("select null::auth.users", "type auth.users"),
+])
+def test_types_outside_pg_catalog_are_refused(q, expected):
+    _refused(q, expected)
+
+
+# --- attribute names ------------------------------------------------------------
+
+@pytest.mark.parametrize("q,attributes", [
+    ("select id from public.leads where n > 1", set()),
+    ("select l.id, l.score from public.leads l", {"id", "score"}),
+    ("select (l).score from public.leads l", {"score"}),
+    ("select public.leads.score from public.leads", {"leads", "score"}),
+    ("update public.leads l set n = 1 where l.id = 2", {"id"}),
+])
+def test_attribute_names_are_returned_for_the_lookup(q, attributes):
+    assert check(q, OPEN).attributes == attributes
+
+
+# --- names qualified by a schema ----------------------------------------------------
+
+@pytest.mark.parametrize("q", [
+    "select * from public.leads where id = any(select id from crm.ids) "
+    "and n operator(crm.<) all (select n from crm.ids)",
+    "select name collate crm.c from public.leads",
+    "select * from public.leads tablesample crm.m (10)",
+    "insert into public.leads (email) values ($1) on conflict (email crm.ops) do nothing",
+])
+def test_operator_collation_and_method_names_from_another_schema_are_refused(q):
+    _refused(q, "only Postgres's own operators, operator classes, collations and methods")
+
+
+def test_order_by_using_is_refused():
+    _refused("select * from public.leads order by n using <", "ORDER BY … USING")
+
+
+@pytest.mark.parametrize("q", [
+    "select * from public.leads where n operator(pg_catalog.<) 3",
+    "select name collate pg_catalog.\"C\" from public.leads",
+    "select * from public.leads tablesample system (10)",
+])
+def test_pg_catalog_names_pass(q):
+    check(q, OPEN)

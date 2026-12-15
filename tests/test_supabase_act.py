@@ -8,7 +8,9 @@ What this file locks:
   3. the connection's reach: only the projects it lists (none listed, none open), only
      `public` and the schemas it opens, for the table ops and `execute_sql` alike;
   4. `execute_sql` goes through the statement check (`_supabase_sql`, its own file
-     `test_supabase_sql.py`), and so does the SQL the table ops build;
+     `test_supabase_sql.py`), and so does the SQL the table ops build; what is sent is
+     the checked text (functions qualified by `pg_catalog`), and a `table.column` whose
+     column is named like a function of the database is refused after a read-only lookup;
   5. `dry_run` writes nothing (update/delete count read-only);
   6. a Supabase error body is cut, JSON or text;
   7. the gates that are ours: `ACTE`, and the `read` access level — the default — does
@@ -43,10 +45,26 @@ def connection(monkeypatch):
 
 
 @pytest.fixture
-def calls(monkeypatch, connection):
+def functions():
+    """The names the database answers to the function-name lookup (none by default)."""
+    return []
+
+
+@pytest.fixture
+def lookups(monkeypatch, connection, functions):
+    return []
+
+
+@pytest.fixture
+def calls(monkeypatch, connection, functions, lookups):
+    """The statements run, the function-name lookups apart (`lookups`)."""
     seen = []
 
     def fake(project_ref, query, parameters=None, read_only=False, token=None):
+        if "pg_catalog.pg_proc" in query:
+            asked = json.loads(parameters[0])
+            lookups.append({"read_only": read_only, "names": asked})
+            return [{"name": n} for n in functions if n in asked]
         seen.append({"ref": project_ref, "query": query, "parameters": parameters,
                      "read_only": read_only, "token": token})
         if read_only:
@@ -85,7 +103,8 @@ def test_insert_is_one_statement_with_values_as_one_json_parameter(calls):
     assert out == {"op": "insert_rows", "count": 1, "rows": [{"id": 1}]}
     (c,) = calls
     assert c["query"] == ('INSERT INTO "public"."leads" ("name", "n") SELECT "name", "n" FROM '
-                          'json_populate_recordset(NULL::"public"."leads", $1::json) RETURNING *')
+                          'pg_catalog.json_populate_recordset(NULL::"public"."leads", $1::json) '
+                          'RETURNING *')
     assert json.loads(c["parameters"][0]) == rows
     assert "drop table" not in c["query"]
     assert (c["ref"], c["token"], c["read_only"]) == (REF, "sbp_x", False)
@@ -210,8 +229,39 @@ def test_a_query_in_a_schema_not_open_is_refused(calls):
     "select count(*) from public.leads where created_at > now() - interval '7 days'",
 ])
 def test_execute_sql_accepts_one_row_statement(calls, q):
+    from oto_mcp.tools._supabase_sql import check, schemas_open
+
     _act(op="execute_sql", query=q, parameters=[1, 2])
-    assert calls[0]["query"] == q and calls[0]["parameters"] == [1, 2]
+    assert calls[0]["query"] == check(q, schemas_open("crm")).sql
+    assert calls[0]["parameters"] == [1, 2]
+
+
+def test_execute_sql_sends_functions_qualified(calls):
+    _act(op="execute_sql", query="select lower(email) from public.leads where id = $1",
+         parameters=[1])
+    assert calls[0]["query"] == ("select pg_catalog.lower(email) from public.leads "
+                                 "where id = $1")
+
+
+def test_a_table_column_named_like_a_function_is_refused(calls, lookups, functions):
+    functions.append("score")
+    _refused("score: also the name of a function", op="execute_sql",
+             query="select l.score from public.leads l where l.id = 1")
+    assert calls == []
+    assert lookups == [{"read_only": True, "names": ["id", "score"]}]
+
+
+def test_unqualified_columns_need_no_lookup(calls, lookups):
+    _act(op="execute_sql", query="select score from public.leads where id = 1")
+    assert lookups == [] and len(calls) == 1
+
+
+def test_table_ops_look_up_their_qualified_columns(calls, lookups, functions):
+    _act(op="update_rows", table="leads", values={"status": "won"}, match={"id": 1})
+    assert lookups[0]["names"] == ["id", "status"] and len(calls) == 1
+    functions.append("status")
+    _refused("status: also the name of a function", op="delete_rows", table="leads",
+             match={"status": "x"})
 
 
 @pytest.mark.parametrize("q,match", [
@@ -240,7 +290,7 @@ def test_dry_run_writes_nothing_and_counts_read_only(calls):
     assert out["dry_run"] is True and out["would_affect"] == 7
     assert out["query"].startswith("DELETE FROM")
     (c,) = calls
-    assert c["read_only"] is True and c["query"].startswith("SELECT count(*)")
+    assert c["read_only"] is True and c["query"].startswith("SELECT pg_catalog.count(*)")
 
 
 def test_dry_run_insert_calls_nothing(calls):

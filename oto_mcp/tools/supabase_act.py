@@ -14,7 +14,9 @@ database. Every statement it sends — the one `execute_sql` receives and the on
 table ops build — goes through `_supabase_sql.check`, which judges Postgres's own parse
 tree: one SELECT, INSERT, UPDATE or DELETE, no write hidden in a CTE, no SELECT INTO,
 UPDATE/DELETE with a WHERE, tables in an open schema, functions from a list of usual
-side-effect-free ones.
+side-effect-free ones, sent qualified by `pg_catalog`. What it guarantees and what it
+does not is written there. The one check it leaves to the database — no function named
+like a `table.column` of the statement — is made here, read-only, before the run.
 
 - `insert_rows` / `upsert_rows`: rows into a table; `upsert_rows` names its conflict
   columns (`on_conflict`), the other given columns are updated.
@@ -110,12 +112,11 @@ def _project_open(project_ref: str, config: dict) -> None:
                    "an org admin adds it in the Supabase connection")
 
 
-def _checked(sql: str, open_schemas: frozenset[str], what: str) -> str:
+def _checked(sql: str, open_schemas: frozenset[str], what: str) -> policy.Checked:
     try:
-        policy.check(sql, open_schemas)
+        return policy.check(sql, open_schemas)
     except policy.Refused as e:
         raise _bad(f"{what}: {e}") from None
-    return sql
 
 
 def _columns(d: dict, what: str) -> list[str]:
@@ -133,7 +134,8 @@ def _insert_sql(t: str, rows: list[dict], on_conflict: Optional[list[str]]) -> s
             if k not in cols:
                 cols.append(k)
     q = ", ".join(_ident(c, "column") for c in cols)
-    sql = f"INSERT INTO {t} ({q}) SELECT {q} FROM json_populate_recordset(NULL::{t}, $1::json)"
+    sql = (f"INSERT INTO {t} ({q}) SELECT {q} "
+           f"FROM pg_catalog.json_populate_recordset(NULL::{t}, $1::json)")
     if on_conflict is not None:
         keys = [_ident(c, "on_conflict column") for c in on_conflict]
         rest = [c for c in cols if c not in on_conflict]
@@ -158,19 +160,21 @@ def _where(match: dict, alias: str) -> str:
 def _update_sql(t: str, values: dict, match: dict) -> str:
     sets = ", ".join(f"{_ident(c, 'column')} = _v.{_ident(c, 'column')}" for c in values)
     return (f"UPDATE {t} AS _t SET {sets} "
-            f"FROM json_populate_record(NULL::{t}, $1::json) AS _v, "
-            f"json_populate_record(NULL::{t}, $2::json) AS _m "
+            f"FROM pg_catalog.json_populate_record(NULL::{t}, $1::json) AS _v, "
+            f"pg_catalog.json_populate_record(NULL::{t}, $2::json) AS _m "
             f"WHERE {_where(match, '_m')} RETURNING _t.*")
 
 
 def _delete_sql(t: str, match: dict) -> str:
-    return (f"DELETE FROM {t} AS _t USING json_populate_record(NULL::{t}, $1::json) AS _m "
+    return (f"DELETE FROM {t} AS _t "
+            f"USING pg_catalog.json_populate_record(NULL::{t}, $1::json) AS _m "
             f"WHERE {_where(match, '_m')} RETURNING _t.*")
 
 
 def _count_sql(t: str, match: dict) -> str:
-    return (f"SELECT count(*)::int AS n FROM {t} AS _t, "
-            f"json_populate_record(NULL::{t}, $1::json) AS _m WHERE {_where(match, '_m')}")
+    return (f"SELECT pg_catalog.count(*)::int AS n FROM {t} AS _t, "
+            f"pg_catalog.json_populate_record(NULL::{t}, $1::json) AS _m "
+            f"WHERE {_where(match, '_m')}")
 
 
 def _answer(op: str, rows: list) -> dict:
@@ -193,6 +197,19 @@ def register(mcp: FastMCP) -> None:
         except UpstreamHTTPError as e:
             body = e.body if isinstance(e.body, str) else json.dumps(e.body, default=str)
             raise _bad(f"Supabase {e.status_code}: {body[:MAX_ERROR_CHARS]}") from None
+
+    def _no_function_named(token: str, project_ref: str, attributes: frozenset[str]) -> None:
+        """`t.x` is a CALL `x(t)` when `t` has no column `x`: none of the attribute names
+        may be a function outside `pg_catalog` in this database (`_supabase_sql`)."""
+        if not attributes:
+            return
+        found = _run(token, project_ref, policy.FUNCTION_NAMES_SQL,
+                     [json.dumps(sorted(attributes))], read_only=True)
+        clash = sorted({str(r.get("name")) for r in found if r and r.get("name")})
+        if clash:
+            raise _bad(f"{', '.join(clash)}: also the name of a function in this database, "
+                       "so Postgres could read table.name as a call to it — refer to the "
+                       "column without its table prefix")
 
     @mcp.tool(annotations=ACTE)
     def supabase_act(
@@ -234,10 +251,12 @@ def register(mcp: FastMCP) -> None:
           INSERT, UPDATE or DELETE, read by Postgres's own parser. Tables are qualified
           by their schema (public.leads). Refused: any other statement (CREATE, ALTER,
           DROP, TRUNCATE, GRANT, roles, settings, COPY…), a CTE that writes, SELECT INTO,
-          row locks (FOR UPDATE), UPDATE or DELETE without WHERE (WHERE true means every
-          row), a schema not open, a function outside the usual side-effect-free ones
-          (text, numbers, dates, JSON, arrays, aggregates). Put values in `parameters`,
-          never in the query text.
+          row locks (FOR UPDATE), ORDER BY … USING, UPDATE or DELETE without WHERE
+          (WHERE true means every row), a schema not open, a function outside the usual
+          side-effect-free ones (text, numbers, dates, JSON, arrays, aggregates), a
+          table.column whose column name is also a function of the database. Functions
+          and types are sent qualified by pg_catalog (a cast to an extension's type
+          fails). Put values in `parameters`, never in the query text.
 
         Answer: `count` (rows written / returned) and up to 50 of them (`rows`).
         dry_run=true returns the SQL and parameters it would run without running them;
@@ -281,11 +300,11 @@ def register(mcp: FastMCP) -> None:
         except policy.Refused as e:
             raise _bad(str(e)) from None
 
-        count_sql: Optional[str] = None
+        count_sql: Optional[policy.Checked] = None
         if op == "execute_sql":
             if not isinstance(query, str) or not query.strip():
                 raise _bad("op='execute_sql' needs query")
-            sql, params = _checked(query, open_schemas, "execute_sql"), parameters
+            checked, params = _checked(query, open_schemas, "execute_sql"), parameters
         else:
             t = _table(schema, table, open_schemas)
             if op in ("insert_rows", "upsert_rows"):
@@ -312,13 +331,16 @@ def register(mcp: FastMCP) -> None:
                     params = [json.dumps(match, default=str)]
                 count_sql = _checked(_count_sql(t, match), open_schemas, f"op='{op}'")
             # The SQL built here goes through the same check as a query received.
-            _checked(sql, open_schemas, f"op='{op}'")
+            checked = _checked(sql, open_schemas, f"op='{op}'")
+        sql = checked.sql
+        _no_function_named(rc.key, project_ref,
+                           checked.attributes | (count_sql.attributes if count_sql else frozenset()))
 
         if dry_run:
             out: dict = {"dry_run": True, "op": op, "project_ref": project_ref,
                          "query": sql, "parameters": params}
             if count_sql is not None:
-                n = _run(rc.key, project_ref, count_sql, [params[-1]], read_only=True)
+                n = _run(rc.key, project_ref, count_sql.sql, [params[-1]], read_only=True)
                 out["would_affect"] = (n[0] or {}).get("n") if n else 0
             return out
         return _answer(op, _run(rc.key, project_ref, sql, params))

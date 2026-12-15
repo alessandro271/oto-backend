@@ -6,21 +6,52 @@ settings, extensions) stay out of reach, whatever the op.
 
 The statement is parsed by `pglast` — libpg_query, the parser of Postgres itself — and
 judged on its tree, never on its text: a comment, a string, a dollar-quoted body or an
-unusual spelling cannot hide a word from it. What passes (`check`):
+unusual spelling cannot hide a word from it. `check` refuses, or returns the statement to
+send and the names left for the database to settle.
+
+What the tree guarantees:
 
 - exactly ONE statement, of type SELECT, INSERT, UPDATE or DELETE;
 - the whole tree, CTEs and subqueries included, holds no other statement: a CTE or a
   subquery only reads (SELECT);
 - no SELECT INTO (it creates a table), no row-locking clause (`FOR UPDATE`: each call is
-  its own transaction, a lock would end with it);
+  its own transaction, a lock would end with it), no `ORDER BY … USING` operator;
 - UPDATE and DELETE carry a WHERE (`WHERE true` says "every row" out loud);
-- every table is qualified by its schema (`public.leads`) — an unqualified name resolves
-  through the search path, which starts with the catalog — unless it names a CTE the
-  statement can see (never for the table written), and that schema is open: `public`, plus the schemas the connection opens
-  (`schemas_open`); a type qualified by a schema names `pg_catalog` or an open schema;
+- every table is qualified by its schema (`public.leads`), unless it names a CTE the
+  statement can see — never for the table written — and that schema is open: `public`,
+  plus the schemas the connection opens (`schemas_open`);
 - every function called is one of `FUNCTIONS` — usual functions without side effects —
-  unqualified or qualified by `pg_catalog`; an operator qualified by a schema names
-  `pg_catalog`.
+  and is SENT qualified by `pg_catalog`: an unqualified call gets the prefix written in
+  front of its name, so the search path cannot resolve it to a function of the same name
+  in another schema. The statement sent is parsed and judged again;
+- every type is `pg_catalog`'s, sent qualified the same way (a cast to an extension's or
+  the org's type fails in Postgres as unknown) — save one form, `NULL::schema.table` with
+  the schema open, the row type the table ops read their JSON through;
+- an operator, operator class, collation or sampling method qualified by a schema
+  (`OPERATOR(s.op)`, `= ANY` on a subquery, `ON CONFLICT (c s.opclass)`, `COLLATE s.c`,
+  `TABLESAMPLE s.m`) names `pg_catalog`.
+
+What the tree cannot settle alone, and how it is handled:
+
+- attribute notation. Postgres reads `t.x` as the column `x` of `t` and, when `t` has no
+  such column, as the CALL `x(t)` — likewise the field `x` of `(expr).x`. Which one it is
+  depends on the database's columns. `check` returns those names (`attributes`); the
+  caller asks the database, before running, whether a function outside `pg_catalog` bears
+  one of them (`FUNCTION_NAMES_SQL`), and refuses the statement if so. `pg_catalog`'s own
+  functions that take a whole row (`to_json`, `row_to_json`, `pg_typeof`, `count`…) have no
+  side effects; a single unqualified name (`x`) is never a call. The lookup and the run are
+  two requests: a function created in between, by someone else, is not seen.
+
+What is NOT guaranteed:
+
+- an UNQUALIFIED operator (`=`, `->>`, `||`, LIKE…) resolves as Postgres resolves it.
+  `pg_catalog` comes first in the search path, so a built-in operator on built-in types
+  wins; an operator the org defined for its own types, or a better match for a mix of
+  types, may be chosen. Rewriting operators as `OPERATOR(pg_catalog.op)` would change their
+  precedence, so it is not done;
+- the database's own objects run as they are defined: a trigger, a column default, a
+  view, a rule, a domain's CHECK (`NULL::schema.table` over a domain included) execute
+  their functions. They are the org's, set outside this tool, which cannot create them.
 
 The table ops of `supabase_act` build their SQL themselves; it goes through the same
 `check`, so the one rule holds for every statement sent.
@@ -28,6 +59,7 @@ The table ops of `supabase_act` build their SQL themselves; it goes through the 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from pglast import ast, parse_sql
@@ -92,9 +124,36 @@ ts_rank_cd ts_headline
 _CATALOG = "pg_catalog"
 _SEP = re.compile(r"[\s,;]+")
 
+#: The slots that carry a possibly schema-qualified name of an operator, an operator
+#: class, a collation or a sampling method (functions and types are judged on their own).
+_QUALIFIED_NAMES: dict[type, tuple[str, ...]] = {
+    ast.A_Expr: ("name",),
+    ast.SubLink: ("operName",),
+    ast.IndexElem: ("opclass", "collation"),
+    ast.CollateClause: ("collname",),
+    ast.RangeTableSample: ("method",),
+    ast.ObjectWithArgs: ("objname",),
+}
+
+#: The functions outside `pg_catalog` named like one of `$1` (a JSON array of names):
+#: the attribute names `check` returns that Postgres could read as a call.
+FUNCTION_NAMES_SQL = (
+    "SELECT DISTINCT p.proname::text AS name FROM pg_catalog.pg_proc p "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+    "WHERE n.nspname <> 'pg_catalog' "
+    "AND p.proname::text IN (SELECT json_array_elements_text($1::json))")
+
 
 class Refused(ValueError):
     """A statement, or a connection setting, outside what the tool serves."""
+
+
+@dataclass(frozen=True)
+class Checked:
+    """A statement `check` let through: the text to send, and the attribute names the
+    database must not know as functions (`FUNCTION_NAMES_SQL`)."""
+    sql: str
+    attributes: frozenset[str]
 
 
 def names(value: Any) -> list[str]:
@@ -126,11 +185,20 @@ def _kind(node: ast.Node) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", " ", type(node).__name__.removesuffix("Stmt")).upper()
 
 
+def _is_null(node: Any) -> bool:
+    return isinstance(node, ast.A_Const) and bool(node.isnull)
+
+
 class _Walk:
     """One walk of the tree under `root`, the statement itself (one of `STATEMENTS`)."""
 
     def __init__(self, root: ast.Node, schemas: frozenset[str]):
         self.root, self.schemas = root, schemas
+        self.attributes: set[str] = set()
+        #: Where `pg_catalog.` is written in front of an unqualified function or type.
+        self.qualify: set[int] = set()
+        #: The `TypeName`s of `NULL::schema.table` (by identity).
+        self.row_types: set[int] = set()
 
     def schema(self, name: str, what: str) -> None:
         if name not in self.schemas:
@@ -159,6 +227,11 @@ class _Walk:
             if slot != "withClause":
                 self.visit(getattr(node, slot), ctes)
 
+    def unqualified(self, location: Optional[int], what: str) -> None:
+        if location is None or location < 0:
+            raise Refused(f"{what}: cannot be qualified with pg_catalog")
+        self.qualify.add(location)
+
     def judge(self, node: ast.Node, ctes: frozenset[str]) -> None:
         if (node is not self.root and type(node).__name__.endswith("Stmt")
                 and not isinstance(node, ast.SelectStmt)):
@@ -186,20 +259,38 @@ class _Walk:
             if len(parts) > 2 or (len(parts) == 2 and parts[0] != _CATALOG) or fn not in FUNCTIONS:
                 raise Refused(f"function {'.'.join(parts)} is not among the functions this "
                               "tool allows (usual SQL functions without side effects)")
-        elif isinstance(node, ast.A_Expr):
-            parts = _strings(node.name)
-            if len(parts) > 1 and parts[0] != _CATALOG:
-                raise Refused(f"operator {'.'.join(parts)}: only Postgres's own operators")
+            if len(parts) == 1:
+                self.unqualified(node.location, f"function {fn}")
+        elif isinstance(node, ast.TypeCast):
+            parts = _strings(node.typeName.names) if node.typeName is not None else ()
+            if _is_null(node.arg) and len(parts) == 2 and parts[0] != _CATALOG:
+                self.row_types.add(id(node.typeName))
         elif isinstance(node, ast.TypeName):
             parts = _strings(node.names)
-            if len(parts) > 1 and parts[0] != _CATALOG:
+            if len(parts) == 1:
+                self.unqualified(node.location, f"type {parts[0]}")
+            elif parts and parts[0] != _CATALOG:
+                if id(node) not in self.row_types:
+                    raise Refused(f"type {'.'.join(parts)}: only Postgres's own types "
+                                  "(pg_catalog), save NULL::schema.table")
                 self.schema(parts[0], f"type {'.'.join(parts)}")
+        elif isinstance(node, ast.SortBy):
+            if node.useOp:
+                raise Refused("ORDER BY … USING an operator is refused: write ASC or DESC")
+        elif isinstance(node, ast.ColumnRef):
+            # `t.x`, `s.t.x`: every name after the first may be read as a call.
+            self.attributes.update(_strings(node.fields)[1:])
+        elif isinstance(node, ast.A_Indirection):
+            self.attributes.update(_strings(node.indirection))
+        for slot in _QUALIFIED_NAMES.get(type(node), ()):
+            parts = _strings(getattr(node, slot))
+            if len(parts) > 1 and parts[0] != _CATALOG:
+                raise Refused(f"{'.'.join(parts)}: only Postgres's own operators, operator "
+                              "classes, collations and methods (pg_catalog) may be named "
+                              "with a schema")
 
 
-def check(query: Optional[str], schemas: frozenset[str]) -> None:
-    """Raises `Refused` unless `query` is ONE statement this tool serves (module doc)."""
-    if not isinstance(query, str) or not query.strip():
-        raise Refused("the query is empty")
+def _judge(query: str, schemas: frozenset[str]) -> _Walk:
     try:
         parsed = parse_sql(query)
     except ParseError as e:
@@ -223,4 +314,23 @@ def check(query: Optional[str], schemas: frozenset[str]) -> None:
         # search path, whatever the WITH names.
         raise Refused(f"table {target.relname}: qualify it with its schema "
                       f"(e.g. public.{target.relname})")
-    _Walk(stmt, schemas).visit(stmt, frozenset())
+    walk = _Walk(stmt, schemas)
+    walk.visit(stmt, frozenset())
+    return walk
+
+
+def check(query: Optional[str], schemas: frozenset[str]) -> Checked:
+    """Refuses (`Refused`) unless `query` is ONE statement this tool serves (module doc);
+    otherwise returns it with every function and type qualified by `pg_catalog`, judged
+    again as sent, and its attribute names to look up before it runs."""
+    if not isinstance(query, str) or not query.strip():
+        raise Refused("the query is empty")
+    walk = _judge(query, schemas)
+    sql = query
+    for at in sorted(walk.qualify, reverse=True):
+        sql = f"{sql[:at]}{_CATALOG}.{sql[at:]}"
+    sent = _judge(sql, schemas)
+    if sent.qualify:
+        raise Refused("the statement could not be sent with its functions and types "
+                      "qualified by pg_catalog")
+    return Checked(sql, frozenset(sent.attributes))
