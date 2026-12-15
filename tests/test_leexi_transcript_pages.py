@@ -93,6 +93,7 @@ def test_a_long_transcript_is_read_whole_across_pages(max_chars, enveloppe):
     assert len(pages) > 1
     for page in pages:
         assert _poids(page) <= borne
+        assert len(json.dumps(page)) < 40_000, "the whole result, envelope included"
         assert page["total_paragraphs"] == 600 and page["duration"] == 4_500
         assert "partial_paragraph" not in page and "next_offset" not in page
         assert "transcript" not in page, "never the word-level transcript"
