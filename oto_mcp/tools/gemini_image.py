@@ -26,12 +26,21 @@ cost is said unknown. `max_usd` (optional) refuses a call whose bound is above i
 Google is called.
 
 **The shared key** (closed, on grant, with a daily quota in micro-dollars of cost). It
-serves only the models priced in `PRICES` — any other model is refused before Google is
-called. The grant's quota is checked for the call's BOUND (`units`), and the call notes
-its actual cost as `units` and `quantity` (micro-dollars, rounded up). A call Google
-refuses with an HTTP error notes nothing (Google bills nothing). On the customer's own key
-the cost is noted as `quantity` too, as `elevenlabs` does (the billing filters on
-`key_mode`); an unpriced model notes 0.
+serves only the models priced in `PRICES`, at the sizes of `SHARED_KEY_SIZES` — any other
+model or size is refused before Google is called. The grant's quota is checked for the
+call's BOUND (`units`), and the call notes its actual cost as `units` and `quantity`
+(micro-dollars, rounded up). A call Google refuses with an HTTP error notes nothing (Google
+bills nothing). On the customer's own key the cost is noted as `quantity` too, as
+`elevenlabs` does (the billing filters on `key_mode`); an unpriced model notes 0.
+
+**A call billed without an image served.** Two failures come AFTER Google did the work:
+no answer in time (a read timeout: the request was sent, Google may have billed it), and
+an answer larger than `MAX_OUTPUT_IMAGE_BYTES`. Neither is raised: the edge debits the
+quota on success only (`access/reglement.py`), so a raised error would leave a billed call
+off the quota. The call answers instead, without images, with `error` and `message`, and
+notes its cost like a served call — the bound for a timeout (what Google counted is lost),
+the counted cost for an oversized answer — as `cognism` counts a redeem that may have been
+billed without an answer (`maybe_spent`).
 
 Images never travel inline: each is deposited in private temporary storage and served as
 a signed URL (`media_store.upload_private`), valid `media_store.presign_expiry()` seconds
@@ -65,7 +74,7 @@ _READ_OPS = ("list_models", "estimate")
 _ACT_OPS = ("create_image",)
 
 DEFAULT_MODEL = "gemini-nano-banana-2.1"
-SIZES = ("1K", "2K", "4K")
+SIZES = ("1K", "2K", "4K", "8K")  # 8K: only a model whose `image_tokens` has it
 ASPECT_RATIOS = ("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
                  "1:4", "4:1", "1:8", "8:1")
 
@@ -83,6 +92,14 @@ PRICES: dict[str, dict] = {
         "output_per_m": {"IMAGE": 30.0, "TEXT": 7.50},
         "image_tokens": {"1K": 1120, "2K": 1680, "4K": 3780},
     },
+    # Nano Banana 3 (released 08/12/2026, stable): the same rates as 2.1, and an 8K size
+    # (11,340 tokens, $0.3402 an image), read off its model page and the pricing page on
+    # 15/12/2026. Not yet measured on a real call.
+    "gemini-nano-banana-3": {
+        "input_per_m": {"TEXT": 1.50, "IMAGE": 1.50},
+        "output_per_m": {"IMAGE": 30.0, "TEXT": 7.50},
+        "image_tokens": {"1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340},
+    },
 }
 # The bound's allowance for the output that is NOT the image, in tokens, billed at the
 # text output rate: the thinking (`thoughtsTokenCount`, it cannot be turned off) and the
@@ -98,8 +115,24 @@ INPUT_IMAGE_TOKENS = 1_120
 MAX_INPUT_IMAGES = 14
 MAX_INPUT_IMAGE_BYTES = 7 * 1024 * 1024
 MAX_PROMPT_CHARS = 20_000
+# The sizes the SHARED key serves. 8K is priced from Google's published table only: no
+# real 8K call has been measured (its image tokens, its thinking, the size and time of its
+# answer), so neither its bound nor its answer is proven. The customer's own key may ask
+# for it; the shared key refuses it until a measured call says otherwise.
+SHARED_KEY_SIZES = ("1K", "2K", "4K")
+# The most an answer's images may weigh together before they are deposited. The largest
+# 8K frame is about 68 M pixels (Google's 4K frames are about 17 M, from 1:1 to 21:9; 8K
+# doubles each side), 204 MiB as raw 8-bit RGB. A PNG is lossless and adds only its
+# framing (a filter byte per row, deflate block headers), so no 8K PNG exceeds its raw
+# pixels by more than a fraction of a percent, and a generated picture compresses well
+# below them. 256 MiB is above any 8K image Gemini can send; an answer beyond it is not
+# the image asked for, and is not stored.
+MAX_OUTPUT_IMAGE_BYTES = 256 * 1024 * 1024
 
 UNPRICED_MODEL = "model_not_on_shared_key"
+SIZE_NOT_ON_SHARED_KEY = "size_not_on_shared_key"
+UPSTREAM_TIMEOUT = "gemini_timeout"
+ANSWER_TOO_LARGE = "gemini_answer_too_large"
 ABOVE_MAX_USD = "above_max_usd"
 USAGE_UNREADABLE = "gemini_usage_unreadable"
 
@@ -246,6 +279,10 @@ def _check_shape(model: str, image_size: Optional[str], aspect_ratio: Optional[s
     if image_size is not None and image_size not in SIZES:
         raise _bad(f"`image_size` is one of {', '.join(SIZES)} (uppercase K), not "
                    f"{image_size!r}. Nothing was done.")
+    sizes = PRICES.get(model, {}).get("image_tokens")
+    if image_size is not None and sizes is not None and image_size not in sizes:
+        raise _bad(f"`image_size` {image_size} is not offered by {model}: it takes "
+                   f"{', '.join(sizes)}. Nothing was done.")
     if aspect_ratio is not None and aspect_ratio not in ASPECT_RATIOS:
         raise _bad(f"`aspect_ratio` is one of {', '.join(ASPECT_RATIOS)}, not "
                    f"{aspect_ratio!r}. Nothing was done.")
@@ -272,6 +309,33 @@ def _deposit(image: dict, stem: str, index: int, sub: str) -> dict:
             "encoding": "url", "url": url, "expires_in": media_store.presign_expiry()}
 
 
+def _read_timed_out(exc: BaseException) -> bool:
+    """The request was sent and its answer did not come in time: `ReadTimeout` while
+    waiting for the headers, or urllib3's `ReadTimeoutError` while reading the body,
+    which `requests` re-raises as a `ConnectionError`. A connect timeout is not one:
+    nothing was sent."""
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+
+    if isinstance(exc, requests.exceptions.ReadTimeout):
+        return True
+    if isinstance(exc, requests.exceptions.ConnectionError) and not isinstance(
+            exc, requests.exceptions.ConnectTimeout):
+        return any(isinstance(a, ReadTimeoutError) for a in exc.args)
+    return False
+
+
+def _billed_without_image(code: str, message: str, model: str, cost: dict,
+                          result: Optional[dict] = None) -> dict:
+    """The answer of a call Google billed but whose image is not served (see the module
+    docstring): no image, `error` and `message`, and the cost the call noted."""
+    result = result or {}
+    return {"error": code, "message": message, "images": [],
+            "text": result.get("text") or "", "finish_reason": result.get("finish_reason"),
+            "model": model, "model_version": result.get("model_version"),
+            "cost": {**cost, "usage": result.get("usage_metadata") or {}}}
+
+
 def _verify(fields: dict, config: dict | None = None) -> None:  # noqa: ARG001
     """Probe for "test the connection": the model list, free and authenticated. It says
     the key works, not that the project is billed: a free-tier key passes, then is
@@ -295,15 +359,22 @@ def register(mcp: FastMCP) -> None:
 
     connector_verify.register(_NAME, _verify)
 
-    def _client(model: str, units: int = 1) -> tuple[GeminiClient, bool]:
+    def _client(model: str, units: int = 1,
+                image_size: Optional[str] = None) -> tuple[GeminiClient, bool]:
         """`(client, is_platform)`. The cascade runs whole (own key > platform grant); on
         the platform key the grant's quota is checked for `units` micro-dollars, and a
-        model without a price is refused before Google is called."""
+        model without a price, or a size outside `SHARED_KEY_SIZES`, is refused before
+        Google is called."""
         key, is_platform = access.resolve_api_key(_NAME, units=units)
         if is_platform and model not in PRICES:
             raise _bad(f"{UNPRICED_MODEL}: the shared key serves {', '.join(sorted(PRICES))}"
                        f", not {model!r}. Use one of those, or set your own Gemini key. "
                        "Nothing was spent.")
+        size = image_size or "1K"
+        if is_platform and size not in SHARED_KEY_SIZES:
+            raise _bad(f"{SIZE_NOT_ON_SHARED_KEY}: {size} requires your own Gemini key; the "
+                       f"shared key serves {', '.join(SHARED_KEY_SIZES)}. Ask one of those, "
+                       "or set your own Gemini key. Nothing was spent.")
         return GeminiClient(api_key=key), is_platform
 
     def _run(fn):
@@ -335,7 +406,7 @@ def register(mcp: FastMCP) -> None:
     def gemini_image(
         op: Literal["list_models", "estimate"],
         model: Optional[str] = None,
-        image_size: Optional[Literal["1K", "2K", "4K"]] = None,
+        image_size: Optional[Literal["1K", "2K", "4K", "8K"]] = None,
         prompt: Optional[str] = None,
         image_count: Optional[int] = None,
     ) -> Any:
@@ -348,13 +419,14 @@ def register(mcp: FastMCP) -> None:
           connector can price — the only ones the SHARED key serves.
         - `estimate` — the most one `create_image` would cost, in US dollars (`usd`),
           from the published price table: `model` (default `gemini-nano-banana-2.1`),
-          `image_size` (1K default, 2K, 4K), `prompt` and `image_count` (input images).
+          `image_size` (1K default, 2K, 4K; 8K on `gemini-nano-banana-3` only), `prompt`
+          and `image_count` (input images).
           No call to Google. The call itself bills what Google counted, usually less.
 
         Args:
             op: What to read (see above).
             model: `estimate`: the model code (default gemini-nano-banana-2.1).
-            image_size: `estimate`: 1K (default), 2K or 4K.
+            image_size: `estimate`: 1K (default), 2K, 4K, or 8K (gemini-nano-banana-3 only).
             prompt: `estimate`: the prompt, whose length counts in the bound.
             image_count: `estimate`: how many input images the call would send (0 to 14).
         """
@@ -400,7 +472,7 @@ def register(mcp: FastMCP) -> None:
         model: Optional[str] = None,
         images: Optional[list[dict]] = None,
         aspect_ratio: Optional[str] = None,
-        image_size: Optional[Literal["1K", "2K", "4K"]] = None,
+        image_size: Optional[Literal["1K", "2K", "4K", "8K"]] = None,
         max_usd: Optional[float] = None,
     ) -> dict:
         """Generate or edit an image with Gemini (Nano Banana). EVERY call spends: on your
@@ -414,23 +486,29 @@ def register(mcp: FastMCP) -> None:
           change) the prompt says what to do with them, e.g. "put this product on a
           marble table", "same character, now running". `aspect_ratio` (1:1, 16:9, 9:16,
           4:3, 3:4, 3:2, 2:3, 4:5, 5:4, 21:9, and 1:4, 4:1, 1:8, 8:1), `image_size` 1K
-          (default), 2K or 4K. `model` defaults to `gemini-nano-banana-2.1`; the SHARED
-          key serves only the models `gemini_image` op='list_models' marks `priced`.
+          (default), 2K, 4K, or 8K on `gemini-nano-banana-3` with your own Gemini key
+          only. `model` defaults to `gemini-nano-banana-2.1`; `gemini-nano-banana-3` is
+          the newest; the SHARED key serves only the models `gemini_image`
+          op='list_models' marks `priced`, at 1K, 2K or 4K.
           `max_usd` refuses the call before it is sent when its bound is above it.
 
         Returns `images` (each a signed `url`, valid `expires_in` seconds, deleted after a
         day: download right away), any `text` the model added, `finish_reason`, and
         `cost` (`usd`, `basis`). No image means the model declined (a
         filtered prompt): `finish_reason` and `text` say why; its input tokens are still
-        billed. Every image carries Google's invisible SynthID watermark.
+        billed. With `error` and `message`, the call was billed but no image is served:
+        `gemini_timeout` (Gemini did not answer in time; the call is billed at its bound,
+        what Google counted being lost; do not retry blindly) or `gemini_answer_too_large`
+        (the answer is above the size any image can have; nothing is stored). Every
+        image carries Google's invisible SynthID watermark.
 
         Args:
             op: What to do (see above).
             prompt: What to draw, or what to do with the input images.
-            model: The model code (default gemini-nano-banana-2.1).
+            model: The model code (default gemini-nano-banana-2.1; or gemini-nano-banana-3).
             images: Input images, in order, each a file reference, e.g. {"kind": "url", "url": "https://..."}, {"kind": "transit", "ref": "..."} or {"kind": "project_file", "project_id": 1, "file_id": 2}.
             aspect_ratio: e.g. 1:1, 16:9, 9:16 (the model's default when omitted).
-            image_size: 1K (default), 2K or 4K — uppercase K.
+            image_size: 1K (default), 2K, 4K, or 8K (gemini-nano-banana-3 on your own Gemini key only) — uppercase K.
             max_usd: Optional ceiling in US dollars: refused before it is sent when the call's bound is above it.
         """
         if op not in _ACT_OPS:
@@ -447,9 +525,30 @@ def register(mcp: FastMCP) -> None:
             raise _bad(f"{ABOVE_MAX_USD}: this call may cost up to ${bound:.4f}, above "
                        f"max_usd ${max_usd:.4f}. Nothing was sent.")
         inputs = _read_images(images)
-        client, is_platform = _client(m, units=microdollars(bound) if bound is not None else 1)
-        result = _run(lambda: client.create_image(
-            prompt, m, images=inputs, aspect_ratio=aspect_ratio, image_size=image_size))
+        client, is_platform = _client(m, units=microdollars(bound) if bound is not None else 1,
+                                      image_size=image_size)
+        try:
+            result = _run(lambda: client.create_image(
+                prompt, m, images=inputs, aspect_ratio=aspect_ratio, image_size=image_size))
+        except Exception as e:
+            if not _read_timed_out(e):
+                raise
+            # Sent, and no answer in time: Google may have billed it, and what it counted
+            # is lost with the answer. Noted at the bound, like a served call (the module
+            # docstring says why it is not raised).
+            spent = microdollars(bound) if bound is not None else 0
+            session_org.note_call_trace(quantity=spent, units=spent if is_platform else None)
+            logger.warning("gemini_image: read timeout, platform=%s model=%s size=%s, noted "
+                           "at the bound (%s micro-dollars)", is_platform, m, image_size, spent)
+            return _billed_without_image(
+                UPSTREAM_TIMEOUT,
+                f"{UPSTREAM_TIMEOUT}: Gemini did not answer in time. The request was sent "
+                "and Google may have billed it: the call is noted at its bound"
+                + (f" (${bound:.4f})" if bound is not None else "")
+                + ". No image is served. Do not retry blindly: a retry is billed again; a "
+                "smaller `image_size` answers sooner.",
+                m, {"usd": bound, "basis": "the bound: Gemini did not answer in time, and "
+                    "what Google counted is lost with the answer"})
         usage = result.get("usage_metadata")
         try:
             cost = cost_of(m, usage)
@@ -465,6 +564,18 @@ def register(mcp: FastMCP) -> None:
         spent = microdollars(cost["usd"]) if cost["usd"] is not None else 0
         # `units` (the grant's quota axis) on the shared key only; None is not noted.
         session_org.note_call_trace(quantity=spent, units=spent if is_platform else None)
+        weight = sum(len(img["data"]) for img in result["images"])
+        if weight > MAX_OUTPUT_IMAGE_BYTES:
+            logger.error("gemini_image: answer of %d bytes above %d, platform=%s model=%s "
+                         "size=%s: not stored", weight, MAX_OUTPUT_IMAGE_BYTES, is_platform,
+                         m, image_size)
+            return _billed_without_image(
+                ANSWER_TOO_LARGE,
+                f"{ANSWER_TOO_LARGE}: Gemini answered {weight / 2**20:.0f} MiB of images, "
+                f"above the {MAX_OUTPUT_IMAGE_BYTES // 2**20} MiB cap, larger than any 8K "
+                "image. Nothing is stored and no image is served; the call is billed "
+                "at what Google counted. If it happens again, report it.",
+                m, cost, result)
         from ..auth.hooks import current_user_sub_from_token
         sub = current_user_sub_from_token()
         stem = (result.get("response_id") or "image")[:32]
