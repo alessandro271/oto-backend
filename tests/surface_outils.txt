@@ -306,7 +306,7 @@ ga4_properties	-	9b08acf0180a7c4c
 ga4_realtime	-	9a9f1fe817ed560a
 ga4_report	-	04e2f4c1400e66d4
 gemini_image	estimate list_models	43a1ef96a18929cd
-gemini_image_act	create_image	85f4c1cf4ddf9062
+gemini_image_act	create_image	63d8d4bf52429f13
 github_act	create_branch	bad269b2d63e7a1e
 github_actions	artifact artifacts cancel delete_artifact delete_run dispatch download job jobs logs rerun rerun_failed run runs workflow workflows	b5ab722d87762b7b
 github_files	delete list read readme write	fb6fd717f6990624
