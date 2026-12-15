@@ -27,6 +27,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
+from .. import quota_dns
 from ..mcp_errors import ErreurAmont
 from .nextmotion_garde import _bad, _run
 
@@ -152,7 +153,7 @@ def read_all(ids: list, *, clients: list, read: Callable[[Any, str], Any]) -> di
         return ident, _entries(_run(lambda: read(c, ident)), ident)
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        return dict(pool.map(one, enumerate(ids)))
+        return dict(pool.map(quota_dns.dans_le_contexte(one), enumerate(ids)))
 
 
 def run(targets: dict, user: str, *, clients: list, read: Callable[[Any, str], Any],
@@ -176,7 +177,7 @@ def run(targets: dict, user: str, *, clients: list, read: Callable[[Any, str], A
         return row
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        rows = list(pool.map(one, enumerate(ids)))
+        rows = list(pool.map(quota_dns.dans_le_contexte(one), enumerate(ids)))
     counts = {k: sum(1 for r in rows if r.get("change") == k)
               for k in ("add", "update", "remove", "unchanged")}
     failed = [r for r in rows if "error" in r]

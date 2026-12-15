@@ -38,7 +38,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 
-from .. import db, garde_identite
+from .. import db, garde_identite, quota_dns
 from ..capabilities._types import ContratDeRoute, DeclaredError
 from ..tools import pennylane_firm_relais as relais
 from ..tools import pennylane_firm_socle as socle
@@ -183,7 +183,9 @@ async def relay_receive(request: Request) -> JSONResponse:
                            "Unreadable, forged or expired link: mint a new one.")
     debut, trace = time.monotonic(), {}
     try:
-        resultat = await _deposer(request, payload, trace)
+        # Sous le quota DNS de l'org que le lien scelle (`quota_dns`).
+        with quota_dns.portee(payload.get("org"), payload["sub"]):
+            resultat = await _deposer(request, payload, trace)
     except socle.Refus as e:
         _journaliser(payload, trace, debut, ok=False, error=e.code)
         return _refus(request, e)

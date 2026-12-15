@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import (access, call_axes, calllog, db, deprecations, error_taxonomy, geste,
                 guide_run, outils_du_travail, outils_retires, output_projection,
-                redaction, run_org, session_humaine, session_org, tool_alias,
+                quota_dns, redaction, run_org, session_humaine, session_org, tool_alias,
                 verrou_org)
 from ..access import credits as budget
 from ..auth.hooks import current_user_sub_from_token
@@ -272,6 +272,9 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
                                                   voie=lectures_garde.VOIE_OTO_CALL)
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_mcp(e) from None
+        # The DNS resolution quota of the org the TARGET resolves in (`quota_dns`), after
+        # the axes and the run's org — off the loop: the home org is read from the base.
+        cle_dns = await run_in_threadpool(quota_dns.cle_de, sub)
     except BaseException:
         for _reset, _tok in reversed(undo):
             _reset(_tok)
@@ -319,7 +322,7 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # Relayé (recette, fonction, cascade, agent intégré) ou l'appel direct d'une
         # personne : ce que lit une écriture réservée à une session humaine
         # (`session_humaine.hors_session`).
-        with session_humaine.relaye(direct):
+        with session_humaine.relaye(direct), quota_dns.sous_la_cle(cle_dns):
             result = await tool.run(args)
         # A SENSITIVE READ is logged — one row per patient served, committed — BEFORE
         # the target's own row is traced (`finally` below): a failed log refuses the read,

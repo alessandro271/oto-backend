@@ -53,9 +53,11 @@ def _serveur(monkeypatch, *, sub=SUB, delegation_run=None):
     # Le sub que lit l'org du run : présent, pour que `pin_for_call` aille jusqu'à la
     # résolution — et une résolution espionnée, qui dit quel run elle a vu.
     monkeypatch.setattr(call_axes, "current_user_sub_from_token", lambda: sub)
-    # Ce même sub réveillerait les portes d'activation et de niveau d'accès, qui lisent
-    # l'org en base : hors sujet ici, ouvertes.
+    # Ce même sub réveillerait les portes d'activation et de niveau d'accès, et la clé du
+    # quota DNS, qui lisent l'org en base : hors sujet ici, ouvertes.
+    from oto_mcp import quota_dns
     from oto_mcp.connectors import access_level_gate, activation_gate
+    monkeypatch.setattr(quota_dns, "cle_de_l_appel", lambda: "830")
 
     async def _ouvert(*a, **k):
         return None
