@@ -47,7 +47,7 @@ from ._conn import _connect
 logger = logging.getLogger(__name__)
 
 #: La nature d'une ligne de coût posée par un RELEVÉ serveur, sans appel derrière (le
-#: coût d'un run Apify que personne n'a relu, `apify_releve.py`) : sous l'org et la
+#: coût d'un travail que personne n'a relu, `higgsfield_releve.py`) : sous l'org et la
 #: personne qui ont lancé le job, facturée comme un appel, mais l'activité de personne —
 #: les lentilles d'usage lisent `kind='mcp'` et ne la voient pas.
 KIND_RELEVE = "settlement"

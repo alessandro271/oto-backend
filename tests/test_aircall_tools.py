@@ -17,6 +17,8 @@ Ce que ce fichier verrouille — les tripwires génériques couvrent déjà regi
 import asyncio
 from unittest.mock import MagicMock
 
+import requests
+
 import pytest
 
 from oto_mcp import credentials_store
@@ -30,6 +32,7 @@ _CREDS = {"api_id": "id-de-test", "api_token": "jeton-de-test"}
 def client(monkeypatch):
     """Le faux client, et les kwargs de chaque construction."""
     inst, built = MagicMock(), []
+    inst.session = requests.Session()
 
     def fabrique(**kw):
         built.append(kw)
@@ -82,6 +85,18 @@ def test_le_credential_passe_tel_quel(client):
     client.get_company.return_value = {"company": {"name": "Acme"}}
     assert _tool("aircall_company")() == {"company": {"name": "Acme"}}
     assert client.built == [_CREDS]
+
+
+def test_la_session_du_client_est_gardee_par_l_egress(client):
+    """Le lien d'un enregistrement est le choix d'Aircall : la lib le télécharge sur
+    l'adaptateur de la session du client, gardé par l'egress (`guarded_transport`)."""
+    from oto.tools.common.url_guard import guards_its_connections
+    from oto_mcp import egress_transport
+    client.get_company.return_value = {"company": {"name": "Acme"}}
+    _tool("aircall_company")()
+    adaptateur = client.session.get_adapter("https://stockage.exemple.test/r.mp3")
+    assert isinstance(adaptateur, egress_transport.AdaptateurEpingle)
+    assert guards_its_connections(client.session, "https://stockage.exemple.test/r.mp3")
 
 
 # --- appels -------------------------------------------------------------------

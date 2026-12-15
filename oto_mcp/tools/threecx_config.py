@@ -98,31 +98,31 @@ def register(mcp: FastMCP) -> None:
                         operation=operation, arguments=arguments, filter=filter,
                         select=select, expand=expand, orderby=orderby, top=top, skip=skip)
         _refuse_ignored(op, provided)
-        c = threecx.client()
-        if op == "catalog":
-            s = run(c.schema)
-            return {"collections": sorted(s.sets), "settings": sorted(s.singletons),
-                    "root_operations": sorted(o.name for o in s.operations
-                                              if o.bound_to is None
-                                              and not SECRET_OPERATION.search(o.name))}
-        if not resource and op != "function":
-            raise _bad(f"op='{op}' needs `resource` — op='catalog' lists them.")
-        if op == "schema":
-            return run(lambda: c.schema().describe(resource))
-        if op == "read":
-            return mask(run(lambda: c.read(
-                resource, key=key, navigation=navigation, filter=filter, select=select,
-                expand=expand, orderby=orderby, top=_TOP if top is None else top,
-                skip=skip or 0)))
-        if not operation:
-            raise _bad("op='function' needs `operation` — op='schema' lists them.")
+        with threecx.client() as c:
+            if op == "catalog":
+                s = run(c.schema)
+                return {"collections": sorted(s.sets), "settings": sorted(s.singletons),
+                        "root_operations": sorted(o.name for o in s.operations
+                                                  if o.bound_to is None
+                                                  and not SECRET_OPERATION.search(o.name))}
+            if not resource and op != "function":
+                raise _bad(f"op='{op}' needs `resource` — op='catalog' lists them.")
+            if op == "schema":
+                return run(lambda: c.schema().describe(resource))
+            if op == "read":
+                return mask(run(lambda: c.read(
+                    resource, key=key, navigation=navigation, filter=filter, select=select,
+                    expand=expand, orderby=orderby, top=_TOP if top is None else top,
+                    skip=skip or 0)))
+            if not operation:
+                raise _bad("op='function' needs `operation` — op='schema' lists them.")
 
-        def call() -> Any:
-            s = c.schema()
-            on_entity = key is not None or (resource is not None and s.is_singleton(resource))
-            if s.operation(operation, resource, on_entity=on_entity).kind != "function":
-                raise ValueError(f"{operation} is an action, it acts: "
-                                 f"threecx_act(op='call', operation='{operation}').")
-            return c.invoke(operation, resource=resource, key=key, arguments=arguments)
+            def call() -> Any:
+                s = c.schema()
+                on_entity = key is not None or (resource is not None and s.is_singleton(resource))
+                if s.operation(operation, resource, on_entity=on_entity).kind != "function":
+                    raise ValueError(f"{operation} is an action, it acts: "
+                                     f"threecx_act(op='call', operation='{operation}').")
+                return c.invoke(operation, resource=resource, key=key, arguments=arguments)
 
-        return {"value": mask(run(call))}
+            return {"value": mask(run(call))}

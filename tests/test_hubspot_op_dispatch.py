@@ -32,6 +32,7 @@ def client(monkeypatch):
     inst = MagicMock()
     monkeypatch.setattr(hs, "HubSpotClient", lambda *a, **k: inst)
     monkeypatch.setattr("oto_mcp.auth.hubspot.bearer", lambda *a, **k: "k")
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer_for_lists", lambda *a, **k: "k")
     return inst
 
 

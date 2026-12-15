@@ -462,6 +462,9 @@ def register(mcp: FastMCP) -> None:
         Args:
             datastore: the table number (ns_id) or `slot:<name>`.
             questions: the rubric, same shape and rules as `jev_ask`; `criteria` required.
+                `type` is one of `choice` (one of its criteria → text/enum column),
+                `score` (ordered levels → number column) or `noul` (yes/no as a 0-1
+                probability → NUMBER column).
             state_fields: columns to send, each a name or `{name: max_chars}`.
             output: `{question: column}`; choice → text/enum, score and noul → number.
                 Missing columns are created.

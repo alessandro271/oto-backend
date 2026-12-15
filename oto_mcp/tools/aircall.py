@@ -33,7 +33,7 @@ from typing import Any, Literal, Optional, Union
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, transit
+from .. import access, egress, egress_transport, transit
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 
@@ -153,9 +153,14 @@ def register(mcp: FastMCP) -> None:
     connector_verify.register(_NAME, _verify)
 
     def _client() -> AircallClient:
+        # The client's session is pinned by the egress guard (`egress_transport`): the
+        # library downloads a recording's link, Aircall's choice, on its adapter
+        # (`guarded_transport`). Hosts fixed by the library or the vendor's: no named
+        # exception (`egress.AUCUN`).
         creds = access.resolve_credential_fields(_NAME)
-        return AircallClient(api_id=creds.get("api_id"),
-                             api_token=creds.get("api_token"))
+        return egress_transport.pinned(
+            AircallClient(api_id=creds.get("api_id"), api_token=creds.get("api_token")),
+            connector=_NAME, field="recording_url", titulaire=egress.AUCUN)
 
     def _run(fn, *, ai_kind: Optional[str] = None):
         try:

@@ -121,8 +121,10 @@ _CUSTOM = ("crm.objects.custom.read", "crm.objects.custom.write",
            "crm.schemas.custom.read")
 
 #: Per app: (required, optional). The personal app REQUIRES less: HubSpot lets a user
-#: install it only if their own permissions cover every required scope, and a sales
-#: rep often has no list rights — lists are optional there. Field writes
+#: install it only if their own permissions cover every required scope. It asks no
+#: lists scope at all: HubSpot's Lists API refuses every user-level OAuth token
+#: ("user level OAuth not allowed"), so `bearer_for_lists` hands lists to the team's or
+#: org's connection. Field writes
 #: (`hubspot_property` create/update/delete) are an admin's job: org app only.
 SCOPES_BY_APP: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     APP_ACCOUNT: (
@@ -135,7 +137,7 @@ SCOPES_BY_APP: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     APP_USER: (
         (*_from(("contacts", "companies", "deals"), write=True),
          *_from(("owners",), write=False), *_SCHEMAS_READ),
-        (*_from(("lists",), write=True), *_TICKETS, "business-intelligence", *_CUSTOM),
+        (*_TICKETS, "business-intelligence", *_CUSTOM),
     ),
 }
 
@@ -741,7 +743,11 @@ def bearer(account: Optional[str] = None) -> str:
     an OAuth row is turned into an access token."""
     from .. import access
 
-    rc = access.resolve_credential(CONNECTOR, want="auto", account=account)
+    return _serve(access.resolve_credential(CONNECTOR, want="auto", account=account))
+
+
+def _serve(rc) -> str:
+    """The Bearer of a resolved row — and the call's `_SERVED_BY`/`_OWNER` with it."""
     if not is_oauth(rc):
         _SERVED_BY.set("key")
         _OWNER.set("")
@@ -751,6 +757,203 @@ def bearer(account: Optional[str] = None) -> str:
     _OWNER.set(str(owner) if owner else "")
     return access_token_for(rc)
 
+
+def is_personal_oauth(rc) -> bool:
+    """A row minted by the user-level app (a personal "Connect HubSpot")."""
+    return is_oauth(rc) and app_of(rc) == APP_USER
+
+
+#: HubSpot's Lists API refuses every user-level OAuth token ("user level OAuth not
+#: allowed", 403), whatever scopes it carries.
+LISTS_NEED_ORG = (
+    "HubSpot lists need a team- or org-level HubSpot connection or a private-app key: "
+    "HubSpot refuses lists to a personal (user-level) connection. Connect HubSpot at "
+    "team or org level in Connectors, or paste a private-app key there.")
+
+#: What a call that NAMED a personal row can pass instead, by how it named it.
+_INSTEAD = {
+    "instance": ("pass `_instance=` with your team's or org's HubSpot connection "
+                 "(oto_instance(op='list') gives its ref), or leave `_instance=` out"),
+    "account": ("name an account of your team's or org's HubSpot connection in "
+                "`_account=`, or leave `_account=` out"),
+    "project_instance": ("pass `_instance=` with your team's or org's HubSpot "
+                         "connection on this call"),
+    "project_account": ("pass `_account=` naming an account of your team's or org's "
+                        "HubSpot connection, or `_instance=` with that connection"),
+}
+
+
+def _named_choice(sub: str, account: Optional[str]) -> Optional[str]:
+    """How the call NAMED the row the resolution served — read as the resolution reads
+    it (`access.resolve`): `_instance=`, an account (the parameter, `_account=`), a
+    project's bound instance, a project's pinned account. None when the cascade picked
+    the row on its own. An account counts only where the cascade reads it: on a
+    multi-account connector."""
+    from .. import access, session_org
+
+    pinned = session_org.current_call_instance()
+    if pinned is not None and getattr(pinned, "connector", None) == CONNECTOR:
+        return "instance"
+    multi = access._is_multi_account(CONNECTOR, access.current_org(sub))
+    named = account if account is not None else session_org.current_call_account()
+    if multi and named:
+        return "account"
+    if access.project_pinned_instance(CONNECTOR) is not None:
+        return "project_instance"
+    if multi and access.project_pinned_identity(CONNECTOR):
+        return "project_account"
+    return None
+
+
+def _no_rung(*_a):
+    return None
+
+
+def _shared_credential(sub: str):
+    """The team's or org's HubSpot row that the cascade itself reaches for this caller,
+    its personal rungs left out — the walker of the resolution (`access.walk_cascade`:
+    order, membership, inheritance), never a list of levels written here. Resolved as an
+    explicit instance under the same access guard as `_instance=`; None when no shared
+    level serves. The account at a level is the cascade's: on a multi-account connector
+    single > default > ambiguity refusal naming `_account=`, otherwise the mono row."""
+    from .. import access, instance_refs, session_org
+    from ..mcp_errors import McpError as _McpError
+
+    org = access.current_org(sub)
+    probe = access.CascadeProbe(
+        member=_no_rung, member_cross=_no_rung, legacy_user=_no_rung,
+        group=access.PRESENCE_PROBE.group, org=access.PRESENCE_PROBE.org,
+        tenant=_no_rung, platform=_no_rung)
+    for rung in access.walk_cascade(sub, CONNECTOR, org=org,
+                                    group=lambda: access.current_group(sub),
+                                    probe=probe, want="byo"):
+        if rung.mode not in ("group", "org"):
+            continue
+        level_id = int(rung.entity_id)
+        # The cardinality is read where the resolution reads it: the context org at
+        # the team rung, the key's org at the org rung.
+        multi = access._is_multi_account(CONNECTOR, org if rung.mode == "group"
+                                         else level_id)
+        where = "for your team" if rung.mode == "group" else "for your org"
+        account = (access._shared_auto_account(rung.mode, rung.entity_id, CONNECTOR,
+                                               where, scope=rung.mode) if multi else "")
+        ids = {"group_id": level_id} if rung.mode == "group" else {"org_id": level_id}
+        ref = instance_refs.InstanceRef(level=rung.mode, connector=CONNECTOR,
+                                        account=account, **ids)
+        try:
+            access.guard_instance_access(sub, ref)
+        except _McpError:
+            continue          # not readable by this caller: try the next level
+        token = session_org.set_call_instance(ref)
+        try:
+            return access.resolve_credential(CONNECTOR, want="byo")
+        except _McpError:
+            continue          # the row went between the walk and the read
+        finally:
+            session_org.reset_call_instance(token)
+    return None
+
+
+def _whose(rc) -> str:
+    """The level a shared row belongs to, as the refusals say it."""
+    return "your team's" if getattr(rc, "entity_type", None) == "group" else "your org's"
+
+
+ACCOUNT_INFO_URL = f"{_API}/account-info/v3/details"
+#: sha256(bearer) → portal id, for a pasted key (it carries no `hub_id`): one
+#: account read per key and process, not one per `hubspot_list` call.
+_PORTALS: dict[str, str] = {}
+
+
+def _portal_of(bearer_token: str) -> Optional[str]:
+    """The portal a Bearer belongs to (`GET /account-info/v3/details`), cached; None
+    when HubSpot does not say — the caller refuses, never assumes "same portal"."""
+    k = hashlib.sha256(bearer_token.encode()).hexdigest()
+    with _LOCK:
+        hit = _PORTALS.get(k)
+    if hit:
+        return hit
+    try:
+        r = requests.get(ACCOUNT_INFO_URL, timeout=_TIMEOUT,
+                         headers={"Authorization": f"Bearer {bearer_token}"})
+        body = r.json() if r.status_code < 400 else {}
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("hubspot: portal of a lists connection unreadable: %s",
+                       type(e).__name__)
+        return None
+    portal = body.get("portalId") if isinstance(body, dict) else None
+    if not portal:
+        logger.warning("hubspot: portal of a lists connection not named (HTTP %s)",
+                       r.status_code)
+        return None
+    with _LOCK:
+        _PORTALS[k] = str(portal)
+    return str(portal)
+
+
+def bearer_for_lists(account: Optional[str] = None) -> str:
+    """The Bearer for the Lists API (`hubspot_list`, `hubspot_push_rows list_id=`).
+    Same as `bearer()`, except that a PERSONAL OAuth connection — which HubSpot's
+    Lists API refuses — hands over to the team's or org's connection (private-app key
+    or org OAuth) when one exists; with none, the call is refused up front with what
+    to do, instead of HubSpot's bare 403. A named account is never replaced: when the
+    call named the personal row (`_instance=`, `_account=`, the project's instance or
+    account), the call is refused with what to pass instead."""
+    from .. import access
+    from ..mcp_errors import McpError as _McpError
+    from mcp.types import ErrorData, INVALID_PARAMS
+
+    rc = access.resolve_credential(CONNECTOR, want="auto", account=account)
+    if not is_personal_oauth(rc):
+        return _serve(rc)
+    sub = access.current_user_sub_or_raise()
+    named = _named_choice(sub, account)
+    if named is not None:
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
+            f"{LISTS_NEED_ORG} This call names a personal HubSpot connection, and a "
+            f"named account is never replaced: {_INSTEAD[named]}.")))
+    shared = _shared_credential(sub)
+    if shared is None or is_personal_oauth(shared):
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=LISTS_NEED_ORG))
+    token = _serve(shared)
+    whose = _whose(shared)
+    mine = (rc.config or {}).get("hub_id") or _portal_of(access_token_for(rc))
+    theirs = (shared.config or {}).get("hub_id") or _portal_of(token)
+    if not mine or not theirs:
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
+            f"Could not confirm that {whose} HubSpot connection is on the same portal "
+            "as your personal one (HubSpot did not name the portal): nothing was sent. "
+            f"Retry; if it persists, check {whose} HubSpot connection in Connectors.")))
+    if str(mine) != str(theirs):
+        # Lists of another portal than the person's records: ids would not match.
+        raise _McpError(ErrorData(code=INVALID_PARAMS, message=(
+            f"Your personal HubSpot connection is on portal {mine}, but {whose} "
+            f"connection is on portal {theirs}: lists would not hold your records. "
+            "Connect HubSpot at team or org level on the same portal, or paste a "
+            "private-app key of your portal.")))
+    return token
+
+
+#: What the single resolver notes on the call's trace about the row that served
+#: (`access.resolve`): the journal's instance, the billing mode, the row the health
+#: tracking marks. A call that alternates two rows puts the right one back before each.
+_ROW_TRACE = ("instance", "resolved_connector", "resolved_account", "key_mode",
+              "credential_row")
+
+
+def served_row() -> dict:
+    """The trace's account of the row that served last — `{}` outside an MCP call."""
+    from .. import session_org
+
+    trace = session_org.current_call_trace() or {}
+    return {k: trace[k] for k in _ROW_TRACE if k in trace}
+
+
+def serve_row(noted: dict) -> None:
+    """Puts a row noted by `served_row` back on the call's trace."""
+    from .. import session_org
+
+    session_org.note_call_trace(**noted)
 
 
 # --- the return: the callback hands over, the front completes (`auth/flow.py`) ------
