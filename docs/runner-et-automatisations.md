@@ -1758,7 +1758,7 @@ code. Une source se branche désormais **sans une ligne de code** : la porte d'u
 est décrite par des PARAMÈTRES, posés par son propriétaire (ou un admin) sur la même
 capacité REST `runner.trigger.hook_auth`, et rangés — non secrets — dans
 `runner_triggers.hook_auth_config` (`{params, setup_until}`, JSONB ; révision
-`20261215_1200_hook_auth_config` + démarrage). Trois modes neufs :
+`20261215_1500_hook_auth_config` + démarrage). Trois modes neufs :
 
 | `hook_auth` | la preuve | le secret |
 |---|---|---|

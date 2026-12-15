@@ -41,7 +41,7 @@ DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXIS
 # La configuration NON SECRÈTE de la porte d'un webhook (docs/runner-et-automatisations.md
 # §Toute source) : `{"params": {...}, "setup_until": "<iso>"}` — les paramètres de
 # signature d'un agent `hmac`, l'en-tête d'un agent `static_header`, la fin de la
-# fenêtre d'installation. Posée par la révision `20261215_1200_hook_auth_config` ET par
+# fenêtre d'installation. Posée par la révision `20261215_1500_hook_auth_config` ET par
 # le démarrage, sous garde de catalogue — même DDL. NULL = rien (l'état de tout agent
 # d'avant). ⚠️ Jamais un secret : la colonne se sert.
 COLONNE_HOOK_AUTH_CONFIG = "hook_auth_config"

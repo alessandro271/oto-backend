@@ -17,8 +17,8 @@ rejoue.
 Retour arrière : retire la colonne. Les paramètres `hmac`/`static_header` et les fenêtres
 d'installation se perdent : ces agents refusent alors tout jusqu'à une nouvelle pose.
 
-Révision : 20261215_1200_hook_auth_config
-Précédente : 20261212_1500_repli_plateforme
+Révision : 20261215_1500_hook_auth_config
+Précédente : 20261215_1449_repli_quand
 """
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ from alembic import op
 
 from oto_mcp.db import runner_triggers
 
-revision = "20261215_1200_hook_auth_config"
-down_revision = "20261212_1500_repli_plateforme"
+revision = "20261215_1500_hook_auth_config"
+down_revision = "20261215_1449_repli_quand"
 branch_labels = None
 depends_on = None
 
