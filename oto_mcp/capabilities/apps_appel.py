@@ -121,6 +121,15 @@ logger = logging.getLogger(__name__)
 
 APP_RTYPE = "app"
 MAX_ROWS = 200
+# Le total d'un `read_rows` d'app est BORNÉ (`page_rows(total_max=…)`) : une app pagine
+# en boucle, et chaque page recomptait le jeu entier — avec `q`, chaque ligne trouvée
+# coûte (19-22 s mesurés pour 1 243 lignes, `db.datastore_count_rows`). La borne glisse
+# avec la page (`offset + limit + 1`) : un lecteur séquentiel (`offset >= total`) ne
+# s'arrête jamais avant la fin. Sans `q`, elle reste au-dessus de ce que les modèles
+# d'app lisent en une fois depuis la 1re page (10 pages de 200) : `rows.length >= total`
+# n'y dit jamais « tout lu » à tort. Au-delà, `total_capped: true` le DIT.
+TOTAL_MAX_APP = 5000
+TOTAL_MAX_APP_RECHERCHE = 1000
 # Ce qu'une ligne porte toujours, en plus des champs déclarés : de quoi la désigner
 # et la dater.
 _META = frozenset({"_id", "_revision", "_created_at", "_updated_at"})
@@ -236,6 +245,8 @@ class AppBatchResult(BaseModel):
     ok: bool
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # Vrai quand `total` est la borne et pas le compte exact (`TOTAL_MAX_APP`).
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     status: Optional[int] = None
     code: Optional[str] = None
@@ -271,6 +282,9 @@ class AppFile(BaseModel):
 class AppCallOut(BaseModel):
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # read_rows : vrai quand `total` est la borne et pas le compte exact
+    # (`TOTAL_MAX_APP`) — il y a alors PLUS de lignes que `total`.
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     row: Optional[dict] = None
     # write_cell / add_row : vrai quand l'écriture est passée par l'accès que l'app PRÊTE
@@ -1592,18 +1606,23 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         # jetée ensuite par `_projeter`. Les métadonnées que l'hôte relit (`_revision`
         # pour écrire contre la version montrée, les dates) sont demandées avec.
         champs = t.get("fields")
+        limit = min(max(_entier(o, "limit", 50), 1), MAX_ROWS)
+        offset = max(_entier(o, "offset", 0), 0)
+        q = q if isinstance(q, str) and q else None
+        borne = TOTAL_MAX_APP_RECHERCHE if q else TOTAL_MAX_APP
         entree = R.ListRowsInput(
-            datastore=ns, limit=min(max(_entier(o, "limit", 50), 1), MAX_ROWS),
+            datastore=ns, limit=limit,
             fields=(None if champs is None
                     else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
-            offset=max(_entier(o, "offset", 0), 0), order_by=order_by,
+            offset=offset, order_by=order_by,
             order_dir="asc" if o.get("order_dir") == "asc" else "desc",
-            q=q if isinstance(q, str) and q else None, filter=_filtre(t, o.get("filter")),
-            filters=portee)
+            q=q, filter=_filtre(t, o.get("filter")),
+            filters=portee, total_max=max(borne, offset + limit + 1))
         with _sous(ctx, app, preteur) as qui:
             page = R._list_rows(qui, entree)
         return {"rows": [_projeter(t, r) for r in page.get("rows") or []],
-                "total": page.get("total")}
+                "total": page.get("total"),
+                "total_capped": bool(page.get("total_capped"))}
 
     # read_aggregate
     group_by = o.get("group_by")
