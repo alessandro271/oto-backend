@@ -378,11 +378,19 @@ def test_export_zippe_les_pieces_par_tiers_avec_le_manifeste(client, depot):
         _piece(4, "611000", 11, 502, "B/7"), _piece(5, "401ACME", 11, 502, "B/7"),
         _piece(6, "622000", 12, None), _piece(7, "512000", 13, 503),
     ])
-    client.download_document.side_effect = lambda d, doc: {
+    client.download_document.side_effect = lambda d, doc, session: {
         "content": f"%PDF {doc}".encode(), "filename": f"scan {doc}.PDF",
         "content_type": "application/pdf"}
     out = _export()
     assert [c.args for c in client.download_document.call_args_list] == [(12, 502), (12, 501)]
+    # The storage links go out on ONE session of their own, pinned by the egress guard
+    # (never the client's), which the library accepts (`guarded_transport`).
+    from oto.tools.common.url_guard import guards_its_connections
+    sessions = {id(c.kwargs["session"]) for c in client.download_document.call_args_list}
+    assert len(sessions) == 1
+    liens = client.download_document.call_args_list[0].kwargs["session"]
+    assert liens is not client.session
+    assert guards_its_connections(liens, "https://stockage.exemple.test/doc.pdf")
     assert out["export"]["url"] == "https://s3.exemple/signe"
     assert (out["part"], out["parts"], out["documents_total"], out["documents_in_part"]) == (1, 1, 2, 2)
     assert out["lines_without_document"] == 1 and out["failed"] == []
@@ -419,7 +427,7 @@ def test_export_une_piece_en_echec_est_dite_et_n_arrete_pas_le_lot(client, depot
 
     _periode(client, [_piece(1, "606", 1, 701), _piece(2, "606", 2, 702)])
 
-    def telecharge(d, doc):
+    def telecharge(d, doc, session):
         if doc == 701:
             raise UpstreamHTTPError(403, {"error": "expired"}, service="inqom")
         return {"content": b"ok", "filename": "b.pdf"}
