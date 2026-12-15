@@ -20,6 +20,7 @@ def client(monkeypatch):
     inst.update_object.return_value = {"id": "1", "properties": {"a": "b"}}
     monkeypatch.setattr(hs, "HubSpotClient", lambda *a, **k: inst)
     monkeypatch.setattr("oto_mcp.auth.hubspot.bearer", lambda *a, **k: "k")
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer_for_lists", lambda *a, **k: "k")
     return inst
 
 
