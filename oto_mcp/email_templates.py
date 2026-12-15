@@ -717,8 +717,8 @@ def send_org_erasure_confirm_email(to: str, *, org_name: str, confirm_url: str,
             + _email._bouton(confirm_url, "review and confirm", brand)
             + f'<p style="{_charte.PARA}"><strong>what happens next</strong></p>'
             + _puces([
-                "as soon as you confirm, the organization is suspended: nobody can access "
-                "it.",
+                "as soon as you confirm, the organization is suspended: its members can no "
+                "longer access it.",
                 f"{delai_jours} days later it is permanently deleted: projects, tables, "
                 "processes, agents, connected accounts, files and history, plus the login "
                 "accounts of members who belong to no other organization, yours too if it "
@@ -745,8 +745,8 @@ def send_org_erasure_confirm_email(to: str, *, org_name: str, confirm_url: str,
             + _email._bouton(confirm_url, "vérifier et confirmer", brand)
             + f'<p style="{_charte.PARA}"><strong>ce qui se passe ensuite</strong></p>'
             + _puces([
-                "dès votre confirmation, l'organisation est suspendue : plus personne n'y "
-                "a accès.",
+                "dès votre confirmation, l'organisation est suspendue : ses membres n'y ont "
+                "plus accès.",
                 f"{delai_jours} jours plus tard, elle est supprimée définitivement : "
                 "projets, tableaux, processus, agents, comptes connectés, fichiers et "
                 "historique, ainsi que les comptes des membres sans autre organisation, y "

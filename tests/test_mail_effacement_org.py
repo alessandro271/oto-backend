@@ -8,6 +8,8 @@ le texte. Ici, les deux langues et les deux origines (le titulaire, un opérateu
   (`effacement.perimetre` : seuls partent les membres dont c'est la seule org) ;
 - l'annulation passe par les réglages de l'org (`op=cancel`, un admin), jamais par une
   réponse au mail : aucun `reply_to` ne part, l'expéditeur ne sait pas annuler ;
+- la suspension coupe l'accès des MEMBRES, pas celui d'un admin aux réglages, d'où
+  « ses membres n'y ont plus accès » et non « plus personne » ;
 - l'anglais dit « organization », comme le tableau de bord ; la famille reste en
   minuscules.
 """
@@ -50,6 +52,8 @@ def test_confirmation_en_francais(envoyes, par_operateur):
     assert ("un administrateur de <strong>Acme &amp; Co</strong> a demandé" in html) \
         is not par_operateur
     assert "vous avez demandé" not in html
+    assert "l'organisation est suspendue : ses membres n'y ont plus accès" in html
+    assert "plus personne n'y a accès" not in html
     assert f"{_DELAI} jours plus tard" in html
     assert "projets, tableaux, processus, agents" in html
     assert "y compris le vôtre s'il n'appartient à aucune autre organisation" in html
@@ -70,6 +74,8 @@ def test_confirmation_en_anglais(envoyes, par_operateur):
     assert ("an administrator of <strong>Acme &amp; Co</strong> asked" in html) \
         is not par_operateur
     assert "you asked" not in html
+    assert "the organization is suspended: its members can no longer access it" in html
+    assert "nobody can access it" not in html
     assert f"{_DELAI} days later" in html
     assert "projects, tables, processes, agents" in html
     assert "yours too if it belongs to no other organization" in html
