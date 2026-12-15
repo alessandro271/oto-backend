@@ -15,6 +15,11 @@ l'org, flottes comprises ; `org_subscription_pool`). Réglé à part
 (`PUT …/{family}/mode`) : un plafond et un mode ne se règlent pas dans le même geste,
 et un corps partiel ne dirait pas lequel des deux on voulait laisser.
 
+Le REPLI d'un forfait épuisé, sur la même ressource et toujours réglé seul : vers la clé
+API déposée par l'org (`PUT …/{family}/api-fallback`, la porte), et — sur une instance
+qui le permet — vers la clé de PLATEFORME pour une org sans clé
+(`PUT …/{family}/platform-key-fallback`, 19/11/2026, `docs/repli-cle-plateforme.md`).
+
 Lecture = membre ; écriture = org_admin. Une déclaration → deux surfaces : REST
 `/api/orgs/{id}/model-subscriptions/{family}` ici, MCP par la console
 `oto_org_settings domain=model_subscriptions` (`org_console.py`).
@@ -38,6 +43,7 @@ _ID = {"id": "org_id"}
 _PATH = "/api/orgs/{id}/model-subscriptions/{family}"
 _PATH_MODE = "/api/orgs/{id}/model-subscriptions/{family}/mode"
 _PATH_REPLI = "/api/orgs/{id}/model-subscriptions/{family}/api-fallback"
+_PATH_REPLI_PLATEFORME = "/api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback"
 
 
 class Preteur(BaseModel):
@@ -162,6 +168,43 @@ class SetOrgRepliInput(BaseModel):
                      "default applies."))
 
 
+class GetOrgRepliPlateformeInput(BaseModel):
+    org_id: int
+    family: str
+
+
+class SetOrgRepliPlateformeInput(BaseModel):
+    org_id: int
+    family: str
+    platform_key_fallback: bool = Field(
+        description=("`true`: when the subscription is exhausted, `api_fallback` is on "
+                     "and the org has deposited no API key of its own, the org's jobs "
+                     "replay on the instance's shared (platform) key, same tier, each "
+                     "model call billed to the org's credits — only if that key is "
+                     "granted to the org, at most one such run at a time per "
+                     "subscription, each capped in tokens. `false`: those jobs wait "
+                     "for the reset, as before."))
+
+
+class OrgRepliPlateforme(BaseModel):
+    """Le réglage du repli sur la clé de PLATEFORME d'une org — servi À PART du plafond
+    (`OrgPlafond`), et seulement par une instance qui le permet : ailleurs, ni la route
+    ni ce schéma n'existent (`Capability.gate`)."""
+    org_id: int
+    family: str
+    platform_key_fallback: bool = Field(
+        description=("The org's own choice, set by an org admin: `true` = when "
+                     "`api_fallback` is on and the org has deposited NO API key of its "
+                     "own, an exhausted job may replay on the instance's shared "
+                     "(platform) key instead, each model call billed to the org's "
+                     "credits — but only if that key is granted to the org. An org with "
+                     "its own key always replays on its own key."))
+    platform_key_fallback_set_by: Optional[str] = Field(
+        default=None, description="Who last set `platform_key_fallback`; null = never set.")
+    platform_key_fallback_set_at: Optional[str] = Field(
+        default=None, description="When `platform_key_fallback` was last set.")
+
+
 def _exiger(org_id: int, famille: str) -> None:
     if not org_store.get_org(org_id):
         raise AuthzDenied(404, "unknown_org", f"Org #{org_id} inconnue.")
@@ -170,6 +213,26 @@ def _exiger(org_id: int, famille: str) -> None:
             400, "unknown_family",
             f"`{famille}` n'est pas une famille servie par abonnement "
             f"({', '.join(sorted(_abonnement.FAMILLES))}).")
+
+
+def _exiger_l_instance() -> None:
+    """Le repli sur la clé de PLATEFORME n'existe que sur une instance qui le PERMET
+    (`OTO_REPLI_CLE_PLATEFORME_PERMIS`). Ailleurs, ses routes ne sont pas montées
+    (`gate`) ; si l'instance l'a refermé depuis le montage, le handler répond comme une
+    route absente, sans rien lire ni écrire."""
+    if not org_subscription_pool.repli_cle_plateforme_permis():
+        raise AuthzDenied(404, "not_found", "Not Found")
+
+
+def _repli_plateforme_servi(org_id: int, famille: str) -> dict:
+    """Le réglage du repli sur la clé de PLATEFORME, tel que l'org l'a posé."""
+    ligne = org_subscription_pool.get_mode(org_id, famille) or {}
+    quand = ligne.get("repli_cle_plateforme_at")
+    return {"org_id": org_id, "family": famille,
+            "platform_key_fallback": bool(ligne.get("repli_cle_plateforme")),
+            "platform_key_fallback_set_by": ligne.get("repli_cle_plateforme_by"),
+            "platform_key_fallback_set_at":
+                quand.isoformat() if hasattr(quand, "isoformat") else quand}
 
 
 def _servi(org_id: int, famille: str, admin: bool) -> dict:
@@ -265,10 +328,36 @@ def _set_repli(ctx: ResolvedCtx, inp: SetOrgRepliInput) -> dict:
     return _servi(inp.org_id, inp.family, True)
 
 
+def _get_repli_plateforme(ctx: ResolvedCtx, inp: GetOrgRepliPlateformeInput) -> dict:
+    _exiger_l_instance()
+    _exiger(inp.org_id, inp.family)
+    return _repli_plateforme_servi(inp.org_id, inp.family)
+
+
+def _set_repli_plateforme(ctx: ResolvedCtx, inp: SetOrgRepliPlateformeInput) -> dict:
+    """Le repli d'un abonnement épuisé sur la clé de PLATEFORME (19/11/2026) : le
+    second moyen, explicite, pour une org de dire « je paie » quand elle n'a pas déposé
+    de clé (`docs/repli-cle-plateforme.md`). Il choisit le PAYEUR, pas le repli :
+    `api_fallback` reste la porte, et fermée rien ne replie.
+
+    ⚠️ N'existe que sur une instance qui le permet (`_exiger_l_instance`) : ailleurs,
+    rien n'est lu ni écrit, ouvrir comme refermer — un réglage resté ouvert y est de
+    toute façon ignoré par le repli. Vaut pour le travail SUIVANT."""
+    _exiger_l_instance()
+    _exiger(inp.org_id, inp.family)
+    org_subscription_pool.set_repli_cle_plateforme(inp.org_id, inp.family,
+                                                   inp.platform_key_fallback, ctx.sub)
+    return _repli_plateforme_servi(inp.org_id, inp.family)
+
+
 _ERREURS = (
     DeclaredError(404, "unknown_org", "l'org n'existe pas"),
     DeclaredError(400, "unknown_family", "une famille qui n'est pas servie par abonnement"),
 )
+
+# Une instance qui a refermé le repli depuis le montage : la route répond comme absente.
+_ERREURS_PLATEFORME = (DeclaredError(
+    404, "not_found", "l'instance ne permet pas le repli sur la clé de plateforme"),)
 
 CAPABILITIES += [
     Capability(
@@ -330,5 +419,42 @@ CAPABILITIES += [
                      "waits either way. Applies from the next job; a running job is never "
                      "cut. Org admin."),
         rest=RestBinding("PUT", _PATH_REPLI, _ID),
+    ),
+    # Le repli sur la clé de PLATEFORME (19/11/2026) : montées seulement sur une
+    # instance qui le PERMET (`gate`, lu au montage). Ailleurs, ni route, ni schéma,
+    # ni texte : la surface est mot pour mot celle d'avant.
+    Capability(
+        key="org.model_subscriptions.get_platform_key_fallback",
+        handler=_get_repli_plateforme, Input=GetOrgRepliPlateformeInput,
+        authz=ORG_MEMBER_OF("org_id"), Output=OrgRepliPlateforme,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
+        description=("Read the org's platform-key fallback: whether a job whose model "
+                     "subscription is EXHAUSTED, of an org that has deposited no API "
+                     "key of its own, may replay on the instance's shared (platform) "
+                     "key, each model call billed to the org's credits; who set it and "
+                     "when."),
+        rest=RestBinding("GET", _PATH_REPLI_PLATEFORME, _ID),
+    ),
+    Capability(
+        key="org.model_subscriptions.set_platform_key_fallback",
+        handler=_set_repli_plateforme, Input=SetOrgRepliPlateformeInput,
+        authz=ORG_ADMIN_OF("org_id"), Output=OrgRepliPlateforme,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
+        description=("Allow or refuse, for this org, that a job whose model subscription "
+                     "is EXHAUSTED replays on the instance's shared (platform) key when "
+                     "the org has deposited no API key of its own — the second explicit "
+                     "way for the org to say it pays, each model call billed to its "
+                     "credits. It chooses the payer, not the fallback: `api_fallback` "
+                     "must be on as well, and an org with its own key always replays "
+                     "on it. Only if the shared key is granted to the org, the replayed "
+                     "model is priced in the credit scale and the org itself (not each "
+                     "person) pays its credits — otherwise the job waits; same narrow "
+                     "case (a cap with a future reset, never a reconnection or an empty "
+                     "pool), one replayed run at a time per subscription, capped in "
+                     "tokens. Applies from the next job; a running job is never cut. "
+                     "Org admin."),
+        rest=RestBinding("PUT", _PATH_REPLI_PLATEFORME, _ID),
     ),
 ]

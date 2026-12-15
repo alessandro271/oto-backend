@@ -26,7 +26,9 @@ from oto_mcp import db, search as S
 
 _SOURCES_PID = ("search_docs_fts", "search_project_briefs", "search_files_meta",
                 "search_file_contents")
-_SEMANTIQUES = ("search_docs_semantic", "search_briefs_semantic", "search_guides_semantic")
+_SEMANTIQUES = ("search_docs_semantic", "search_briefs_semantic", "search_guides_semantic",
+                "search_procedures_semantic", "search_files_semantic",
+                "search_note_semantic", "search_profile_semantic")
 
 
 def _hit(i: int) -> dict:
@@ -41,6 +43,8 @@ def sources(monkeypatch):
         monkeypatch.setattr(db, n, lambda q, pids, limit: [])
     monkeypatch.setattr(db, "search_procedures_fts", lambda q, org, limit: [])
     monkeypatch.setattr(db, "search_guides_fts", lambda q, org, sub, limit: [])
+    monkeypatch.setattr(db, "search_note_fts", lambda q, sub: [])
+    monkeypatch.setattr(db, "search_profile_fts", lambda q, sub: [])
     for n in _SEMANTIQUES:
         monkeypatch.setattr(db, n, lambda *a, **k: [])
     monkeypatch.setattr(S.ownership, "accessible_project_ids", lambda *a, **k: [1])

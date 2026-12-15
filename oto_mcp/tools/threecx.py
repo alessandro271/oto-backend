@@ -25,7 +25,8 @@ from __future__ import annotations
 import csv
 import io
 import re
-from typing import Literal, Optional
+from contextlib import contextmanager
+from typing import Iterator, Literal, Optional
 
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
@@ -158,7 +159,10 @@ def _verify(fields: dict, config: dict | None = None,
 
 def client():
     """The client of the caller's credential, its `base_url` checked by the egress
-    guard — shared by every `threecx*` tool module."""
+    guard — shared by every `threecx*` tool module, used as `with client() as c:`.
+    The checks and the construction happen at the call (a refusal raises there); the
+    guarded session (`_session`) is ours, not the client's (the library leaves a
+    supplied session open): the `with` block closes it."""
     from oto.tools.threecx import ThreeCXClient
 
     fields = access.resolve_credential_fields(_NAME)
@@ -170,7 +174,20 @@ def client():
     titulaire = egress.titulaire_des_champs(fields)
     egress.check_url(champs["base_url"], connector="threecx", field="base_url",
                      titulaire=titulaire)
-    return ThreeCXClient(**champs, session=_session(titulaire=titulaire))
+    s = _session(titulaire=titulaire)
+    try:
+        c = ThreeCXClient(**champs, session=s)
+    except BaseException:
+        s.close()
+        raise
+    return _fermant(c, s)
+
+
+@contextmanager
+def _fermant(c, s) -> Iterator:
+    """`c` for the block, its session `s` closed at its end."""
+    with s:
+        yield c
 
 
 def run(fn):
@@ -194,17 +211,17 @@ def register(mcp: FastMCP) -> None:
     def _periode_entiere(date_from: str, date_to: str, recorded_only: bool) -> list[dict]:
         """The whole log of the period, page after page, up to the incomplete
         page; bounded in advance so an export never runs endlessly."""
-        client = _client()
         rows: list[dict] = []
         skip = 0
-        for _ in range(_EXPORT_PAGES_MAX):
-            page = _run(lambda: client.list_calls(
-                date_from, date_to, top=_PAGE_EXPORT, skip=skip,
-                recorded_only=recorded_only))
-            rows.extend(page["calls"])
-            if page["next_skip"] is None:
-                return rows
-            skip = page["next_skip"]
+        with _client() as client:
+            for _ in range(_EXPORT_PAGES_MAX):
+                page = _run(lambda: client.list_calls(
+                    date_from, date_to, top=_PAGE_EXPORT, skip=skip,
+                    recorded_only=recorded_only))
+                rows.extend(page["calls"])
+                if page["next_skip"] is None:
+                    return rows
+                skip = page["next_skip"]
         raise _bad(f"op='export': more than {_EXPORT_PAGES_MAX * _PAGE_EXPORT} segments "
                    "in the period — narrow date_from / date_to (a day, a week)")
 
@@ -258,9 +275,10 @@ def register(mcp: FastMCP) -> None:
             except file_content.MediaUnavailable as e:
                 raise _bad(str(e)) from None
             return {**out, "rows": len(rows)}
-        page = _run(lambda: _client().list_calls(
-            date_from, date_to, top=100 if top is None else top,
-            skip=0 if skip is None else skip, recorded_only=recorded_only))
+        with _run(_client) as c:
+            page = _run(lambda: c.list_calls(
+                date_from, date_to, top=100 if top is None else top,
+                skip=0 if skip is None else skip, recorded_only=recorded_only))
         rows, notice = output_projection.summarize(
             page["calls"], body_fields=_CORPS, fields=fields, always=_ADRESSE)
         return {"calls": rows, "next_skip": page["next_skip"],
@@ -276,7 +294,8 @@ def register(mcp: FastMCP) -> None:
             rec_id: the `SrcRecId` or `DstRecId` of a `threecx_call` row.
             link: also return a short-lived signed URL, to listen to it.
         """
-        audio = _run(lambda: _client().download_recording(rec_id))
+        with _run(_client) as c:
+            audio = _run(lambda: c.download_recording(rec_id))
         try:
             return transit.deposer("threecx-recordings", audio["content"],
                                    audio["content_type"], audio["filename"], lien=link)

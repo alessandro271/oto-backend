@@ -524,7 +524,6 @@ sources = [
   # Le réglage d'org « mention seule » : qui, hors d'un DM, est une demande.
   "oto_mcp/db/slack_reglage.py",
   "oto_mcp/db/apify_runs.py",
-  "oto_mcp/apify_releve.py",
   "oto_mcp/db/higgsfield_jobs.py",
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
@@ -554,6 +553,9 @@ tests = [
   "tests/**/test_run_*.py",
   "tests/**/test_routine*.py",
   "tests/**/test_*abonnement*.py",
+  # Le repli d'un abonnement épuisé : sur la clé de l'org, ou sur celle de la plateforme.
+  "tests/**/test_repli*.py",
+  "tests/**/test_migration_20261212_repli_plateforme.py",
   "tests/**/test_declencheur*.py",
   "tests/**/test_slack_events.py",
   "tests/**/test_slack_agent_posts_db.py",

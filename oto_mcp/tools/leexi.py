@@ -72,6 +72,30 @@ def _slim_calls(payload: Any, fields: Optional[list]) -> Any:
     return output_projection.with_notice({**payload, "data": vue}, notice, "projection")
 
 
+# `op='get'` serves `simple_transcript` (paragraphs) AND `transcript` (every WORD with its
+# timestamps): the word level is several times heavier than the paragraphs — a one-hour
+# call came back as one line of 63k-130k chars that a client could not read back
+# (signals #2435, #2445-#2447). Dropped by default, opt-in `with_word_transcript`.
+_HINT_MOTS = ("Word-level `transcript` (per-word timestamps) omitted; the paragraph "
+              "transcript is `simple_transcript`. `with_word_transcript=True` returns it.")
+
+
+def _sans_transcript_mots(payload: Any) -> Any:
+    """`op='get'` without the word-level `transcript` (flat call or `{"data": {...}}`).
+
+    Dropped ONLY when a non-empty `simple_transcript` carries the text: a call whose
+    paragraphs are missing or empty keeps its word-level transcript, the only text left."""
+    if not isinstance(payload, dict):
+        return payload
+    appel = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if "transcript" not in appel or not appel.get("simple_transcript"):
+        return payload
+    allege = {k: v for k, v in appel.items() if k != "transcript"}
+    out = {**payload, "data": allege} if appel is not payload else allege
+    return output_projection.with_notice(
+        out, {"omitted": ["transcript"], "hint": _HINT_MOTS}, "projection")
+
+
 def _upstream_message(e) -> str:
     """Translates a Leexi refusal into an actionable message.
 
@@ -173,6 +197,7 @@ def register(mcp: FastMCP) -> None:
         date_filter: Optional[str] = None,
         order: Optional[str] = None,
         with_transcript: bool = False,
+        with_word_transcript: bool = False,
         fields: Optional[dict | list[str]] = None,
         extension: Optional[str] = None,
         page: Optional[int] = None,
@@ -181,7 +206,9 @@ def register(mcp: FastMCP) -> None:
         """Leexi — recorded calls and meetings, and their transcripts.
 
         This is where you find what was SAID: `op='get'` returns the call with
-        its topics and transcript (paragraph- and word-level), whereas
+        its topics and paragraph transcript (`simple_transcript`; the word-level
+        `transcript` only with `with_word_transcript=True`, or when the
+        paragraphs are missing), whereas
         `op='search'` returns a light view: the heavy columns (`prompts`,
         `chapters`, `tasks`, `mentioned_tasks`, `scorecards`, `feedbacks`) come
         back as their size (`<key>_length`), named in `projection.omitted`.
@@ -215,6 +242,10 @@ def register(mcp: FastMCP) -> None:
             order: op='search' — sort, e.g. 'performed_at desc'.
             with_transcript: op='search' — attaches the paragraph transcript
                 (`simple_transcript`, served whole: heavy response).
+            with_word_transcript: op='get' — also return the word-level
+                `transcript` (per-word timestamps; several times heavier, same
+                text as `simple_transcript`). Off by default; kept anyway
+                when `simple_transcript` is missing or empty.
             fields: op='search' — a LIST of keys kept on each call (`uuid`
                 always kept), `["*"]` for every column. op='create' — the call
                 body, an OBJECT (direction, external_id, performed_at,
@@ -242,7 +273,8 @@ def register(mcp: FastMCP) -> None:
                 with_simple_transcript=with_transcript or None)), fields)
         if op == "get":
             _need(call_uuid, "call_uuid", op)
-            return _run(lambda: _client().get_call(call_uuid))
+            appel = _run(lambda: _client().get_call(call_uuid))
+            return appel if with_word_transcript else _sans_transcript_mots(appel)
         if op == "create":
             _need(fields, "fields", op)
             return _run(lambda: _client().create_call(fields))

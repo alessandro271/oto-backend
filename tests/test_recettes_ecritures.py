@@ -176,6 +176,128 @@ def test_effets_classe_par_le_verbe(outil, op, classe):
     assert effets.classer(outil, op) == classe
 
 
+@pytest.mark.parametrize("outil,op,classe", [
+    # #2449 : `users` n'est pas un verbe de lecture, mais EFFETS le déclare `lire`.
+    ("minari_analytics", "users", "lire"),
+    ("minari_analytics", "overview", "lire"),
+    # #2361 : un outil Pennylane sans op, déclaré lecteur entier.
+    ("pennylane_transactions", None, "lire"),
+    ("pennylane_bank_accounts", None, "lire"),
+    ("pennylane_invoice", "matched_transactions", "lire"),
+    # #2048 / #1837 : `post` / `soql` ne sont pas des verbes de lecture. `reddit_post`
+    # est payant : assoupli jusqu'à l'écriture déclarée, jamais jusqu'à la lecture.
+    ("reddit_post", None, "ecrire"),
+    ("salesforce_query", "soql", "lire"),
+])
+def test_effets_assouplit_par_la_declaration(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil,op,classe", [
+    # EFFETS plus contraignant que le verbe : le verbe reste (jamais plus strict).
+    ("pennylane_invoice", "update", "ecrire"),
+    ("lemlist_lead", "resume", "ecrire"),
+    # Classe jugée sur les arguments (`ingest=true` écrit) : EFFETS n'assouplit pas.
+    ("urba_reglement", "texte", "ecrire"),
+])
+def test_effets_ne_durcit_jamais(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil,op,classe", [
+    # Déclaré lecteur ENTIER (sans op) : une op reçue n'en hérite pas, son verbe reste.
+    ("pennylane_transactions", "delete", "detruire"),
+    ("reddit_post", "update", "ecrire"),
+])
+def test_un_outil_declare_entier_n_assouplit_pas_une_op(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil", ["browser_connect_status", "brevoauto_connect_status",
+                                   "crunchbase_connect_status",
+                                   "pennylaneged_connect_status"])
+def test_une_connexion_enregistree_ne_se_lit_pas(outil):
+    # Elle enregistre la session de connexion : une écriture, jamais jouée en épreuve.
+    assert effets.classer(outil, None) == "ecrire"
+
+
+def test_firecrawl_scrape_juge_sur_ses_actions_garde_son_verbe():
+    # `actions` peut agir sur le site (`JUGES`) : sans arguments, le verbe.
+    assert effets.classer("firecrawl_scrape", None) == "ecrire"
+
+
+@pytest.mark.parametrize("outil,op", [
+    ("hunter_email_finder", None), ("cognism_redeem", "contact"),
+    ("cognism_enrich_contact", None), ("apollo_match_person", None),
+    ("forager_person", "work_emails"), ("apify_google_maps_places", None),
+    ("zerobounce_verify_email", None), ("firecrawl_map", None), ("tavily_extract", None),
+    ("bigquery_query", None), ("serpapi_google_trends", None), ("fullenrich_result", None),
+    ("ahrefs_site_explorer", None), ("reddit_subreddit", None),
+])
+def test_un_appel_payant_s_assouplit_en_ecriture(outil, op):
+    # EFFETS le dit lecteur ; il dépense : il reste une écriture déclarée.
+    assert effets.payant(outil, op)
+    assert effets.classer(outil, op) == "ecrire"
+
+
+@pytest.mark.parametrize("outil,op", [
+    # Une lecture gratuite d'un fournisseur payant reste assouplie.
+    ("cognism_search", "contact"), ("forager_person", "role_search_totals"),
+    ("forager_account", "balance_totals"),
+])
+def test_une_lecture_gratuite_d_un_fournisseur_payant_s_assouplit(outil, op):
+    assert not effets.payant(outil, op)
+    assert effets.classer(outil, op) == "lire"
+
+
+def test_un_appel_payant_au_verbe_d_envoi_s_ecrit_sans_envoyer():
+    # Passerelle payée à la requête (#2048) : déclaré en écriture, sans `allow_sending`.
+    assert effets.payant("reddit_post", None)
+    assert ec.classer_appel("reddit_post", {}, multiplexe=False) == ("ecrire", "reddit_post")
+    assert ec.probleme_de_declaration("reddit_post") is None
+    assert ec.envoient(["reddit_post"]) == []
+
+
+def test_un_appel_payant_se_declare_au_pont():
+    assert ec.classer_appel("cognism_redeem", {"op": "contact"}, multiplexe=True) == \
+        ("ecrire", "cognism_redeem:contact")
+    assert ec.probleme_de_declaration("cognism_redeem:contact") is None
+    assert ec.classer_appel("hunter_email_finder", {}, multiplexe=False) == \
+        ("ecrire", "hunter_email_finder")
+
+
+def test_effets_jamais_plus_strict_que_le_verbe():
+    from oto_mcp.tools import effets as declares
+    rang = {c: i for i, c in enumerate(effets.CLASSES)}
+    plus_strictes = []
+    for outil in declares.EFFETS:
+        try:
+            par_op = declares.classes_par_op(outil)
+        except declares.EffetNonDeclare:
+            continue
+        for op in par_op:
+            if rang[effets.classer(outil, op)] > rang[effets.classer_par_verbe(outil, op)]:
+                plus_strictes.append(f"{outil}:{op}")
+    assert not plus_strictes, plus_strictes
+
+
+def test_minari_users_se_lit_au_pont_sans_declaration():
+    assert ec.classer_appel("minari_analytics", {"op": "users"}, multiplexe=True) == \
+        ("lire", "minari_analytics:users")
+
+
+def test_pennylane_transactions_se_lit_au_pont():
+    assert ec.classer_appel("pennylane_transactions", {}, multiplexe=False) == \
+        ("lire", "pennylane_transactions")
+
+
+@pytest.mark.parametrize("nom", ["pennylane_transactions", "minari_analytics:users",
+                                 "reddit_post"])
+def test_une_ancienne_declaration_d_une_lecture_reste_valide(nom):
+    # Listée dans `writes` avant qu'EFFETS ne la dise lectrice : la recette se valide.
+    assert ec.probleme_de_declaration(nom) is None
+
+
 @pytest.mark.parametrize("nom", ["slack_act:send", "hubspot_object:create",
                                  "slack_post_message", "notion_act:create_page"])
 def test_une_ecriture_de_connecteur_se_declare(nom):

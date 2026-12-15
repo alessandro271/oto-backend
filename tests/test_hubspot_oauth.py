@@ -109,6 +109,7 @@ def env(monkeypatch):
 
     monkeypatch.setattr(hs, "_verrou_ligne", faux_verrou)
     hs._TOKENS.clear()
+    hs._PORTALS.clear()
     # `bearer()` records which shape served the call in a ContextVar: in production a
     # call's context ends with it; a test run shares one, so it is put back here.
     jeton = hs._SERVED_BY.set("")
@@ -155,8 +156,10 @@ def test_les_scopes_viennent_de_la_reference():
         # Events and tickets optional: a portal without them still installs.
         assert "business-intelligence" in opt and "crm.objects.tickets.read" in opt
         assert "crm.objects.custom.read" in opt
-    # Lists: required for the org, optional for a person (reps often lack the right).
-    assert "crm.lists.write" in org_req and "crm.lists.write" in perso_opt
+    # Lists: required for the org, never asked by the personal app — HubSpot's Lists
+    # API refuses user-level OAuth tokens whatever they carry.
+    assert "crm.lists.write" in org_req
+    assert not any(s.startswith("crm.lists.") for s in (*perso_req, *perso_opt))
     # Writing fields: an admin's gesture, the org app only.
     assert "crm.schemas.contacts.write" in org_opt
     assert not any(".write" in s and "schemas" in s for s in (*perso_req, *perso_opt))
@@ -471,6 +474,12 @@ def test_la_sonde_perso_introspecte_avec_son_app_et_dit_l_owner(env):
     assert env.appels[0][1]["client_id"] == "ucid"
     assert out["identity"]["connection"] == "personal"
     assert out["identity"]["default_owner_id"] == "owner-7"
+    # No "lists scope missing" on a personal connection: HubSpot refuses lists to it
+    # whatever it holds, they go through the org's connection.
+    assert "lists" not in out["scopes"]["families"]
+    assert "lists" not in out["scopes"]["missing_scopes"]
+    assert "lists" not in out["scopes"]["summary"]
+    assert "org" in out["identity"]["lists"]
     out = tools_hubspot._verify({"key": "rt-1"}, {"auth": "oauth", "app": "user"})
     assert out["identity"]["default_owner_id"].startswith("none")
 
@@ -888,3 +897,310 @@ def test_un_echec_de_desinstallation_est_un_refus_nomme_et_garde_la_ligne(monkey
         appel()
     assert (e.value.status, e.value.code) == (502, "hubspot_uninstall_failed")
     assert effaces == []
+
+
+# ── Lists: HubSpot refuses them to a personal (user-level) connection ──────
+
+def _lists_env(env, monkeypatch, perso_meta, shared_meta=None, held=("org",), *,
+               multi=False, accounts=("",), guard=True):
+    """The member's row resolves by the cascade; a team's or org's row only when pinned
+    (`_shared_credential` pins it as an explicit instance). `held` = the levels whose
+    row the cascade's presence probe finds; `multi` = the connector's cardinality;
+    `guard=False` keeps the real `guard_instance_access`."""
+    from oto_mcp import credentials_store, group_store, session_org
+
+    def resoudre(*a, **k):
+        pin = session_org.current_call_instance()
+        if pin is not None and pin.level in ("group", "org"):
+            return types.SimpleNamespace(
+                key="team-secret" if pin.level == "group" else "org-secret",
+                config=dict(shared_meta or {}), entity_type=pin.level,
+                entity_id=str(pin.group_id if pin.level == "group" else pin.org_id),
+                account=pin.account or "")
+        return _rc("rt-perso", perso_meta)
+
+    monkeypatch.setattr("oto_mcp.access.resolve_credential", resoudre)
+    monkeypatch.setattr(credentials_store, "has_credential",
+                        lambda etype, eid, conn, account=None: etype in held)
+    monkeypatch.setattr(group_store, "lent_instances", lambda gid, provider=None: [])
+    monkeypatch.setattr(credentials_store, "list_accounts",
+                        lambda etype, eid, conn: [{"account": a, "meta": {}}
+                                                  for a in accounts]
+                        if etype in held else [])
+    monkeypatch.setattr("oto_mcp.access._is_multi_account", lambda p, org=None: multi)
+    if guard:
+        monkeypatch.setattr("oto_mcp.access.guard_instance_access", lambda sub, ref: ORG)
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: SUB)
+
+
+def _epingles(monkeypatch) -> list:
+    """The instances `_shared_credential` pins, in order."""
+    from oto_mcp import session_org
+
+    epingles = []
+    vrai_pin = session_org.set_call_instance
+    monkeypatch.setattr(session_org, "set_call_instance",
+                        lambda ref: epingles.append(ref) or vrai_pin(ref))
+    return epingles
+
+
+def test_lists_on_a_pasted_key_serve_it(env, monkeypatch):
+    _lists_env(env, monkeypatch, None, held=())
+    assert env.hs.bearer_for_lists() == "rt-perso"
+    assert not env.appels
+
+
+def test_lists_on_a_personal_connection_use_the_org_connection(env, monkeypatch):
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "owner_id": "owner-7",
+                                  "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7})
+    env.coffre.lignes[("org", str(ORG), "")] = {"secret": "org-secret", "meta": {"auth": "oauth", "app": "account"},
+                                                "set_by": SUB}
+    env.reponses[env.hs.TOKEN_URL] = [_Reponse(200, {
+        "access_token": "at-org", "expires_in": 1800})]
+    assert env.hs.bearer_for_lists() == "at-org"
+    # Renewed with the ORG app, never the personal one; no personal default owner.
+    assert env.appels[0][1]["client_id"] == "cid"
+    assert env.hs.default_owner("contacts", {}) == {}
+
+
+def test_lists_on_a_personal_connection_use_an_org_pasted_key(env, monkeypatch):
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7}, None)
+    lus = []
+
+    def lire_compte(url, headers, timeout):
+        lus.append(headers["Authorization"])
+        return _Reponse(200, {"portalId": 7})
+
+    monkeypatch.setattr(env.hs.requests, "get", lire_compte)
+    # A pasted key names no portal: read once, then cached — not one read per call.
+    assert env.hs.bearer_for_lists() == "org-secret"
+    assert env.hs.bearer_for_lists() == "org-secret"
+    assert lus == ["Bearer org-secret"]
+    assert not env.appels
+
+
+@pytest.mark.parametrize("reponse", [_Reponse(200, {}), _Reponse(401, {"portalId": 7}),
+                                     _Reponse(200, {"portalId": 8})])
+def test_lists_refuse_a_pasted_org_key_whose_portal_is_not_confirmed(env, monkeypatch,
+                                                                     reponse):
+    """No portal named (or another one): refused, never a silent "same portal"."""
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7}, None)
+    monkeypatch.setattr(env.hs.requests, "get", lambda url, headers, timeout: reponse)
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "portal" in str(e.value) and "your org's" in str(e.value)
+
+
+def test_lists_without_rights_on_the_shared_connection_are_refused(env, monkeypatch):
+    """The team/org row exists but the caller may not use it: the lists refusal, and
+    that row is never even read."""
+    from oto_mcp.mcp_errors import McpError
+    from mcp.types import ErrorData, INVALID_PARAMS
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7}, held=("group", "org"))
+    monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: 9)
+
+    def refuser(sub, ref):
+        raise McpError(ErrorData(code=INVALID_PARAMS, message="no access"))
+
+    monkeypatch.setattr("oto_mcp.access.guard_instance_access", refuser)
+    epingles = _epingles(monkeypatch)
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert str(e.value) == env.hs.LISTS_NEED_ORG
+    assert epingles == []
+    assert not env.appels
+
+
+def test_lists_refuse_an_org_row_of_an_org_the_caller_is_not_in(env, monkeypatch):
+    """The REAL access guard, no stub: a caller who is not a member of the org is
+    refused its row — never pinned, never read."""
+    from oto_mcp import roles
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7}, guard=False)
+    membres = []
+    monkeypatch.setattr(roles, "is_org_member",
+                        lambda sub, org: membres.append((sub, org)) or False)
+    epingles = _epingles(monkeypatch)
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert str(e.value) == env.hs.LISTS_NEED_ORG
+    assert membres == [(SUB, ORG)]
+    assert epingles == []
+    assert not env.appels
+
+
+def test_lists_go_through_the_team_connection_first(env, monkeypatch):
+    """The team's row comes before the org's, as in the cascade — under the real
+    access guard (a reader of the team)."""
+    from oto_mcp import group_store, roles
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"hub_id": 7}, held=("group", "org"), guard=False)
+    monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: 9)
+    monkeypatch.setattr(roles, "can_read_group", lambda sub, gid: (sub, gid) == (SUB, 9))
+    monkeypatch.setattr(group_store, "get_group", lambda gid: {"org_id": ORG})
+    epingles = _epingles(monkeypatch)
+    assert env.hs.bearer_for_lists() == "team-secret"
+    assert [(p.level, p.group_id) for p in epingles] == [("group", 9)]
+
+
+def test_lists_name_the_team_when_its_portal_differs(env, monkeypatch):
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"hub_id": 8}, held=("group",))
+    monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: 9)
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "your team's connection is on portal 8" in str(e.value)
+    assert "your org's" not in str(e.value)
+
+
+@pytest.mark.parametrize("multi, compte", [(True, "main"), (False, "")])
+def test_lists_read_the_shared_account_the_cascade_reads(env, monkeypatch, multi, compte):
+    """The account at the org is the cascade's: the single one on a multi-account
+    connector, the mono row otherwise — never a row the cascade would not read."""
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"hub_id": 7}, multi=multi, accounts=("main",))
+    epingles = _epingles(monkeypatch)
+    assert env.hs.bearer_for_lists() == "org-secret"
+    assert [(p.level, p.org_id, p.account) for p in epingles] == [("org", ORG, compte)]
+
+
+def _nommer(comment: str, monkeypatch) -> tuple[dict, list]:
+    """How a call names the personal row: (kwargs of `bearer_for_lists`, tokens to
+    reset)."""
+    from oto_mcp import instance_refs, session_org
+
+    perso = instance_refs.InstanceRef(level="member", connector="hubspot", org_id=ORG,
+                                      sub=SUB)
+    if comment == "account":
+        return {"account": "moi"}, []
+    if comment == "_account":
+        return {}, [(session_org.reset_call_account, session_org.set_call_account("moi"))]
+    if comment == "_instance":
+        return {}, [(session_org.reset_call_instance, session_org.set_call_instance(perso))]
+    if comment == "project_instance":
+        monkeypatch.setattr("oto_mcp.access.project_pinned_instance",
+                            lambda p, project_id=None: perso if p == "hubspot" else None)
+        return {}, []
+    monkeypatch.setattr("oto_mcp.access.project_pinned_identity",
+                        lambda c, project_id=None: "moi" if c == "hubspot" else None)
+    return {}, []
+
+
+@pytest.mark.parametrize("comment, a_passer", [
+    ("account", "`_account=`"), ("_account", "`_account=`"),
+    ("_instance", "`_instance=`"), ("project_instance", "`_instance=`"),
+    ("project_account", "`_account=`")])
+def test_lists_never_replace_a_named_account(env, monkeypatch, comment, a_passer):
+    """A named account is never replaced: the personal row the call named is refused
+    with what to pass instead — the shared levels are not even walked."""
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"auth": "oauth", "app": "account", "hub_id": 7}, multi=True)
+    marches = []
+    monkeypatch.setattr("oto_mcp.access.walk_cascade",
+                        lambda *a, **k: marches.append(a) or iter(()))
+    kwargs, jetons = _nommer(comment, monkeypatch)
+    try:
+        with pytest.raises(McpError) as e:
+            env.hs.bearer_for_lists(**kwargs)
+    finally:
+        for reset, jeton in reversed(jetons):
+            reset(jeton)
+    message = str(e.value)
+    assert message.startswith(env.hs.LISTS_NEED_ORG)
+    assert "a named account is never replaced" in message and a_passer in message
+    assert marches == []
+    assert not env.appels
+
+
+def test_lists_hand_over_when_the_account_name_is_not_read(env, monkeypatch):
+    """On a single-account connector the cascade does not read `_account=`: the
+    personal row was not named, the org's connection serves."""
+    from oto_mcp import session_org
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 7},
+               {"hub_id": 7}, multi=False)
+    jeton = session_org.set_call_account("moi")
+    try:
+        assert env.hs.bearer_for_lists() == "org-secret"
+    finally:
+        session_org.reset_call_account(jeton)
+
+
+def test_lists_on_a_personal_connection_alone_are_refused_up_front(env, monkeypatch):
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user"}, held=())
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "org level" in str(e.value) and "private-app key" in str(e.value)
+    assert not env.appels       # no token minted, nothing sent to HubSpot
+
+
+def test_lists_refuse_an_org_connection_on_another_portal(env, monkeypatch):
+    from oto_mcp.mcp_errors import McpError
+
+    _lists_env(env, monkeypatch, {"auth": "oauth", "app": "user", "hub_id": 1},
+               {"hub_id": 2})
+    with pytest.raises(McpError) as e:
+        env.hs.bearer_for_lists()
+    assert "your org's connection is on portal 2" in str(e.value)
+    assert not env.appels
+
+
+@pytest.mark.parametrize("multi, servie", [(True, "pat-org"), (False, None)])
+def test_lists_hand_over_through_the_real_pinned_resolution(env, monkeypatch, multi,
+                                                            servie):
+    """No stub on the pinned resolution: the org row (a named account, as a pasted
+    key may be) is read by `_resolve_pinned_instance`, under the pin it set — on a
+    multi-account connector only; on a single-account one the cascade reads the mono
+    row, absent here, and the lists are refused."""
+    from oto_mcp import access, credentials_store, group_store, session_org
+    from oto_mcp.mcp_errors import McpError
+
+    vraie = access.resolve_credential
+    lus = []
+
+    def resoudre(*a, **k):
+        if session_org.current_call_instance() is not None:
+            return vraie(*a, **k)
+        return _rc("rt-perso", {"auth": "oauth", "app": "user", "hub_id": 7})
+
+    monkeypatch.setattr(env.hs.requests, "get",
+                        lambda url, headers, timeout: _Reponse(200, {"portalId": 7}))
+
+    def lire(etype, eid, provider, account=""):
+        lus.append((etype, eid, provider, account))
+        return "pat-org" if (etype, eid, account) == ("org", str(ORG), "main") else None
+
+    monkeypatch.setattr("oto_mcp.access.resolve_credential", resoudre)
+    monkeypatch.setattr(credentials_store, "has_credential",
+                        lambda etype, eid, conn, account=None: etype == "org")
+    monkeypatch.setattr(group_store, "lent_instances", lambda gid, provider=None: [])
+    monkeypatch.setattr(credentials_store, "list_accounts",
+                        lambda etype, eid, conn: [{"account": "main", "meta": {}}]
+                        if etype == "org" else [])
+    monkeypatch.setattr("oto_mcp.access._is_multi_account", lambda p, org=None: multi)
+    monkeypatch.setattr(credentials_store, "get_credential", lire)
+    monkeypatch.setattr("oto_mcp.access.guard_instance_access", lambda sub, ref: ORG)
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: SUB)
+    monkeypatch.setattr("oto_mcp.access.exiger_service_prete", lambda *a, **k: None)
+    if servie:
+        assert env.hs.bearer_for_lists() == servie
+    else:
+        with pytest.raises(McpError) as e:
+            env.hs.bearer_for_lists()
+        assert str(e.value) == env.hs.LISTS_NEED_ORG
+    assert lus == [("org", str(ORG), "hubspot", "main" if multi else "")]
+    assert session_org.current_call_instance() is None   # the pin does not leak

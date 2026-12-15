@@ -1145,7 +1145,7 @@ tirer une population.
 ## Le coût des runs Apify de la clé plateforme
 
 Un run Apify survit à l'appel qui l'a lancé, et seul un `apify_run_status` lisant le run
-TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`) :
+TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`) :
 
 - **Un plafond part toujours.** `apify_run_sync`/`apify_run` sans `max_total_charge_usd` :
   dérivé de `max_items` et des prix d'événements de la carte de l'acteur, sinon 5 $
@@ -1191,14 +1191,13 @@ TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`
   (`409 charge_cap_above_byok_bound`) ; `set_by`/`set_at` de la ligne disent qui et quand.
   **Lecture** : `connectors.apify.charge_cap.org_get` (membre, `GET` même chemin, `op=get`)
   rend la valeur posée, la borne atteignable et le plafond en vigueur sur chaque clé.
-- **Un run se note au lancement** (table `apify_runs`, clé plateforme seulement) et
-  `oto-mcp maintenance apify-runs` relève chaque nuit ceux que personne n'a relus : une
-  ligne `apify_run_status` sous l'org et la personne qui l'ont LANCÉ, de nature
-  `kind='settlement'` — comptée par la facturation (`journal_jour.KINDS_FACTURES`), hors
-  des lentilles d'usage (`kind='mcp'`) : personne n'a rien appelé. Une lecture depuis une
-  autre org ne facture personne ; une lecture dont la fiche de lancement est illisible non
-  plus (le relevé facture le lanceur). Le relevé sert UNE clé plateforme : s'il en trouve
-  plusieurs, il échoue en les nommant.
+- **Un run se note au lancement** (table `apify_runs`, clé plateforme seulement). La
+  lecture du run TERMINÉ par l'org qui l'a lancé le facture et clôt sa fiche ; une
+  lecture depuis une autre org ne facture personne, une lecture dont la fiche de
+  lancement est illisible non plus. Le relevé de nuit (`oto-mcp maintenance apify-runs`)
+  et la comparaison du mois au compte d'Apify sont retirés (15/12/2026) : l'instance n'a
+  plus de clé Apify de plateforme, et un run lancé sur la clé d'une org, payé à Apify par
+  cette org, ne se note pas.
 - **Le coût d'un run terminé est son chiffre FINAL, ou rien** (`apify._cout`). Un acteur
   payé à l'événement atteint SUCCEEDED avant qu'Apify ne réserve ses événements
   (`accountedChargedEventCounts` en retard sur `chargedEventCounts`) : l'écart se chiffre
@@ -1212,17 +1211,11 @@ TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`
   bon (signalé le 12/11/2026 : des runs d'employés LinkedIn rendant 25 profils facturés 0, ou le
   seul démarrage). Sans comptes réservés lisibles (absents ou `null`), pareil. Un total chiffré au-delà du plafond
   du run (`maxTotalChargeUsd`, qu'Apify ne dépasse jamais) aussi : c'est un prix faux, pas un coût. La lecture
-  trace 0 sans le job, la fiche de lancement reste ouverte, et la lecture suivante ou le
-  relevé de nuit facture le vrai chiffre — le relevé prend `usageTotalUsd` tel quel pour
-  un run fini depuis plus d'une heure (tout est réservé), sans quoi un tel run resterait
-  `illisibles` pour toujours.
+  trace 0 sans le job, la fiche de lancement reste ouverte, et la lecture suivante
+  facture le vrai chiffre.
 - **L'unité est le micro-dollar** : la `quantity` d'un appel Apify — donc les `units` d'un
   reçu de recette et son `max_units` — compte le coût du run en millionièmes de dollar
   (1 $ = 1 000 000), arrondi au supérieur comme Jev.
-- **Le mois se compare à ce qu'Apify compte** : au-delà de 5 $ d'écart, un signal `gap` de
-  cible `apify_cost_gap`. Il ne se compare qu'une fois la table couvrant tout le cycle.
-  Une comparaison en échec se journalise à part (`comparaison.echec`) : le bilan du relevé
-  reste, et le travail ne passe pas en échec.
 
 ## Le prix des travaux Higgsfield de la clé plateforme
 

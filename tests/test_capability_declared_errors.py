@@ -94,6 +94,8 @@ def test_un_refus_declare_est_ATTEIGNABLE_par_cette_capacite(paire):
 @pytest.mark.parametrize("paire", _declarations(), ids=_ids)
 def test_un_refus_declare_atteint_le_document(paire):
     cap, e = paire
+    if not cap.is_exposed():
+        pytest.skip("feature flag off (dark launch) → non montée, absente du document")
     doc = openapi.build()
     for b in cap.rest_bindings():
         if b.path.startswith(_ADMIN):

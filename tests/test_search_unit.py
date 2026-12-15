@@ -29,6 +29,9 @@ def _stub_empty(monkeypatch, **over):
             monkeypatch.setattr(S.db, n, lambda q, org, sub, limit, _r=rows: list(_r))
         else:
             monkeypatch.setattr(S.db, n, lambda q, pids, limit, _r=rows: list(_r))
+    # Ma note et ma fiche (12/12/2026) : deux sources de plus, à moi seul.
+    monkeypatch.setattr(S.db, "search_note_fts", lambda q, sub: [])
+    monkeypatch.setattr(S.db, "search_profile_fts", lambda q, sub: [])
     monkeypatch.setattr(S.ownership, "accessible_project_ids", lambda *a, **k: [1])
     monkeypatch.setattr(S.ownership, "principaux_de_liste", lambda *a: [])
     monkeypatch.setattr(S.ownership, "perso_de_la_liste", lambda *a: [])

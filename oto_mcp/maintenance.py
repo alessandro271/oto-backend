@@ -49,9 +49,6 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           30 jours (l'objet d'abord, puis la ligne)
     oto-mcp maintenance app-reads     purge du journal des lectures d'app au-delà de
                                           180 jours (jours UTC)
-    oto-mcp maintenance apify-runs    relève le coût des runs Apify de la clé plateforme
-                                          que personne n'a relus, sous l'org qui les a
-                                          lancés, et compare le mois à ce qu'Apify compte
     oto-mcp maintenance higgsfield-jobs facture les travaux Higgsfield de la clé plateforme
                                           aboutis que personne n'a relus, sous l'org qui
                                           les a soumis
@@ -999,13 +996,6 @@ def digest_lecteurs(*, dry_run: bool = False) -> dict:
     return dl.balayer(dry_run=dry_run)
 
 
-def apify_runs(*, dry_run: bool = False) -> dict:
-    """Le coût des runs Apify lancés sur la clé plateforme que personne n'a relus, et
-    l'écart du mois avec ce qu'Apify compte (`apify_releve.py`)."""
-    from . import apify_releve
-    return apify_releve.maintenance(dry_run=dry_run)
-
-
 def higgsfield_jobs(*, dry_run: bool = False) -> dict:
     """Le prix des travaux Higgsfield soumis sur la clé plateforme, aboutis et que
     personne n'a relus (`higgsfield_releve.py`)."""
@@ -1056,7 +1046,6 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "app-files": app_files,
     "app-reads": app_reads,
     "slack-agent-posts": slack_agent_posts,
-    "apify-runs": apify_runs,
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
     "lectures-sensibles": lectures_sensibles,
@@ -1088,7 +1077,7 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
         "activation", "digest-lecteurs", "copilot",
-        "app-files", "app-reads", "slack-agent-posts", "apify-runs", "higgsfield-jobs", "effacements",
+        "app-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
         "lectures-sensibles")
 
 

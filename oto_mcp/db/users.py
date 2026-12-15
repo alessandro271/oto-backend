@@ -670,6 +670,9 @@ _SUB_COLUMNS = [
     ("org_model_subscription_limits", "updated_by"),
     # Qui a réglé le MODE (personnel / pool) d'une org — colonne d'AUTEUR, sans FK.
     ("org_model_subscription_modes", "updated_by"),
+    # Qui a ouvert ou fermé le repli sur la clé de PLATEFORME (19/11/2026) — même
+    # nature : une signature d'admin, sans FK.
+    ("org_model_subscription_modes", "repli_cle_plateforme_by"),
     # Les relances reçues, et qui les a déclenchées. Le TITULAIRE (`sub`) est sous
     # index unique partiel : l'UPDATE nu ci-dessous ne suffit pas seul, il est
     # précédé du retrait de l'étape 2 quinquies (`_UNIQUE_INDEX_SUB_TABLES`).
@@ -1293,11 +1296,11 @@ def update_account_profile(sub: str, fields: Optional[dict] = None) -> dict:
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO user_account_profile (sub, profile, updated_at)
-            VALUES (%s, %s::jsonb, NOW())
+            INSERT INTO user_account_profile (sub, profile, updated_at, embed_dirty)
+            VALUES (%s, %s::jsonb, NOW(), TRUE)
             ON CONFLICT (sub) DO UPDATE SET
                 profile = user_account_profile.profile || EXCLUDED.profile,
-                updated_at = NOW()
+                updated_at = NOW(), embed_dirty = TRUE
             """,
             (sub, patch),
         )

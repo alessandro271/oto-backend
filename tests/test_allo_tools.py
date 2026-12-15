@@ -26,6 +26,7 @@ import pathlib
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
+import requests
 
 from oto_mcp.connectors import verify as cv
 from oto_mcp.mcp_errors import McpError
@@ -36,6 +37,7 @@ def client(monkeypatch):
     """The fake client, specced on the library's: a method it lacks raises."""
     from oto.tools.allo import AlloClient
     inst, built = create_autospec(AlloClient, instance=True), []
+    inst.session = requests.Session()
 
     def fabrique(**kw):
         built.append(kw)
@@ -86,6 +88,17 @@ def test_registry_declares_one_api_key():
 def test_the_key_is_passed_as_is(client):
     _tool("allo")(op="me")
     assert client.built == [{"api_key": "ak_test"}]
+
+
+def test_the_client_session_is_guarded_by_the_egress(client):
+    """A recording's link is Allo's choice: the library downloads it on the adapter of
+    the client's session, guarded by the egress (`guarded_transport`)."""
+    from oto.tools.common.url_guard import guards_its_connections
+    from oto_mcp import egress_transport
+    _tool("allo")(op="me")
+    adapter = client.session.get_adapter("https://storage.example.test/r.mp3")
+    assert isinstance(adapter, egress_transport.AdaptateurEpingle)
+    assert guards_its_connections(client.session, "https://storage.example.test/r.mp3")
 
 
 # --- reads ----------------------------------------------------------------------

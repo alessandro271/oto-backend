@@ -106,74 +106,74 @@ def register(mcp: FastMCP) -> None:
         _refuse_ignored(op, provided)
         if op != "call" and not resource:
             raise _bad(f"op='{op}' needs `resource` — threecx_config(op='catalog').")
-        c = threecx.client()
+        with threecx.client() as c:
 
-        if op == "update":
-            if not body:
-                raise _bad("op='update' needs `body`: the properties to change.")
-            if dry_run:
-                def preview() -> dict:
-                    c.schema().check_body(resource, body)
-                    if key is None and not c.schema().is_singleton(resource):
-                        raise ValueError(f"updating {resource} needs the key of the entity.")
-                    current = c.read(resource, key=key)["value"] or {}
-                    changes = {k: {"before": mask(current.get(k)), "after": mask(v)}
-                               for k, v in body.items() if not _contains(current.get(k), v)}
-                    return {"dry_run": True, "resource": resource, "key": key,
-                            "changes": changes,
-                            "unchanged": sorted(set(body) - set(changes)), "note": _NOTE}
-                return run(preview)
+            if op == "update":
+                if not body:
+                    raise _bad("op='update' needs `body`: the properties to change.")
+                if dry_run:
+                    def preview() -> dict:
+                        c.schema().check_body(resource, body)
+                        if key is None and not c.schema().is_singleton(resource):
+                            raise ValueError(f"updating {resource} needs the key of the entity.")
+                        current = c.read(resource, key=key)["value"] or {}
+                        changes = {k: {"before": mask(current.get(k)), "after": mask(v)}
+                                   for k, v in body.items() if not _contains(current.get(k), v)}
+                        return {"dry_run": True, "resource": resource, "key": key,
+                                "changes": changes,
+                                "unchanged": sorted(set(body) - set(changes)), "note": _NOTE}
+                    return run(preview)
 
-            def write() -> dict:
-                c.update(resource, body, key=key)
-                after = c.read(resource, key=key)["value"] or {}
-                ecarts = sorted(k for k, v in body.items() if not _contains(after.get(k), v))
-                return {"written": True, "resource": resource, "key": key,
-                        "now": mask({k: after.get(k) for k in body}),
-                        "verified": not ecarts,
-                        **({"not_held": ecarts} if ecarts else {})}
-            return run(write)
+                def write() -> dict:
+                    c.update(resource, body, key=key)
+                    after = c.read(resource, key=key)["value"] or {}
+                    ecarts = sorted(k for k, v in body.items() if not _contains(after.get(k), v))
+                    return {"written": True, "resource": resource, "key": key,
+                            "now": mask({k: after.get(k) for k in body}),
+                            "verified": not ecarts,
+                            **({"not_held": ecarts} if ecarts else {})}
+                return run(write)
 
-        if op == "create":
-            if not body:
-                raise _bad("op='create' needs `body`.")
-            if dry_run:
-                def check() -> dict:
-                    s = c.schema()
-                    if s.is_singleton(resource):
-                        raise ValueError(f"{resource} is a setting: update it.")
-                    s.check_body(resource, body)
-                    return {"dry_run": True, "would_create": resource, "body": mask(body),
+            if op == "create":
+                if not body:
+                    raise _bad("op='create' needs `body`.")
+                if dry_run:
+                    def check() -> dict:
+                        s = c.schema()
+                        if s.is_singleton(resource):
+                            raise ValueError(f"{resource} is a setting: update it.")
+                        s.check_body(resource, body)
+                        return {"dry_run": True, "would_create": resource, "body": mask(body),
+                                "note": _NOTE}
+                    return run(check)
+                return {"written": True, "created": mask(run(lambda: c.create(resource, body)))}
+
+            if op == "delete":
+                if key is None:
+                    raise _bad("op='delete' needs `key`.")
+                if dry_run:
+                    return {"dry_run": True, "would_delete": resource, "key": key,
+                            "entity": mask(run(lambda: c.read(resource, key=key))["value"]),
                             "note": _NOTE}
-                return run(check)
-            return {"written": True, "created": mask(run(lambda: c.create(resource, body)))}
+                run(lambda: c.delete(resource, key=key))
+                return {"written": True, "deleted": resource, "key": key}
 
-        if op == "delete":
-            if key is None:
-                raise _bad("op='delete' needs `key`.")
+            if not operation:
+                raise _bad("op='call' needs `operation` — threecx_config(op='schema') lists them.")
+
+            def action():
+                s = c.schema()
+                on_entity = key is not None or (resource is not None and s.is_singleton(resource))
+                found = s.operation(operation, resource, on_entity=on_entity)
+                if found.kind != "action":
+                    raise ValueError(f"{operation} is a function, it only reads: "
+                                     f"threecx_config(op='function', operation='{operation}').")
+                return found
+
+            found = run(action)
             if dry_run:
-                return {"dry_run": True, "would_delete": resource, "key": key,
-                        "entity": mask(run(lambda: c.read(resource, key=key))["value"]),
-                        "note": _NOTE}
-            run(lambda: c.delete(resource, key=key))
-            return {"written": True, "deleted": resource, "key": key}
-
-        if not operation:
-            raise _bad("op='call' needs `operation` — threecx_config(op='schema') lists them.")
-
-        def action():
-            s = c.schema()
-            on_entity = key is not None or (resource is not None and s.is_singleton(resource))
-            found = s.operation(operation, resource, on_entity=on_entity)
-            if found.kind != "action":
-                raise ValueError(f"{operation} is a function, it only reads: "
-                                 f"threecx_config(op='function', operation='{operation}').")
-            return found
-
-        found = run(action)
-        if dry_run:
-            return {"dry_run": True, "would_call": found.name, "resource": resource,
-                    "key": key, "arguments": mask(arguments or {}), "note": _NOTE}
-        result = run(lambda: c.invoke(operation, resource=resource, key=key,
-                                      arguments=arguments))
-        return {"written": True, "called": found.name, "result": mask(result)}
+                return {"dry_run": True, "would_call": found.name, "resource": resource,
+                        "key": key, "arguments": mask(arguments or {}), "note": _NOTE}
+            result = run(lambda: c.invoke(operation, resource=resource, key=key,
+                                          arguments=arguments))
+            return {"written": True, "called": found.name, "result": mask(result)}
