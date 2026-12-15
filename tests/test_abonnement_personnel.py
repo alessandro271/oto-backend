@@ -750,4 +750,5 @@ def test_la_voie_du_pool_suit_la_sonde_de_la_reservation():
     from oto_mcp.db import runner_jobs as DBRJ
     assert US.pause_en_vigueur("ab", sonde=True) in DBRJ._par_le_pool(sonde=True)
     assert "updated_at" not in DBRJ._par_le_pool()
-    assert DBRJ._par_le_pool() in DBRJ._jointures_de_repli(80)
+    for deconnexion in (False, True):
+        assert DBRJ._par_le_pool() in DBRJ._jointures_de_repli(80, deconnexion)
