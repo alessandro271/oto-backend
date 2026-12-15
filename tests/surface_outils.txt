@@ -385,7 +385,7 @@ jefacture	get_connection get_document get_me get_payment list_account_movements 
 jev_ask	-	c051bf039fc3d813
 jev_items	-	b4c8d1d2059845ae
 jev_job	-	0b2ad743803f99ad
-jev_rows	-	4ea4e999940cddb4
+jev_rows	-	104be190556e7c9f
 juris_decision	get search	aaec6b927fdfd112
 kaspr_enrich_linkedin	-	cfef95090b3f92b2
 klaviyo_account	-	54fce8a8be063e5f
@@ -398,7 +398,7 @@ klaviyo_metrics	get list	1688eb6b74aaa8e9
 klaviyo_profiles	get list upsert	36830019a7799090
 klaviyo_reports	campaigns flows metric	c80811cf07de87d6
 klaviyo_segments	get list members	4f0b31b7ebd0d826
-leexi_calls	create get presign search	d79a963460f0380f
+leexi_calls	create get presign search	a4018f4c6b587848
 leexi_meetings	create delete get launch_bot list	95ef33dccb79e98d
 leexi_notes	delete get list update	39cecba23622cbd7
 leexi_teams	create delete get list update	ac4733fa900884fc
@@ -994,7 +994,7 @@ waterfall_phone_act	update_rows	ba100856d041de4b
 waterfall_tech	-	ce3d78573e5122c2
 waterfall_tech_act	update_rows	d90536386a041e6e
 web_image	-	4095dc190e35842e
-web_read	-	e841e1f7b66fec9a
+web_read	-	56b88f7cc7461f43
 webflow_cms	collection collections create delete item items site update	510a38cfa8c2c12b
 webflow_forms	get list	94455f109146cf02
 webflow_pages	content get list update	60133063f2412e63

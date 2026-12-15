@@ -168,7 +168,9 @@ CLASSEMENT: dict[str, Table] = {
     "doc_chunk_embeddings": indirecte(_DOCS),
     "aux_embeddings": indirecte(
         Ou((Via("projects", ("ref",), fk=False, quand=("kind", "brief")),
-            Via("nodes", ("ref",), fk=False, quand=("kind", "node")))),
+            Via("nodes", ("ref",), fk=False, quand=("kind", "node")),
+            Via("org_instructions", ("ref",), fk=False, quand=("kind", "procedure")),
+            Via("project_files", ("ref",), fk=False, quand=("kind", "file")))),
         "les lignes `kind='guide'` portent un id de l'ancienne table `guides`, retirée : "
         "inattribuables, elles ne partent pas"),
     "user_datastores": possedee(ParEntite()),
@@ -176,6 +178,7 @@ CLASSEMENT: dict[str, Table] = {
     "datastore_row_revisions": indirecte(_TABLEAUX),
     "datastore_row_comments": indirecte(_TABLEAUX),
     "datastore_cell_sources": indirecte(_TABLEAUX),
+    "profile_embeddings": indirecte(Via("user_account_profile", ("sub",), ("sub",))),
     "datastore_row_embeddings": indirecte(
         Via("datastore_rows", ("ns_id", "row_id"), ("ns_id", "row_id"))),
     "nodes": possedee(ParEntite(), "les nœuds `platform`/`tenant` (guides semés au "

@@ -14,7 +14,11 @@ def _stub_sources(monkeypatch, *, lexical=(), semantic=()):
                         lambda ql, pids, limit: [dict(r) for r in semantic])
     for n in ("search_project_briefs", "search_procedures_fts", "search_guides_fts",
               "search_files_meta", "search_file_contents",
-              "search_briefs_semantic", "search_guides_semantic"):
+              "search_briefs_semantic", "search_guides_semantic",
+              # L'index élargi (12/12/2026) : procédures, fichiers, note, fiche.
+              "search_procedures_semantic", "search_files_semantic",
+              "search_note_fts", "search_note_semantic",
+              "search_profile_fts", "search_profile_semantic"):
         monkeypatch.setattr(S.db, n, lambda *a, **k: [])
     monkeypatch.setattr(S.ownership, "principaux_de_liste", lambda *a: [])
     monkeypatch.setattr(S.ownership, "perso_de_la_liste", lambda *a: [])
