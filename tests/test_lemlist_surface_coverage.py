@@ -65,13 +65,6 @@ NON_EXPOSEES = {
     "sync_campaign": "composite local, écrit un fichier côté serveur",
     "save_campaign_tree": "écrit un fichier sur le serveur — jamais exposé",
     "get_sequence_steps": "composite local au-dessus de get_sequences",
-    # Lecture d'un appel et de sa transcription, arrivées avec oto-core v1.272.0
-    # (lemlist 2.0.0 : la transcription se lit par `call_id`, jamais par un lien
-    # fourni). Pas encore servies : leur outil est un lot à part, qui les retire
-    # d'ici en les exposant.
-    "get_call": "arrivée avec oto-core v1.272.0, outil pas encore servi",
-    "list_call_statuses": "arrivée avec oto-core v1.272.0, outil pas encore servi",
-    "get_call_transcript": "arrivée avec oto-core v1.272.0, outil pas encore servi",
 }
 
 
