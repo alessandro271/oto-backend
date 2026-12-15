@@ -41,7 +41,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INTERNAL_ERROR, INVALID_PARAMS
 
-from .. import access, egress_transport
+from .. import access, egress, egress_transport
 from .lecture import ACTE, LECTURE
 
 
@@ -155,7 +155,9 @@ def _unsub_page(rows, limit: int, offset: Optional[int]) -> dict:
 # A call carries two links lemlist signs for 24 hours (`recordingUrl`, `transcriptUrl`).
 # Left inside the call, they read like permanent addresses an agent can store in a
 # table and open next week. They come out under `signed_links`, saying they expire, and
-# the transcript is read here so that no agent has to fetch a signed link itself.
+# the transcript is read here so that no agent has to fetch a signed link itself. The
+# tool takes a call id, never a link: the library reads the call back and fetches the
+# `transcriptUrl` of lemlist's own answer (lemlist 2.0.0).
 
 #: Characters of transcript text served by default: a one-hour call is ~50 000.
 _CALL_TEXT_DEFAULT = 60_000
@@ -1200,11 +1202,14 @@ def register(mcp: FastMCP) -> None:
             else:
                 from oto.tools.common.errors import UpstreamHTTPError
                 try:
-                    # The link comes from lemlist's answer, not from an operator: it is
-                    # fetched through the guarded session, with no declared exceptions.
+                    # The library reads the call back and fetches the link of lemlist's
+                    # answer, never one from the agent. Its host is lemlist's choice, not
+                    # the account's: the guarded session goes out with no named exception
+                    # (`egress.AUCUN`), and the library accepts it because its transport
+                    # guards its connections (`guarded_transport`).
                     with egress_transport.session(connector="lemlist", field="transcriptUrl",
-                                                  exceptions_declarees=False) as http:
-                        raw = client.get_call_transcript(links["transcript_url"], session=http)
+                                                  titulaire=egress.AUCUN) as http:
+                        raw = client.get_call_transcript(call_id, session=http)
                 except (requests.RequestException, ValueError, UpstreamHTTPError) as e:
                     # A network, file or upstream failure: the call still comes back,
                     # with `transcript_error` naming it. A bug is not caught here.

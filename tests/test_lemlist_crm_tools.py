@@ -1107,7 +1107,8 @@ def test_un_appel_rend_sa_transcription_et_sort_les_liens_signes():
 
     inst.get_call.assert_called_once_with("act_1")
     inst.get_call_transcript.assert_called_once()
-    assert inst.get_call_transcript.call_args.args == (_SIGNED,)
+    # Par l'id de l'appel : la lib relit l'appel et suit le lien de la réponse de lemlist.
+    assert inst.get_call_transcript.call_args.args == ("act_1",)
     assert out["call"]["_id"] == "act_1" and out["call"]["duration"] == 125
     # Les liens signés ne restent pas dans l'appel, où ils passeraient pour des adresses.
     assert "transcriptUrl" not in out["call"] and "recordingUrl" not in out["call"]
@@ -1168,9 +1169,21 @@ def test_un_lien_expire_rend_lappel_et_une_erreur_sans_la_signature():
         assert "ConnectionError" in out["transcript_error"]
 
 
+def test_l_outil_ne_prend_jamais_de_lien():
+    """La transcription se lit par l'id de l'appel (lemlist 2.0.0) : aucun argument de
+    l'outil ne porte une adresse que l'agent fournirait."""
+    import inspect
+
+    params = set(inspect.signature(_tool("lemlist_call").fn).parameters)
+    assert params == {"op", "call_id", "include_transcript", "max_chars"}
+
+
 def test_la_transcription_passe_par_la_session_gardee_sans_exceptions_declarees():
     """Le lien vient de la réponse d'un tiers, pas d'un opérateur : la session donnée
-    au client est celle d'`egress_transport`, sans les exceptions de `OTO_EGRESS_ALLOW`."""
+    au client est celle d'`egress_transport`, au nom de personne (`egress.AUCUN`, aucune
+    exception nommée ne s'y applique), et la lib l'admet (`guarded_transport`)."""
+    from oto.tools.common.url_guard import require_guarded
+    from oto_mcp import egress
     from oto_mcp.egress_transport import AdaptateurEpingle, Politique
 
     key, cls = _with_fake_client()
@@ -1183,8 +1196,9 @@ def test_la_transcription_passe_par_la_session_gardee_sans_exceptions_declarees(
     session = inst.get_call_transcript.call_args.kwargs["session"]
     adaptateur = session.get_adapter(_SIGNED)
     assert isinstance(adaptateur, AdaptateurEpingle)
-    assert adaptateur._politique == Politique("lemlist", "transcriptUrl", False)
+    assert adaptateur._politique == Politique("lemlist", "transcriptUrl", egress.AUCUN)
     assert session.trust_env is False
+    require_guarded(session, _SIGNED)      # sinon la lib refuse la session (`PinRefused`)
 
 
 def test_un_bug_pendant_la_transcription_n_est_pas_change_en_transcript_error():
