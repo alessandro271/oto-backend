@@ -184,7 +184,9 @@ def test_effets_classe_par_le_verbe(outil, op, classe):
     ("pennylane_transactions", None, "lire"),
     ("pennylane_bank_accounts", None, "lire"),
     ("pennylane_invoice", "matched_transactions", "lire"),
-    # #1837 : `soql` n'est pas un verbe de lecture.
+    # #2048 / #1837 : `post` / `soql` ne sont pas des verbes de lecture. `reddit_post`
+    # est payant : assoupli jusqu'à l'écriture déclarée, jamais jusqu'à la lecture.
+    ("reddit_post", None, "ecrire"),
     ("salesforce_query", "soql", "lire"),
 ])
 def test_effets_assouplit_par_la_declaration(outil, op, classe):
@@ -230,11 +232,12 @@ def test_firecrawl_scrape_juge_sur_ses_actions_garde_son_verbe():
     ("forager_person", "work_emails"), ("apify_google_maps_places", None),
     ("zerobounce_verify_email", None), ("firecrawl_map", None), ("tavily_extract", None),
     ("bigquery_query", None), ("serpapi_google_trends", None), ("fullenrich_result", None),
+    ("ahrefs_site_explorer", None), ("reddit_subreddit", None),
 ])
-def test_un_appel_payant_garde_la_classe_de_son_verbe(outil, op):
+def test_un_appel_payant_s_assouplit_en_ecriture(outil, op):
     # EFFETS le dit lecteur ; il dépense : il reste une écriture déclarée.
     assert effets.payant(outil, op)
-    assert effets.classer(outil, op) == effets.classer_par_verbe(outil, op) == "ecrire"
+    assert effets.classer(outil, op) == "ecrire"
 
 
 @pytest.mark.parametrize("outil,op", [
@@ -247,10 +250,12 @@ def test_une_lecture_gratuite_d_un_fournisseur_payant_s_assouplit(outil, op):
     assert effets.classer(outil, op) == "lire"
 
 
-def test_un_appel_payant_garde_meme_un_verbe_d_envoi():
-    # Passerelle payée à la requête : `post` reste le verbe d'un envoi (#2048).
+def test_un_appel_payant_au_verbe_d_envoi_s_ecrit_sans_envoyer():
+    # Passerelle payée à la requête (#2048) : déclaré en écriture, sans `allow_sending`.
     assert effets.payant("reddit_post", None)
-    assert effets.classer("reddit_post", None) == "envoyer"
+    assert ec.classer_appel("reddit_post", {}, multiplexe=False) == ("ecrire", "reddit_post")
+    assert ec.probleme_de_declaration("reddit_post") is None
+    assert ec.envoient(["reddit_post"]) == []
 
 
 def test_un_appel_payant_se_declare_au_pont():

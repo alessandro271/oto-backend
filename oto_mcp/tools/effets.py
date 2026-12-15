@@ -1741,12 +1741,22 @@ PAS_UN_LOT: dict[str, str] = {
 # --- the calls that spend ---------------------------------------------------------------
 
 #: The calls that SPEND — the provider's credits, or money — by tool: `None` for every
-#: call of a tool without `op`, else its paid ops (`"op op …"`). A paid call keeps the
-#: class of its verb in a recipe (`recipes/effets.classer`): `EFFETS` never loosens it,
-#: so it stays a declared write, never played in a test run, counted in `max_writes`.
+#: call of a tool without `op`, else its paid ops (`"op op …"`). In a recipe
+#: (`recipes/effets.classer`), a paid call this table declares `lire` loosens to
+#: `ecrire`, never to `lire`: a declared write, never played in a test run, counted in
+#: `max_writes`.
 #: `tests/test_effets_declares.py` keeps it complete against the tools that note billed
 #: units (`resolve_api_key(…, units=…)`, `note_call_trace(units=… | quantity=…)`).
 PAYANTES: dict[str, Optional[str]] = {
+    # reports billed in Ahrefs API units (`tools/ahrefs.py`); account, lists, GSC, web
+    # analytics and public endpoints are free
+    "ahrefs_batch_analysis": None,
+    "ahrefs_brand_radar": None,
+    "ahrefs_keywords_explorer": None,
+    "ahrefs_rank_tracker": None,
+    "ahrefs_serp_overview": None,
+    "ahrefs_site_audit": None,
+    "ahrefs_site_explorer": None,
     # actors run at the provider, billed per run (`tools/apify.py`)
     "apify_google_maps_places": None,
     "apify_google_maps_reviews": None,
@@ -1768,6 +1778,9 @@ PAYANTES: dict[str, Optional[str]] = {
     "apollo_reveal_phone_result": None,
     # billed per byte scanned
     "bigquery_query": None,
+    # spend the key owner's Clay credits; a search counts against the plan's quota
+    "clay_push_rows": None,
+    "clay_run_routine": None,
     "cloro_ask": None,
     "cloro_google": "serp news",
     # a reveal or an enrichment consumes Cognism credits; a search is a free preview

@@ -47,8 +47,9 @@ def verbe(outil: str, op: Optional[str]) -> str:
 
 
 def payant(outil: str, op: Optional[str]) -> bool:
-    """L'appel dépense-t-il (`tools/effets.PAYANTES`) ? Un appel payant garde la classe de
-    son verbe : jamais joué en épreuve, compté dans `max_writes`, quoi qu'`EFFETS` en dise."""
+    """L'appel dépense-t-il (`tools/effets.PAYANTES`) ? Un appel payant qu'`EFFETS` dit
+    lecteur s'assouplit en `ecrire`, jamais en `lire` : déclaré, jamais joué en épreuve,
+    compté dans `max_writes` — sans exiger `allow_sending`."""
     from ..tools import effets as effets_declares
     return effets_declares.payante(outil, op)
 
@@ -56,13 +57,11 @@ def payant(outil: str, op: Optional[str]) -> bool:
 def _lit_selon_effets(outil: str, op: Optional[str]) -> bool:
     """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier, appelé
     sans op ; ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée, une
-    op passée à un outil déclaré entier, un outil jugé sur ses arguments (`JUGES`) ou un
-    appel payant (`payant`) : non."""
+    op passée à un outil déclaré entier, ou un outil jugé sur ses arguments (`JUGES`) :
+    non."""
     from ..tools import effets as effets_declares
     if outil in effets_declares.JUGES:
         # Sa classe dépend des ARGUMENTS (`urba_reglement` `ingest=true` écrit) : le verbe.
-        return False
-    if payant(outil, op):
         return False
     try:
         par_op = effets_declares.classes_par_op(outil)
@@ -98,13 +97,13 @@ def classer(outil: str, op: Optional[str]) -> str:
     `act`, `effect` : `connectors/descriptions.classe`), jamais par un verbe : une op qu'il ne
     sert pas lève. Sinon le verbe, que `tools/effets.EFFETS` (relu op par op en revue) ne
     peut qu'ASSOUPLIR : une op qu'il déclare `lire` lit (#2449 : `minari_analytics` op
-    `users`) ; il ne rend jamais une op plus stricte que son verbe, et n'assouplit jamais
-    un appel payant (`payant`)."""
+    `users`) ; il ne rend jamais une op plus stricte que son verbe. Un appel payant
+    (`payant`) qu'il déclare `lire` s'assouplit en `ecrire` : il reste borné."""
     from ..connectors import descriptions
     decrite = descriptions.classe_d_un_appel(outil, op)
     if decrite is not None:
         return decrite
     classe = _par_le_verbe(outil, op)
     if classe != "lire" and _lit_selon_effets(outil, op):
-        return "lire"
+        return "ecrire" if payant(outil, op) else "lire"
     return classe
