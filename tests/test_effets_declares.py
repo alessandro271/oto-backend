@@ -21,7 +21,9 @@ lignes, à relire avant de les coller.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
+import pathlib
 
 import pytest
 
@@ -231,6 +233,148 @@ def test_les_cas_de_l_audit(nom, args, classe, cle):
     obtenu, lot = effet(nom, args)
     assert obtenu == classe, (nom, args, obtenu)
     assert (lot.cle if lot else None) == cle, (nom, args, lot)
+
+
+@pytest.mark.parametrize("args,classe", [
+    ({"url": "https://example.com"}, "lire"),
+    ({"url": "https://example.com", "actions": []}, "lire"),
+    ({"url": "https://example.com", "actions": [
+        {"type": "wait", "milliseconds": 500}, {"type": "scroll", "direction": "down"}]},
+     "lire"),
+    ({"url": "https://example.com", "actions": [
+        {"type": "wait", "milliseconds": 500}, {"type": "click", "selector": "#ok"}]},
+     "ecrire"),
+    ({"url": "https://example.com", "actions": [{"type": "write", "text": "x"}]}, "ecrire"),
+    ({"url": "https://example.com", "actions": [{"selector": "#ok"}]}, "ecrire"),
+    ({"url": "https://example.com", "actions": ["click"]}, "ecrire"),
+    ({"url": "https://example.com", "actions": {"type": "wait"}}, "ecrire"),
+])
+def test_firecrawl_scrape_se_juge_sur_ses_actions(args, classe):
+    assert effet("firecrawl_scrape", args) == (classe, None)
+
+
+@pytest.mark.parametrize("nom", ["browser_connect_status", "brevoauto_connect_status",
+                                 "crunchbase_connect_status", "pennylaneged_connect_status"])
+def test_une_connexion_qui_enregistre_sa_session_ecrit(nom):
+    assert effet(nom, {})[0] == "ecrire"
+
+
+# --- les appels qui dépensent (`PAYANTES`) ----------------------------------------------------
+
+def test_un_appel_payant_est_un_appel_declare():
+    for outil, ops in effets.PAYANTES.items():
+        assert outil in EFFETS, f"`{outil}` : payant mais sans effet déclaré"
+        par_op = effets.classes_par_op(outil)
+        if ops is None:
+            assert None in par_op, f"`{outil}` prend une `op` : nommer ses ops payantes"
+        else:
+            assert set(ops.split()) <= set(par_op) - {None}, (outil, ops, sorted(par_op, key=str))
+
+
+def test_le_tarif_de_forager_est_payant():
+    from oto_mcp.tools.forager import FORAGER_CREDITS
+    assert not [k for k in FORAGER_CREDITS if not effets.payante(*k)]
+
+
+#: Les lectures qui notent des unités sans rien dépenser chez le fournisseur : le plus
+#: souvent le compte du quota d'une clé PARTAGÉE (`units`, l'axe de quota de la
+#: plateforme), pas une facture. Clé : `outil` (toutes ses ops lectrices) ou `outil:op`.
+SANS_FACTURE: dict[str, str] = {
+    # Le quota de la clé partagée compte chaque appel ; seuls révéler et enrichir
+    # consomment des crédits Cognism (`providers/cognism.py`).
+    "cognism_entitlement": "quota de la clé partagée",
+    "cognism_filter_values": "quota de la clé partagée",
+    "cognism_opt_out": "quota de la clé partagée",
+    "cognism_search": "aperçu gratuit (`providers/cognism.py`)",
+    # Hors du tarif de Forager (`tools/forager.FORAGER_CREDITS`, `FREE_TOOLS`).
+    "forager_account": "gratuit (`FREE_TOOLS`)",
+    "forager_autocomplete": "gratuit (`FREE_TOOLS`)",
+    "forager_job_post:totals": "un `*_totals` est gratuit",
+    "forager_organization:totals": "un `*_totals` est gratuit",
+    "forager_person:role_search_totals": "un `*_totals` est gratuit",
+    # Chaque appel sur la clé partagée compte au quota (`tools/lemlist._client`) ; une
+    # lecture de campagne, de piste ou de séquence ne consomme aucun crédit lemlist.
+    "lemlist_campaign": "quota de la clé partagée",
+    "lemlist_lead": "quota de la clé partagée",
+    "lemlist_schedule": "quota de la clé partagée",
+    "lemlist_sequence": "quota de la clé partagée",
+}
+
+
+def _nom_appele(appel):
+    f = appel.func
+    return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+
+
+def _outils_qui_notent_des_unites(source: str) -> set[str]:
+    """Les outils d'un module (fonctions décorées `…tool…`) qui atteignent, par les
+    fonctions du module, un `resolve_api_key` ou un `note_call_trace` passé `units=` ou
+    `quantity=`."""
+    arbre = ast.parse(source)
+    fonctions, outils = {}, set()
+    for n in ast.walk(arbre):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fonctions[n.name] = n
+            if any("tool" in ast.unparse(d) for d in n.decorator_list):
+                outils.add(n.name)
+    alias = {n.targets[0].id: n.value.id for n in ast.walk(arbre)
+             if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Name)
+             and n.value.id in fonctions}
+    appels, notent = {nom: {cible} for nom, cible in alias.items()}, set()
+    for nom, n in fonctions.items():
+        appels.setdefault(nom, set())
+        for c in ast.walk(n):
+            if isinstance(c, ast.Call):
+                if _nom_appele(c) in {"resolve_api_key", "note_call_trace"} and any(
+                        k.arg in {"units", "quantity"} for k in c.keywords):
+                    notent.add(nom)
+            if isinstance(c, ast.Name) and (c.id in fonctions or c.id in alias):
+                appels[nom].add(c.id)
+    atteints, avance = set(notent), True
+    while avance:
+        avance = False
+        for nom, cibles in appels.items():
+            if nom not in atteints and cibles & atteints:
+                atteints.add(nom)
+                avance = True
+    return outils & atteints
+
+
+def _lectures_qui_notent_des_unites() -> set[str]:
+    """Les `outil:op` (ou `outil`) qu'`EFFETS` déclare lecteurs et dont l'outil note des
+    unités facturées : ceux qu'`EFFETS` pourrait assouplir dans une recette. Un outil
+    hors d'`EFFETS` (`LECTURE`) n'y passe pas."""
+    dossier = pathlib.Path(effets.__file__).parent
+    out = set()
+    for module in sorted(dossier.glob("*.py")):
+        for outil in _outils_qui_notent_des_unites(module.read_text()):
+            if outil not in EFFETS:
+                continue
+            for op, classe in effets.classes_par_op(outil).items():
+                if classe == "lire":
+                    out.add(f"{outil}:{op}" if op else outil)
+    return out
+
+
+def test_une_lecture_qui_note_des_unites_est_payante_ou_dite_gratuite():
+    manquantes = sorted(
+        nom for nom in _lectures_qui_notent_des_unites()
+        if not effets.payante(*(nom.split(":", 1) + [None])[:2])
+        and nom not in SANS_FACTURE and nom.split(":", 1)[0] not in SANS_FACTURE)
+    assert not manquantes, (
+        f"{manquantes} : notent des unités facturées et `EFFETS` les dit lectrices — "
+        "`PAYANTES` si l'appel dépense, sinon `SANS_FACTURE` avec sa raison")
+
+
+def test_une_exception_sans_facture_nomme_une_lecture_qui_note_des_unites():
+    lues = _lectures_qui_notent_des_unites()
+    perimees = sorted(nom for nom in SANS_FACTURE
+                      if nom not in lues and not any(l.split(":", 1)[0] == nom for l in lues))
+    assert not perimees, f"{perimees} : ne note plus d'unités, retire-la de SANS_FACTURE"
+    payantes = sorted(nom for nom in SANS_FACTURE
+                      if effets.payante(*(nom.split(":", 1) + [None])[:2]))
+    assert not payantes, f"{payantes} : payante ET sans facture"
 
 
 #: Décidé : un interrupteur que la même personne rebascule par une simple écriture
