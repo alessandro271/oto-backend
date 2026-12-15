@@ -2361,8 +2361,12 @@ parallèle : 5,6 s → 53 ms).
   changement de schéma qui ne réécrit pas `data` ne change aucun texte servi ; celui qui
   le réécrit (renommage, retrait de colonne) passe par le déclencheur.
 - Le prix : une écriture calcule le texte une fois de plus (le déclencheur, en plus des
-  deux GIN d'expression). Une fois le rattrapage fini partout, retirer l'ancien
-  prédicat ET ses deux GIN (révision dédiée) rendra une écriture moins chère qu'avant.
+  deux GIN d'expression). Leur retrait se fait en deux étiquettes. La première pose
+  l'index partiel des lignes vides, `idx_datastore_rows_valeurs_a_remplir (ns_id) WHERE
+  valeurs_texte IS NULL` (révision `20261210_1800_valeurs_a_remplir`), sans rien changer
+  à la lecture. La suivante exigera cet index pour lire les colonnes, puis retirera les
+  deux GIN d'expression : sans index sur la branche « ligne vide », le planificateur ne
+  réunirait plus les branches (`BitmapOr`) et filtrerait tout le tableau.
 
 **`total_max`** (`/rows`) borne en plus le compte : au-delà, `total` vaut `total_max` et
 `total_capped: true` le dit ; absent, le total reste exact (le dashboard pagine et
@@ -4010,6 +4014,9 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   fil) ; `before_id` = le `next_before_id` précédent lit la page plus ancienne.
 - `author` est le sub, `author_email` se résout à la lecture (comme le parcours d'une
   ligne) ; `mine` et `can_delete` sont calculés pour l'appelant.
+- **Face agent** : `body` (fil, écho, aperçu `latest` des comptes) part enclos
+  (`texte_tiers.commentaire`, balise `comment-text`) ; la face REST le rend tel quel
+  (`docs/commentaires-de-procedure.md` §Face agent).
 - `GET /api/datastores/{datastore}/comments/counts?row_ids=a,b,c` (REST seule, `row_ids`
   OBLIGATOIRE, 100 au plus — virgules et/ou paramètre répété, la forme de `fields`) :
   `{row_id: n}` des commentaires vivants de ces lignes, qui existent encore, lignes à
@@ -4019,3 +4026,32 @@ du front y montre un fil. `GET|POST /api/datastores/{datastore}/rows/{row_id}/co
   sonde d'index par ligne (`LATERAL … ORDER BY id DESC LIMIT 1`), jamais une
   agrégation du tableau entier — une seule agrégation, lue par le front une fois par chargement de tableau.
 - Surface REST **provisoire** (`x-oto-provisoire`) tant que le front n'a pas tranché.
+
+### Cellules et colonnes (20/11/2026)
+
+Un commentaire vise la LIGNE (`row_id`), une CELLULE (`row_id` + `column_key`) ou une
+COLONNE entière (`column_key` seul) — contrainte `datastore_row_comments_cible` : jamais
+ni l'un ni l'autre. Chaque commentaire servi porte `column` (`null` = la ligne).
+
+- **Cellule** = un commentaire de sa ligne qui nomme une colonne : `POST …/rows/{row_id}/
+  comments` avec `"column"`. Le fil de la ligne le rend ; `GET …?column=<clé>` ne garde
+  que cette cellule ; le compte de la ligne (`counts`) le compte ; il se retire par la
+  route de la ligne. Les outils `data_row_comment(s)` prennent `column`.
+- **Colonne** : `GET|POST /api/datastores/{datastore}/columns/{column}/comments`,
+  `DELETE …/comments/{comment_id}` (REST seule). Mêmes règles d'accès et de retrait que
+  la ligne. Ni le fil ni le compte d'une ligne ne le rendent.
+- **Une colonne connue** : déclarée au schéma ; sinon présente dans les données (la ligne
+  visée pour une cellule, un échantillon du tableau pour une colonne) — une colonne
+  retirée du schéma dont les lignes portent encore la clé. Autre clé : `400
+  unknown_column`. Une colonne ne se renomme pas (un renommage est une clé nouvelle) :
+  rien à repointer. Une colonne retirée du schéma garde ses commentaires, toujours
+  servis.
+- **Comptes** : `GET …/comments/counts` ajoute `cells` (`{row_id: {colonne: n}}`, pour
+  les lignes demandées qui existent encore) et `columns` (`{colonne: n}`, les
+  commentaires de colonne de tout le tableau, par l'index partiel
+  `idx_datastore_row_comments_colonne`).
+- **Face agent** : comme l'historique, les commentaires de cellule suivent
+  l'`agent_access` de leur colonne. Sur `data_row_comments`, les commentaires d'une
+  colonne masquée (`"none"`) sont exclus en SQL (la pagination reste juste) ; sur
+  `data_row_comment`, une colonne masquée est refusée `400 unknown_column`.
+- Révision `20261207_1200_doc_cell_comments` (le démarrage pose les mêmes ordres).

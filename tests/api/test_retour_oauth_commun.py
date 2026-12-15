@@ -193,3 +193,22 @@ def test_chaque_carte_se_termine_par_la_route_generique(audience):
     retour = oauth_flow.load_returns()[audience]
     for carte in retour.cards():
         assert oauth_flow.return_for_card(carte) is retour
+
+
+def test_le_refus_nomme_d_une_completion_garde_ses_details_sur_la_route(monkeypatch):
+    """What the front reads: `detail` = the sentence, `details.provider_error` = the
+    sign-in server's own words (Custom API, `api_oauth.exchange_and_persist`)."""
+    from _datastore_rest import call, stub_authz
+    from oto_mcp.capabilities.connectors import complete as cap
+    stub_authz(monkeypatch)
+
+    def refus(retour, sub, code, state, *, card=None):
+        raise oauth_flow.CompletionRefused(
+            502, "exchange_failed", "The connection did not complete. X refused: y",
+            details={"provider_error": "X refused: y"})
+    monkeypatch.setattr(cap.oauth_flow, "complete", refus)
+    code, out = call("me.connector_complete", path_params={"name": "api"},
+                     body={"code": "c", "state": "s"})
+    assert (code, out["error"]) == (502, "exchange_failed")
+    assert out["detail"] == "The connection did not complete. X refused: y"
+    assert out["details"] == {"provider_error": "X refused: y"}

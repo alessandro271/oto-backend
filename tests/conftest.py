@@ -44,6 +44,35 @@ import _jeton_de_suite as jeton
 from _pg_hygiene import IMAGE, Guard, docker_available, run_args, sweep_orphans
 
 
+def _client_de_test_au_handshake() -> None:
+    """Le client de test fastmcp (`fastmcp.Client`) se connecte par le HANDSHAKE
+    (`mode="legacy"`), sauf s'il demande un autre mode.
+
+    C'est ce que sert une instance par défaut : l'ère MCP 2026-07-28 y est fermée
+    (`OTO_MCP_PROTOCOLE_2026`, `middleware/protocole_moderne.py`). En HTTP, un client
+    `auto` retombe sur `initialize` à ce refus ; le transport EN MÉMOIRE des tests, lui,
+    garde la connexion sur l'ère de sa sonde et refuserait le repli. Un test de l'ère
+    2026 le dit en passant `mode="2026-07-28"`."""
+    import functools
+
+    import fastmcp
+
+    origine = fastmcp.Client.__init__
+    if getattr(origine, "au_handshake", False):
+        return
+
+    @functools.wraps(origine)
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("mode", "legacy")
+        return origine(self, *args, **kwargs)
+
+    init.au_handshake = True
+    fastmcp.Client.__init__ = init
+
+
+_client_de_test_au_handshake()
+
+
 # --------------------------------------------------------------------------- #
 # Garde-fou réseau : aucune connexion sortante réelle dans la suite
 # --------------------------------------------------------------------------- #
@@ -159,6 +188,12 @@ _BASE_D_ENVIRONNEMENT = {
     # Le ménage d'une file vide à chaque sondage : les bancs constatent ses effets en
     # un claim. Son intervalle a son propre banc (`test_claim_sondage_a_vide_db.py`).
     "OTO_RUNNER_MENAGE_S": "0",
+    # Une instance QUI A SA FERME : l'abonnement personnel y est proposé, comme avant
+    # que les deux variables deviennent facultatives. L'adresse ne résout nulle part —
+    # les bancs doublent les gestes de la ferme. L'instance sans ferme a ses bancs
+    # (`test_ferme_facultative.py`), qui retirent les deux.
+    "OTO_FERME_URL": "http://ferme.exemple.test:8190",
+    "OTO_FERME_TOKEN": "jeton-de-banc",
 }
 
 
@@ -220,7 +255,7 @@ def dns_simule(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 # historique (`scripts/defauts_des_droits.py`) pour les clés fixes, et `0` pour toute
 # clé de plateforme : ce que le code lisait avant le lot (aucun droit = non).
 DEFAUTS_DES_DROITS = ('{"unipile": 0, "platform_unmetered": 0, "unipile_seats": 5, '
-                      '"members_max": "unlimited", "platform_key:*": 0}')
+                      '"members_max": "unlimited", "large_project_files": 0, "platform_key:*": 0}')
 
 
 @pytest.fixture(autouse=True)
@@ -245,6 +280,23 @@ def _org_active_sans_base(monkeypatch: pytest.MonkeyPatch) -> None:
         return
     monkeypatch.setattr(org_store, "suspended_org_ids", lambda: [])
     monkeypatch.setattr(org_store, "get_org_suspension", lambda org_id: None)
+
+
+@pytest.fixture(autouse=True)
+def _aucun_blocage_de_depense_sans_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sans base, aucun blocage de dépense. La liste des blocages
+    (`access/limite_du_jour`) se relit en mémoire ; un processus qui ne l'a JAMAIS lue
+    refuse les appels payants (`spend_blocks_unavailable`). Un banc sans base la lit
+    donc VIDE ; un banc sur base réelle lit la vraie table ; un banc qui teste la porte
+    double lui-même la liste. Elle repart non lue à chaque banc : sans ça, un banc
+    hériterait des blocages lus par le précédent."""
+    from oto_mcp.access import limite_du_jour
+    from oto_mcp.db import spend_blocks
+    monkeypatch.setattr(limite_du_jour, "_cache",
+                        {"par_org": {}, "lu_a": None, "lue": False, "alerte_a": None})
+    if os.environ.get("DATABASE_URL"):
+        return
+    monkeypatch.setattr(spend_blocks, "actifs", lambda: [])
 
 
 @pytest.fixture(autouse=True)
@@ -292,6 +344,7 @@ def _palmares_neufs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(top, "PALMARES_BORNES",
                         {lim: top.Palmares(lim) for lim in top.PALMARES_BORNES})
     monkeypatch.setattr(top, "PALMARES_CREDITS", top.Palmares(top.CREDITS))
+    monkeypatch.setattr(top, "PALMARES_BLOCAGES", top.Palmares(top.BLOCAGES))
 
 
 #: La clé maître d'un banc qui scelle des jetons de lien (`db/jetons_de_lien.py`).
@@ -798,16 +851,11 @@ def projets_sans_partages(monkeypatch):
 
 @pytest.fixture
 def agents_sans_partages(monkeypatch):
-    """Pour un banc qui double la base des agents et ne parle pas de leur partage : la
-    création lit le partage par défaut de l'org (`db.partage_par_defaut_stocke`, rendu
-    vide : l'agent naît privé) et le préréglage de son auteur (`db.preset_agent_partage`)
-    et chaque agent servi dit qui le voit
-    (`db.visibilites_d_agents`) — deux lectures qu'un tel banc n'a pas. Rend les
-    lectures de visibilité reçues."""
+    """Pour un banc qui double la base des agents et ne parle pas de leur partage :
+    chaque agent servi dit qui le voit (`db.visibilites_d_agents`) — une lecture qu'un
+    tel banc n'a pas. Rend les lectures de visibilité reçues."""
     from oto_mcp import db
     vus: dict[str, list] = {"visibilites": []}
-    monkeypatch.setattr(db, "partage_par_defaut_stocke", lambda org: None)
-    monkeypatch.setattr(db, "preset_agent_partage", lambda sub, org: False)
     monkeypatch.setattr(db, "visibilites_d_agents", lambda ids, org: (
         vus["visibilites"].append(list(ids))
         or {int(i): {"org": None, "people": 0} for i in ids}))

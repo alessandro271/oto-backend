@@ -194,7 +194,7 @@ def _declarations() -> dict:
     from . import descriptions
     out = dict(providers._ACCESS_LEVELS_BY_CONNECTOR)
     for c in descriptions.inscrits():
-        data = descriptions.niveaux_d_acces(descriptions.charger(c.name))
+        data = descriptions.niveaux_d_acces(descriptions.servie(c))
         if data is None:
             continue
         if c.name in out:

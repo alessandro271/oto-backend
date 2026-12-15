@@ -66,7 +66,7 @@ REVOQUE_PAR = "logto-webhook"
 
 #: Les natures de jeton coupées : celles qui portent l'identité du compte. Une clé
 #: d'org (`org`) appartient au compte de service de son org, pas à la personne.
-NATURES_REVOQUEES = ("user", "delegation")
+NATURES_REVOQUEES = ("user", "tiers", "delegation")
 
 _ROUTE_MOT_DE_PASSE = "/users/:userId/password"
 

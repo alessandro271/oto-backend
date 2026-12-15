@@ -20,6 +20,12 @@ lanceur = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lanceur)
 
 
+@pytest.fixture(autouse=True)
+def _sans_dormir(monkeypatch):
+    """Les nouveaux essais ne dorment pas pour de vrai."""
+    monkeypatch.setattr(lanceur.time, "sleep", lambda _s: None)
+
+
 def _env(tmp_path, **plus):
     (tmp_path / "scw").write_text("cle-api\n")
     env = {"OTO_SECRETS_REGION": "fr-par", "OTO_SECRETS_PROJET": "projet-1",
@@ -66,6 +72,33 @@ def test_tire_les_requis_par_nom_dans_le_projet_et_le_chemin_de_l_instance(tmp_p
     assert entetes["X-auth-token"] == "cle-api" and delai == lanceur.DELAI_S
 
 
+def test_une_instance_sans_ferme_ne_tire_pas_son_jeton(tmp_path):
+    assert "OTO_FERME_TOKEN" not in env_secrets.secrets_requis()
+    env, noms = lanceur.preparer(_env(tmp_path), _gestionnaire(_tous_requis(), []))
+    assert "OTO_FERME_TOKEN" not in noms and "OTO_FERME_TOKEN" not in env
+
+
+def test_une_instance_avec_ferme_tire_son_jeton_sans_le_declarer(tmp_path):
+    """L'instance qui a sa ferme ne change rien à sa déclaration : `OTO_FERME_URL` posée,
+    le jeton est tiré comme quand il était requis."""
+    valeurs = {**_tous_requis(), "OTO_FERME_TOKEN": "jeton\n"}
+    env, noms = lanceur.preparer(_env(tmp_path, OTO_FERME_URL="http://ferme.exemple.test"),
+                                 _gestionnaire(valeurs, []))
+    assert "OTO_FERME_TOKEN" in noms and env["OTO_FERME_TOKEN"] == "jeton"
+
+
+def test_une_ferme_posee_sans_son_jeton_refuse_le_demarrage(tmp_path):
+    with pytest.raises(lanceur.Refus, match="OTO_FERME_TOKEN"):
+        lanceur.preparer(_env(tmp_path, OTO_FERME_URL="http://ferme.exemple.test"),
+                         _gestionnaire(_tous_requis(), []))
+
+
+def test_le_jeton_de_la_ferme_ne_se_declare_pas(tmp_path):
+    with pytest.raises(lanceur.Refus, match="tiré dès que OTO_FERME_URL est posée"):
+        lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="OTO_FERME_TOKEN"),
+                         _gestionnaire({}, []))
+
+
 def test_un_facultatif_declare_est_tire(tmp_path):
     valeurs = {**_tous_requis(), "MISTRAL_API_KEY": "m"}
     env, noms = lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="MISTRAL_API_KEY"),
@@ -81,8 +114,8 @@ def test_un_secret_introuvable_refuse_en_le_nommant(tmp_path):
 
 
 def test_un_facultatif_declare_mais_absent_refuse(tmp_path):
-    with pytest.raises(lanceur.Refus, match="MOLLIE_API_KEY introuvable"):
-        lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="MOLLIE_API_KEY"),
+    with pytest.raises(lanceur.Refus, match="MISTRAL_API_KEY introuvable"):
+        lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="MISTRAL_API_KEY"),
                          _gestionnaire(_tous_requis(), []))
 
 
@@ -110,8 +143,8 @@ def test_les_facultatifs_doivent_etre_declares_meme_vides(tmp_path):
 
 
 def test_un_secret_venu_du_env_refuse(tmp_path):
-    with pytest.raises(lanceur.Refus, match="déjà dans l'environnement.*MOLLIE_API_KEY"):
-        lanceur.preparer(_env(tmp_path, MOLLIE_API_KEY="x"), _gestionnaire({}, []))
+    with pytest.raises(lanceur.Refus, match="déjà dans l'environnement.*MISTRAL_API_KEY"):
+        lanceur.preparer(_env(tmp_path, MISTRAL_API_KEY="x"), _gestionnaire({}, []))
 
 
 @pytest.mark.parametrize("retire", ["OTO_SECRETS_REGION", "OTO_SECRETS_PROJET",
@@ -221,3 +254,63 @@ def test_noms_refuse_comme_un_demarrage_quand_un_secret_manque(tmp_path, monkeyp
                         lambda env: (_ for _ in ()).throw(lanceur.Refus("X introuvable")))
     assert lanceur.main(["lanceur_secrets.py", "--noms"]) == 1
     assert capsys.readouterr().out == ""
+
+
+def _api_instable(valeurs, echecs, appels):
+    """`echecs` : suite des échecs d'abord rendus à CHAQUE secret, avant de répondre."""
+    restants = {}
+
+    def ouvrir(requete, timeout):
+        nom = urllib.parse.parse_qs(urllib.parse.urlsplit(requete.full_url).query)["secret_name"][0]
+        appels.append(nom)
+        file = restants.setdefault(nom, list(echecs))
+        if file:
+            raise file.pop(0)
+        corps = {"data": base64.b64encode(valeurs[nom].encode()).decode()}
+        return _Reponse(json.dumps(corps).encode())
+    return ouvrir
+
+
+def _http(code):
+    return urllib.error.HTTPError("https://x.test", code, "refus", {}, None)
+
+
+def test_un_refus_passager_puis_un_succes_demarre(tmp_path, capsys):
+    pauses, appels = [], []
+    env, _ = lanceur.preparer(_env(tmp_path),
+                              _api_instable(_tous_requis(), [_http(403), _http(500)], appels),
+                              pause=pauses.append)
+    assert env["DATABASE_URL"] == "valeur-DATABASE_URL"
+    assert pauses == [2, 4] * len(env_secrets.secrets_requis())
+    erreur = capsys.readouterr().err
+    assert "DATABASE_URL : HTTP 403 — essai 1 sur 4" in erreur
+    assert "DATABASE_URL : HTTP 500 — essai 2 sur 4" in erreur
+
+
+def test_un_refus_permanent_refuse_apres_quatre_essais(tmp_path, capsys):
+    pauses, appels = [], []
+    with pytest.raises(lanceur.Refus, match=r"introuvable dans /prod \(HTTP 403\) après 4 essais"):
+        lanceur.preparer(_env(tmp_path), _api_instable(_tous_requis(), [_http(403)] * 4, appels),
+                         pause=pauses.append)
+    assert len(appels) == 4 and pauses == [2, 4, 8]
+    assert capsys.readouterr().err.count("sur 4") == 4
+
+
+def test_une_erreur_reseau_est_reessayee_puis_refusee(tmp_path, capsys):
+    pauses, appels = [], []
+    reseau = urllib.error.URLError("connexion coupée")
+    env, _ = lanceur.preparer(_env(tmp_path), _api_instable(_tous_requis(), [reseau], appels),
+                              pause=pauses.append)
+    assert "erreur réseau URLError" in capsys.readouterr().err and env["DATABASE_URL"]
+    appels.clear()
+    with pytest.raises(lanceur.Refus, match="lecture impossible .*erreur réseau.*après 4 essais"):
+        lanceur.preparer(_env(tmp_path), _api_instable(_tous_requis(), [reseau] * 4, appels),
+                         pause=lambda _s: None)
+    assert len(appels) == 4
+
+
+def test_aucune_valeur_au_journal(tmp_path, capsys):
+    valeurs = {n: f"SECRET-{n}" for n in env_secrets.secrets_requis()}
+    lanceur.preparer(_env(tmp_path), _api_instable(valeurs, [_http(500), _http(502)], []),
+                     pause=lambda _s: None)
+    assert "SECRET-" not in capsys.readouterr().err

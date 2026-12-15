@@ -9,6 +9,8 @@ la machine. Il ne connaît AUCUN identifiant : ce qu'il tire se dérive de l'inv
 
 CE QU'IL TIRE
 - toujours, les secrets REQUIS de l'inventaire (`env_secrets.secrets_requis()`) ;
+- les secrets CONDITIONNELS dont la variable déclencheuse est posée dans l'environnement
+  de l'unité (`env_secrets.REQUIS_SI` : `OTO_FERME_TOKEN` dès que `OTO_FERME_URL` l'est) ;
 - en plus, les secrets facultatifs que l'instance DÉCLARE porter
   (`OTO_SECRETS_OPTIONNELS`, noms séparés par des espaces — la variable est exigée,
   vide si l'instance n'en porte aucun).
@@ -31,6 +33,10 @@ CE QU'IL REFUSE
   non-secret, et un secret qui y traîne serait une seconde source qui divergerait ;
 - un facultatif déclaré qui n'est pas un secret de l'inventaire, ou qui ne doit jamais
   entrer dans le serveur (`env_secrets.HORS_SERVEUR`).
+
+UN REFUS PASSAGER NE SUFFIT PAS : chaque lecture est tentée jusqu'à 4 fois (pauses de 2, 4 et 8 s),
+quel que soit le code reçu, réseau compris ; chaque échec est journalisé (code HTTP ou erreur
+réseau, numéro de l'essai), le refus final vient après le 4e.
 
 Il n'écrit jamais une valeur : le journal nomme les secrets tirés, pas leur contenu.
 
@@ -62,6 +68,7 @@ import base64
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,6 +85,8 @@ API = ("https://api.scaleway.com/secret-manager/v1beta1/regions/{region}"
 CONFIGURATION = ("OTO_SECRETS_REGION", "OTO_SECRETS_PROJET", "OTO_SECRETS_CHEMIN")
 OPTIONNELS = "OTO_SECRETS_OPTIONNELS"
 DELAI_S = 15
+ESSAIS = 4
+PAUSES_S = (2, 4, 8)  # entre deux essais : au pire 14 s de pauses par secret
 
 
 class Refus(Exception):
@@ -85,10 +94,12 @@ class Refus(Exception):
 
 
 def a_tirer(env: dict) -> list[str]:
-    """Les secrets à tirer pour cet environnement, requis d'abord."""
+    """Les secrets à tirer pour cet environnement : requis, puis conditionnels dont la
+    variable déclencheuse est posée (`env_secrets.REQUIS_SI`), puis facultatifs déclarés."""
     if OPTIONNELS not in env:
         raise Refus(f"{OPTIONNELS} n'est pas déclarée (vide si l'instance n'en porte aucun)")
     requis = list(env_secrets.secrets_requis())
+    conditionnels = list(env_secrets.secrets_conditionnels(env))
     optionnels = env[OPTIONNELS].split()
     for nom in optionnels:
         if not env_secrets.est_secret(nom):
@@ -97,9 +108,12 @@ def a_tirer(env: dict) -> list[str]:
             raise Refus(f"{nom} n'entre jamais dans l'environnement du serveur")
         if nom in requis:
             raise Refus(f"{nom} est requis : il est toujours tiré, ne pas le déclarer")
+        if nom in env_secrets.REQUIS_SI:
+            raise Refus(f"{nom} est tiré dès que {env_secrets.REQUIS_SI[nom]} est posée : "
+                        "ne pas le déclarer")
     if len(set(optionnels)) != len(optionnels):
         raise Refus(f"{OPTIONNELS} nomme deux fois le même secret")
-    return requis + optionnels
+    return requis + conditionnels + optionnels
 
 
 def verifier_sans_secret(env: dict, noms: list[str]) -> None:
@@ -133,27 +147,48 @@ def jeton(env: dict) -> str:
     return valeur
 
 
-def tirer(nom: str, region: str, projet: str, chemin: str, cle: str,
-          ouvrir=urllib.request.urlopen) -> str:
+def _lire(nom: str, region: str, projet: str, chemin: str, cle: str, ouvrir) -> bytes:
+    """Une tentative de lecture : le corps de la réponse, ou l'échec (HTTP, réseau) levé tel quel."""
     requete = urllib.request.Request(
         API.format(region=urllib.parse.quote(region, safe="")) + "?"
         + urllib.parse.urlencode({"project_id": projet, "secret_name": nom,
                                   "secret_path": chemin}),
         headers={"X-Auth-Token": cle})
+    with ouvrir(requete, timeout=DELAI_S) as reponse:
+        return reponse.read()
+
+
+def tirer(nom: str, region: str, projet: str, chemin: str, cle: str,
+          ouvrir=urllib.request.urlopen, pause=None) -> str:
+    """Lit un secret, jusqu'à `ESSAIS` fois (pauses `PAUSES_S`), quel que soit le code reçu,
+    réseau compris : un refus passager de l'API ne doit pas empêcher un démarrage. Chaque échec
+    est journalisé (code HTTP ou erreur réseau, numéro de l'essai), jamais une valeur."""
+    dormir = pause or time.sleep
+    for essai in range(1, ESSAIS + 1):
+        try:
+            brut = _lire(nom, region, projet, chemin, cle, ouvrir)
+            break
+        except urllib.error.HTTPError as erreur:
+            cause = f"HTTP {erreur.code}"
+            final = Refus(f"{nom} introuvable dans {chemin} ({cause}) après {ESSAIS} essais")
+        except (urllib.error.URLError, OSError) as erreur:
+            cause = f"erreur réseau {type(erreur).__name__}: {erreur}"
+            final = Refus(f"{nom} : lecture impossible ({cause}) après {ESSAIS} essais")
+        print(f"lanceur : {nom} : {cause} — essai {essai} sur {ESSAIS}", file=sys.stderr)
+        if essai == ESSAIS:
+            raise final
+        dormir(PAUSES_S[essai - 1])
     try:
-        with ouvrir(requete, timeout=DELAI_S) as reponse:
-            donnee = json.loads(reponse.read().decode("utf-8"))["data"]
+        donnee = json.loads(brut.decode("utf-8"))["data"]
         valeur = base64.b64decode(donnee).decode("utf-8").rstrip("\r\n")
-    except urllib.error.HTTPError as erreur:
-        raise Refus(f"{nom} introuvable dans {chemin} (HTTP {erreur.code})") from erreur
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as erreur:
+    except (ValueError, KeyError, TypeError) as erreur:
         raise Refus(f"{nom} : lecture impossible ({type(erreur).__name__}: {erreur})") from erreur
     if not valeur:
         raise Refus(f"{nom} est vide dans {chemin}")
     return valeur
 
 
-def preparer(env: dict, ouvrir=urllib.request.urlopen) -> tuple[dict, list[str]]:
+def preparer(env: dict, ouvrir=urllib.request.urlopen, pause=None) -> tuple[dict, list[str]]:
     """L'environnement du serveur, secrets compris, et la liste de ce qui a été tiré."""
     noms = a_tirer(env)
     verifier_sans_secret(env, noms)
@@ -161,7 +196,7 @@ def preparer(env: dict, ouvrir=urllib.request.urlopen) -> tuple[dict, list[str]]
     cle = jeton(env)
     complet = dict(env)
     for nom in noms:
-        complet[nom] = tirer(nom, region, projet, chemin, cle, ouvrir)
+        complet[nom] = tirer(nom, region, projet, chemin, cle, ouvrir, pause)
     return complet, noms
 
 

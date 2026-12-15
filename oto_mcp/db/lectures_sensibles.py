@@ -60,28 +60,51 @@ DECLENCHEUR_AJOUT_SEUL = (
     f"CREATE TRIGGER {NOM_DECLENCHEUR_AJOUT_SEUL} BEFORE UPDATE OR DELETE "
     f"ON lectures_sensibles FOR EACH ROW EXECUTE FUNCTION {NOM_FONCTION_AJOUT_SEUL}()")
 
-#: Le même, sous garde de catalogue, en une instruction (la révision).
-DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = (
-    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = "
-    f"'lectures_sensibles'::regclass AND tgname = '{NOM_DECLENCHEUR_AJOUT_SEUL}') "
-    f"THEN EXECUTE '{DECLENCHEUR_AJOUT_SEUL}'; END IF; END $$")
+
+
+def _si_absent(nom: str, ddl: str) -> str:
+    """`ddl` sous garde de catalogue, en une instruction (la révision)."""
+    return ("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = "
+            f"'lectures_sensibles'::regclass AND tgname = '{nom}') "
+            f"THEN EXECUTE '{ddl}'; END IF; END $$")
+
+
+DECLENCHEUR_AJOUT_SEUL_SI_ABSENT = _si_absent(NOM_DECLENCHEUR_AJOUT_SEUL,
+                                              DECLENCHEUR_AJOUT_SEUL)
+
+#: Un `TRUNCATE` ne passe pas par les déclencheurs de ligne : le sien, par instruction,
+#: appelle la même fonction, qui le refuse toujours (le drapeau de la purge n'ouvre qu'un
+#: DELETE).
+NOM_DECLENCHEUR_SANS_TRUNCATE = "lectures_sensibles_sans_truncate"
+DECLENCHEUR_SANS_TRUNCATE = (
+    f"CREATE TRIGGER {NOM_DECLENCHEUR_SANS_TRUNCATE} BEFORE TRUNCATE "
+    f"ON lectures_sensibles FOR EACH STATEMENT EXECUTE FUNCTION {NOM_FONCTION_AJOUT_SEUL}()")
+DECLENCHEUR_SANS_TRUNCATE_SI_ABSENT = _si_absent(NOM_DECLENCHEUR_SANS_TRUNCATE,
+                                                 DECLENCHEUR_SANS_TRUNCATE)
 
 
 #: La durée de conservation la plus courte que la plateforme peut poser.
 JOURS_MIN = 180
 JOURS_MAX = 3650
+#: La durée appliquée à une org qui n'en a pas de posée : un an.
+JOURS_DEFAUT = 365
 
 
 def poser_ajout_seul(conn) -> bool:
-    """Au démarrage, après `_SCHEMA` : la fonction (reposée, sans verrou de table) et le
-    déclencheur, posé seulement s'il MANQUE. Rend True s'il vient d'être créé."""
+    """Au démarrage, après `_SCHEMA` : la fonction (reposée, sans verrou de table) et les
+    deux déclencheurs (lignes ; `TRUNCATE`), chacun posé seulement s'il MANQUE. Rend True
+    si l'un vient d'être créé."""
     conn.execute(FONCTION_AJOUT_SEUL)
-    if conn.execute("SELECT 1 AS ok FROM pg_trigger WHERE tgrelid = "
-                    "'lectures_sensibles'::regclass AND tgname = %s",
-                    (NOM_DECLENCHEUR_AJOUT_SEUL,)).fetchone():
-        return False
-    conn.execute(DECLENCHEUR_AJOUT_SEUL)
-    return True
+    pose = False
+    for nom, ddl in ((NOM_DECLENCHEUR_AJOUT_SEUL, DECLENCHEUR_AJOUT_SEUL),
+                     (NOM_DECLENCHEUR_SANS_TRUNCATE, DECLENCHEUR_SANS_TRUNCATE)):
+        if conn.execute("SELECT 1 AS ok FROM pg_trigger WHERE tgrelid = "
+                        "'lectures_sensibles'::regclass AND tgname = %s",
+                        (nom,)).fetchone():
+            continue
+        conn.execute(ddl)
+        pose = True
+    return pose
 
 TABLE = "lectures_sensibles"
 TABLE_CONSERVATION = "lectures_sensibles_conservation"
@@ -90,13 +113,15 @@ COLONNE_XACT = "xact_id"
 
 #: Les colonnes servies par la route de service — jamais `org_id` (la route le porte),
 #: ni `xact_id` (il vit dans le curseur, opaque).
-COLONNES_SERVIES = ("id", "lu_le", "utilisateur_id", "courriel", "token_kind", "outil",
-                    "connecteur", "nature", "dossier", "patient", "call_uid")
+COLONNES_SERVIES = ("id", "lu_le", "utilisateur_id", "courriel", "token_kind", "voie",
+                    "compte", "outil", "connecteur", "nature", "dossier", "patient",
+                    "call_uid")
 
 _INSERT = ("INSERT INTO lectures_sensibles (org_id, utilisateur_id, courriel, token_kind, "
-           "outil, connecteur, nature, dossier, patient, call_uid) "
+           "voie, compte, outil, connecteur, nature, dossier, patient, call_uid) "
            "VALUES (%(org_id)s, %(utilisateur_id)s, %(courriel)s, %(token_kind)s, "
-           "%(outil)s, %(connecteur)s, %(nature)s, %(dossier)s, %(patient)s, %(call_uid)s)")
+           "%(voie)s, %(compte)s, %(outil)s, %(connecteur)s, %(nature)s, %(dossier)s, "
+           "%(patient)s, %(call_uid)s)")
 
 #: L'écriture se fait sur le chemin d'un appel d'outil : bornée, jamais une attente.
 _DELAI_ECRITURE_MS = 5000
@@ -107,11 +132,38 @@ _DELAI_ECRITURE_MS = 5000
 VERROU_ECRITURE = (2029, 1)
 
 
+#: L'identifiant système du cluster PostgreSQL, lu une fois par processus.
+_IDENTITE_CLUSTER: Optional[str] = None
+
+
+def identite_du_cluster() -> str:
+    """L'identifiant système du cluster qui sert le journal (`pg_control_system()`) : un
+    `xact_id` n'a de sens que dans le cluster qui l'a émis. Il change avec le cluster
+    (une base restaurée ou importée ailleurs), pas avec un redémarrage ni une bascule de
+    réplique. Lu une fois par processus : changer de base demande de redémarrer."""
+    global _IDENTITE_CLUSTER
+    if _IDENTITE_CLUSTER is None:
+        with _connect() as conn:
+            _IDENTITE_CLUSTER = conn.execute(
+                "SELECT system_identifier::text AS k FROM pg_control_system()").fetchone()["k"]
+    return _IDENTITE_CLUSTER
+
+
 def annoncer_ecriture(conn) -> None:
     """Avant toute écriture de la transaction dans le journal : avant lui, aucun
     identifiant de transaction ne doit être attribué (le lecteur en dépend ; un
     `SET LOCAL` n'en attribue pas)."""
     conn.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", VERROU_ECRITURE)
+
+
+def role_de_membre(org_id: int, sub: str) -> Optional[str]:
+    """Le rôle de `sub` dans l'org par sa SEULE ligne `org_members`, ou None : la garde
+    d'une lecture sensible n'admet qu'une personne membre, quoi qu'on ajoute un jour à
+    `org_store.get_org_role` (qui y joint déjà le compte de service de l'org)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT org_role FROM org_members WHERE org_id = %s AND sub = %s",
+                           (org_id, sub)).fetchone()
+        return row["org_role"] if row else None
 
 
 def ecrire(lignes: list[dict]) -> int:
@@ -172,7 +224,8 @@ def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
             return conn.execute(
                 "SELECT id, to_char(lu_le AT TIME ZONE 'UTC', "
                 "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS lu_le, utilisateur_id, courriel, "
-                "token_kind, outil, connecteur, nature, dossier, patient, call_uid, "
+                "token_kind, voie, compte, outil, connecteur, nature, dossier, patient, "
+                "call_uid, "
                 "COALESCE(xact_id, '0'::xid8)::text AS xact_id "
                 "FROM lectures_sensibles "
                 "WHERE org_id = %(org)s "
@@ -187,7 +240,7 @@ def page(org_id: int, *, apres: Optional[tuple[str, int]], limite: int,
 # ── conservation : la durée posée par la plateforme pour chaque org ─────────────
 
 def conservation(org_id: int) -> Optional[dict]:
-    """`{jours, pose_le, pose_par}` posé par l'org, ou None (rien n'est purgé)."""
+    """`{jours, pose_le, pose_par}` posé pour l'org, ou None (`JOURS_DEFAUT` s'applique)."""
     with _connect() as conn:
         return conn.execute(
             "SELECT jours, pose_le, pose_par FROM lectures_sensibles_conservation "
@@ -210,24 +263,26 @@ def poser_conservation(org_id: int, jours: int, pose_par: str) -> dict:
     return {**r, "avant": avant["jours"] if avant else None}
 
 
-_ECHUE = ("l.org_id = c.org_id AND l.lu_le < now() - make_interval(days => c.jours)")
+#: Une ligne échue : plus ancienne que la durée posée pour son org, ou que
+#: `JOURS_DEFAUT` quand l'org n'en a pas.
+_ECHUE = ("l.lu_le < now() - make_interval(days => COALESCE((SELECT c.jours FROM "
+          "lectures_sensibles_conservation c WHERE c.org_id = l.org_id), %s))")
 
 
 def compter_purgeables() -> int:
     with _connect() as conn:
         return int(conn.execute(
-            "SELECT count(*) AS n FROM lectures_sensibles l "
-            f"JOIN lectures_sensibles_conservation c ON {_ECHUE}").fetchone()["n"])
+            f"SELECT count(*) AS n FROM lectures_sensibles l WHERE {_ECHUE}",
+            (JOURS_DEFAUT,)).fetchone()["n"])
 
 
 def purger() -> int:
     """La SEULE suppression du journal : les lignes plus anciennes que la durée posée
-    pour leur org. Une org sans durée posée ne perd rien."""
+    pour leur org, ou qu'un an (`JOURS_DEFAUT`) quand l'org n'en a pas de posée."""
     with _connect() as conn:
         with conn.transaction():
             # Le seul DELETE que le déclencheur d'ajout seul laisse passer : drapeau LOCAL
             # à cette transaction, rien d'autre ne le pose.
             conn.execute("SELECT set_config(%s, 'on', true)", (DRAPEAU_PURGE,))
             return conn.execute(
-                "DELETE FROM lectures_sensibles l USING lectures_sensibles_conservation c "
-                f"WHERE {_ECHUE}").rowcount
+                f"DELETE FROM lectures_sensibles l WHERE {_ECHUE}", (JOURS_DEFAUT,)).rowcount

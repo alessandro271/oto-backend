@@ -97,11 +97,13 @@ class RateLimitTopRow(BaseModel):
     """Une clé HACHÉE que `enforce` refuse ou refuserait, un jour donné (#1232)."""
     jour: date                    # jour UTC
     env: str                      # `production` | `canari` | `inconnu`
-    limiteur: str                 # debit | platform_rate | corps | outil | sql | session | credits
+    limiteur: str                 # debit | platform_rate | corps | outil | sql | session | credits | spend_blocks
     # debit : la classe du seau ; platform_rate : le connecteur ; bornes du processus
     # (`bornes_processus`) : corps → defaut|upload, outil → l'outil, sql → la fonction
     # appelante, session → mcp ; credits (budget d'unités, des SIGNAUX : `refus` y
     # compte les signaux) → unpriced:<connector>.<function> | unreported:<outil>
+    # spend_blocks (lectures manquées de la liste des blocages de dépense) →
+    # relecture_illisible | jamais_lue
     classe: str
     cle: str                      # empreinte (sha256 tronqué) ; `*` = clés au-delà de la borne
     rang: int                     # 1 = la clé la plus refusée du (jour, env, limiteur)
@@ -369,8 +371,8 @@ def etat_archive_journal(lu: dict) -> dict:
 
     Lève `journal_archive_late` quand aucun passage n'a réussi depuis
     `ARCHIVE_RETARD_MAX`, y compris quand il n'y en a JAMAIS eu : une archive qui ne
-    tourne pas ne se voyait nulle part (le registre `journal_archives` ne trace qu'un
-    mois archivé, et son `archived_at` vieillit normalement de 30 à 60 jours). Une
+    tourne pas ne se voyait nulle part (le registre `journal_archives` ne trace qu'une
+    période archivée, pas un passage : un passage sans jour éligible n'y laisse rien). Une
     erreur et non un champ : une lecture distraite ne peut pas la prendre pour un état
     sain. Son message porte les deux dates et la dernière cause d'échec."""
     succes, echec = lu["last_success_at"], lu["last_failure_at"]

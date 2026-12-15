@@ -50,6 +50,13 @@ class Ecriture:
     lire: Optional[frozenset] = None
     ecrire: Optional[frozenset] = None
     envoie: bool = False
+    #: L'argument qui porte le LOT de fiches de ses écritures, quand ce n'est ni `items`,
+    #: ni `ids`, ni `entries` : le pont le compte fiche par fiche dans `max_writes`
+    #: (`pont._fiches`), sinon un appel toucherait un lot entier pour une écriture.
+    lot: Optional[str] = None
+    #: Les arguments REFUSÉS sur ses écritures : un paramètre qui ferait d'une op
+    #: déclarée une autre (retirer des membres par une op « ajout »).
+    refuses: frozenset = frozenset()
 
 
 ECRITURES: dict[str, Ecriture] = {
@@ -57,6 +64,19 @@ ECRITURES: dict[str, Ecriture] = {
     "folk_record": Ecriture(frozenset({"search", "get"}),
                             frozenset({"create", "update", "add_to_group"})),
     "attio_record": Ecriture(frozenset({"search", "get"}), frozenset({"create", "update"})),
+    # Ses lectures portent des verbes que `effets.LIRE` ne connaît pas (`members`,
+    # `record_lists`) : sans cette entrée, lire les membres d'une liste était une
+    # « écriture », refusée en épreuve, donc impubliable (dédoublonnage de listes, 21/11/2026).
+    # Écritures gardées : `add_members` (décision du 22/11/2026) et `create` (décision du
+    # 07/12/2026 : une recette publiée en dépend), déclarables et jouées en op=run, comme
+    # avant. FERMÉES aux recettes, alors que la règle par verbe les ouvrait : `update`
+    # (réécrit les critères d'une liste dynamique), `copy_from`, `restore`. Ce qui retire
+    # ou vide une liste (`remove_members`, `clear_members`, `delete`) détruit et reste refusé.
+    # `add_members` prend aussi `remove_record_ids` (retirer des membres) : refusé ici,
+    # l'op déclarée « ajout » n'ajoute que. `record_ids` est son lot, compté par fiche.
+    "hubspot_list": Ecriture(frozenset({"search", "get", "members", "record_lists"}),
+                             frozenset({"create", "add_members"}), lot="record_ids",
+                             refuses=frozenset({"remove_record_ids"})),
     "pipedrive_record": Ecriture(frozenset({"get"}), frozenset({"create", "update"})),
     "salesforce_record": Ecriture(frozenset({"get"}),
                                   frozenset({"create", "update", "upsert"})),
@@ -138,10 +158,21 @@ def juger(outil: str, arguments: dict) -> tuple[str, Optional[str]]:
     if op in (e.lire or ()):
         return "lire", None
     if op in e.ecrire:
+        refuses = sorted(a for a in e.refuses if arguments.get(a) not in (None, [], ""))
+        if refuses:
+            return "refus", (f"`{outil}:{op}` takes no {refuses} in a recipe: the declared "
+                             "write does only what its name says.")
         return "ecrire", nom_declare(outil, op)
     return "refus", (f"op `{op}` of `{outil}` is not open to a recipe (reads: "
                      f"{sorted(e.lire or ())}, writes: {sorted(e.ecrire)}; never delete, "
                      "merge or a bulk_* op — batch a permitted op with `items` / `ids`).")
+
+
+def lot_de(outil: str) -> Optional[str]:
+    """L'argument qui porte le lot des écritures d'un outil forcé (`Ecriture.lot`), ou
+    `None` : le pont compte alors `items` / `ids` / `entries`."""
+    e = ECRITURES.get(outil)
+    return e.lot if e is not None else None
 
 
 #: Le nom d'une écriture déclarée : `outil:op`, ou `outil` pour un outil sans op.
@@ -156,6 +187,10 @@ def hors_connecteur(outil: str) -> Optional[str]:
         return f"`{outil}` is a platform tool: a recipe only calls connector tools."
     if ns in contrat.NAMESPACES_A_MODELE:
         return f"`{outil}` runs a model: a recipe never calls one."
+    from ..lectures_sensibles import garde
+    non_conserve = garde.refus_recette(outil)
+    if non_conserve:
+        return non_conserve
     if not _est_connecteur(ns):
         return f"`{outil}` is not a connector tool."
     return None

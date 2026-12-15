@@ -30,6 +30,7 @@ from ._bornes_projet import ICON_MAX, NAME_MAX, icone_valide, nom_valide
 from ._dossier import FOLDER_MAX, dossier_valide
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -652,7 +653,7 @@ def _exiger_cible_dans_la_portee(sub: str, row: dict, target_type: str, ref: str
         # Une procédure sans propriétaire (`ownership._guide_owner`) est une
         # incohérence de données : elle se signale, et ne se lie pas — refus 404
         # comme une cible inconnue, pas une 500.
-        logger.warning("link %s #%s : propriétaire illisible (%s)", target_type, ref, e)
+        logger.warning("link %s #%s : propriétaire illisible (%s)", target_type, ref, type_de(e))
         lisible = False
     if dans_la_portee and lisible:
         return
@@ -1362,7 +1363,7 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
                 _require(identity_ref is None, "conflicting_binding",
                          "Donne `instance_ref` OU `identity_ref`, pas les deux "
                          "(le ref d'instance porte déjà le compte).")
-                from ..mcp_errors import McpError
+                from ..mcp_errors import ErreurAmont
                 from .. import access as access_mod, instance_refs
                 try:
                     iref = instance_refs.parse_ref(inp.instance_ref)
@@ -1381,7 +1382,7 @@ def _project(ctx: ResolvedCtx, inp: ProjectInput) -> dict:
                          f"`{target_ref}` (le connecteur du lien).")
                 try:
                     access_mod.guard_instance_access(sub, iref)
-                except McpError as e:
+                except ErreurAmont as e:
                     _require(False, "instance_forbidden", e.error.message, 403)
                 config = dict(config or {})
                 config["instance_ref"] = inp.instance_ref

@@ -15,6 +15,7 @@ chain** `__cause__`/`__context__` to the original exception.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from dataclasses import dataclass
 from difflib import get_close_matches
@@ -23,7 +24,7 @@ from typing import Iterator, Optional
 from fastmcp.exceptions import NotFoundError
 from . import outils_retires
 from .bornes_processus import DelaiOutilDepasse
-from .mcp_errors import McpError
+from .mcp_errors import ErreurAmont, McpError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from pydantic import ValidationError
 
@@ -114,7 +115,7 @@ def _is_user_input_error(exc) -> bool:
     """True if the chain carries an `McpError` with a user input/config code
     (INVALID_PARAMS / INVALID_REQUEST) — explicit refusal, not a backend bug."""
     for e in _chain(exc):
-        if isinstance(e, McpError) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
+        if isinstance(e, ErreurAmont) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
             return True
     return False
 
@@ -491,6 +492,68 @@ def _looks_like_timeout(exc) -> bool:
     return False
 
 
+def _panne_declaree(e, exc, msg: str) -> Optional[ErrorInfo]:
+    """The category of a named refusal whose reference status (`data.status`, set by the
+    capability adapter) is a server-side one, else None. A 500 is our own fault
+    (`internal`); a 502, 503 or 504 reads as the status does (`_selon_statut`). Its
+    message stays the curated one."""
+    data = getattr(e.error, "data", None)
+    statut = data.get("status") if isinstance(data, dict) else None
+    if not isinstance(statut, int) or isinstance(statut, bool) or statut < 500:
+        return None
+    if statut == 500:
+        return ErrorInfo("internal", False, msg or "Internal server error.")
+    info = _selon_statut(statut, exc)
+    return dataclasses.replace(info, message=msg or info.message) if info else None
+
+
+def _selon_statut(sc: int, exc) -> Optional[ErrorInfo]:
+    """The category an HTTP status gives an error (path (3) of `classify`), else None.
+
+    Also read for a NAMED refusal that declares a server-side status (`classify`, path
+    (1)): one table from status to category, never a second one."""
+    raw = scrub(_first_upstream_message(exc))
+    if sc in (408, 504):
+        return ErrorInfo("upstream_timeout", True,
+                         "Timed out on the upstream service.",
+                         "retry in a moment")
+    if sc == 429:
+        # The connector can contradict the status (Hunter: 429 = plan credits
+        # exhausted, not too fast a rate) → its verdict wins, and its message
+        # says what to do instead.
+        declared = _upstream_retryable(exc)
+        retryable = True if declared is None else declared
+        return ErrorInfo("rate_limited" if retryable else "quota_exhausted",
+                         retryable,
+                         raw or "Too many requests on the upstream service.",
+                         "retry after a short pause" if retryable
+                         else "no point retrying: change source or upgrade "
+                              "the connector plan")
+    if sc == 404:
+        return ErrorInfo("not_found", False,
+                         raw or "Resource not found on the upstream service.")
+    refus = _refus_nomme_d_un_403(exc) if sc == 403 else None
+    if refus is not None:
+        return ErrorInfo(refus.code, False, str(refus))
+    if sc in (401, 403):
+        return ErrorInfo("not_authorized", False,
+                         raw or "Access denied by the upstream service.",
+                         "check that the connector is connected and authorized")
+    if 400 <= sc < 500:
+        return ErrorInfo("upstream_4xx", False,
+                         raw or f"Request refused by the upstream service ({sc}).")
+    if 500 <= sc < 600:
+        # Its message, when it says something (scrubbed, bounded, never an HTML page):
+        # « the upstream service hit an error (500) » alone could not tell an outage
+        # from a disconnected account (WhatsApp, 05/10/2026, signals 1354 and 1359).
+        detail = _detail_5xx(raw)
+        return ErrorInfo("upstream_5xx", True,
+                         f"The upstream service hit an error ({sc})"
+                         + (f": {detail}" if detail else "."),
+                         "retry later")
+    return None
+
+
 def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
     """Classify a tool exception into an `ErrorInfo` with the uniform contract.
 
@@ -518,7 +581,7 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
     # what the envelope reads to mark the served key (`connectors.health`).
     if upstream_status_in_chain(exc) == 402:
         curated = next((((getattr(e.error, "message", None) or "").strip())
-                        for e in _chain(exc) if isinstance(e, McpError)), "")
+                        for e in _chain(exc) if isinstance(e, ErreurAmont)), "")
         return ErrorInfo("quota_exhausted", False,
                          curated or scrub(_first_upstream_message(exc))
                          or "Credits exhausted on the upstream service.",
@@ -541,9 +604,16 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
 
     # (1) McpError curated by a tool/capability: message already agent-facing.
     for e in _chain(exc):
-        if isinstance(e, McpError):
+        if isinstance(e, ErreurAmont):
             jcode = getattr(e.error, "code", None)
             msg = (getattr(e.error, "message", None) or "").strip()
+            # A named refusal that declares a SERVER-SIDE reference status (a capability's
+            # 502 `sandbox_failed`, 504 `recipe_timeout`: `data.status`) is a failure, not
+            # a bad call: before this, it read `invalid_input` — "fix your call" on a call
+            # that was right. Its category is the status's; its curated message is kept.
+            panne = _panne_declaree(e, exc, msg)
+            if panne is not None:
+                return panne
             if jcode in _USER_INPUT_CODES:
                 return ErrorInfo("invalid_input", False, msg or "Invalid request.")
             # McpError raised with another code (rare): we keep the curated text,
@@ -603,45 +673,9 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
     # (3) Upstream HTTP status.
     sc = upstream_status_in_chain(exc)
     if sc is not None:
-        raw = scrub(_first_upstream_message(exc))
-        if sc in (408, 504):
-            return ErrorInfo("upstream_timeout", True,
-                             "Timed out on the upstream service.",
-                             "retry in a moment")
-        if sc == 429:
-            # The connector can contradict the status (Hunter: 429 = plan credits
-            # exhausted, not too fast a rate) → its verdict wins, and its message
-            # says what to do instead.
-            declared = _upstream_retryable(exc)
-            retryable = True if declared is None else declared
-            return ErrorInfo("rate_limited" if retryable else "quota_exhausted",
-                             retryable,
-                             raw or "Too many requests on the upstream service.",
-                             "retry after a short pause" if retryable
-                             else "no point retrying: change source or upgrade "
-                                  "the connector plan")
-        if sc == 404:
-            return ErrorInfo("not_found", False,
-                             raw or "Resource not found on the upstream service.")
-        refus = _refus_nomme_d_un_403(exc) if sc == 403 else None
-        if refus is not None:
-            return ErrorInfo(refus.code, False, str(refus))
-        if sc in (401, 403):
-            return ErrorInfo("not_authorized", False,
-                             raw or "Access denied by the upstream service.",
-                             "check that the connector is connected and authorized")
-        if 400 <= sc < 500:
-            return ErrorInfo("upstream_4xx", False,
-                             raw or f"Request refused by the upstream service ({sc}).")
-        if 500 <= sc < 600:
-            # Its message, when it says something (scrubbed, bounded, never an HTML page):
-            # « the upstream service hit an error (500) » alone could not tell an outage
-            # from a disconnected account (WhatsApp, 05/10/2026, signals 1354 and 1359).
-            detail = _detail_5xx(raw)
-            return ErrorInfo("upstream_5xx", True,
-                             f"The upstream service hit an error ({sc})"
-                             + (f": {detail}" if detail else "."),
-                             "retry later")
+        info = _selon_statut(sc, exc)
+        if info is not None:
+            return info
 
     # (4) Timeout not carried by a status.
     if _looks_like_timeout(exc):

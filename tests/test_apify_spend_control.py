@@ -1,23 +1,20 @@
-"""Le coût d'un run Apify : plafonné au lancement, noté, relevé sous l'org qui l'a lancé.
+"""Le coût d'un run Apify : plafonné au lancement, noté, facturé à l'org qui l'a lancé.
 
 Un run survit à l'appel qui l'a lancé, et `max_items` ne borne pas un acteur facturé à
-l'événement. Verrouille les trois garde-fous : le plafond part toujours, un run que
-personne ne relit est facturé à qui l'a lancé, une lecture depuis une autre org ne
-facture personne.
+l'événement. Verrouille les garde-fous : le plafond part toujours, un run de la clé
+plateforme se note au lancement, une lecture depuis une autre org ne facture personne.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import psycopg
 import pytest
 import requests
 
-from oto_mcp import apify_releve
 from oto_mcp.db import journal_jour, usage
 from oto_mcp.tools import apify
 
@@ -609,204 +606,6 @@ def test_une_ecriture_ratee_n_empeche_pas_le_run():
             patch.object(apify.access, "current_org", return_value=7), \
             patch("oto_mcp.db.apify_runs.noter", side_effect=RuntimeError("base")):
         apify._noter_lancement("r1", "a/b", "apify_run", 1.0)
-
-
-LIGNE = {"apify_run_id": "r1", "sub": "s", "org_id": 7, "run_id": "tr",
-         "lance_le": "2026-01-01T00:00:00+00:00"}
-
-
-def _relever(run, ligne=LIGNE, dry_run=False, effet=None):
-    client = MagicMock()
-    client.api_key = "k"   # `ApifyClient(api_key=cle)`
-    client.run_status.return_value = run
-    client.run_status.side_effect = effet
-    with patch("oto.tools.apify.client.ApifyClient", return_value=client), \
-            patch.object(apify_releve.apify_runs, "a_relever", return_value=[ligne]), \
-            patch.object(apify_releve.apify_runs, "marquer") as marquer, \
-            patch.object(apify_releve.apify_runs, "purger", return_value=0), \
-            patch.object(apify_releve.usage, "insert_tool_call") as inserer:
-        compte = apify_releve.relever("k", dry_run=dry_run)
-    return compte, marquer, inserer
-
-
-def test_le_releve_facture_le_lanceur_avec_la_ligne_d_un_status():
-    compte, marquer, inserer = _relever(
-        {"data": {"id": "r1", "status": "SUCCEEDED", "usageTotalUsd": 5.08865}})
-    ligne = inserer.call_args.args[0]
-    assert ligne["tool"] == "apify_run_status" and ligne["org_id"] == 7
-    assert ligne["kind"] == journal_jour.KIND_RELEVE == "settlement"
-    assert ligne["sub"] == "s" and ligne["key_mode"] == "platform" and ligne["ok"] is True
-    assert ligne["quantity"] == 5088650
-    assert ligne["args"]["apify_run_id"] == "r1"
-    marquer.assert_called_once_with("r1", statut="SUCCEEDED", cout_usd=5.08865)
-    assert compte["releves"] == 1
-
-
-def test_un_run_a_zero_ne_cree_pas_de_ligne_mais_se_clot():
-    _, marquer, inserer = _relever(
-        {"data": {"id": "r1", "status": "FAILED", "usageTotalUsd": 0}})
-    inserer.assert_not_called()
-    marquer.assert_called_once()
-
-
-def _au_palier(usd, reserves):
-    """Un run terminé d'un acteur tarifé par palier (la forme signalée le 12/11/2026)."""
-    return {"data": {
-        "id": "r1", "status": "SUCCEEDED", "usageTotalUsd": usd,
-        "chargedEventCounts": {"actor-start": 1, "short-profile": 25},
-        "accountedChargedEventCounts": reserves,
-        "pricingInfo": {"pricingPerEvent": {"actorChargeEvents": {
-            "actor-start": {"eventTieredPricingUsd": {
-                "BRONZE": {"tieredEventPriceUsd": 0.02}}},
-            "short-profile": {"eventTieredPricingUsd": {
-                "BRONZE": {"tieredEventPriceUsd": 0.003}}}}}}}}
-
-
-def test_le_releve_chiffre_un_ecart_au_palier_du_compte_de_la_plateforme():
-    with patch.object(apify, "_palier", return_value="BRONZE") as palier:
-        compte, marquer, inserer = _relever(_au_palier(0.02, {"actor-start": 1}))
-    assert inserer.call_args.args[0]["quantity"] == 95000
-    marquer.assert_called_once_with("r1", statut="SUCCEEDED", cout_usd=pytest.approx(0.095))
-    assert compte["releves"] == 1
-    palier.assert_called_once_with("k")
-
-
-def test_un_cout_pas_encore_final_reste_a_relever_demain():
-    """Palier illisible : ni ligne ni clôture — le run est relu demain, une fois que
-    tout est réservé (son `usageTotalUsd` est alors le chiffre final)."""
-    with patch.object(apify, "_palier", return_value=None):
-        compte, marquer, inserer = _relever(_au_palier(0.02, {"actor-start": 1}))
-    assert compte["illisibles"] == 1
-    inserer.assert_not_called()
-    marquer.assert_not_called()
-    compte, marquer, inserer = _relever(
-        _au_palier(0.095, {"actor-start": 1, "short-profile": 25}))
-    assert inserer.call_args.args[0]["quantity"] == 95000
-
-
-@pytest.mark.parametrize("fini_depuis,facture", [
-    (timedelta(hours=2), True),        # tout est réservé : `usageTotalUsd` fait foi
-    (timedelta(minutes=10), False),    # trop récent : demain
-])
-def test_un_run_sans_comptes_reserves_se_releve_une_fois_tout_reserve(fini_depuis, facture):
-    """`accountedChargedEventCounts` à `null` : le coût ne se dit pas final à la lecture.
-    Sans issue, le relevé le laisserait `illisibles` pour toujours ; un run fini depuis
-    plus d'une heure a tout réservé, et son `usageTotalUsd` EST son coût."""
-    fin = (datetime.now(timezone.utc) - fini_depuis).isoformat().replace("+00:00", "Z")
-    run = _au_palier(0.095, None)
-    run["data"]["finishedAt"] = fin
-    with patch.object(apify, "_palier", return_value=None):
-        compte, marquer, inserer = _relever(run)
-    if facture:
-        assert inserer.call_args.args[0]["quantity"] == 95000
-        marquer.assert_called_once()
-        assert compte["releves"] == 1
-    else:
-        inserer.assert_not_called()
-        marquer.assert_not_called()
-        assert compte["illisibles"] == 1
-
-
-def test_un_run_en_cours_attend():
-    compte, marquer, inserer = _relever({"data": {"id": "r1", "status": "RUNNING"}})
-    assert compte["en_cours"] == 1
-    inserer.assert_not_called()
-    marquer.assert_not_called()
-
-
-def test_a_blanc_rien_ne_s_ecrit():
-    compte, marquer, inserer = _relever(
-        {"data": {"id": "r1", "status": "SUCCEEDED", "usageTotalUsd": 1}}, dry_run=True)
-    assert compte["releves"] == 1
-    inserer.assert_not_called()
-    marquer.assert_not_called()
-
-
-def test_un_run_inconnu_d_apify_se_clot_sans_cout():
-    from oto.tools.common.errors import UpstreamHTTPError
-    compte, marquer, _ = _relever(None, effet=UpstreamHTTPError(404, {}, service="apify"))
-    assert compte["introuvables"] == 1
-    marquer.assert_called_once_with("r1", statut="introuvable", cout_usd=None)
-
-
-def test_une_panne_laisse_le_run_a_demain():
-    from oto.tools.common.errors import UpstreamHTTPError
-    compte, marquer, _ = _relever(None, effet=UpstreamHTTPError(500, {}, service="apify"))
-    assert compte["echecs"] == 1
-    marquer.assert_not_called()
-
-
-def _comparer(apify_usd, releve, premier, dry_run=False):
-    bilan = {"releve_usd": releve, "en_attente": 0, "premier": premier}
-    with patch.object(apify_releve, "_usage_du_cycle",
-                      return_value=("2026-10-01T00:00:00.000Z", apify_usd)), \
-            patch.object(apify_releve.apify_runs, "bilan_depuis", return_value=bilan), \
-            patch.object(apify_releve.usage, "insert_usage_signal") as signal:
-        return apify_releve.comparer("k", dry_run=dry_run), signal
-
-
-def test_un_ecart_se_signale():
-    out, signal = _comparer(30, 4.5, "2026-09-01T00:00:00+00:00")
-    assert out["ecart_usd"] == 25.5
-    assert signal.call_args.kwargs["target"] == "apify_cost_gap"
-
-
-def test_une_date_de_la_base_arrive_sans_fuseau():
-    out, _ = _comparer(30, 26, "2026-09-01 00:00:00")
-    assert out["ecart_usd"] == 4
-
-
-def test_un_petit_ecart_ne_dit_rien():
-    out, signal = _comparer(30, 26, "2026-09-01T00:00:00+00:00")
-    assert out["ecart_usd"] == 4
-    signal.assert_not_called()
-
-
-@pytest.mark.parametrize("premier", [None, "2026-10-15T00:00:00+00:00",
-                                     "2026-10-15 00:00:00"])
-def test_un_cycle_que_la_table_ne_couvre_pas_entier_ne_se_compare_pas(premier):
-    out, signal = _comparer(100, 1, premier)
-    assert out["ecart_usd"] is None
-    signal.assert_not_called()
-
-
-def test_sans_cle_plateforme_rien_ne_se_passe():
-    with patch.object(apify_releve, "_cle_plateforme", return_value=None):
-        assert apify_releve.maintenance() == {"cle_plateforme": False}
-
-
-def test_plusieurs_cles_plateforme_levent_une_erreur_nommee():
-    with patch.object(apify_releve.credentials_store, "list_platform_credentials",
-                      return_value=[{"label": "a"}, {"label": "b"}]), \
-            patch.object(apify_releve.credentials_store,
-                         "get_credential_with_meta") as lire, \
-            pytest.raises(apify_releve.PlusieursClesPlateforme, match="2 Apify"):
-        apify_releve._cle_plateforme()
-    lire.assert_not_called()
-
-
-def test_une_seule_cle_plateforme_sert():
-    with patch.object(apify_releve.credentials_store, "list_platform_credentials",
-                      return_value=[{"label": "a"}]), \
-            patch.object(apify_releve.credentials_store, "get_credential_with_meta",
-                         return_value={"secret": "chiffre"}), \
-            patch.object(apify_releve.credentials_store, "unpack_secret",
-                         return_value={"key": "k"}):
-        assert apify_releve._cle_plateforme() == "k"
-
-
-def test_une_comparaison_en_echec_garde_le_bilan_du_releve(caplog):
-    bilan = {"releves": 1, "en_cours": 0, "illisibles": 0, "introuvables": 0,
-             "echecs": 0, "purges": 0}
-    with patch.object(apify_releve, "_cle_plateforme", return_value="k"), \
-            patch.object(apify_releve, "relever", return_value=bilan), \
-            patch.object(apify_releve, "_usage_du_cycle",
-                         side_effect=KeyError("monthlyUsageCycle")), \
-            caplog.at_level(logging.ERROR, logger=apify_releve.logger.name):
-        out = apify_releve.maintenance()
-    assert out["relevement"] == bilan
-    assert out["comparaison"] == {"echec": "KeyError: 'monthlyUsageCycle'"}
-    assert "apify cost comparison FAILED" in caplog.text
 
 
 # --- la ligne de relevé : facturée, hors des lentilles d'usage -----------------

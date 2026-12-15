@@ -232,7 +232,7 @@ def test_evenement_qui_ne_dit_pas_un_mot_de_passe_change_est_ignore(monde, evt):
 def test_revocation_passe_par_le_geste_unique_avec_sa_trace(monde):
     _poste(_reinit_pwd())
     assert monde[0] == ("revoque_avant", SUB), "l'instant est posé avant tout"
-    assert monde[1] == ("list", SUB, ("user", "delegation"))
+    assert monde[1] == ("list", SUB, ("user", "tiers", "delegation"))
     revoques = [e for e in monde if e[0] == "revoke"]
     assert [e[2] for e in revoques] == [2, 1, 3], "l'enfant avant son émetteur"
     assert {e[3] for e in revoques} == {rmp.REVOQUE_PAR}

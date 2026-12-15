@@ -104,7 +104,7 @@ def emetteur_declare() -> Optional[dict]:
         # Hors requête MCP (REST, script), ou session pas encore établie.
         return None
     params = getattr(session, "client_params", None)
-    info = getattr(params, "clientInfo", None)
+    info = getattr(params, "client_info", None)
     nom = getattr(info, "name", None)
     if not nom:
         return None
@@ -213,6 +213,7 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
         # dans un sous-dictionnaire. Sans reprendre SA déclaration, `oto_call`
         # rouvrirait le canal qu'on vient de fermer.
         caches = caches | journal_secrets.secret_arg_names(arguments.get("name"))
+    caches = caches | journal_secrets.args_attribues(tool, arguments)
     # Avant la mise en texte ci-dessous : l'adresse d'une source de fichier se
     # reconnaît à sa STRUCTURE (`{kind: "url", url}`), que `str(v)` effacerait.
     # `db.insert_tool_call` repasse le même masque (idempotent) pour les écrivains
@@ -252,21 +253,72 @@ def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
 
 
 def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
-    from .lectures_sensibles import marque
-    return marque.est_marque(_outil_vise(tool, arguments))
+    """L'appel ne laisse pas son message d'erreur : l'outil visé est une lecture
+    sensible, ou d'un connecteur déclaré `erreurs_tues` (`lectures_sensibles.garde.
+    erreur_tue`) ; ou l'appel attribue son écriture (`via=`) à un outil servi sans
+    conservation — le message d'une écriture refusée, d'une validation d'arguments
+    comprise, recopie les valeurs qu'elle portait (`journal_secrets.args_attribues`)."""
+    from .lectures_sensibles import garde
+    return (garde.erreur_tue(_outil_vise(tool, arguments))
+            or bool(journal_secrets.args_attribues(tool, arguments)))
 
 
 def erreur_journalisable(tool: Optional[str], e: BaseException,
                          arguments: Any = None) -> str:
     """Le texte d'erreur que le journal garde d'un appel : le message, borné — sauf pour
-    une LECTURE SENSIBLE (#2029), dont le journal ne garde que la NATURE de l'erreur
-    (son code nommé, ou le type de l'exception) : le message d'un amont peut recopier
-    le contenu d'un dossier."""
-    if not _cible_sensible(tool, arguments):
-        return str(e)[:MAX_ERROR_CHARS]
-    data = getattr(getattr(e, "error", None), "data", None)
-    code = data.get("code") if isinstance(data, dict) else None
-    return f"sensitive_read: {code or type(e).__name__} (message withheld)"
+    une LECTURE SENSIBLE (#2029), un outil d'un connecteur qui tait ses erreurs, ou une
+    écriture attribuée à un outil servi sans conservation, dont le
+    journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
+    l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
+    d'une personne."""
+    sensible = _cible_sensible(tool, arguments)
+    code = _code_nomme(e, sensible=sensible)
+    if not sensible:
+        texte = str(e)
+        # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
+        # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218).
+        if code and code not in texte:
+            texte = f"{code}: {texte}"
+        return texte[:MAX_ERROR_CHARS]
+    return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
+
+
+#: La forme d'un code nommé : un jeton court, jamais une phrase.
+_CODE_NOMME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _code_nomme(e: BaseException, *, sensible: bool) -> Optional[str]:
+    """Le code d'un refus nommé (`data.code` d'une erreur MCP), s'il a la forme d'un
+    jeton (`_CODE_NOMME`), sinon None.
+
+    Hors appel sensible : la première erreur MCP de la chaîne qui en porte un (celle
+    qu'enveloppe le `ToolError` de FastMCP comprise) — le message est gardé de toute
+    façon. Appel SENSIBLE, dont le journal tait le message : seulement une erreur à nous,
+    l'erreur elle-même (`McpError`) ou, plus bas dans la chaîne, le refus de
+    l'adaptateur des capacités (`RefusDeCapacite`). Jamais une erreur amont, dont le
+    `data.code` peut être du texte libre.
+
+    Import local, même raison qu'`error_kind` (ce module est chargé très tôt)."""
+    from .error_taxonomy import _chain
+    from .mcp_errors import McpError, RefusDeCapacite
+    for rang, x in enumerate(_chain(e)):
+        if sensible and not (isinstance(x, RefusDeCapacite)
+                             or (rang == 0 and isinstance(x, McpError))):
+            continue
+        data = getattr(getattr(x, "error", None), "data", None)
+        code = data.get("code") if isinstance(data, dict) else None
+        if code is None:
+            continue
+        return code if isinstance(code, str) and _CODE_NOMME.fullmatch(code) else None
+    return None
+
+
+def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:
+    """Le préfixe d'une erreur tue : `sensitive_read` pour une lecture sensible marquée,
+    `withheld` pour un autre outil d'un connecteur qui tait ses erreurs, ou pour une
+    écriture attribuée à un outil servi sans conservation."""
+    from .lectures_sensibles import marque
+    return "sensitive_read" if marque.est_marque(_outil_vise(tool, arguments)) else "withheld"
 
 
 def _fields_list(fields: Any) -> list[str]:
@@ -374,13 +426,15 @@ def _insert_rest(row: dict) -> None:
         logger.warning("insert tool_call rest en échec (%s)", row.get("tool"), exc_info=True)
 
 
-def _error_kind(exc: BaseException) -> Optional[str]:
+def error_kind(exc: BaseException) -> Optional[str]:
     """Résultat de la taxonomie (`error_taxonomy.classify(exc).code`) pour la colonne
     `tool_calls.error_kind` (oto#25 lot b1) : un refus d'authentification amont
     (ex. `not_authorized`) devient un FAIT structuré, en plus du texte tronqué déjà
     porté par `error`. Appelé sur l'exception CAPTURÉE, avant que
     `ErrorEnvelopeMiddleware` ne la normalise pour l'agent (calllog voit toujours le
-    brut, comme Sentry).
+    brut, comme Sentry). Public : la ligne de la cible d'`oto_call`
+    (`tools/meta._trace_target_call`), écrite hors de ce middleware, prend la même
+    catégorie par cette même fonction (oto-backend#2216).
 
     Import local : `error_taxonomy` importe `mcp_errors`/`mcp.types`, et ce module
     est chargé très tôt (identité/middleware) — éviter tout risque de cycle au
@@ -571,7 +625,7 @@ class ToolCallLogger(Middleware):
         # (params sous `.params`), là où `on_call_tool` reçoit directement les params.
         # Le repli sur `msg` couvre une éventuelle normalisation amont.
         params = getattr(context.message, "params", None) or context.message
-        info = getattr(params, "clientInfo", None)
+        info = getattr(params, "client_info", None)
         row: dict[str, Any] = {
             "server": self.server,
             "kind": "protocol",
@@ -581,7 +635,7 @@ class ToolCallLogger(Middleware):
             "args": {
                 "client_name": getattr(info, "name", None),
                 "client_version": getattr(info, "version", None),
-                "protocol_version": getattr(params, "protocolVersion", None),
+                "protocol_version": getattr(params, "protocol_version", None),
             },
         }
         await self._poser_identite(row)
@@ -590,7 +644,7 @@ class ToolCallLogger(Middleware):
             result = await call_next(context)
         except Exception as e:
             self._record({**row, "ok": False, "error": str(e)[:MAX_ERROR_CHARS],
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         self._record({**row, "ok": True, "error": None}, t0)
         return result
@@ -624,7 +678,7 @@ class ToolCallLogger(Middleware):
             self._record({**row, "ok": False,
                           "error": erreur_journalisable(context.message.name, e,
                                                        context.message.arguments),
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         finally:
             geste.retirer(jeton_geste)
@@ -638,8 +692,9 @@ class ToolCallLogger(Middleware):
             # la lecture qu'un lecteur du journal suppose.
             ok, error = _oto_call_outcome(result)
             if error and _cible_sensible("oto_call", context.message.arguments):
-                # La cible est une LECTURE SENSIBLE : son message ne se garde pas.
-                error = "sensitive_read: target error (message withheld)"
+                # La cible tait ses erreurs : son message ne se garde pas.
+                error = (f"{_nature_tue('oto_call', context.message.arguments)}: "
+                         "target error (message withheld)")
         self._record({**row, "ok": ok, "error": error,
                       "result_size": taille_servie(result),
                       "result_shape": forme_servie(result)}, t0)

@@ -1,7 +1,7 @@
 """La garde des lectures SENSIBLES sur l'appel MCP direct (`lectures_sensibles/garde.py`).
 
 Inerte pour un outil non marqué (un dictionnaire lu, rien d'autre). Pour un outil
-marqué : la garde AVANT l'appel (direct, administrateur de l'org de l'appel, patient
+marqué : la garde AVANT l'appel (direct, membre de l'org de l'appel, patient
 désigné), l'appel sous `en_cours` (Sentry n'emporte rien), puis le journal écrit et
 validé AVANT de rendre — sous le `call_uid` de la ligne `tool_calls` de l'appel (le geste
 posé par `ToolCallLogger`, plus externe).
@@ -28,10 +28,10 @@ class LectureSensibleMiddleware(Middleware):
             return await call_next(context)
         args = getattr(context.message, "arguments", None) or {}
         try:
-            appel = await garde.avant(name, args, direct=True)
+            appel = await garde.avant(name, args, direct=True, voie=garde.VOIE_MCP)
         except garde.RefusLectureSensible as e:
             raise garde.vers_mcp(e) from None
-        with garde.en_cours(name):
+        with garde.en_cours(name, appel):
             result = await call_next(context)
         g = geste.courant()
         try:

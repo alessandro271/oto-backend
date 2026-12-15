@@ -93,9 +93,12 @@ def _from_outlook(src: dict, max_bytes: int) -> ResolvedFile:
     (`_microsoft_graph.attachment`, mêmes refus) ; la taille déclarée par Graph est
     jugée AVANT de lire le contenu, lu ensuite en flux et coupé au plafond. Le compte est celui de l'appel (`_account=`, épingle,
     défaut) ; `account` en désigne un autre — la boîte d'un compte, la bibliothèque
-    SharePoint d'un autre. Nom et type : ceux que Graph sert."""
+    SharePoint d'un autre. `mailbox` : la boîte partagée ou déléguée où la pièce a été lue
+    (`outlook(op="attachment", mailbox=…)` la met dans sa source), relue sous le même
+    palier (`_microsoft_graph.read_mailbox`) — sans elle, la pièce serait cherchée dans
+    la boîte de la personne. Nom et type : ceux que Graph sert."""
     mid, aid, nom = src.get("message_id"), src.get("attachment_id"), src.get("filename")
-    compte = src.get("account")
+    compte, boite = src.get("account"), src.get("mailbox")
     if not mid or (not aid) == (not nom):
         raise FileSourceError(
             "source outlook : `message_id` et `attachment_id` OU `filename` requis "
@@ -103,17 +106,20 @@ def _from_outlook(src: dict, max_bytes: int) -> ResolvedFile:
     if compte is not None and (not isinstance(compte, str) or not compte.strip()):
         raise FileSourceError("source outlook : `account` est l'adresse d'un compte "
                               "Microsoft lié.")
-    from oto.tools.microsoft import MailClient
-
-    from .mcp_errors import McpError
+    if boite is not None and (not isinstance(boite, str) or not boite.strip()):
+        raise FileSourceError("source outlook : `mailbox` est l'adresse de la boîte "
+                              "partagée ou déléguée où la pièce a été lue.")
+    boite = boite.strip() if boite is not None else None
+    from .mcp_errors import ErreurAmont
     from .tools import _microsoft_graph as graph
     try:
-        client = graph.client_for(MailClient, "outlook", account=compte or None)
-        piece, data = graph.attachment(client, str(mid),
-                                       attachment_id=str(aid) if aid else None,
-                                       filename=str(nom) if nom else None,
-                                       max_bytes=max_bytes)
-    except McpError as e:
+        piece, data = graph.read_mailbox(
+            lambda client: graph.attachment(client, str(mid),
+                                            attachment_id=str(aid) if aid else None,
+                                            filename=str(nom) if nom else None,
+                                            max_bytes=max_bytes, mailbox=boite),
+            boite, account=compte or None)
+    except ErreurAmont as e:
         raise FileSourceError(f"source outlook : {e.error.message}") from None
     return ResolvedFile(data, os.path.basename(piece.get("name") or "") or str(nom or aid),
                         piece.get("contentType") or "application/octet-stream")
@@ -239,14 +245,14 @@ def _from_url(src: dict, max_bytes: int, follow_redirects: bool = False,
                 declared = r.headers.get("content-length")
                 if declared and int(declared) > max_bytes:
                     raise FileSourceError(
-                        f"fichier distant trop volumineux ({declared} > {max_bytes} octets).")
+                        f"source url: remote file too large ({declared} > {max_bytes} bytes).")
                 chunks, total = [], 0
                 try:
                     for chunk in r.iter_content(chunk_size=65536):
                         _reste(deadline)
                         total += len(chunk)
                         if total > max_bytes:
-                            raise FileSourceError(f"fichier distant > {max_bytes} octets.")
+                            raise FileSourceError(f"source url: remote file > {max_bytes} bytes.")
                         chunks.append(chunk)
                 except requests.RequestException as e:
                     raise FileSourceError(
@@ -318,11 +324,11 @@ def _from_api(src: dict, max_bytes: int) -> ResolvedFile:
         raise FileSourceError("source api : `params` doit être un objet.")
     import requests
 
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import api as connecteur_api
     try:
         client = connecteur_api._client()
-    except McpError as e:
+    except ErreurAmont as e:
         raise FileSourceError(f"source api : {e.error.message}") from None
     try:
         data, ctype = client.get_raw(path, params, max_bytes=max_bytes)
@@ -373,7 +379,7 @@ def _from_unipile(src: dict, max_bytes: int) -> ResolvedFile:
     que vers l'instance qui la porte : redirection refusée (elle l'emporterait)."""
     from urllib.parse import quote, urlsplit
 
-    from .mcp_errors import McpError
+    from .mcp_errors import ErreurAmont
     from .tools import unipile as messagerie
     canal, url = src.get("channel"), src.get("url")
     provider = messagerie.UNIPILE_CHANNELS.get(str(canal or "").lower())
@@ -387,7 +393,7 @@ def _from_unipile(src: dict, max_bytes: int) -> ResolvedFile:
             "pièce jointe lue (`attachments[].source`).")
     try:
         client = messagerie.unipile_client(provider)
-    except McpError as e:
+    except ErreurAmont as e:
         raise FileSourceError(f"source unipile : {e.error.message}") from None
     p = urlsplit(url)
     compte = quote(client.account_id(), safe="")
@@ -520,8 +526,9 @@ def resolve(source: Any, *, max_bytes: int = DEFAULT_MAX_BYTES,
     "content"|"unipile"|"transit", …}` :
       - drive        : `{file_id, account?}`
       - gmail        : `{message_id, filename, index?, account?}`
-      - outlook      : `{message_id, attachment_id | filename, account?}` (pièce jointe
-                       Outlook, ids d'`outlook op=get` ; taille jugée avant lecture)
+      - outlook      : `{message_id, attachment_id | filename, account?, mailbox?}`
+                       (pièce jointe Outlook, ids d'`outlook op=get` ; `mailbox` : boîte
+                       partagée ou déléguée ; taille jugée avant lecture)
       - url          : `{url, filename?}` (http/https, redirections refusées ; nom :
                        `filename`, sinon `Content-Disposition`, sinon le chemin)
       - project_file : `{project_id, file_id}` (ids d'`oto_project_files op=list`)

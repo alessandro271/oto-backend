@@ -31,6 +31,7 @@ from .docs import partage as page
 from .registry import CAPABILITIES
 from .resources_contract import KIND_OF, REFUS, REFUS_TYPE_INCONNU, ResourceOut
 from .. import config
+from ..journal_erreurs import type_de
 
 log = logging.getLogger(__name__)
 
@@ -285,7 +286,7 @@ def _notify_grant(sharer_sub: str, resource_type: str, rid: str, to_email: str,
             lien_d_invitation=lien is not None)
     except Exception as e:  # best-effort
         log.warning("notify(%s %s %s → %s) failed: %s",
-                    event, resource_type, rid, to_email, e)
+                    event, resource_type, rid, to_email, type_de(e))
         return False
 
 
@@ -780,6 +781,12 @@ def _gouverner(ctx: ResolvedCtx, inp: ResourceInput) -> dict:
             raise AuthzDenied(404, "not_found", "ressource introuvable.")
         out = ops["enrich"](row)
         out["grants"] = _grants_view(inp.resource_type, rid)
+        if inp.resource_type == "datastore_namespace":
+            # Qui le tient À TRAVERS une app seulement : aucun partage ici, mais un
+            # accès quand même — son gérant doit le voir, et pouvoir le retirer.
+            out["through_app"] = [
+                {**a, "label": _owner_label(a["principal_type"], a["principal_id"])}
+                for a in db.apps.through_app_of_table(int(rid))]
         return out
 
     if inp.op == "transfer":

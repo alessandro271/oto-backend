@@ -369,6 +369,58 @@ class SchemaOpsMixin:
         return {**result, "added": added, "updated": updated,
                 "removed": [str(k) for k in (remove or [])]}
 
+    def ajouter_colonnes(self, datastore: str, fields: list, *,
+                         ecrire: bool = True) -> list[str]:
+        """Ajoute des colonnes NEUVES au schéma, en ne jugeant QUE leurs définitions ;
+        rend les clés ajoutées (ou qui le seraient, `ecrire=False`).
+
+        Pour un outil qui doit déclarer ses propres colonnes avant d'écrire (les
+        colonnes de suivi de `lemlist_push_rows` / `hubspot_push_rows`). `patch_schema`
+        repasse le schéma ENTIER par les gardes de `set_schema` : sur un tableau dont le
+        schéma stocké ne les passe plus (posé avant un durcissement), la déclaration de
+        deux colonnes de suivi échouait pour une raison étrangère, et l'envoi avec. Ici :
+
+        - les définitions ajoutées passent `validate_schema_def` SEULES (nom, type,
+          vocabulaire) et le cran d'accès agent (`refus_de_schema`, sur leur seul delta) ;
+        - une clé déjà déclarée n'est PAS redéfinie : elle sort de la liste rendue (la
+          fusion par clé de `patch_schema` réécrirait son type) ; deux définitions
+          neuves de même clé sont refusées ;
+        - le reste du schéma stocké est repris TEL QUEL, sans revalidation, et écrit
+          par le même stockage (`db.set_datastore_schema`) ; droit d'écriture exigé
+          (`_resolve(write=True)`), comme `patch_schema`.
+
+        `ecrire=False` juge tout sans rien écrire : le `dry_run` d'un appelant voit ce
+        qui empêcherait la déclaration. `patch_schema` lui-même ne change pas."""
+        ns_id = self._resolve(datastore, write=True)
+        current = self._schema_of(ns_id)
+        if current is not None and not isinstance(current, dict):
+            raise SchemaDefinitionError("le schéma courant n'est pas un objet — repose-le "
+                                        "avec data_set_schema avant d'y ajouter une colonne")
+        current = current or {}
+        brut = current.get("fields")
+        if brut is not None and not isinstance(brut, list):
+            raise SchemaDefinitionError("`fields` du schéma courant n'est pas une liste — "
+                                        "repose-le avec data_set_schema")
+        existantes = {f.get("key") for f in dsv2._fields(current)}
+        neuves = [f for f in fields if not (isinstance(f, dict)
+                                            and f.get("key") in existantes)]
+        cles = [f.get("key") if isinstance(f, dict) else None for f in neuves]
+        doublons = sorted({str(k) for k in cles if cles.count(k) > 1})
+        if doublons:
+            raise SchemaDefinitionError(
+                "deux définitions neuves pour la même colonne : " + ", ".join(doublons))
+        if not neuves:
+            return []
+        seules = {"fields": neuves}
+        if def_errors := dsv2.validate_schema_def(seules, None):
+            raise SchemaDefinitionError("invalid schema: " + "; ".join(def_errors))
+        if (refus := aga.refus_de_schema({"fields": []}, seules, geste="patch",
+                                         a_titre=lambda: self._peut_forcer(ns_id))):
+            raise SchemaDefinitionError(refus)
+        if ecrire:
+            db.set_datastore_schema(ns_id, {**current, "fields": [*(brut or []), *neuves]})
+        return [str(k) for k in cles]
+
     @staticmethod
     def _orphan_columns_warning(ns_id: int, schema: Optional[dict]) -> Optional[str]:
         """Des colonnes vivent dans les DONNÉES sans être déclarées au schéma qu'on

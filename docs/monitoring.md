@@ -392,37 +392,17 @@ gestionnaire(s) plafonné(s)` — attendu 2. En `off` ou avec `OTO_BORNE_SESSION
 l'inactivité est désarmée explicitement (l'SDK 1.30 l'armerait à 30 min) : les sessions ne
 sortent plus que par `DELETE`, et le plafond finit par se remplir. ⚠️ Depuis 1.30,
 l'inactivité part de la fin de la dernière requête en cours : un flux GET ouvert tient sa
-session. Le pic de 568 a été mesuré sous la règle de 1.28 ; après déploiement, c'est
-`ouvertes=` de la ligne de contrôle qui dit le nouveau régime.
+session. Le pic de 568 a été mesuré sous la règle de 1.28. Sous `mcp` 2.x, une requête de
+l'ère 2026-07-28 n'ouvre aucune session : ces bornes ne valent que pour le handshake.
 
-**Les sessions MCP ouvertes ne retiennent plus leur dernière réponse** (`oto_mcp/sessions_mcp.py`,
-équipé au même démarrage, dans tous les modes). Un défaut du transport Streamable HTTP de
-l'SDK `mcp` (deux en 1.28), corrigé par une enveloppe sur le serveur que chaque gestionnaire fait tourner,
-sans forker l'SDK : la tâche `message_router` du transport gardait dans ses variables locales
-le dernier message acheminé (une session arrêtée après un `tools/list` gardait ~1,3 Mo de tas
-et ~3 Mo de RSS jusqu'à la borne d'inactivité) — chaque réponse est désormais suivie d'un
-témoin minuscule, une réponse à un identifiant qu'aucune requête ne porte, que le routeur
-prend à sa place et ne livre à personne. (Une session fermée par `DELETE` restait pour
-toujours dans le gestionnaire en 1.28 et l'enveloppe la retirait ; l'SDK 1.30 la retire
-lui-même, l'enveloppe ne fait plus que compter.) Un gestionnaire qui n'a plus ces
-accroches, ou qui porte un `event_store` (il rejouerait le témoin), refuse le démarrage ; le
-démarrage journalise `sessions MCP : N gestionnaire(s) équipé(s)…` — attendu 2. Le banc
-`tests/test_sessions_mcp_liberation.py` joue le vrai SDK, avec pour chaque correctif un
-témoin qui rougit le jour où l'SDK corrige lui-même le défaut.
-
-La **ligne de contrôle**, toutes les 5 min, une par processus :
-
-```
-sessions MCP : authentifiee ouvertes=42 terminees_retenues=0 fermees_inactivite=7 fermees_delete=3 ; anonyme ouvertes=0 terminees_retenues=0 fermees_inactivite=0 fermees_delete=0 (sur 300 s)
-```
-
-`ouvertes` = sessions vivantes au gestionnaire à l'instant de la ligne ; `terminees_retenues`
-= sessions terminées encore retenues (**0 attendu** : autre chose dit qu'une fermeture
-échappe à l'enveloppe) ; `fermees_*` = fermetures depuis la ligne précédente, par la borne
-d'inactivité, ou terminées autrement (`fermees_delete` : `DELETE` du client, mais aussi une
-requête d'ouverture que l'SDK 1.30 a refusée — sans identifiant de session, seul un
-`initialize` réussi en ouvre une, et l'SDK termine les autres). Elle ne dépend pas du niveau des journaux `mcp.*`, qui disent
-la même chose session par session (`Created new transport…`, `Session … idle timeout`).
+**Les sessions MCP ouvertes ne retiennent plus leur dernière réponse.** Sous l'SDK `mcp`
+1.28–1.30, la tâche `message_router` du transport Streamable HTTP gardait dans ses variables
+locales le dernier message acheminé (une session arrêtée après un `tools/list` gardait
+~1,3 Mo de tas et ~3 Mo de RSS jusqu'à la borne d'inactivité) ; une enveloppe,
+`sessions_mcp`, la libérait et une ligne de contrôle comptait les fermetures. Sous `mcp` 2.x,
+la session est pilotée par `serve_loop` et ne retient plus rien : l'enveloppe et sa ligne de
+contrôle sont retirées. `tests/test_sessions_mcp_sans_retention.py` joue le vrai SDK et
+rougit le jour où il recommence à retenir.
 
 Pas la connexion d'un connecteur, pas le `tools/list`. (Ce paragraphe disait « uniquement
 les invocations d'outils » jusqu'au 2026-08-29 : les appels `/api/*` y sont écrits depuis
@@ -436,8 +416,8 @@ refus d'entrée) n'est pas capturée par Sentry (`before_send` la droppe), donc 
 Une ligne en erreur sans event id est donc normale — et informative : c'est un refus, pas
 un bug.
 
-Volumétrie bornée par le timer `oto-journal-archive` : il EXPORTE au froid S3 les mois
-entiers au-delà de `OTO_JOURNAL_RETENTION_DAYS` (défaut **30 j**, 90 jusqu'au
+Volumétrie bornée par le timer `oto-journal-archive` : il EXPORTE au froid S3 les jours
+entiers (les mois avant le 30/11/2026) au-delà de `OTO_JOURNAL_RETENTION_DAYS` (défaut **30 j**, 90 jusqu'au
 22/10/2026), puis les supprime.
 
 ⚠️ **Corrigé le 2026-08-28 (ADR 0065 lot 0, oto-backend#426), et il faut le savoir pour
@@ -466,18 +446,20 @@ run archivé garde ses faits et son étiquette — c'est la section suivante.
 **Un run archivé garde ses bornes, et sa page le dit** (#665, arbitrage d'Alexis du
 23/09/2026, option B). Passé la rétention, le run reste listé avec ses dates et son
 issue ; son corps est au froid. Pour que sa page ne retombe pas sur la page vide de #289,
-l'archive inscrit chaque mois dans le registre `journal_archives` (révision
-`0005_journal_archives` ; mois, objet S3,
+l'archive inscrit chaque jour dans le registre `journal_archives` (révision
+`0005_journal_archives` ; colonne `mois` = `AAAA-MM-JJ`, ou `AAAA-MM` pour les
+inscriptions d'avant le 30/11/2026, chacune comparée au run à son grain ; objet S3,
 lignes relues, date) **après** la relecture qui autorise la suppression et **avant** la
 suppression — si l'inscription échoue, rien n'est supprimé. La page d'un run
 (`GET /api/orgs/{id}/monitoring/runs/{run_id}`, `GET /api/admin/usage/runs/{run_id}`,
-`op=run` des deux consoles) porte alors `content_archived` — `archived_at`, `months`, et
+`op=run` des deux consoles) porte alors `content_archived` — `archived_at`, `months`
+(les clés du registre, donc des jours ou des mois), et
 `message` (« Contenu archivé le … ») à afficher **à la place** du contenu. Le registre
 est lu, jamais déduit d'un corps absent : un run sans appel entre ses bornes n'est pas un
 run archivé. Rendu côté front : à faire dans `oto-dashboard` (le champ est servi).
 ⚠️ Le timer exécute une **copie installée** du script (`/usr/local/sbin/oto-journal-archive.py`,
 cf. l'unité) : elle doit être rafraîchie depuis `deploy/archive_tool_calls.py` avant le
-premier tir qui archive, sinon le mois part sans être inscrit.
+premier tir qui archive, sinon le jour part sans être inscrit.
 
 ## Les deux surfaces (mêmes capacités, ADR 0009/0042)
 
@@ -709,6 +691,23 @@ plusieurs fois le même coût : c'est au consommateur de le compter une fois, et
 `usage/tools` le fait déjà (`jobs` distincts). On n'y ajoute qu'un nom qu'aucune ligne
 déjà journalisée ne porte : les jours consolidés ne se recalculent pas d'eux-mêmes.
 
+**Le modèle et les jetons d'un tour de modèle** (`model`, `input_tokens`, `output_tokens`,
+`cache_creation_input_tokens`, `cache_read_input_tokens`) : des champs de `usage/calls`,
+lus dans les args journalisés pour la liste fermée `db.usage.BILLABLE_TOUR_ARGS`, sur les
+SEULES lignes de tour (`kind='settlement'`, outil `anthropic` compté en jetons par
+`tours_en_jetons`, ou une famille au coût de `tours_au_cout`) — un outil ordinaire dont un
+argument s'appelle `model` n'en sert rien. `null` sur toute autre ligne, et pour un compte
+que le tour n'a pas déclaré (jamais 0 à la place). C'est ce qui permet à l'exploitant de
+tarifer un tour sans lire `args`. **Un tour se reconnaît à son `call_uid`**, déterministe
+(`runner:<travail>:<tentative>:<tour>`, `copilot:<conversation>:<rang>`) : deux lignes à la
+même clé sont UN tour — une page relue deux fois, ou une ligne réécrite au-delà de la
+fenêtre du dédoublonnage à l'écriture (deux jours par défaut, plus que l'échéance d'une
+réservation : `tours_en_jetons.fenetre_de_rejeu`, faute de clé unique en base pour
+l'instant). Le consommateur qui tarifie compte chaque clé une fois. Un tour que personne
+n'a rapporté porte le `max_tokens` réservé en `output_tokens` et 0 ailleurs : ce que le
+budget d'unités en facture, pas ce que le fournisseur a compté (au journal,
+`args.unreported: true` ; la lentille ne sert pas ce drapeau).
+
 **Bornes, servies et nommées** : une fenêtre d'au plus `RELEVE_FENETRE_MAX_JOURS`
 (92 j, posée quand le journal gardait 90 j en ligne ; depuis le 22/10/2026 il en garde
 30, et une fenêtre plus ancienne rend moins de lignes, sans erreur — le reste est dans
@@ -729,6 +728,36 @@ passent par `idx_tool_calls_org_tool_ok (org_id, tool, created_at DESC) WHERE ok
 compte est un parcours d'index sur l'org et l'outil, et le replier dans la page
 (`count(*) OVER ()`) forcerait à extraire les arguments JSON de TOUTES les lignes de la
 fenêtre au lieu des seules lignes de la page.
+
+### Les jetons des agents, et ce que le grand livre en a réglé (`usage/tokens`, 22/11/2026)
+
+Lentille ADMIN, `GET /api/orgs/{id}/usage/tokens?days=N` (`org.usage.tokens`,
+`runner_jobs.jetons_des_travaux`) : par jour UTC × agent × payeur × modèle, les jetons
+que les travaux conclus ont DÉCLARÉS, toutes voies de paiement confondues — et, depuis le
+22/11/2026, `budget_units` : les unités de budget que le grand livre a RÉGLÉES pour les
+tours de modèle de ces travaux.
+
+- **Ce qui compte** : les mouvements `settle` de `anthropic.messages:<modèle>`
+  rapprochés de leur travail par `meta.runner_job_id` (`credits_tours.appariement`) —
+  tours rapportés et tours jamais rapportés réglés à la conclusion, toutes tentatives,
+  payés par l'org (`org:<id>`). Un payeur `user:<sub>` (une org en mode personne) en
+  sort : ce qu'un membre règle lui-même ne se lit pas dans la lentille de l'admin
+  (décision du 22/11/2026). `0` pour un travail sans tour réglé : un abonnement, la clé
+  de l'org, ou un tour payé par le membre.
+- **Des unités, jamais des crédits** : le cœur ne connaît pas le taux
+  (`db/schema/credits.py`) ; le commerce qui facture convertit.
+- **Ce qui n'y est pas** : les tours journalisés AU COÛT (`tours_au_cout`, OpenRouter).
+  Ils sont bien rapprochés de leur travail (`tool_calls`, `kind='settlement'`,
+  `call_uid = runner:<travail>:<tentative>:<tour>`), mais en micro-dollars que le
+  fournisseur a facturés, jamais en unités : les sommer ici mélangerait deux grandeurs.
+- **Sommés par travail avant le regroupement** : un règlement par tour, et les joindre
+  tels quels multiplierait les jetons, le temps et le compte de travaux de la case.
+- **L'index** `idx_credit_movements_travail` (`credits.INDEX_REGLEMENTS_PAR_TRAVAIL`,
+  révision `20261210_1300_reglements_travail`) : rien d'autre ne mène d'un travail à ses
+  règlements. La lecture cherche le TABLEAU des travaux de la fenêtre dans l'index
+  (`= ANY(ARRAY(…))`) : un `IN (SELECT …)` laissait le planificateur balayer tout le grand
+  livre (mesuré : ~0,4 s contre ~25 ms sur 1,6 M de règlements). Sans l'index, la lecture
+  reste juste mais lente, et sort en `503 aggregate_timeout` sur un gros grand livre.
 
 ## Les lectures d'agrégat sont bornées à 10 s (#1145, 04/10)
 
@@ -852,7 +881,6 @@ réponse à l'ancienne lecture du journal, recopiée dans le banc.
 | `org_adoption` | `org.monitoring.adoption`, `op=adoption` | oui — le dernier appel sur tout l'historique consolidé |
 | `org_members_by_seniority` | `service.org.members` (commerce) | oui, sur `activity=true` — le dernier appel de chaque membre sur tout l'historique consolidé ; par défaut, la route ne lit rien |
 | `list_tenants_overview`, `get_tenant_overview` | `admin.tenants`, `admin.tenant`, console de tenant | oui |
-| `count_org_mcp_calls` | `billing.status` (usage inclus du mois), fiche d'org `org.get`, `org.admin.get` | oui |
 | `list_billable_calls_for_org`, `list_tool_calls`, `list_runs`, `export_tool_calls_for_org`, activité d'un tableau | `usage/calls`, `calls`, `runs`, `export`… | non — des LISTES, ligne à ligne |
 | `rest_call_stats`, `list_rest_calls`, `transport_refusal_stats`, `activation_funnel` | `monitoring.{rest,rest_calls,transport,funnel}` | non — le REST n'est pas agrégé (vues plateforme, vers Grafana) |
 | `instruction_usage`, `instructions_usage_by_slug` | `org.instruction.usage`, `me/instructions-usage` | non — la procédure vient d'`args`, servie par l'index partiel `(org_id, tool) WHERE ok` sur deux verbes |
@@ -883,13 +911,24 @@ avec le journal.
 Le journal n'avait **aucune** rétention : 47 % de la base, et une croissance passée de
 9 600 à ~90 000 lignes/jour en deux semaines sous la charge d'une campagne de runner.
 Décidé par Alexis le 27/08 : **90 jours consultables**, ramenés à **30 jours** le 22/10/2026
-(l'archive, elle, ne change pas). Au-delà, chaque mois clos part en
-CSV compressé sur l'Object Storage (`journal/tool_calls/YYYY-MM.csv.gz`, objet **privé**)
+(l'archive, elle, ne change pas). Au-delà, chaque jour clos part en
+CSV compressé sur l'Object Storage (`journal/tool_calls/YYYY-MM-DD.csv.gz`, objet **privé** ;
+`YYYY-MM.csv.gz` pour les mois archivés avant le 30/11/2026)
 avant d'être effacé de la base. Travail **quotidien** `oto-journal-archive.timer` (04:45
 UTC ; mensuel, le 3, jusqu'au correctif de #1197), script versionné
-`deploy/archive_tool_calls.py`. Un passage sans mois éligible ne fait rien ; un mois
-devient éligible le jour où il sort entièrement de la fenêtre (fin du mois + 30 jours :
-septembre part le 31/10). Un mois archivé reste lisible à la demande depuis l'objet S3.
+`deploy/archive_tool_calls.py`. Un passage sans jour éligible ne fait rien ; un jour
+devient éligible quand il sort entièrement de la fenêtre (sa fin + 30 jours : le 30/09
+part le 31/10). Un jour archivé reste lisible à la demande depuis l'objet S3.
+
+**Le grain est le JOUR depuis le 30/11/2026 ; c'était le mois.** Au grain du mois, un
+mois ne partait qu'à sa fin + 30 jours : la base gardait de 30 à **61** jours en ligne,
+et la pointe suivait le trafic (septembre 2026 : 4,3 M lignes, octobre : 9,2 M). Elle a
+rempli le disque de la base partagée, qui est passée en lecture seule — toutes les
+écritures refusées, connexions comprises, jusqu'à l'agrandissement du volume. Au grain du
+jour, la base garde la rétention à un jour près, et l'objet d'un jour pèse quelques
+dizaines de Mo. Les inscriptions mensuelles déjà au registre restent telles quelles
+(aucune réécriture) ; l'effacement d'org (`depuis_mois >= 'AAAA-MM'`) et la purge de
+tenant parcourent le registre sans dépendre du grain.
 
 **Ce n'est pas une purge de logs, et c'est le point à comprendre avant d'y toucher.**
 Cette table est à double emploi : journal d'observabilité, ET **source de vérité des
@@ -908,7 +947,7 @@ le … » (registre `journal_archives`, #665 — cf. plus haut).
   décompressée, parsée, recomptée contre la base). Comparer la taille déposée à la taille
   locale prouve que l'upload n'a rien perdu — pas que l'export contenait tout, ni qu'il se
   relit. Sur une opération irréversible, la seule preuve est de refaire le chemin.
-- **Le mois doit être ENTIÈREMENT sorti de la fenêtre.** Archiver un mois à cheval
+- **Le jour doit être ENTIÈREMENT sorti de la fenêtre.** Archiver un jour à cheval
   déposerait un fichier incomplet que la passe suivante ne compléterait pas (l'objet
   existe déjà) : des lignes effacées sans copie nulle part.
 - **Ne jamais compter les enregistrements en comptant les sauts de ligne** du flux CSV :
@@ -919,7 +958,7 @@ le … » (registre `journal_archives`, #665 — cf. plus haut).
 le correctif, un passage tué pendant la suppression (délai de 3 h du service, crash)
 laissait un reste ; le passage suivant RÉÉCRIVAIT l'objet du mois avec ce seul reste, et
 l'inscription avec son compte — les lignes déjà supprimées n'étaient plus nulle part (le
-versionnage du bucket est suspendu, il ne rattrape rien). Désormais l'état du mois se
+versionnage du bucket est suspendu, il ne rattrape rien). Désormais l'état du jour se
 LIT avant d'agir :
 
 | registre `journal_archives` | objet S3 | ce que fait le passage |
@@ -931,7 +970,7 @@ LIT avant d'agir :
 
 Tout écart lève `ArchiveIncoherente`, dont le message dit quoi vérifier, et rien n'est
 supprimé : objet relu à un autre compte que l'inscription (remplacé ou tronqué), objet
-sans inscription qui n'est pas l'export de ce qui reste, ligne entrée dans le mois après
+sans inscription qui n'est pas l'export de ce qui reste, ligne entrée dans le jour après
 l'export, inscription qui désigne un autre objet, objet inscrit introuvable — ce dernier
 cas est le plus grave : ne PAS retirer l'inscription pour réexporter, retrouver l'objet.
 L'export lui-même refuse d'écrire sur un objet existant, et un refus d'accès au `HEAD`
@@ -939,10 +978,10 @@ n'est jamais pris pour une absence. Une inscription ne se réécrit plus (elle s
 en `ON CONFLICT DO UPDATE`). Bancs : `tests/deploy/test_archive_journal_reprise_1197.py`.
 
 **Chaque passage laisse une trace, et son absence est une erreur.** Le registre
-`journal_archives` ne dit pas si le travail tourne : son `archived_at` vieillit
-normalement de 30 à 60 jours. Le script écrit donc, à la fin de chaque passage, une ligne
+`journal_archives` ne dit pas si le travail tourne : un passage qui ne trouve rien n'y
+laisse rien. Le script écrit donc, à la fin de chaque passage, une ligne
 dans `journal_archive_passages` (révision `20261120_2220_archive_passages` ; début, fin,
-`ok`, mois archivés, détail) : un passage sans mois éligible est réussi, un refus
+`ok`, jours archivés — colonne `mois_archives` —, détail) : un passage sans jour éligible est réussi, un refus
 `ArchiveIncoherente` ou une exception est en échec avec sa cause ; le verrou pris, le
 passage à blanc et `--export-only` n'écrivent rien. `oto_admin_monitoring
 op=journal_archive` rend `last_success_at`, `last_failure_at` et l'état, et lève
@@ -1106,7 +1145,7 @@ tirer une population.
 ## Le coût des runs Apify de la clé plateforme
 
 Un run Apify survit à l'appel qui l'a lancé, et seul un `apify_run_status` lisant le run
-TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`) :
+TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`) :
 
 - **Un plafond part toujours.** `apify_run_sync`/`apify_run` sans `max_total_charge_usd` :
   dérivé de `max_items` et des prix d'événements de la carte de l'acteur, sinon 5 $
@@ -1152,14 +1191,13 @@ TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`
   (`409 charge_cap_above_byok_bound`) ; `set_by`/`set_at` de la ligne disent qui et quand.
   **Lecture** : `connectors.apify.charge_cap.org_get` (membre, `GET` même chemin, `op=get`)
   rend la valeur posée, la borne atteignable et le plafond en vigueur sur chaque clé.
-- **Un run se note au lancement** (table `apify_runs`, clé plateforme seulement) et
-  `oto-mcp maintenance apify-runs` relève chaque nuit ceux que personne n'a relus : une
-  ligne `apify_run_status` sous l'org et la personne qui l'ont LANCÉ, de nature
-  `kind='settlement'` — comptée par la facturation (`journal_jour.KINDS_FACTURES`), hors
-  des lentilles d'usage (`kind='mcp'`) : personne n'a rien appelé. Une lecture depuis une
-  autre org ne facture personne ; une lecture dont la fiche de lancement est illisible non
-  plus (le relevé facture le lanceur). Le relevé sert UNE clé plateforme : s'il en trouve
-  plusieurs, il échoue en les nommant.
+- **Un run se note au lancement** (table `apify_runs`, clé plateforme seulement). La
+  lecture du run TERMINÉ par l'org qui l'a lancé le facture et clôt sa fiche ; une
+  lecture depuis une autre org ne facture personne, une lecture dont la fiche de
+  lancement est illisible non plus. Le relevé de nuit (`oto-mcp maintenance apify-runs`)
+  et la comparaison du mois au compte d'Apify sont retirés (15/12/2026) : l'instance n'a
+  plus de clé Apify de plateforme, et un run lancé sur la clé d'une org, payé à Apify par
+  cette org, ne se note pas.
 - **Le coût d'un run terminé est son chiffre FINAL, ou rien** (`apify._cout`). Un acteur
   payé à l'événement atteint SUCCEEDED avant qu'Apify ne réserve ses événements
   (`accountedChargedEventCounts` en retard sur `chargedEventCounts`) : l'écart se chiffre
@@ -1173,17 +1211,11 @@ TERMINÉ trace son coût. Quatre garde-fous (`tools/apify.py`, `apify_releve.py`
   bon (signalé le 12/11/2026 : des runs d'employés LinkedIn rendant 25 profils facturés 0, ou le
   seul démarrage). Sans comptes réservés lisibles (absents ou `null`), pareil. Un total chiffré au-delà du plafond
   du run (`maxTotalChargeUsd`, qu'Apify ne dépasse jamais) aussi : c'est un prix faux, pas un coût. La lecture
-  trace 0 sans le job, la fiche de lancement reste ouverte, et la lecture suivante ou le
-  relevé de nuit facture le vrai chiffre — le relevé prend `usageTotalUsd` tel quel pour
-  un run fini depuis plus d'une heure (tout est réservé), sans quoi un tel run resterait
-  `illisibles` pour toujours.
+  trace 0 sans le job, la fiche de lancement reste ouverte, et la lecture suivante
+  facture le vrai chiffre.
 - **L'unité est le micro-dollar** : la `quantity` d'un appel Apify — donc les `units` d'un
   reçu de recette et son `max_units` — compte le coût du run en millionièmes de dollar
   (1 $ = 1 000 000), arrondi au supérieur comme Jev.
-- **Le mois se compare à ce qu'Apify compte** : au-delà de 5 $ d'écart, un signal `gap` de
-  cible `apify_cost_gap`. Il ne se compare qu'une fois la table couvrant tout le cycle.
-  Une comparaison en échec se journalise à part (`comparaison.echec`) : le bilan du relevé
-  reste, et le travail ne passe pas en échec.
 
 ## Le prix des travaux Higgsfield de la clé plateforme
 

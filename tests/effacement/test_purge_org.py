@@ -178,15 +178,15 @@ def test_la_repetition_ne_laisse_aucune_trace(base):
         assert _marquees(c, A) == avant
 
 
-def test_un_abonnement_qui_preleve_refuse(base):
+def test_un_abonnement_ne_retient_plus_l_effacement(base):
+    """Le cœur ne connaît ni plan ni paiement : résilier est l'affaire du back de
+    l'exploitant. Une ligne d'abonnement, même « active », ne refuse rien."""
     with _conn(base) as c:
         o = org(c, f"payante {A}", base[A]["tenant"])
         membre(c, o, f"payeur-{A}")
         c.execute("INSERT INTO org_subscriptions (org_id, plan, status) VALUES (%s, 'pro', "
                   "'active')", (o,))
-        with pytest.raises(EffacementRefuse) as e:
-            figer(c, o)
-    assert e.value.code == "subscription_active"
+        assert figer(c, o).org_id == o
 
 
 def test_un_compte_d_operateur_qui_partirait_refuse(base):

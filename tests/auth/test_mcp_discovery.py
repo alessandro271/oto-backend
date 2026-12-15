@@ -157,9 +157,12 @@ def test_completer_l_app_ne_remplit_que_le_vide_et_l_ecrit_une_fois(web, monkeyp
     ecrits = []
     monkeypatch.setattr("oto_mcp.db.api_apps.modifier",
                         lambda app_id, connection=None, by=None, **k:
-                        ecrits.append(connection) or {"id": app_id, "connection": connection})
-    app = {"id": 3, "connection": {"base_url": MCP, "protocol": "mcp",
-                                   "auth_mode": "oauth2_user", "scope": "openid crm.read"}}
+                        ecrits.append(connection) or {"id": app_id, "org_id": 9,
+                                                      "connection": connection})
+    monkeypatch.setattr("oto_mcp.credentials_store.get_api_app_client", lambda o, a: None)
+    app = {"id": 3, "org_id": 9, "connection": {
+        "base_url": MCP, "protocol": "mcp", "auth_mode": "oauth2_user",
+        "scope": "openid crm.read"}}
     out = d.complete_app(app, "sub-1")
     conn = out["connection"]
     assert conn["oauth_client_id"] == d.client_document_url()
@@ -171,6 +174,27 @@ def test_completer_l_app_ne_remplit_que_le_vide_et_l_ecrit_une_fois(web, monkeyp
     assert conn["discovered"] == ["authorize_url", "oauth_client_id", "resource",
                                   "token_url"]
     assert d.complete_app(out, "sub-1") is out            # complete: no second discovery
+
+
+def test_la_decouverte_lie_un_secret_client_pose_avant_elle(web, monkeypatch):
+    """The admin set a client ID and its secret before the first Connect: discovery
+    writes the token endpoint and binds the secret to it."""
+    monkeypatch.setattr("oto_mcp.db.api_apps.modifier",
+                        lambda app_id, connection=None, by=None, **k:
+                        {"id": app_id, "org_id": 9, "connection": connection})
+    blobs = {"b": {"client_secret": "s", "client_id": "their-client",
+                   "base_origin": "https://mcp.example.test:443", "token_endpoint": ""}}
+    monkeypatch.setattr("oto_mcp.credentials_store.get_api_app_client",
+                        lambda o, a: blobs["b"])
+    monkeypatch.setattr("oto_mcp.credentials_store.set_api_app_client",
+                        lambda o, a, fields, set_by=None: blobs.update(b=fields))
+    app = {"id": 3, "org_id": 9, "connection": {
+        "base_url": MCP, "protocol": "mcp", "auth_mode": "oauth2_user",
+        "oauth_client_id": "their-client"}}
+    out = d.complete_app(app, "sub-1")
+    from oto_mcp.connectors import api_apps
+    assert blobs["b"]["token_endpoint"] == api_apps._point_de_jeton(
+        out["connection"]["token_url"]) != ""
 
 
 def test_une_app_mcp_peut_naitre_avec_sa_seule_adresse(monkeypatch):

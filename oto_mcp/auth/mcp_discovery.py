@@ -309,8 +309,9 @@ def client_id_for(meta: dict) -> str:
         return _register(meta["registration_endpoint"])
     raise DiscoveryRefused("mcp_client_required",
                            "The sign-in server accepts neither a client metadata document "
-                           "nor a registration: an org admin creates a public client there "
-                           "(PKCE, no secret) and sets its ID on the app.")
+                           "nor a registration: an org admin creates a client there (public "
+                           "with PKCE, or confidential with its secret) and sets its ID "
+                           "on the app, with its secret when it has one.")
 
 
 #: What discovery fills on an app, when the admin left it empty.
@@ -350,6 +351,9 @@ def complete_app(app: dict, by: Optional[str]) -> dict:
     conn[api_apps.DECOUVERTS] = sorted(set(conn.get(api_apps.DECOUVERTS) or []) |
                                        set(remplis))
     saved = store.modifier(int(app["id"]), connection=conn, by=by)
+    if saved is not None and "token_url" in remplis:
+        # A client secret set before the token endpoint was known is bound to it now.
+        api_apps.lier_au_point_decouvert(saved)
     logger.info("custom api: MCP sign-in discovered for app #%s (%s)", app["id"],
                 urlsplit(meta["issuer"]).hostname)
     return saved or {**app, "connection": conn}

@@ -5,6 +5,8 @@ qui a déposé lit (lui, et les runs qu'il lance), et un run reçoit le texte de
 fichiers qu'on lui remet, borné pour tenir dans son `handoff`. Stockage et base
 remplacés par des dictionnaires : on vérifie le jugement.
 """
+from types import SimpleNamespace
+
 import pytest
 
 from oto_mcp import client_trace, db, file_extract, geste, media_store, ownership
@@ -42,6 +44,10 @@ def s(monkeypatch):
     rec = {"consents": {}, "files": {}, "objects": {}, "run_now": [], "manifest": MANIFEST}
     monkeypatch.setattr(ownership, "can_access", lambda sub, t, rid, want="read": sub in (LECTEUR, AUTRE))
     monkeypatch.setattr(db.apps, "get_for_call", lambda i: dict(APP, manifest=rec["manifest"]) if i == 5 else None)
+    # Les partages de l'app (rôle, périmètre de lignes) : aucun ici.
+    monkeypatch.setattr(db.apps, "app_shares_of", lambda rid, principaux: [])
+    monkeypatch.setattr(ownership, "accessor_scope", lambda sub: SimpleNamespace(
+        principal_pairs=lambda: [("user", sub)]))
     monkeypatch.setattr(db.apps, "get", lambda i: dict(APP, manifest=rec["manifest"]) if i == 5 else None)
     monkeypatch.setattr(C, "org_de_l_app", lambda app: ORG)
     monkeypatch.setattr(db, "get_trigger", lambda tid, org: {"id": tid})
@@ -381,3 +387,17 @@ def test_un_depot_du_lecteur_n_est_pas_reecrit(s):
     csv_ = b"a,b\n=1+1,x\n"
     deposer(data=csv_, name="mien.csv", mt="text/csv")
     assert list(s["objects"].values()) == [csv_]
+
+
+def test_ecrite_par_un_autre_le_depot_exige_confirmed(s, monkeypatch):
+    """`accord_exige` : sans `confirmed`, refusé AVANT de brûler le jeton ; avec, servi."""
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: dict(
+        APP, manifest=s["manifest"], edited_by="editeur") if i == 5 else None)
+    annonce = {"name": "a.pdf", "size": len(PDF), "media_type": "application/pdf"}
+    accord = C._consent(CTX, C.AppCallInput(app_id=5, action="upload_file", file=annonce))
+    assert accord["confirm"] is True
+    e = refus(C.deposer, CTX, 5, accord["consent"], "a.pdf", "application/pdf", PDF)
+    assert (e.status, e.code) == (403, "confirmation_required")
+    assert not s["files"]
+    out = C.deposer(CTX, 5, accord["consent"], "a.pdf", "application/pdf", PDF, confirmed=True)
+    assert out["file"]["name"] == "a.pdf"

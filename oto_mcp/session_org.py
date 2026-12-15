@@ -378,11 +378,42 @@ def note_call_trace(**values) -> None:
     (le holder est l'objet que le contexte parent relira).
 
     No-op hors appel MCP : un seam de résolution ne doit jamais dépendre de la
-    présence du journal. Les valeurs `None` sont ignorées."""
+    présence du journal. Les valeurs `None` sont ignorées. La ref de la clé qui sert
+    l'appel (`instance`, posée par le résolveur unique) va aussi au relevé d'une lecture
+    sensible (`noter_compte_resolu`), face REST comprise."""
+    noter_compte_resolu(values.get("instance"))
     holder = _CALL_TRACE.get()
     if holder is None:
         return
     holder.update({k: v for k, v in values.items() if v is not None})
+
+
+# ── Les comptes résolus pendant l'appel d'une LECTURE SENSIBLE ───────────────
+# Le journal des lectures sensibles (`lectures_sensibles/garde.py`) nomme la clé du
+# coffre qui a servi chaque lecture : une org qui tient deux comptes du même connecteur
+# doit pouvoir dire de quel compte vient une référence de patient. Le résolveur unique
+# (`access.resolve._note_resolved_instance`) note la ref de la ligne du coffre
+# (`note_call_trace(instance=…)`), qui la verse ici ; la garde pose le holder autour de
+# l'appel marqué (`garde.en_cours`), sur les trois chemins — la face REST comprise, où
+# le relevé MCP ci-dessus n'est pas posé. Même holder MUTABLE que le relevé, pour la
+# même raison (threadpool). No-op hors d'un appel marqué.
+_COMPTES_RESOLUS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "oto_comptes_resolus", default=None)
+
+
+def set_comptes_resolus(holder: list) -> contextvars.Token:
+    return _COMPTES_RESOLUS.set(holder)
+
+
+def reset_comptes_resolus(token: contextvars.Token) -> None:
+    _COMPTES_RESOLUS.reset(token)
+
+
+def noter_compte_resolu(ref: Optional[str]) -> None:
+    """Ajoute la ref d'une clé du coffre résolue pendant l'appel marqué — une fois."""
+    holder = _COMPTES_RESOLUS.get()
+    if holder is not None and ref and ref not in holder:
+        holder.append(ref)
 
 
 # ── Avis de l'appel (ce que la RÉPONSE doit dire en tête) ────────────────────

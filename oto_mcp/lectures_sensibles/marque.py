@@ -14,12 +14,10 @@ dit, sans rien exécuter, comment journaliser un appel :
 - `args_empreintes` : les arguments qui ne passent jamais en clair au journal d'appels
   (`tool_calls`) — une recherche par nom (`search`), par exemple. Ils y partent en
   empreinte (`journal_secrets.secret_arg_names`).
-- `acces` : QUI peut lire. `ACCES_ADMIN_DIRECT` (défaut) : un administrateur MEMBRE de
-  l'org de l'appel, appelant directement — le contenu d'un dossier ; et rien de ce qui
-  est servi n'est gardé (agent intégré, fil des runs, écriture dans un tableau).
-  `ACCES_JOURNALISE` : tout appelant que l'outil sert déjà (membre, agent hébergé,
-  recette, agent intégré), chaque lecture journalisée de la même façon — un outil
-  ouvert dont la décision est de tracer, pas de fermer.
+
+Toute lecture marquée est RÉSERVÉE : servie à un MEMBRE de l'org de
+l'appel, appelant directement, et rien de ce qu'elle sert n'est gardé (agent intégré,
+fil des runs, écriture dans un tableau).
 
 Les références (`patient`, `dossier`) sont OPAQUES : un identifiant de l'outil de l'org,
 jamais un nom, une adresse ni un texte. Rien ici ne peut le vérifier : c'est la règle
@@ -36,12 +34,6 @@ from typing import Any, Callable, Iterable, Optional
 
 #: Longueur maximale d'une référence opaque : un identifiant, pas un texte.
 REF_MAX = 128
-
-#: Réservé à un administrateur membre de l'org, en appel direct ; rien n'est gardé.
-ACCES_ADMIN_DIRECT = "admin_direct"
-#: Ouvert à qui l'outil sert déjà ; chaque lecture journalisée.
-ACCES_JOURNALISE = "journalise"
-ACCES = frozenset({ACCES_ADMIN_DIRECT, ACCES_JOURNALISE})
 
 
 @dataclass(frozen=True)
@@ -61,12 +53,6 @@ class LectureSensible:
     servis: Callable[[dict, Any], Iterable[Servi]]
     patient_exige: Optional[str] = None
     args_empreintes: frozenset = field(default_factory=frozenset)
-    acces: str = ACCES_ADMIN_DIRECT
-
-    @property
-    def reservee(self) -> bool:
-        """Réservée (admin membre, appel direct, rien gardé) — le mode par défaut."""
-        return self.acces == ACCES_ADMIN_DIRECT
 
 
 _MARQUES: dict[str, LectureSensible] = {}
@@ -83,9 +69,6 @@ def declarer(m: LectureSensible) -> LectureSensible:
         raise DeclarationInvalide("une lecture sensible nomme son outil et son connecteur")
     if not callable(m.nature) or not callable(m.servis):
         raise DeclarationInvalide(f"`{m.outil}` : `nature` et `servis` sont des fonctions")
-    if m.acces not in ACCES:
-        raise DeclarationInvalide(
-            f"`{m.outil}` : `acces` vaut {' ou '.join(sorted(ACCES))}, pas {m.acces!r}")
     if m.outil in _MARQUES:
         raise DeclarationInvalide(f"`{m.outil}` est déjà marqué lecture sensible")
     _MARQUES[m.outil] = m
@@ -107,11 +90,9 @@ def est_marque(outil: Optional[str]) -> bool:
 
 
 def est_reservee(outil: Optional[str]) -> bool:
-    """Marqué ET réservé (`ACCES_ADMIN_DIRECT`) : ce que ni l'agent intégré, ni le fil des
-    runs, ni une écriture dans un tableau ne reçoivent. Un outil `ACCES_JOURNALISE` reste
-    servi partout où il l'était : il est journalisé, pas fermé."""
-    m = marque_de(outil)
-    return m is not None and m.reservee
+    """Une lecture réservée — toute lecture marquée l'est : ce que ni l'agent intégré, ni
+    le fil des runs, ni une écriture dans un tableau ne reçoivent."""
+    return est_marque(outil)
 
 
 def outils_marques() -> frozenset:

@@ -69,6 +69,18 @@ def get_run_messages(run_id: str, after_seq: int = 0, limit: int = 200,
     return [dict(r) for r in rows]
 
 
+def derniers_bruts(run_id: str, role: str, limit: int = 20) -> list:
+    """Les segments provider des `limit` derniers tours `role` d'un run, du plus récent au
+    plus ancien — pour retrouver l'appel auquel répond un résultat d'outil."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT provider_raw FROM run_messages WHERE run_id = %s AND role = %s "
+            "AND provider_raw IS NOT NULL ORDER BY seq DESC LIMIT %s",
+            (run_id, role, max(1, int(limit))),
+        ).fetchall()
+    return [r["provider_raw"] for r in rows]
+
+
 def get_run_head(run_id: str) -> Optional[dict]:
     """`{sub, org_id, started_at}` du run — la base de l'autz du fil (le fil hérite
     des droits de SON run, aucun modèle de droits nouveau).
@@ -88,6 +100,31 @@ def get_run_head(run_id: str) -> Optional[dict]:
             "SELECT sub, org_id, started_at FROM runs WHERE run_id = %s", (run_id,)
         ).fetchone()
     return dict(row) if row else None
+
+
+def run_connu(run_id: str) -> bool:
+    """Ce `run_id` désigne-t-il un run ? L'index (`runs`), le FAIT d'ouverture au journal
+    (`tool_calls.tool = 'run_start'`), OU une ligne qu'il TIENT (`claimed_run`).
+
+    L'index est posé best-effort par `run_start` MCP (`tools/guide_run._persist_open`) :
+    un run ouvert dont l'index a raté reste un run, et c'est le fait qui le dit (« le run
+    est ses faits, pas sa ligne d'index »). La face REST pose les deux
+    (`capabilities/run_thread._ouvrir`). Le BAIL aussi est un fait : `data_claim_next`
+    exige un `_run_id`, pas un run ouvert, et `run_finish` est le chemin de libération
+    de ce qu'il tient (#317, #613) — refuser sa clôture laisserait la ligne réservée
+    jusqu'à l'échéance. Trois prédicats indexés (clé de `runs`, `idx_tool_calls_run`,
+    `idx_datastore_rows_claimed_run`)."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM runs WHERE run_id = %s "
+            "UNION ALL "
+            "SELECT 1 FROM tool_calls WHERE run_id = %s AND tool = 'run_start' "
+            "UNION ALL "
+            "SELECT 1 FROM datastore_rows WHERE claimed_run = %s "
+            "LIMIT 1",
+            (run_id, run_id, run_id),
+        ).fetchone()
+    return row is not None
 
 
 def prune_run_messages(keep_days: int = 30) -> int:

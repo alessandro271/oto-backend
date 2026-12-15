@@ -105,6 +105,20 @@ minutes later. the immediate response only carries a `request_id`.
 - ⚠️ `label_names` REPLACES list membership instead of adding to it
 - `dry_run` available on `op=update`
 
+## usage — tasks (calls to place, manual steps)
+
+- `apollo_act` (`op=create_task`) — a to-do of your team on one of its contacts. A `call`
+  task is what Apollo's dialer works through, and its `note` is shown on the task while
+  the call is placed: the place for a call brief written per contact (one call per
+  `contact_id`). `contact_ids` puts the same task on each contact, at most 50 per call,
+  without a title. `user_id` = the user who will work it, read on `apollo_email_accounts`
+- `apollo_tasks` — reads one page of the team's tasks (`per_page` 1 to 100, `page` 1 to
+  500). There is no contact filter: filter each page yourself
+- ⚠️ Apollo does NOT deduplicate tasks: read the open ones (`apollo_tasks`) before a run
+  that may replay, and no tool deletes a task: check the list first
+- ⚠️ Master key required, like contacts (a 403 can also mean the Apollo plan lacks the
+  endpoint: Apollo's message says which); 0 credit; `dry_run` on `create_task`
+
 ## usage — sequences (automated email campaigns)
 
 - `apollo_email_accounts` / `apollo_email_schedules` — read prerequisites (YOUR connected

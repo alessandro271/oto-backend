@@ -61,17 +61,12 @@ _SESSION_SEULE = [
     ("org.member.remove", 0), ("org.member.remove", 1),
     ("group.member.set_role", 0), ("group.member.remove", 0),
     ("org.mfa.set", 0), ("platform.user.set_role", 0), ("platform.user.reset_mfa", 0),
-    ("billing.subscribe", 0), ("billing.confirm", 0), ("billing.cancel", 0),
-    ("billing.resume", 0), ("billing.method_change", 0),
-    ("billing.method_change_confirm", 0),
     # Gestes d'administration (#1913) : rôles et droits, état d'un compte ou d'un tenant,
-    # clés et secrets, plan et contrat.
+    # clés et secrets.
     ("admin.tenant_admin_add", 0), ("admin.tenant_admin_remove", 0),
     ("admin.account", 0), ("admin.tenant_disablement", 0),
-    ("billing.admin_set_plan", 0), ("billing.admin_set_contract", 0),
-    ("billing.admin_cancel_contract", 0),
     ("admin.tenant_key_set", 0), ("admin.tenant_key_clear", 0),
-    ("admin.orgs.billing_identity.set", 0), ("org.admin.create", 0),
+    ("org.admin.create", 0),
     ("platform.group.grant_key", 0), ("platform.group.revoke_key", 0),
     ("platform.connector.access_set", 0),
     ("admin.tenant_app_set", 0), ("admin.tenant_app_clear", 0),
@@ -249,7 +244,7 @@ _CTX = SimpleNamespace(sub="u-admin", org_id=5, role="org_admin", group_id=None,
 def _gestes():
     """Chaque geste sensible, appelé par SON handler de domaine — celui que servent la
     route REST ET la console MCP. La garde tombe avant toute lecture en base."""
-    from oto_mcp.capabilities import (account_suspension as susp, admin_console, billing,
+    from oto_mcp.capabilities import (account_suspension as susp, admin_console,
                                       org_console, resources, tenant_admins as ta,
                                       tenant_desactivation as td,
                                       tenant_keys as tk, tenants_admin, users_admin)
@@ -301,12 +296,6 @@ def _gestes():
             _CTX, tk.TenantKeyClearInput(slug="pilote", provider="serper")),
         "oto_admin_tenant op=key_clear": lambda: tenants_admin._console(
             _CTX, _console(op="key_clear", slug="pilote", provider="serper")),
-        "billing.admin_set_plan": lambda: billing._admin_set_plan(
-            _CTX, billing.AdminPlanInput(org_id=5, plan="pro")),
-        "billing.admin_set_contract": lambda: billing._admin_set_contract(
-            _CTX, billing.AdminContractInput(org_id=5, plan="pro", seats=3)),
-        "billing.admin_cancel_contract": lambda: billing._admin_cancel_contract(
-            _CTX, billing.AdminContractCancelInput(org_id=5)),
         "org.admin.create": lambda: oa._create_org(
             _CTX, oa.CreateOrgInput(name="acme", admin="u-x")),
         "oto_admin_org op=create": lambda: admin_console._org(
@@ -367,10 +356,11 @@ def test_la_session_passe_la_garde(sous_session_rest, monkeypatch):
 
 def test_sous_session_le_geste_d_administration_va_plus_loin(sous_session_rest):
     """Sous une session, la garde laisse la main au handler : ici le refus qu'il porte
-    lui-même (le plan d'une org se décide dans le service de facturation)."""
-    from oto_mcp.capabilities import billing
-    status, code = _refus(billing._admin_set_plan, _CTX,
-                          billing.AdminPlanInput(org_id=5, plan="pro"))
+    lui-même (un droit du catalogue se pose dans le service de facturation)."""
+    from oto_mcp.capabilities import users_admin
+    status, code = _refus(users_admin._set_option, _CTX,
+                          users_admin.OptionInput(entity_type="org", entity_id="5",
+                                                  option="unipile", on=True))
     assert (status, code) == (409, "billing_moved")
 
 

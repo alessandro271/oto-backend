@@ -65,6 +65,10 @@ tests = [
   # La surface d'outils servie, figée ; le lecteur des descriptions, qui sert les connecteurs inscrits.
   "tests/test_surface_outils_figee.py",
   "tests/test_decrits.py",
+  "tests/test_decrits_consentement.py",
+  "tests/test_decrits_carte_drive.py",
+  # Chaque jeton de contexte accepté par chaque outil servi : un outil neuf, où qu'il naisse.
+  "tests/test_jetons_de_contexte_acceptes.py",
 ]
 
 [complete]
@@ -119,6 +123,7 @@ chemins = [
   "oto_mcp/db/jetons_de_lien.py",
   "oto_mcp/jetons_de_lien_rangement.py",
   "oto_mcp/alerte_agents_bloques.py",
+  "oto_mcp/db/refus_alertes_agents.py",
   "oto_mcp/alertes_equipe.py",
   "oto_mcp/medecin_agents.py",
   "oto_mcp/causes_pannes.py",
@@ -139,7 +144,6 @@ chemins = [
   "oto_mcp/bornes_processus.py",
   "oto_mcp/borne_corps.py",
   "oto_mcp/borne_session.py",
-  "oto_mcp/sessions_mcp.py",
   "oto_mcp/egress.py",
   "oto_mcp/egress_transport.py",
   "oto_mcp/crypto.py",
@@ -253,6 +257,7 @@ chemins = [
   "oto_mcp/capabilities/tools_me.py",
   "oto_mcp/capabilities/tools_visibility.py",
   "oto_mcp/capabilities/user_locale.py",
+  "oto_mcp/capabilities/agent_alert_emails.py",
   "oto_mcp/capabilities/users_admin.py",
   "oto_mcp/capabilities/vault_health.py",
   # La machinerie commune des connecteurs (le propre d'un connecteur est dans la famille).
@@ -500,16 +505,11 @@ tests = [
 [[volet]]
 nom = "facturation"
 sources = [
-  "oto_mcp/billing*.py",
-  "oto_mcp/billing_invoices/**",
-  "oto_mcp/mollie_client.py",
-  "oto_mcp/capabilities/billing*.py",
   "oto_mcp/capabilities/service_commerce.py",
-  "oto_mcp/db/billing*.py",
+  "oto_mcp/db/billing.py",
   "oto_mcp/db/schema/billing.py",
-  "oto_mcp/api/billing.py",
 ]
-tests = ["tests/**/test_billing*.py", "tests/**/test_*factur*.py"]
+tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.py"]
 
 [[volet]]
 nom = "runner et automatisations"
@@ -524,11 +524,12 @@ sources = [
   # Le réglage d'org « mention seule » : qui, hors d'un DM, est une demande.
   "oto_mcp/db/slack_reglage.py",
   "oto_mcp/db/apify_runs.py",
-  "oto_mcp/apify_releve.py",
   "oto_mcp/db/higgsfield_jobs.py",
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
   "oto_mcp/tours_au_cout.py",
+  # Le tour d'un modèle Anthropic compté en jetons au journal (runner et agent intégré).
+  "oto_mcp/tours_en_jetons.py",
   # Où une org laisse tourner les modèles de ses agents (`orgs.allow_cn_models`).
   "oto_mcp/db/regions_de_modeles.py",
   # Les modèles qu'un admin a éteints pour les agents de l'org (`orgs.disabled_models`).
@@ -538,11 +539,10 @@ sources = [
   "oto_mcp/capabilities/runner_*.py",
   "oto_mcp/capabilities/run_thread.py",
   "oto_mcp/capabilities/automation.py",
-  "oto_mcp/capabilities/preset_agents.py",
   "oto_mcp/capabilities/me_abonnements.py",
   "oto_mcp/db/runner_*.py",
-  # Les partages d'org posés d'office sur les agents, et leur passage en lecture.
-  "oto_mcp/db/partages_office.py",
+  # Les partages d'agents posés d'office : leur compte à blanc, la révision du réglage d'org.
+  "oto_mcp/db/agents_sans_office.py",
   "oto_mcp/db/run_thread.py",
   "oto_mcp/db/user_subscriptions.py",
   "oto_mcp/db/org_subscription_*.py",
@@ -564,11 +564,11 @@ tests = [
   "tests/**/test_trigger*.py",
   "tests/**/test_time_saved.py",
   "tests/**/test_temps_gagne*.py",
-  "tests/**/test_preset_agents*.py",
   "tests/**/test_partage_agents*.py",
-  "tests/**/test_partages_office_en_lecture.py",
+  "tests/**/test_migration_20261201_agents_sans_office.py",
   "tests/**/test_partage_par_defaut.py",
   "tests/**/test_tours_au_cout*.py",
+  "tests/**/test_cle_partagee_anthropic*.py",
   "tests/**/test_regions_de_modeles*.py",
   "tests/api/test_regions_de_modeles_rest.py",
   "tests/**/test_modeles_eteints*.py",
@@ -649,17 +649,24 @@ sources = [
   "oto_mcp/capabilities/apps.py",
   "oto_mcp/capabilities/apps_manifeste.py",
   "oto_mcp/capabilities/apps_appel.py",
+  "oto_mcp/capabilities/apps_roles.py",
+  "oto_mcp/capabilities/apps_sections.py",
+  "oto_mcp/capabilities/apps_auteur_prevenu.py",
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
+  "oto_mcp/capabilities/apps_source.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
   "oto_mcp/db/app_versions.py",
   "oto_mcp/db/schema/apps.py",
   "oto_mcp/apps_lecteurs_actifs.py",
+  "oto_mcp/images_connues.py",
+  "oto_mcp/images_connues_worker.py",
+  "oto_mcp/db/images_connues.py",
 ]
 tests = ["tests/test_apps*.py", "tests/test_app_versions_db.py", "tests/test_remplacements.py",
-         "tests/test_migrate_sub_inventory.py"]
+         "tests/test_migrate_sub_inventory.py", "tests/test_images_connues*.py"]
 
 [[volet]]
 nom = "docs et partage"
@@ -714,9 +721,12 @@ sources = [
   "oto_mcp/capabilities/node_procedure_ref.py",
   "oto_mcp/db/partages_procedure.py",
   "oto_mcp/db/procedure_commentaires.py",
+  "oto_mcp/capabilities/commentaires_doc.py",
+  "oto_mcp/db/doc_commentaires.py",
+  "oto_mcp/db/suggestions_commentaires.py",
   "oto_mcp/db/schema/procedures.py",
 ]
-tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py"]
+tests = ["tests/**/test_procedure*.py", "tests/**/test_partages_procedure*.py", "tests/**/test_node_procedure_ref.py", "tests/**/test_commentaires_procedure.py", "tests/**/test_commentaires_doc.py", "tests/**/test_suggestions_commentaires.py", "tests/test_commentaires_face_agent.py", "tests/test_migration_20261210_suggestions.py"]
 
 [[volet]]
 nom = "projets"
@@ -755,19 +765,27 @@ sources = [
   "oto_mcp/file_*.py",
   "oto_mcp/csv_*.py",
   "oto_mcp/media_store.py",
+  "oto_mcp/retrait_seau.py",
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
+  "oto_mcp/large_uploads.py",
+  "oto_mcp/liens_fichiers.py",
+  "oto_mcp/fichiers_echus.py",
   "oto_mcp/capabilities/uploads.py",
   "oto_mcp/api/uploads.py",
   "oto_mcp/api/upload_page.py",
   "oto_mcp/api/media.py",
+  "oto_mcp/api/fichiers.py",
   "oto_mcp/db/upload_tokens.py",
   "oto_mcp/tools/lecture.py",
   "oto_mcp/tools/images_base64.py",
   "oto_mcp/formula_backfill_worker.py",
 ]
 tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
-         "tests/test_transit.py"]
+         "tests/test_transit.py", "tests/test_large_uploads.py",
+         "tests/**/test_liens_fichiers*.py",
+         "tests/test_migration_20261202_file_expiry.py",
+         "tests/test_migration_20261202_large_upload_slots.py"]
 
 [[volet]]
 nom = "recherche"
@@ -789,6 +807,7 @@ tests = ["tests/**/test_search*.py", "tests/**/test_recherche*.py", "tests/**/te
 nom = "journal et suivi"
 sources = [
   "oto_mcp/journal_secrets.py",
+  "oto_mcp/journal_erreurs.py",
   "oto_mcp/capabilities/monitoring.py",
   "oto_mcp/capabilities/org_monitoring.py",
   "oto_mcp/capabilities/audit_log.py",
@@ -836,8 +855,13 @@ tests = ["tests/**/test_browser*.py", "tests/**/test_substrat_navigateur*.py"]
 
 [[volet]]
 nom = "apollo (révélations)"
-sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/db/apollo_reveals.py"]
+sources = ["oto_mcp/apollo_receiver.py", "oto_mcp/apollo_releve.py", "oto_mcp/db/apollo_reveals.py"]
 tests = ["tests/**/test_apollo*.py"]
+
+[[volet]]
+nom = "pipecorn (receveur des imports)"
+sources = ["oto_mcp/pipecorn_receiver.py"]
+tests = ["tests/**/test_pipecorn*.py"]
 
 [[volet]]
 nom = "carte de connexion d'un connecteur"
@@ -877,5 +901,8 @@ sources = [
   "oto_mcp/capabilities/lectures_sensibles.py",
   "oto_mcp/db/lectures_sensibles.py",
   "oto_mcp/db/schema/lectures_sensibles.py",
+  # Appel d'une personne dans sa session, ou non : lit `garde.appel_indirect`. Les tests
+  # qui l'importent (`test_silae_act.py`) suivent d'eux-mêmes.
+  "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]

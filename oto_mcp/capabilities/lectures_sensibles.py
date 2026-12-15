@@ -13,7 +13,8 @@ de sa conservation, posée par la plateforme (oto-backend#2029, `docs/lectures-s
   (super admin : une écriture sur une org tierce), 180 jours au moins
   (`retention_below_minimum`). L'org ne règle pas seule la durée de sa propre trace.
   Chaque changement est un fait du journal d'audit (`tool_calls`, lu par
-  `org.audit_log.export`) : qui, avant, après. Sans durée posée, rien n'est purgé.
+  `org.audit_log.export`) : qui, avant, après. Sans durée posée, la purge garde un an
+  (`JOURS_DEFAUT`).
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ FAIT_RETENTION = "org.connector_reads.retention.set"
 
 _CURSEUR_ILLISIBLE = DeclaredError(
     400, "invalid_cursor", "`after` illisible, tronqué, pris du journal d'une autre org, "
-                           "ou d'une lecture sous un autre filtre `connector`")
+                           "d'une lecture sous un autre filtre `connector`, ou d'une autre "
+                           "base que celle qui sert aujourd'hui le journal")
 _TROP_COURT = DeclaredError(
     400, "retention_below_minimum", f"durée inférieure à {journal.JOURS_MIN} jours")
 _HORS_LISTE = DeclaredError(
@@ -62,12 +64,18 @@ def exiger_org_liee(org_id: int) -> None:
                           f"Ce client de service n'est pas lié à l'org #{org_id}.")
 
 
-# ── le curseur : opaque, il nomme son org ────────────────────────────────────
+# ── le curseur : opaque, il nomme son org, son filtre et sa base ─────────────
+#
+# La position `(xact_id, id)` n'a de sens que dans le cluster PostgreSQL qui a émis le
+# `xact_id` (`db/lectures_sensibles.identite_du_cluster`) : après un déménagement de
+# base, un curseur ancien est refusé, jamais relu — relu, il sauterait les lignes de la
+# nouvelle base dont la transaction est en deçà de sa position.
 
 def encoder_curseur(org_id: int, xact_id: str, ligne_id: int,
                     connecteur: Optional[str] = None) -> str:
     brut = json.dumps({"o": int(org_id), "x": str(xact_id), "i": int(ligne_id),
-                       "c": connecteur or None}, separators=(",", ":")).encode()
+                       "c": connecteur or None, "k": journal.identite_du_cluster()},
+                      separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(brut).decode().rstrip("=")
 
 
@@ -82,7 +90,7 @@ def decoder_curseur(curseur: str, org_id: int,
     try:
         brut = base64.urlsafe_b64decode(curseur + "=" * (-len(curseur) % 4))
         d = json.loads(brut)
-        o, x, i, c = int(d["o"]), str(d["x"]), int(d["i"]), d.get("c")
+        o, x, i, c, k = int(d["o"]), str(d["x"]), int(d["i"]), d.get("c"), str(d["k"])
         if not x.isdigit():
             raise ValueError("xact_id")
     except (binascii.Error, ValueError, TypeError, KeyError, UnicodeDecodeError,
@@ -96,6 +104,11 @@ def decoder_curseur(curseur: str, org_id: int,
         raise AuthzDenied(400, "invalid_cursor",
                           "`after` vient d'une lecture sous un autre filtre `connector` : "
                           "un changement de filtre repart du début (sans `after`).")
+    if k != journal.identite_du_cluster():
+        raise AuthzDenied(400, "invalid_cursor",
+                          "`after` vient d'une autre base que celle qui sert aujourd'hui le "
+                          "journal : repartir du début (sans `after`), en écartant les "
+                          "lignes déjà reçues par leur `id`.")
     return x, i
 
 
@@ -127,6 +140,13 @@ class ConnectorRead(BaseModel):
                                     description="The person's email at the time of the read.")
     token_kind: str = Field(description="`oauth` (interactive session), `user` (named "
                                         "token), or `rest` (the application's REST face).")
+    voie: Optional[str] = Field(default=None, description=(
+        "How the person called the tool: `mcp` (a direct MCP call), `oto_call`, or `rest` "
+        "(the application's REST face). Null on a row written before this field."))
+    compte: Optional[str] = Field(default=None, description=(
+        "The connector account that served the read: the reference of the key used "
+        "(several, comma-separated, if the call used several). Null on a row written "
+        "before this field, or when no stored key served the call."))
     outil: str = Field(description="The tool called.")
     connecteur: str = Field(description="Its connector.")
     nature: str = Field(description="What was read (declared by the tool).")
@@ -175,16 +195,21 @@ class RetentionSetInput(BaseModel):
 
 class ConnectorReadsRetention(BaseModel):
     """La durée de conservation du journal des lectures sensibles de l'org, posée par la
-    plateforme. `days` nul : aucune durée posée, rien n'est purgé."""
+    plateforme. `days` nul : aucune durée posée ; `effective_days` : celle que la purge
+    applique, la durée posée ou un an par défaut."""
     org_id: int
     days: Optional[int] = None
+    effective_days: int
     set_at: Optional[str] = None
     set_by: Optional[str] = None
 
 
 def _retention(org_id: int, r: Optional[dict]) -> dict:
+    """`days` : la durée posée (None sans durée posée) ; `effective_days` : celle que la
+    purge applique, la durée posée ou `journal.JOURS_DEFAUT`."""
     r = r or {}
     return {"org_id": org_id, "days": r.get("jours"),
+            "effective_days": r.get("jours") or journal.JOURS_DEFAUT,
             "set_at": str(r["pose_le"]) if r.get("pose_le") is not None else None,
             "set_by": r.get("pose_par")}
 

@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Iterator, Optional
 
 import psycopg
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,16 @@ _PK_SUB_TABLES = (
     # lève et fait échouer TOUT le merge. Le compte Unipile de la ligne retirée n'est
     # pas supprimé chez le fournisseur : le relevé des sièges le montre orphelin.
     ("unipile_accounts", "sub", ("org_id", "provider", "slot")),
+    # Un tableau ouvert à une personne À TRAVERS une app (`app_table_access`, PK
+    # `(app_id, ns_id, principal_type, principal_id)`) : il suit la personne. Les deux
+    # comptes tenant la même ligne ⟹ celle du survivant reste. `principal_id` mêle sub et
+    # ids d'org/équipe, mais un sub n'est jamais un entier : seules les lignes user bougent.
+    ("app_table_access", "principal_id", ("app_id", "ns_id", "principal_type")),
+    # Le journal des lectures d'app (`app_reads`, PK `(app_id, day, ns_id, sub, access)`) :
+    # les compteurs suivent le lecteur. Les deux comptes ayant lu le même tableau par la
+    # même app le même jour ⟹ la ligne du survivant reste, ses compteurs seuls (ceux de
+    # l'absorbé pour ce jour-là se perdent : un journal, pas une facture).
+    ("app_reads", "sub", ("app_id", "day", "ns_id", "access")),
     # L'abonnement d'une personne (OTO-130) suit le compte fusionné : sa ligne porte
     # le `sandbox_id`, que le worker relit — le sandbox reste celui où elle s'est connectée.
     ("user_model_subscriptions", "sub", ("famille",)),
@@ -387,6 +398,9 @@ _PK_SUB_TABLES = (
     # Le refus du résumé des LECTEURS d'une procédure partagée — même forme et même
     # raison que les deux refus au-dessus : il suit la personne.
     ("process_readers_digest_optouts", "sub", ()),
+    # Le refus de recevoir par courriel les alertes de ses agents — même forme, même
+    # raison : il suit la personne.
+    ("agent_alert_email_optouts", "sub", ()),
     # Le LECTEUR d'une procédure partagée par lien : PK `(share_id, reader_sub)`. Les
     # deux comptes de la personne ont lu le même lien ⟹ on garde la ligne du canonique.
     ("process_share_readers", "reader_sub", ("share_id",)),
@@ -555,6 +569,9 @@ _SUB_COLUMNS = [
     # Qui a écrit un commentaire de procédure : une signature d'auteur (`mine`, le droit
     # de retirer le sien), hors PK, indexée, UPDATE nu.
     ("procedure_comments", "auteur_sub"),
+    # Qui a accepté ou refusé une suggestion de commentaire : une signature, hors PK,
+    # sans unicité : UPDATE nu (de même sur `doc_comments`, plus bas).
+    ("procedure_comments", "resolved_by"),
     # l'HISTORIQUE de la personne (dossier du 23/08 — ces lignes survivaient au merge
     # rattachées à un identifiant mort, donc invisibles au compte fusionné : déroulés
     # et activité perdus de vue, déclencheurs orphelins) :
@@ -677,8 +694,14 @@ _SUB_COLUMNS = [
     #   UPDATE nu. Laissées, elles désignaient un compte disparu (« inconnu ») ;
     ("docs", "updated_by"), ("docs", "verified_by"), ("doc_revisions", "edited_by"),
     ("apps", "created_by"), ("apps", "updated_by"), ("app_revisions", "edited_by"),
+    ("app_revisions", "author"),
     # l'auteur du brouillon d'une app : il borne son aperçu, il suit la personne.
     ("apps", "draft_by"),
+    # la personne dont l'app PRÊTE l'accès (`op=act_as`) : ses droits, ils la suivent —
+    # laissée, l'app ne prêterait plus rien (l'ancien compte n'est membre de rien).
+    ("apps", "acts_as"),
+    # qui a écrit l'app ou son brouillon sans en être l'auteur : le journal suit la personne.
+    ("apps", "edited_by"), ("apps", "draft_edited_by"),
     # à qui un consentement de geste d'app a été donné — c'est aussi le journal des
     # gestes d'app : il suit la personne. Un consentement non brûlé ne vaut que deux
     # minutes ; repointé, il ne gêne rien (aucune unicité sur `sub`).
@@ -688,9 +711,14 @@ _SUB_COLUMNS = [
     # qui a déposé un fichier dans une app : c'est aussi qui le LIT (lui seul, et ses
     # runs) — il suit la personne, sinon ses fichiers lui deviendraient illisibles.
     ("app_files", "sub"),
+    # qui a ouvert un tableau à travers une app : attribution, hors PK, UPDATE nu.
+    ("app_table_access", "granted_by"),
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit
     #   de retirer le sien se lisent par elle), hors PK, indexée, UPDATE nu.
     ("datastore_row_comments", "auteur_sub"),
+    # - qui a écrit un commentaire de page : même signature, même UPDATE nu.
+    ("doc_comments", "auteur_sub"),
+    ("doc_comments", "resolved_by"),
     # - qui a demandé un accès, et qui l'a décidé : des signatures (la boîte « envoyées »
     #   se lit par la première), hors PK, indexées. Le demandeur est sous index unique
     #   partiel : dédoublonné d'abord par `_UNIQUE_INDEX_SUB_TABLES`, puis repointé ici.
@@ -1048,7 +1076,7 @@ def reconcile_tenant_migration(new_sub: str, email_hint: Optional[str] = None) -
             # que nous n'administrons pas. Rien à réconcilier ici — et on le dit en
             # une ligne (sans traceback) plutôt qu'à chaque requête de l'user, ce
             # chemin étant sur le trajet chaud d'`upsert_user`.
-            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, e)
+            logger.warning("reconcile_tenant_migration ignorée pour %s : %s", new_sub, type_de(e))
             return False
         if not email:
             return False
