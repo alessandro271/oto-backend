@@ -233,6 +233,30 @@ def test_les_cas_de_l_audit(nom, args, classe, cle):
     assert (lot.cle if lot else None) == cle, (nom, args, lot)
 
 
+@pytest.mark.parametrize("args,classe", [
+    ({"url": "https://example.com"}, "lire"),
+    ({"url": "https://example.com", "actions": []}, "lire"),
+    ({"url": "https://example.com", "actions": [
+        {"type": "wait", "milliseconds": 500}, {"type": "scroll", "direction": "down"}]},
+     "lire"),
+    ({"url": "https://example.com", "actions": [
+        {"type": "wait", "milliseconds": 500}, {"type": "click", "selector": "#ok"}]},
+     "ecrire"),
+    ({"url": "https://example.com", "actions": [{"type": "write", "text": "x"}]}, "ecrire"),
+    ({"url": "https://example.com", "actions": [{"selector": "#ok"}]}, "ecrire"),
+    ({"url": "https://example.com", "actions": ["click"]}, "ecrire"),
+    ({"url": "https://example.com", "actions": {"type": "wait"}}, "ecrire"),
+])
+def test_firecrawl_scrape_se_juge_sur_ses_actions(args, classe):
+    assert effet("firecrawl_scrape", args) == (classe, None)
+
+
+@pytest.mark.parametrize("nom", ["browser_connect_status", "brevoauto_connect_status",
+                                 "crunchbase_connect_status", "pennylaneged_connect_status"])
+def test_une_connexion_qui_enregistre_sa_session_ecrit(nom):
+    assert effet(nom, {})[0] == "ecrire"
+
+
 #: Décidé : un interrupteur que la même personne rebascule par une simple écriture
 #: (`oto_enable_tool`) écrit, il ne détruit pas.
 _REVERSIBLES = {("oto_disable_tool", None)}

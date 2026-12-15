@@ -122,8 +122,27 @@ def _juge_urba_reglement(op: Optional[str], args: dict) -> Optional[str]:
     return "ecrire" if args.get("ingest") else None
 
 
+#: The `firecrawl_scrape` actions that only wait for or move through the page.
+_ACTIONS_SANS_EFFET = frozenset({"wait", "scroll"})
+
+
+def _juge_firecrawl_scrape(op: Optional[str], args: dict) -> Optional[str]:
+    """`actions` run in the page before capture: `wait` and `scroll` only read it; any
+    other (a click, typed text, a key pressed…) may act on the site: it writes."""
+    actions = args.get("actions")
+    if not actions:
+        return None
+    if not isinstance(actions, list):
+        return "ecrire"
+    for action in actions:
+        if not (isinstance(action, dict) and action.get("type") in _ACTIONS_SANS_EFFET):
+            return "ecrire"
+    return None
+
+
 JUGES: dict[str, Juge] = {
     "api_act": _juge_http_act,
+    "firecrawl_scrape": _juge_firecrawl_scrape,
     "urba_reglement": _juge_urba_reglement,
 }
 #: The judges that READ THE DATABASE, by tool and op: `effet()` on such a call is
@@ -313,11 +332,13 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # status: active starts sending, paused/draft deactivates
     "brevoauto_automation": {"lire": "list get catalog", "ecrire": "create", "detruire": "status"},
     "brevoauto_connect_start": "ecrire",
-    "brevoauto_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "brevoauto_connect_status": "ecrire",
     "brevoauto_step": {"ecrire": "add configure", "detruire": "delete"},
     "brevoauto_trigger": {"ecrire": "add configure", "detruire": "delete"},
     "browser_connect_start": "ecrire",
-    "browser_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "browser_connect_status": "ecrire",
     # arbitrary JS on a logged-in session: may POST or DELETE anything
     "browser_eval": "detruire",
     "browser_fetch": "lire",
@@ -358,7 +379,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
                             "update_person_data add_segments",
                   "envoyer": "send_message", "detruire": "remove_segments"},
     "crunchbase_connect_start": "ecrire",
-    "crunchbase_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "crunchbase_connect_status": "ecrire",
     "crunchbase_get_company": "lire",
     "crunchbase_get_funding_rounds": "lire",
     "crunchbase_get_person": "lire",
@@ -398,6 +420,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "firecrawl_extract": "ecrire",
     "firecrawl_extract_status": "lire",
     "firecrawl_map": "lire",
+    # `actions` other than wait/scroll write (`JUGES`)
     "firecrawl_scrape": "lire",
     "firecrawl_search": "lire",
     "fireflies_askfred": {"lire": "list_threads get_thread", "ecrire": "create_thread continue_thread", "detruire": "delete_thread"},
@@ -838,7 +861,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "pennylaneged_companies": "lire",
     "pennylaneged_company": "lire",
     "pennylaneged_connect_start": "ecrire",
-    "pennylaneged_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "pennylaneged_connect_status": "ecrire",
     "pennylaneged_create_folder": "ecrire",
     "pennylaneged_delete": "detruire",
     "pennylaneged_finalize": "ecrire",

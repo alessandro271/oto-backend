@@ -46,19 +46,31 @@ def verbe(outil: str, op: Optional[str]) -> str:
     return (texte or "").split("_", 1)[0].lower()
 
 
+def payant(outil: str) -> bool:
+    """L'outil est-il dans le périmètre PAYANT déclaré (`access/credits.perimetre`) ? Un
+    appel qui dépense des crédits garde la classe de son verbe : jamais joué en épreuve,
+    compté dans `max_writes`, quoi qu'`EFFETS` en dise."""
+    from ..access import credits
+    return outil in credits.perimetre()
+
+
 def _lit_selon_effets(outil: str, op: Optional[str]) -> bool:
-    """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier (sans
-    op), ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée, ou un outil jugé sur ses arguments (`JUGES`) : non."""
+    """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier, appelé
+    sans op ; ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée, une
+    op passée à un outil déclaré entier, un outil jugé sur ses arguments (`JUGES`) ou un
+    outil payant (`payant`) : non."""
     from ..tools import effets as effets_declares
     if outil in effets_declares.JUGES:
         # Sa classe dépend des ARGUMENTS (`urba_reglement` `ingest=true` écrit) : le verbe.
+        return False
+    if payant(outil):
         return False
     try:
         par_op = effets_declares.classes_par_op(outil)
     except effets_declares.EffetNonDeclare:
         return False
     if None in par_op:
-        return par_op[None] == "lire"
+        return op is None and par_op[None] == "lire"
     return bool(op) and par_op.get(op) == "lire"
 
 
@@ -87,7 +99,8 @@ def classer(outil: str, op: Optional[str]) -> str:
     `act`, `effect` : `connectors/descriptions.classe`), jamais par un verbe : une op qu'il ne
     sert pas lève. Sinon le verbe, que `tools/effets.EFFETS` (relu op par op en revue) ne
     peut qu'ASSOUPLIR : une op qu'il déclare `lire` lit (#2449 : `minari_analytics` op
-    `users`) ; il ne rend jamais une op plus stricte que son verbe."""
+    `users`) ; il ne rend jamais une op plus stricte que son verbe, et n'assouplit jamais
+    un outil payant (`payant`)."""
     from ..connectors import descriptions
     decrite = descriptions.classe_d_un_appel(outil, op)
     if decrite is not None:

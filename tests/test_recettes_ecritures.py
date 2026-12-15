@@ -203,6 +203,59 @@ def test_effets_ne_durcit_jamais(outil, op, classe):
     assert effets.classer(outil, op) == classe
 
 
+@pytest.mark.parametrize("outil,op,classe", [
+    # Déclaré lecteur ENTIER (sans op) : une op reçue n'en hérite pas, son verbe reste.
+    ("pennylane_transactions", "delete", "detruire"),
+    ("reddit_post", "update", "ecrire"),
+])
+def test_un_outil_declare_entier_n_assouplit_pas_une_op(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil", ["browser_connect_status", "brevoauto_connect_status",
+                                   "crunchbase_connect_status",
+                                   "pennylaneged_connect_status"])
+def test_une_connexion_enregistree_ne_se_lit_pas(outil):
+    # Elle enregistre la session de connexion : une écriture, jamais jouée en épreuve.
+    assert effets.classer(outil, None) == "ecrire"
+
+
+def test_firecrawl_scrape_juge_sur_ses_actions_garde_son_verbe():
+    # `actions` peut agir sur le site (`JUGES`) : sans arguments, le verbe.
+    assert effets.classer("firecrawl_scrape", None) == "ecrire"
+
+
+def _au_perimetre_payant(monkeypatch, outil):
+    from oto_mcp.access import credits
+    monkeypatch.setitem(credits._PERIMETRE, outil,
+                        credits.Correspondance(outil, "fournisseur", "fonction", dict))
+
+
+@pytest.mark.parametrize("outil,op", [("hunter_email_finder", None),
+                                      ("cognism_redeem", "contact"),
+                                      ("apollo_match_person", None)])
+def test_un_outil_payant_garde_la_classe_de_son_verbe(monkeypatch, outil, op):
+    # EFFETS le dit lecteur ; au périmètre payant, il reste une écriture déclarée.
+    _au_perimetre_payant(monkeypatch, outil)
+    assert effets.payant(outil)
+    assert effets.classer(outil, op) == effets.classer_par_verbe(outil, op) == "ecrire"
+
+
+def test_un_appel_payant_se_declare_au_pont(monkeypatch):
+    _au_perimetre_payant(monkeypatch, "cognism_redeem")
+    assert ec.classer_appel("cognism_redeem", {"op": "contact"}, multiplexe=True) == \
+        ("ecrire", "cognism_redeem:contact")
+    assert ec.probleme_de_declaration("cognism_redeem:contact") is None
+
+
+def test_le_perimetre_payant_est_celui_des_credits(monkeypatch):
+    from oto_mcp.access import credits
+    monkeypatch.setattr(credits, "_PERIMETRE", {})
+    assert not effets.payant("hunter_email_finder")
+    _au_perimetre_payant(monkeypatch, "hunter_email_finder")
+    assert effets.payant("hunter_email_finder")
+
+
 def test_effets_jamais_plus_strict_que_le_verbe():
     from oto_mcp.tools import effets as declares
     rang = {c: i for i, c in enumerate(effets.CLASSES)}
