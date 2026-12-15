@@ -8,7 +8,8 @@ from __future__ import annotations
 from ._model import CredentialField, _c
 
 # ONE secret, the Management API PAT, and two NON-secret fields that bound the writes of
-# `supabase_act` (decided 15/12/2026), kept in `meta` (`in_meta`): a PAT already set stays
+# `supabase_act` (decided 15/12/2026), set with the token by the member who sets it
+# (`byo_user`), kept in `meta` (`in_meta`): a PAT already set stays
 # a raw key in the vault, the reads resolve it as before (`resolve_api_key`).
 # - `projects`: a PAT reaches EVERY project of its owner, so the writes only reach the
 #   projects listed here — none listed, none open. The reads are not bounded by it.
@@ -19,6 +20,9 @@ CONNECTOR = _c(
     secret_kind="api_key", label="Supabase",
     help="Management API (projets, config auth, logs) ; écritures de lignes au niveau `full`",
     href="https://supabase.com", modules=("supabase", "supabase_act"),
+    # A Postgres error quotes the value it refused: the call log and Sentry keep the
+    # code of a `supabase_*` tool's error, never its message (`lectures_sensibles`).
+    erreurs_tues=True,
     credential_fields=(
         CredentialField(
             "key", "Access token", secret=True,
@@ -45,7 +49,8 @@ DESCRIPTION = (
     "The Supabase Management API: list projects, read the authentication "
     "configuration and the logs. At the `full` access level, an admin opens the "
     "writes on the rows of a project's Postgres database: insert, upsert, update "
-    "and delete rows, update and delete always through a structured filter. No "
+    "and delete rows, update and delete always through a structured filter and "
+    "capped in rows touched. The `full` level also reads the open schemas. No "
     "free SQL writes and never the structure or the rights of the database: the "
     "official Supabase MCP server covers that. Only the projects and schemas the "
     "connection opens; as the project's privileged role, Row Level Security does "

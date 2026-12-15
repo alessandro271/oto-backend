@@ -2,7 +2,12 @@
 
 What this file locks:
   1. each op → ONE statement the tool builds: identifiers checked then double-quoted,
-     values as JSON parameters, never in the SQL text; functions named with `pg_catalog`;
+     system columns refused, values as JSON parameters, never in the SQL text; functions
+     and types named with `pg_catalog`; the answer carries the primary key and the
+     columns written;
+  1b. the relation is read first: only an ordinary (`ONLY` on update and delete) or a
+     partitioned table; an update or a delete is capped (`max_affected`) in the same
+     statement;
   2. the structured filter: required and non-empty for update and delete, operators from
      a closed list, each value its own parameter;
   3. the refusals: an argument the op does not use, no rows, upsert without its conflict
@@ -12,7 +17,8 @@ What this file locks:
   5. `dry_run` writes nothing (update/delete count read-only);
   6. a Supabase error body is cut, JSON or text;
   7. the gates that are ours: `ACTE`, and the `read` access level — the default — does
-     not cover any op; the values leave masked in the log.
+     not cover any op; the values leave masked in the log; errors masked (`erreurs_tues`):
+     the call log and Sentry keep their code only.
 The request body itself is tested client-side, in the connectors lib.
 """
 import asyncio
@@ -23,6 +29,9 @@ from oto_mcp.mcp_errors import McpError
 
 REF = "abcdefghijklmnopqrst"
 OTHER = "tsrqponmlkjihgfedcba"
+REC = 'pg_catalog.json_populate_record(NULL::"public"."leads", ${}::pg_catalog.json)'
+CAP = ("SELECT pg_catalog.count(*) AS n FROM w) SELECT w.* FROM w, c WHERE CASE WHEN "
+       "c.n > ${}::pg_catalog.int8 THEN")
 
 
 class _Resolved:
@@ -43,10 +52,25 @@ def connection(monkeypatch):
 
 
 @pytest.fixture
-def calls(monkeypatch, connection):
+def relation():
+    """What the database answers about the table: its kind and its primary key."""
+    return {"kind": "r", "pk": ["id"]}
+
+
+@pytest.fixture
+def reads():
+    """The table reads (kind and primary key), apart from the statements run."""
+    return []
+
+
+@pytest.fixture
+def calls(monkeypatch, connection, relation, reads):
     seen = []
 
     def fake(project_ref, query, parameters=None, read_only=False, token=None):
+        if "pg_catalog.pg_class" in query:
+            reads.append({"read_only": read_only, "parameters": parameters})
+            return [] if relation is None else [dict(relation)]
         seen.append({"ref": project_ref, "query": query, "parameters": parameters,
                      "read_only": read_only, "token": token})
         if read_only:
@@ -90,7 +114,7 @@ def test_insert_is_one_statement_with_values_as_one_json_parameter(calls):
     (c,) = calls
     assert c["query"] == ('INSERT INTO "public"."leads" ("name", "n") SELECT "name", "n" '
                           'FROM pg_catalog.json_populate_recordset(NULL::"public"."leads", '
-                          '$1::json) RETURNING *')
+                          '$1::pg_catalog.json) RETURNING "id", "name", "n"')
     assert json.loads(c["parameters"][0]) == rows
     assert "drop table" not in c["query"]
     assert (c["ref"], c["token"], c["read_only"]) == (REF, "sbp_x", False)
@@ -100,7 +124,7 @@ def test_upsert_updates_the_non_key_columns(calls):
     _act(op="upsert_rows", table="leads", schema="crm", rows=[{"email": "e", "n": 1}],
          on_conflict=["email"])
     assert calls[0]["query"].endswith(
-        'ON CONFLICT ("email") DO UPDATE SET "n" = EXCLUDED."n" RETURNING *')
+        'ON CONFLICT ("email") DO UPDATE SET "n" = EXCLUDED."n" RETURNING "id", "email", "n"')
     assert '"crm"."leads"' in calls[0]["query"]
 
 
@@ -113,19 +137,21 @@ def test_update_sets_values_from_a_parameter_and_filters_on_where(calls):
     _act(op="update_rows", table="leads", values={"status": "won"},
          where=[_eq("id", 42), {"column": "deleted_at", "op": "is null"}])
     (c,) = calls
-    rec = 'pg_catalog.json_populate_record(NULL::"public"."leads", ${}::json)'
     assert c["query"] == (
-        f'UPDATE "public"."leads" SET ("status") = (SELECT "status" FROM {rec.format(1)}) '
-        f'WHERE ("id" = (SELECT "id" FROM {rec.format(2)})) AND ("deleted_at" IS NULL) '
-        'RETURNING *')
-    assert [json.loads(p) for p in c["parameters"]] == [{"status": "won"}, {"id": 42}]
+        f'WITH w AS (UPDATE ONLY "public"."leads" SET ("status") = (SELECT "status" FROM '
+        f'{REC.format(1)}) WHERE ("id" = (SELECT "id" FROM {REC.format(2)})) AND '
+        f'("deleted_at" IS NULL) RETURNING "id", "status"), c AS ({CAP.format(3)}'
+        " ('supabase_act: max_affected exceeded, rows: ' || c.n::pg_catalog.text)"
+        "::pg_catalog.int4 = 0 ELSE true END")
+    assert [json.loads(p) for p in c["parameters"][:2]] == [{"status": "won"}, {"id": 42}]
+    assert c["parameters"][2] == "50"
 
 
 @pytest.mark.parametrize("op", ["=", "<>", "<", "<=", ">", ">="])
 def test_each_comparison_is_its_own_parameter(calls, op):
     _act(op="delete_rows", table="leads", where=[{"column": "n", "op": op, "value": 3}])
     assert f'("n" {op} (SELECT "n" FROM pg_catalog.json_populate_record(' in calls[0]["query"]
-    assert [json.loads(p) for p in calls[0]["parameters"]] == [{"n": 3}]
+    assert [json.loads(p) for p in calls[0]["parameters"]] == [{"n": 3}, 50]
 
 
 def test_in_reads_its_list_from_one_parameter(calls):
@@ -134,14 +160,15 @@ def test_in_reads_its_list_from_one_parameter(calls):
                 {"column": "status", "op": "is not null"}])
     q = calls[0]["query"]
     assert ('("id" IN (SELECT "id" FROM pg_catalog.json_populate_recordset('
-            'NULL::"public"."leads", $1::json)))') in q
+            'NULL::"public"."leads", $1::pg_catalog.json)))') in q
     assert '("status" IS NOT NULL)' in q
     assert json.loads(calls[0]["parameters"][0]) == [{"id": 1}, {"id": 2}]
 
 
 def test_delete_answer_is_capped_but_counted(calls):
     out = _act(op="delete_rows", table="leads", where=[_eq("id", 1)])
-    assert calls[0]["query"].startswith('DELETE FROM "public"."leads" WHERE ')
+    assert calls[0]["query"].startswith('WITH w AS (DELETE FROM ONLY "public"."leads" WHERE ')
+    assert ' RETURNING "id"), c AS (' in calls[0]["query"]
     assert out["count"] == 60 and len(out["rows"]) == 50 and out["rows_truncated"] is True
 
 
@@ -152,8 +179,8 @@ def test_a_value_never_enters_the_sql_text(calls, value):
     _act(op="update_rows", table="leads", values={"note": 0}, where=[_eq("email", 0)])
     _act(op="update_rows", table="leads", values={"note": value}, where=[_eq("email", value)])
     assert calls[1]["query"] == calls[0]["query"]
-    assert [json.loads(p) for p in calls[1]["parameters"]] == [{"note": value},
-                                                                {"email": value}]
+    assert [json.loads(p) for p in calls[1]["parameters"][:2]] == [{"note": value},
+                                                                    {"email": value}]
 
 
 # --- names ----------------------------------------------------------------------
@@ -170,7 +197,7 @@ def test_a_value_never_enters_the_sql_text(calls, value):
     ({"op": "update_rows", "table": "t", "values": {"a = 1, b": 2}, "where": [_eq("id", 1)]},
      "column must be a name"),
     ({"op": "upsert_rows", "table": "t", "rows": [{"id": 1}], "on_conflict": ["id) do"]},
-     "every row must carry"),
+     "on_conflict column must be a name"),
     ({"op": "insert_rows", "table": "1t", "rows": [{"a": 1}]}, "table must be a name"),
     ({"op": "insert_rows", "table": "t" * 64, "rows": [{"a": 1}]}, "table must be a name"),
     ({"op": "insert_rows", "table": "lead s", "rows": [{"a": 1}]}, "table must be a name"),
@@ -226,6 +253,14 @@ def test_filter_refusals(calls, kw, match):
     ({"op": "execute_sql", "table": "t"}, "op must be one of"),
     ({"op": "insert_rows", "table": "t", "rows": [{"a": 1}], "project_ref": "../x"},
      "project_ref must be"),
+    ({"op": "insert_rows", "table": "t", "rows": [{"a": 1}], "project_ref": "abcd1234"},
+     "project_ref must be"),
+    ({"op": "insert_rows", "table": "t", "rows": [{"a": 1}], "max_affected": 5},
+     "does not use max_affected"),
+    ({"op": "delete_rows", "table": "t", "where": [_eq("a", 1)], "max_affected": 0},
+     "max_affected must be a whole number from 1 to 1000"),
+    ({"op": "delete_rows", "table": "t", "where": [_eq("a", 1)], "max_affected": 1001},
+     "max_affected must be"),
 ])
 def test_refusals(calls, kw, match):
     _refused(match, **kw)
@@ -241,7 +276,7 @@ def test_no_sql_argument_is_served():
     props = set(_tool().parameters["properties"])
     assert not {"query", "parameters", "match"} & props
     assert props == {"op", "project_ref", "table", "schema", "rows", "on_conflict", "values",
-                     "where", "dry_run"}
+                     "where", "max_affected", "dry_run"}
 
 
 # --- the connection's reach -----------------------------------------------------
@@ -289,17 +324,19 @@ def test_schemas_the_connection_opens(calls, connection):
 def test_dry_run_writes_nothing_and_counts_read_only(calls):
     out = _act(op="delete_rows", table="leads", where=[_eq("id", 1)], dry_run=True)
     assert out["dry_run"] is True and out["would_affect"] == 7
-    assert out["query"].startswith("DELETE FROM")
+    assert out["query"].startswith("WITH w AS (DELETE FROM")
     (c,) = calls
     assert c["read_only"] is True
-    assert c["query"].startswith('SELECT pg_catalog.count(*)::int AS n FROM "public"."leads"')
+    assert c["query"].startswith(
+        'SELECT pg_catalog.count(*)::pg_catalog.int4 AS n FROM ONLY "public"."leads"')
+    assert out["max_affected"] == 50
 
 
 def test_dry_run_update_counts_with_its_own_numbering(calls):
     out = _act(op="update_rows", table="leads", values={"a": 1}, where=[_eq("id", 1)],
                dry_run=True)
     (c,) = calls
-    assert "$1::json" in c["query"] and "$2" not in c["query"]
+    assert "$1::pg_catalog.json" in c["query"] and "$2" not in c["query"]
     assert [json.loads(p) for p in c["parameters"]] == [{"id": 1}]
     assert out["parameters"][1] == c["parameters"][0]
 
@@ -313,7 +350,9 @@ def test_dry_run_insert_calls_nothing(calls):
 def test_upstream_sql_error_is_named(monkeypatch, connection):
     from oto.tools.common.errors import UpstreamHTTPError
 
-    def boom(*a, **k):
+    def boom(project_ref, query, parameters=None, read_only=False, token=None):
+        if "pg_catalog.pg_class" in query:
+            return [{"kind": "r", "pk": ["id"]}]
         raise UpstreamHTTPError(400, {"message": 'relation "nope" does not exist'},
                                 service="supabase")
 
@@ -326,13 +365,99 @@ def test_upstream_error_body_is_cut_text_or_json(monkeypatch, connection, body):
     from oto.tools.common.errors import UpstreamHTTPError
     from oto_mcp.tools.supabase_act import MAX_ERROR_CHARS
 
-    def boom(*a, **k):
+    def boom(project_ref, query, parameters=None, read_only=False, token=None):
+        if "pg_catalog.pg_class" in query:
+            return [{"kind": "r", "pk": ["id"]}]
         raise UpstreamHTTPError(400, body, service="supabase")
 
     monkeypatch.setattr("oto.tools.supabase.client.run_query", boom, raising=False)
     with pytest.raises(McpError) as e:
         _act(op="insert_rows", table="t", rows=[{"a": 1}])
     assert len(e.value.error.message) <= len("Supabase 400: ") + MAX_ERROR_CHARS
+    assert e.value.error.data == {"code": "supabase_http_400"}
+
+
+# --- the cap on rows touched ----------------------------------------------------
+
+def test_above_the_cap_the_statement_fails_and_says_nothing_was_written(monkeypatch,
+                                                                         connection):
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    def boom(project_ref, query, parameters=None, read_only=False, token=None):
+        if "pg_catalog.pg_class" in query:
+            return [{"kind": "r", "pk": ["id"]}]
+        raise UpstreamHTTPError(400, {"message": "ERROR: 22P02: invalid input syntax for "
+                                      'type integer: "supabase_act: max_affected exceeded, '
+                                      'rows: 73"'})
+
+    monkeypatch.setattr("oto.tools.supabase.client.run_query", boom, raising=False)
+    with pytest.raises(McpError) as e:
+        _act(op="delete_rows", table="leads", where=[_eq("n", 1)], max_affected=10)
+    assert "selects 73 rows, above max_affected: nothing was written" in e.value.error.message
+    assert e.value.error.data == {"code": "supabase_max_affected"}
+
+
+def test_the_cap_is_a_parameter_of_the_same_statement(calls):
+    _act(op="delete_rows", table="leads", where=[_eq("n", 1), _eq("m", 2)], max_affected=7)
+    (c,) = calls
+    assert CAP.format(3) in c["query"] and c["parameters"][2] == "7"
+
+
+# --- the relation read first ------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["v", "m", "f", "S", "c"])
+def test_only_ordinary_and_partitioned_tables(calls, relation, reads, kind):
+    relation["kind"] = kind
+    _refused("is not a table", op="delete_rows", table="leads", where=[_eq("id", 1)])
+    assert calls == [] and reads == [{"read_only": True, "parameters": ["public", "leads"]}]
+
+
+def test_a_table_not_found_is_refused(calls, monkeypatch):
+    monkeypatch.setattr("oto.tools.supabase.client.run_query",
+                        lambda *a, **k: [], raising=False)
+    _refused("table public.nope not found", op="insert_rows", table="nope", rows=[{"a": 1}])
+
+
+def test_a_partitioned_table_is_written_without_only(calls, relation):
+    relation["kind"] = "p"
+    _act(op="delete_rows", table="leads", where=[_eq("id", 1)])
+    assert calls[0]["query"].startswith('WITH w AS (DELETE FROM "public"."leads" WHERE ')
+
+
+def test_without_a_primary_key_a_delete_returns_its_filter_columns(calls, relation):
+    relation["pk"] = []
+    _act(op="delete_rows", table="leads", where=[_eq("email", "e"), _eq("n", 1)])
+    assert ' RETURNING "email", "n"), c AS (' in calls[0]["query"]
+
+
+def test_the_answer_carries_the_key_and_the_columns_written(calls):
+    _act(op="update_rows", table="leads", values={"status": "won"}, where=[_eq("email", "e")])
+    assert ' RETURNING "id", "status"), c AS (' in calls[0]["query"]
+    assert "RETURNING *" not in calls[0]["query"]
+
+
+# --- system columns -----------------------------------------------------------------
+
+SYSTEM = ["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"]
+
+
+@pytest.mark.parametrize("name", SYSTEM + ["CTID"])
+@pytest.mark.parametrize("where_", ["where", "values", "rows", "on_conflict"])
+def test_system_columns_are_refused(calls, reads, name, where_):
+    kw = {"where": dict(op="delete_rows", where=[_eq(name, 1)]),
+          "values": dict(op="update_rows", values={name: 1}, where=[_eq("id", 1)]),
+          "rows": dict(op="insert_rows", rows=[{name: 1}]),
+          "on_conflict": dict(op="upsert_rows", rows=[{"id": 1, name: 1}],
+                              on_conflict=[name])}[where_]
+    _refused("is a system column, refused", table="leads", **kw)
+    assert calls == [] and reads == []
+
+
+@pytest.mark.parametrize("name", SYSTEM)
+def test_a_system_column_is_never_returned(calls, relation, name):
+    relation["pk"] = ["id", name]
+    _act(op="delete_rows", table="leads", where=[_eq("id", 1)])
+    assert f'"{name}"' not in calls[0]["query"]
 
 
 # --- our gates ----------------------------------------------------------------
@@ -380,6 +505,27 @@ def test_a_call_at_the_read_level_is_refused_by_the_gate(monkeypatch):
     assert (data["level"], data["tool"], data["op"]) == ("read", "supabase_act", "delete_rows")
     reglage["supabase"] = {"org": "full"}
     asyncio.run(gate.require_covered("supabase_act", args, schema))
+
+
+def test_errors_are_masked_in_the_log_and_sentry():
+    from oto_mcp import calllog, providers, sentry_setup
+    from oto_mcp.lectures_sensibles import garde
+
+    assert providers.connector_for_namespace("supabase").erreurs_tues
+    for tool in ("supabase_act", "supabase_list_projects", "supabase_query_logs"):
+        assert garde.erreur_tue(tool)
+    from oto_mcp.tools.supabase_act import _bad
+
+    value = "VALUE-SECRET-456"
+    texte = calllog.erreur_journalisable(
+        "supabase_act", _bad(f'Supabase 400: duplicate key value "{value}"',
+                             "supabase_http_400"))
+    assert value not in texte and "supabase_http_400" in texte
+    event = {"tags": {"mcp.tool": "supabase_act"},
+             "exception": {"values": [{"type": "RuntimeError", "value": value}]},
+             "breadcrumbs": {"values": [{"message": value}]}, "extra": {"x": value}}
+    sorti = sentry_setup._before_send(event, {})
+    assert sorti is not None and value not in repr(sorti)
 
 
 def test_row_values_leave_masked_in_the_log():
