@@ -11,7 +11,7 @@ même page, une fiche par ligne, lue à la ligne 900 sans difficulté.
 Ce middleware réémet le canal texte d'un GROS résultat (≥ `SEUIL` caractères) dont une
 liste de fiches porte l'essentiel : chaque fiche sur sa ligne. Seuls des retours à la
 ligne s'ajoutent entre les fiches : le texte reste du JSON VALIDE, et un client qui le
-parse ne voit aucune différence. Le canal STRUCTURÉ ne bouge pas.
+parse ne voit aucune différence (hors longues chaînes, ci-dessous). Le canal STRUCTURÉ ne bouge pas.
 
 **Fidèle à l'octet** : le texte n'est réécrit que s'il est EXACTEMENT la sérialisation,
 par l'un des `_STYLES`, de ce qu'il porte — la forme compacte que sert un outil qui rend un
@@ -21,10 +21,17 @@ outil (`str` : un fichier, un corps amont) n'est pas forcément l'un d'eux, et p
 réécrit il s'altérerait : `1e5` → `100000.0`, clé en double perdue, et un `\\ud800`
 échappé devenu surrogate seul, que la sérialisation MCP refuse. Il reste intact.
 
-Ne s'applique qu'à :
-- une liste de fiches (dicts) servie seule, ou
-- un dict dont UNE clé porte une liste d'au moins deux fiches (la plus lourde, si
-  plusieurs) — l'enveloppe d'une page : `{"total": …, "rows": [...], "next": …}`.
+Ne s'applique qu'à, À TOUTE PROFONDEUR :
+- une liste d'au moins deux fiches (dicts) pesant au moins `MORCEAU` caractères : une
+  fiche par ligne (une petite liste — des facettes — reste sur sa ligne). Seuls des
+  retours à la ligne s'ajoutent : le JSON parsé ne change pas.
+- une chaîne de plus de `MORCEAU` caractères (une transcription, une page lue : 63k à
+  130k caractères mesurés, signaux #2435/#2445/#2446/#2447), qui restait UNE ligne
+  illisible : elle devient `{"_hint": INDICE_MORCEAUX, "_chunks": ["…", "…"]}`, un
+  morceau par ligne, coupé de préférence sur un retour à la ligne ou une espace. Sans
+  perte : la chaîne d'origine est `"".join(_chunks)` — et l'indice le dit au lecteur,
+  qui ne connaît pas la clé `_chunks`. Ici le JSON parsé du canal TEXTE change de forme ; le canal
+  STRUCTURÉ, lui, garde la chaîne entière.
 Sous le seuil, rien ne change : un petit résultat reste dans le contexte, et chaque
 retour à la ligne y coûterait un jeton pour rien.
 
@@ -46,6 +53,11 @@ from mcp.types import TextContent
 SEUIL = 20_000
 # Au-delà, le calcul (parse, contrôle, réécriture : ~40 ms par Mo) quitte la boucle.
 SEUIL_THREAD = 1_000_000
+# Une chaîne plus longue se sert en morceaux de cette taille, un par ligne (#2435).
+MORCEAU = 8_000
+CLE_MORCEAUX = "_chunks"
+CLE_INDICE = "_hint"
+INDICE_MORCEAUX = "long string split into chunks, one per line: concatenate _chunks in order"
 
 
 # Les sérialisations que la chaîne sert : compacte (fastmcp, `MarkdownBody`) et
@@ -60,15 +72,33 @@ def _fiches(valeur) -> bool:
     return isinstance(valeur, list) and len(valeur) >= 2 and all(isinstance(x, dict) for x in valeur)
 
 
+def _decoupe(s: str, taille: int) -> list[str]:
+    """`s` en morceaux d'au plus `taille` caractères, coupés de préférence après un
+    retour à la ligne ou une espace du dernier quart. `"".join(...) == s`."""
+    morceaux, i = [], 0
+    while len(s) - i > taille:
+        fin, bas = i + taille, i + taille * 3 // 4
+        coupe = s.rfind("\n", bas, fin)
+        if coupe < 0:
+            coupe = s.rfind(" ", bas, fin)
+        if coupe >= 0:
+            fin = coupe + 1
+        morceaux.append(s[i:fin])
+        i = fin
+    morceaux.append(s[i:])
+    return morceaux
+
+
 def rendu(texte: str) -> str | None:
-    """Le texte une fiche par ligne, ou `None` s'il n'y a rien à faire."""
+    """Le texte une fiche par ligne (et les longues chaînes en morceaux), ou `None`
+    s'il n'y a rien à faire."""
     if len(texte) < SEUIL:
         return None
     try:
         charge = json.loads(texte)
     except ValueError:
         return None
-    if not (_fiches(charge) or isinstance(charge, dict)):
+    if not isinstance(charge, (dict, list, str)):
         return None
     style = next((st for st in _STYLES if json.dumps(charge, **st) == texte), None)
     if style is None:
@@ -78,17 +108,32 @@ def rendu(texte: str) -> str | None:
     def ser(valeur) -> str:
         return json.dumps(valeur, **style)
 
-    def lignes(fiches: list) -> str:
-        return "[\n" + ",\n".join(ser(f) for f in fiches) + "\n]"
+    # Reconstruit le texte de bas en haut : sans morceau ni fiche dépliée, il est
+    # IDENTIQUE à `ser(charge)` (mêmes séparateurs, mêmes feuilles) — donc rien n'est
+    # sérialisé deux fois, à aucune profondeur.
+    def emet(valeur) -> str:
+        if isinstance(valeur, str):
+            servie = ser(valeur)
+            if len(servie) <= MORCEAU:
+                return servie
+            # La LIGNE se mesure sérialisée : échappée (`ensure_ascii`), une lettre
+            # accentuée en pèse 6 — la taille d'un morceau suit ce rapport.
+            taille = max(1, len(valeur) * MORCEAU // len(servie))
+            return ("{" + ser(CLE_INDICE) + deux_points + ser(INDICE_MORCEAUX) + virgule
+                    + ser(CLE_MORCEAUX) + deux_points + "[\n"
+                    + ",\n".join(ser(m) for m in _decoupe(valeur, taille)) + "\n]}")
+        if isinstance(valeur, dict):
+            return "{" + virgule.join(
+                ser(c) + deux_points + emet(v) for c, v in valeur.items()) + "}"
+        if isinstance(valeur, list):
+            elements = [emet(v) for v in valeur]
+            if _fiches(valeur) and sum(map(len, elements)) >= MORCEAU:
+                return "[\n" + ",\n".join(elements) + "\n]"
+            return "[" + virgule.join(elements) + "]"
+        return ser(valeur)
 
-    if _fiches(charge):
-        return lignes(charge)
-    candidates = [c for c, v in charge.items() if _fiches(v)]
-    if not candidates:
-        return None
-    cle = max(candidates, key=lambda c: len(ser(charge[c])))
-    parties = [f"{ser(c)}{deux_points}{lignes(v) if c == cle else ser(v)}" for c, v in charge.items()]
-    return "{" + virgule.join(parties) + "}"
+    sortie = emet(charge)
+    return None if sortie == texte else sortie
 
 
 class UneFicheParLigneMiddleware(Middleware):
