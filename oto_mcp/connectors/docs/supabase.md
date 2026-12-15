@@ -13,9 +13,10 @@ drive your Supabase projects via the Management API: list, auth config, log quer
 
 ## usage — row writes with `supabase_act` (access level `full`)
 
-off by default: an org admin sets the Supabase access level to `full`, then lists in the Supabase connection the **projects open to writes** (none listed, none open) and, besides `public`, the **schemas open to writes** (Supabase's own schemas — auth, storage… — never). writes run on the project's Postgres as its privileged role (Row Level Security does not apply), each one confirmed. rows only: the structure and the rights of the database (tables, columns, roles, grants, settings) stay out of reach.
+off by default: an org admin sets the Supabase access level to `full`, then lists in the Supabase connection the **projects open to writes** (none listed, none open) and, besides `public`, the **schemas open to writes** (Supabase's own schemas — auth, storage… — never). writes run on the project's Postgres as its privileged role (Row Level Security does not apply), each one confirmed. rows only, through four ops: the tool builds the SQL itself and takes none.
 - "insert these 3 rows into `public.leads` of project `abcd…`" (`insert_rows`; `upsert_rows` with `on_conflict`)
-- "set `status = 'won'` on the row where `id = 42`" (`update_rows`, `match` required)
-- "delete the rows where `email = …`" (`delete_rows`, `match` required — never a whole table)
-- "mark as `lost` the leads of `public.leads` untouched for 90 days" (`execute_sql`: one SELECT, INSERT, UPDATE or DELETE on schema-qualified tables; UPDATE/DELETE without WHERE, a CTE that writes and SELECT INTO refused)
+- "set `status = 'won'` on the row where `id = 42`" (`update_rows`, `where` required)
+- "delete the leads where `status` is `lost` and `updated_at < 2026-01-01`" (`delete_rows`, `where` required — never a whole table)
+- `where` is a list of conditions, all of which must hold: `=`, `<>`, `<`, `<=`, `>`, `>=`, `in`, `is null`, `is not null`
 - prepare with `dry_run=true`: the SQL it would run, and for update/delete how many rows match today
+- free SQL writes are not offered: for schema changes, migrations or SQL of your own, use the official Supabase MCP server

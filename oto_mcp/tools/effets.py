@@ -1069,9 +1069,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "stripe_checkout": {"lire": "list_links get_link link_line_items list_sessions get_session session_line_items", "ecrire": "create_link", "detruire": "update_link"},
     "stripe_customer": {"lire": "list get payment_methods", "ecrire": "create update"},
     "stripe_invoice": {"lire": "list get lines totals list_items", "ecrire": "create_draft add_item update"},
-    # writes on the project's Postgres as its privileged role; update/delete/execute_sql
-    # overwrite or drop what no rerun gives back (decided: destroys)
-    "supabase_act": {"ecrire": "insert_rows upsert_rows", "detruire": "update_rows delete_rows execute_sql"},
+    # writes on the project's Postgres as its privileged role; update/delete overwrite or
+    # drop what no rerun gives back (decided: destroys)
+    "supabase_act": {"ecrire": "insert_rows upsert_rows", "detruire": "update_rows delete_rows"},
     "supabase_auth_config": "lire",
     "supabase_list_projects": "lire",
     "supabase_query_logs": "lire",
@@ -1545,8 +1545,8 @@ LOTS: dict[str, Lot] = {
 
 #: Tool → its list arguments that are NOT a batch of records (fields, tags, sorts…).
 PAS_UN_LOT: dict[str, str] = {
-    # the conflict columns of an upsert, the values bound to $1, $2… of one statement
-    "supabase_act": "on_conflict parameters",
+    # the conflict columns of an upsert, the conditions of a filter
+    "supabase_act": "on_conflict where",
     "affinity_entity": "fields",
     "affinity_list_entry": "fields",
     "affinity_note": "person_ids company_ids opportunity_ids",

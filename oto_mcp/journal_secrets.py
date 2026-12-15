@@ -124,8 +124,8 @@ SECRET_TOOL_ARGS: dict[str, frozenset] = {
     "silae_act": frozenset({"matricule_salarie", "montant", "valeur_chaine", "nombre",
                             "intitule_bulletin", "intitule_court"}),
     # Rows written into a customer's own database: the values never reach the log in
-    # clear (the SQL text stays readable — values go in `parameters`).
-    "supabase_act": frozenset({"rows", "values", "match", "parameters"}),
+    # clear (nor do the filter's conditions, which carry values).
+    "supabase_act": frozenset({"rows", "values", "where"}),
 }
 
 _UUID_RE = re.compile(

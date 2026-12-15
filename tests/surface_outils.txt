@@ -919,7 +919,7 @@ stripe_invoice	add_item create_draft get lines list list_items totals update	213
 stripe_payment	get_charge get_dispute get_intent get_refund list_charges list_disputes list_intents list_refunds	7a6dc88ad9142aeb
 stripe_search	-	a832e40dda551956
 stripe_subscription	get items list	e8e05fcf6d7888b0
-supabase_act	delete_rows execute_sql insert_rows update_rows upsert_rows	98fe2d3bb19b4232
+supabase_act	delete_rows insert_rows update_rows upsert_rows	acb061cf447d2b7a
 supabase_auth_config	-	0f0b083c48bd852c
 supabase_list_projects	-	99334726611ccf58
 supabase_query_logs	-	ffc72ddf35c71191

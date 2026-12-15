@@ -13,7 +13,7 @@ from ._model import CredentialField, _c
 # - `projects`: a PAT reaches EVERY project of its owner, so the writes only reach the
 #   projects listed here — none listed, none open. The reads are not bounded by it.
 # - `schemas`: `public` is always open; a schema of the org's own is opened here.
-#   Supabase's and Postgres's own schemas cannot be (`tools/_supabase_sql.py`).
+#   Supabase's and Postgres's own schemas cannot be (`tools/supabase_act.py`).
 CONNECTOR = _c(
     "supabase", ["supabase"], auth_modes={"byo_user"}, keyed=True,
     secret_kind="api_key", label="Supabase",
@@ -45,10 +45,11 @@ DESCRIPTION = (
     "The Supabase Management API: list projects, read the authentication "
     "configuration and the logs. At the `full` access level, an admin opens the "
     "writes on the rows of a project's Postgres database: insert, upsert, update "
-    "and delete rows (always filtered), or run one SELECT, INSERT, UPDATE or "
-    "DELETE — never the structure or the rights of the database. Only the projects "
-    "and schemas the connection opens; as the project's privileged role, Row Level "
-    "Security does not apply."
+    "and delete rows, update and delete always through a structured filter. No "
+    "free SQL writes and never the structure or the rights of the database: the "
+    "official Supabase MCP server covers that. Only the projects and schemas the "
+    "connection opens; as the project's privileged role, Row Level Security does "
+    "not apply."
 )
 
 # Access levels (`connectors/access_levels.py`). A Supabase PAT has no scopes: it reaches
@@ -67,6 +68,6 @@ ACCESS_LEVELS = {
         "supabase_auth_config": _READ,
         "supabase_query_logs": _READ,
         "supabase_act": {op: _WRITE for op in ("insert_rows", "upsert_rows", "update_rows",
-                                               "delete_rows", "execute_sql")},
+                                               "delete_rows")},
     },
 }
