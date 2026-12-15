@@ -271,11 +271,46 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     journal ne garde que la NATURE de l'erreur (son code nommé, ou le type de
     l'exception) : le message d'un amont peut recopier le contenu d'un dossier ou le nom
     d'une personne."""
-    if not _cible_sensible(tool, arguments):
-        return str(e)[:MAX_ERROR_CHARS]
-    data = getattr(getattr(e, "error", None), "data", None)
-    code = data.get("code") if isinstance(data, dict) else None
+    sensible = _cible_sensible(tool, arguments)
+    code = _code_nomme(e, sensible=sensible)
+    if not sensible:
+        texte = str(e)
+        # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
+        # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218).
+        if code and code not in texte:
+            texte = f"{code}: {texte}"
+        return texte[:MAX_ERROR_CHARS]
     return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
+
+
+#: La forme d'un code nommé : un jeton court, jamais une phrase.
+_CODE_NOMME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _code_nomme(e: BaseException, *, sensible: bool) -> Optional[str]:
+    """Le code d'un refus nommé (`data.code` d'une erreur MCP), s'il a la forme d'un
+    jeton (`_CODE_NOMME`), sinon None.
+
+    Hors appel sensible : la première erreur MCP de la chaîne qui en porte un (celle
+    qu'enveloppe le `ToolError` de FastMCP comprise) — le message est gardé de toute
+    façon. Appel SENSIBLE, dont le journal tait le message : seulement une erreur à nous,
+    l'erreur elle-même (`McpError`) ou, plus bas dans la chaîne, le refus de
+    l'adaptateur des capacités (`RefusDeCapacite`). Jamais une erreur amont, dont le
+    `data.code` peut être du texte libre.
+
+    Import local, même raison qu'`error_kind` (ce module est chargé très tôt)."""
+    from .error_taxonomy import _chain
+    from .mcp_errors import McpError, RefusDeCapacite
+    for rang, x in enumerate(_chain(e)):
+        if sensible and not (isinstance(x, RefusDeCapacite)
+                             or (rang == 0 and isinstance(x, McpError))):
+            continue
+        data = getattr(getattr(x, "error", None), "data", None)
+        code = data.get("code") if isinstance(data, dict) else None
+        if code is None:
+            continue
+        return code if isinstance(code, str) and _CODE_NOMME.fullmatch(code) else None
+    return None
 
 
 def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:
@@ -391,13 +426,15 @@ def _insert_rest(row: dict) -> None:
         logger.warning("insert tool_call rest en échec (%s)", row.get("tool"), exc_info=True)
 
 
-def _error_kind(exc: BaseException) -> Optional[str]:
+def error_kind(exc: BaseException) -> Optional[str]:
     """Résultat de la taxonomie (`error_taxonomy.classify(exc).code`) pour la colonne
     `tool_calls.error_kind` (oto#25 lot b1) : un refus d'authentification amont
     (ex. `not_authorized`) devient un FAIT structuré, en plus du texte tronqué déjà
     porté par `error`. Appelé sur l'exception CAPTURÉE, avant que
     `ErrorEnvelopeMiddleware` ne la normalise pour l'agent (calllog voit toujours le
-    brut, comme Sentry).
+    brut, comme Sentry). Public : la ligne de la cible d'`oto_call`
+    (`tools/meta._trace_target_call`), écrite hors de ce middleware, prend la même
+    catégorie par cette même fonction (oto-backend#2216).
 
     Import local : `error_taxonomy` importe `mcp_errors`/`mcp.types`, et ce module
     est chargé très tôt (identité/middleware) — éviter tout risque de cycle au
@@ -607,7 +644,7 @@ class ToolCallLogger(Middleware):
             result = await call_next(context)
         except Exception as e:
             self._record({**row, "ok": False, "error": str(e)[:MAX_ERROR_CHARS],
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         self._record({**row, "ok": True, "error": None}, t0)
         return result
@@ -641,7 +678,7 @@ class ToolCallLogger(Middleware):
             self._record({**row, "ok": False,
                           "error": erreur_journalisable(context.message.name, e,
                                                        context.message.arguments),
-                          "error_kind": _error_kind(e)}, t0)
+                          "error_kind": error_kind(e)}, t0)
             raise
         finally:
             geste.retirer(jeton_geste)

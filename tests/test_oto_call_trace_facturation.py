@@ -321,3 +321,81 @@ def test_chaque_cible_a_son_call_uid_sur_sa_ligne_et_sa_reservation(monkeypatch,
         credits.oublier()
     assert len(set(poses)) == 2 and "enveloppe" not in poses
     assert [ligne["call_uid"] for ligne in banc] == poses
+
+
+# --- `error_kind` sur la ligne de la cible (oto-backend#2216) -------------------------
+# Le chemin direct pose `error_kind` (la catégorie de `error_taxonomy`) sur toute ligne
+# en échec ; la ligne qu'`oto_call` écrit sous le nom de sa cible ne le portait pas, et
+# les échecs du catalogue latent restaient sans catégorie. Chaque banc compare la ligne
+# à la catégorie qu'un appel direct aurait écrite (`calllog.error_kind`) ET à sa valeur
+# attendue : une taxonomie qui change de verdict ne masque pas la régression.
+
+class _AmontIndisponible(Exception):
+    """Erreur connecteur porteuse d'un statut HTTP amont (`status_code`, comme
+    `UpstreamHTTPError`)."""
+    status_code = 503
+
+
+def test_un_refus_d_entree_de_la_cible_porte_invalid_input(monkeypatch, banc):
+    from mcp.types import ErrorData, INVALID_PARAMS
+    from oto_mcp.mcp_errors import McpError
+
+    refus = McpError(ErrorData(code=INVALID_PARAMS, message="`url` is required."))
+
+    async def run(args):
+        raise refus
+
+    _cible(monkeypatch, run)
+    out = _appeler({}, name="serper_scrape", arguments={}, _org=178)
+
+    assert out["ok"] is False
+    (ligne,) = banc
+    assert (ligne["tool"], ligne["ok"]) == ("serper_scrape", False)
+    assert ligne["error_kind"] == calllog.error_kind(refus) == "invalid_input"
+
+
+def test_des_arguments_rejetes_par_le_schema_portent_invalid_input(monkeypatch, banc):
+    """L'autre refus d'entrée : la validation pydantic de la cible, que `oto_call`
+    relève en `INVALID_PARAMS` pour l'agent — la ligne de la cible garde sa catégorie."""
+    import pydantic
+    from oto_mcp.mcp_errors import McpError
+
+    class _Schema(pydantic.BaseModel):
+        url: str
+
+    async def run(args):
+        _Schema.model_validate(args)
+        return {"content": []}
+
+    _cible(monkeypatch, run)
+    with pytest.raises(McpError):
+        _appeler({}, name="serper_scrape", arguments={}, _org=178)
+
+    (ligne,) = banc
+    assert (ligne["ok"], ligne["error"]) == (False, "invalid_arguments")
+    assert ligne["error_kind"] == "invalid_input"
+
+
+def test_une_erreur_amont_de_la_cible_porte_sa_categorie(monkeypatch, banc):
+    panne = _AmontIndisponible("upstream answered 503")
+
+    async def run(args):
+        raise panne
+
+    _cible(monkeypatch, run)
+    out = _appeler({}, name="serper_scrape", arguments={}, _org=178)
+
+    assert out["ok"] is False
+    (ligne,) = banc
+    assert ligne["error_kind"] == calllog.error_kind(panne) == "upstream_5xx"
+
+
+def test_une_cible_qui_reussit_n_a_pas_d_error_kind(monkeypatch, banc):
+    async def run(args):
+        return {"content": []}
+
+    _cible(monkeypatch, run)
+    _appeler({}, name="serper_scrape", arguments={}, _org=178)
+
+    (ligne,) = banc
+    assert ligne["ok"] is True and ligne["error_kind"] is None

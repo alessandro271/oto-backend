@@ -93,7 +93,7 @@ def _valeurs_tool_call(row: dict) -> tuple:
         # (oto#273), NULL hors capacité. La ligne les porte à NULL, sans branche.
         row.get("request_id"), row.get("call_uid"), row.get("effective_sub"),
         # oto#25 lot (b1) — résultat de la taxonomie sur échec, NULL sur
-        # succès et sur les gestes REST (calllog._error_kind ne les touche pas).
+        # succès et sur les gestes REST (calllog.error_kind ne les touche pas).
         row.get("error_kind"),
         row.get("token_id"), row.get("token_kind"),
         # oto-backend#340 — taille du texte servi. NULL partout où elle n'a

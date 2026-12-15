@@ -443,9 +443,9 @@ APIFY_RUNS = """
 -- Un run Apify vit hors de l'appel qui l'a lancé : à 300 s, `apify_run_sync` rend la
 -- main et le run continue. Seul un `apify_run_status` lisant le run TERMINÉ le trace,
 -- donc un run que personne ne relit coûte à la plateforme sans jamais être facturé
--- (30/10/2026 : cinq runs, 25,43 $, aucune ligne). Cette table le note AU LANCEMENT :
--- `oto-mcp maintenance apify-runs` relève ce qui n'a pas de coût, et le trace sous
--- l'org qui a lancé. PAS un `job_id` sur la trace : le facturant garde le premier
+-- (30/10/2026 : cinq runs, 25,43 $, aucune ligne). Cette table le note AU LANCEMENT,
+-- et la lecture de l'org qui l'a lancé clôt sa fiche (le relevé de nuit qui facturait
+-- les autres est retiré). PAS un `job_id` sur la trace : le facturant garde le premier
 -- chiffre d'un job, et un run en cours n'en a qu'un partiel.
 CREATE TABLE IF NOT EXISTS apify_runs (
     apify_run_id TEXT PRIMARY KEY,

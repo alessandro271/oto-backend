@@ -22,6 +22,12 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           qui a perdu le droit `unipile` (#806) —
                                           À BLANC tant que OTO_UNIPILE_FIN_DE_DROIT
                                           n'est pas posé
+    oto-mcp maintenance unipile-orphelins  suppression chez unipile des comptes de la
+                                          clé plateforme qu'aucune ligne ne rattache,
+                                          créés depuis plus d'1 h et après la borne
+                                          OTO_UNIPILE_ORPHELINS_DEPUIS (#2211) — À
+                                          BLANC tant que OTO_UNIPILE_ORPHELINS n'est
+                                          pas posé
     oto-mcp maintenance check-boot    rejoue l'ordre du boot en transaction ANNULÉE
     oto-mcp maintenance apollo-phones facture les reveals de téléphone de la clé
                                           plateforme que personne n'a relus, puis
@@ -43,9 +49,6 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           30 jours (l'objet d'abord, puis la ligne)
     oto-mcp maintenance app-reads     purge du journal des lectures d'app au-delà de
                                           180 jours (jours UTC)
-    oto-mcp maintenance apify-runs    relève le coût des runs Apify de la clé plateforme
-                                          que personne n'a relus, sous l'org qui les a
-                                          lancés, et compare le mois à ce qu'Apify compte
     oto-mcp maintenance higgsfield-jobs facture les travaux Higgsfield de la clé plateforme
                                           aboutis que personne n'a relus, sous l'org qui
                                           les a soumis
@@ -145,6 +148,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 logger = logging.getLogger("oto_mcp.maintenance")
@@ -722,6 +726,133 @@ def unipile_fin_de_droit(*, dry_run: bool = False) -> dict:
     return fdd.balayer(dry_run=dry_run)
 
 
+#: Interrupteur de `unipile-orphelins`. Lu à CHAQUE passage : l'ouvrir ne demande pas
+#: de redémarrer.
+_ENV_UNIPILE_ORPHELINS = "OTO_UNIPILE_ORPHELINS"
+#: Borne de mise en service : un compte créé chez unipile AVANT elle n'est jamais touché.
+_ENV_UNIPILE_ORPHELINS_DEPUIS = "OTO_UNIPILE_ORPHELINS_DEPUIS"
+#: Vie d'une demande de liaison : `db/unipile.create_unipile_pending` purge à 1 h, et
+#: `resolve_unipile_pending` ne rend plus une demande plus vieille.
+_VIE_DEMANDE_UNIPILE = timedelta(hours=1)
+
+
+def _unipile_orphelins_actif() -> bool:
+    return os.environ.get(_ENV_UNIPILE_ORPHELINS, "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def unipile_orphelins_depuis() -> datetime:
+    """La borne de mise en service, en UTC. Absente ou illisible, elle LÈVE : sans elle,
+    tous les sièges anciens deviendraient candidats, y compris ceux qu'on ne sait plus
+    attribuer — un défaut ne la remplace pas en silence."""
+    brut = os.environ.get(_ENV_UNIPILE_ORPHELINS_DEPUIS, "").strip()
+    if not brut:
+        raise ValueError(f"{_ENV_UNIPILE_ORPHELINS_DEPUIS} n'est pas posée : la borne de "
+                         "mise en service est un réglage explicite, sans défaut "
+                         "(AAAA-MM-JJ ou ISO 8601, UTC si sans fuseau)")
+    try:
+        borne = datetime.fromisoformat(brut)
+    except ValueError:
+        raise ValueError(f"{_ENV_UNIPILE_ORPHELINS_DEPUIS}={brut!r} : une date ISO 8601 "
+                         "est attendue (AAAA-MM-JJ ou AAAA-MM-JJThh:mm:ss)")
+    return borne if borne.tzinfo else borne.replace(tzinfo=timezone.utc)
+
+
+def unipile_orphelins(*, dry_run: bool = False) -> dict:
+    """Supprime chez unipile les comptes ORPHELINS de la clé plateforme (#2211).
+
+    Un compte créé sur la clé plateforme et que la réconciliation n'a pas rattaché
+    (refus d'ambiguïté, preuve manquante, parcours abandonné) n'a aucune ligne
+    `unipile_accounts` : `unipile-fin-de-droit` ne le voit pas, et il se paie tant
+    qu'un super-admin ne le libère pas à la main. Passé la vie d'une demande de liaison
+    (`_VIE_DEMANDE_UNIPILE`) plus la marge d'horloge de la garde
+    (`unipile_binding.MARGE_HORLOGE`), plus personne ne peut le rattacher : la garde
+    exige une ligne du réclamant (un orphelin n'en a pas) ou une création postérieure à
+    une demande encore vivante.
+
+    Candidat = listé par l'instance de la clé plateforme, dans l'état `orphan` de
+    `capabilities/unipile_seats._seat_state` (aucune ligne, morte comprise), créé chez
+    unipile après la borne `OTO_UNIPILE_ORPHELINS_DEPUIS` et depuis plus longtemps que
+    ce délai. Une date de création absente ou illisible ne prouve rien : le compte est
+    épargné et compté. La suppression passe par `unipile_seats.liberer`, le geste de
+    `oto_admin_unipile_seat release`, sans binding à délier.
+
+    Dans `_ALL` ET fermé par `OTO_UNIPILE_ORPHELINS` : même dispositif que
+    `unipile-fin-de-droit` — le passage quotidien journalise ce qu'il supprimerait,
+    l'effet attend une décision prise après lecture du mode à blanc."""
+    from . import db
+    from .capabilities import unipile_seats
+    from .unipile_binding import MARGE_HORLOGE
+    from .unipile_connect import _parse_dt
+
+    client = unipile_seats._platform_client()
+    if client is None:
+        return {"configured": False,
+                "note": "aucune clé plateforme unipile : aucun siège à payer"}
+    ouvert = _unipile_orphelins_actif()
+    ecrit = ouvert and not dry_run
+    borne = unipile_orphelins_depuis()
+    age_minimal = _VIE_DEMANDE_UNIPILE + MARGE_HORLOGE
+    maintenant = datetime.now(timezone.utc)
+
+    lignes: dict[str, list[dict]] = {}
+    for r in db.unipile_account_owners(include_disconnected=True):
+        lignes.setdefault(r["account_id"], []).append(r)
+
+    orphelins = recents = anterieurs = sans_date = 0
+    candidats: list[tuple] = []
+    for a in client.list_accounts():
+        aid = a.get("id")
+        if not aid or unipile_seats._seat_state(lignes.get(aid, [])) != "orphan":
+            continue
+        orphelins += 1
+        cree_le = _parse_dt(a.get("created_at"))
+        if cree_le is None:
+            sans_date += 1
+        elif cree_le < borne:
+            anterieurs += 1
+        elif maintenant - cree_le <= age_minimal:
+            recents += 1
+        else:
+            candidats.append((aid, a.get("provider") or a.get("type"), cree_le))
+
+    supprimes: list[str] = []
+    echecs = 0
+    for aid, canal, cree_le in candidats:
+        if not ecrit:
+            logger.info("unipile orphelins (à blanc) : supprimerait %s (%s, créé le %s)",
+                        aid, canal, cree_le.isoformat())
+            supprimes.append(aid)
+            continue
+        try:
+            unipile_seats.liberer(client, aid, [])
+        except Exception:  # noqa: BLE001 — un compte récalcitrant n'arrête pas les autres
+            echecs += 1
+            logger.error("unipile orphelins : suppression de %s ÉCHOUÉE — reprise au "
+                         "passage suivant", aid, exc_info=True)
+            continue
+        supprimes.append(aid)
+        logger.info("unipile orphelins : compte %s SUPPRIMÉ chez unipile (%s, créé le %s, "
+                    "aucune ligne unipile_accounts)", aid, canal, cree_le.isoformat())
+
+    return {
+        "configured": True,
+        "actif": ouvert,
+        "a_blanc": not ecrit,
+        "borne": borne.isoformat(),
+        "orphelins": orphelins,
+        "recents": recents,
+        "anterieurs_a_la_borne": anterieurs,
+        "date_illisible": sans_date,
+        "supprimes": supprimes,
+        "echecs": echecs,
+        "note": (None if ecrit else
+                 "à blanc : rien n'a été supprimé — `supprimes` dit ce qu'un passage "
+                 "ouvert supprimerait"
+                 + ("" if ouvert else f" ({_ENV_UNIPILE_ORPHELINS} n'est pas posé)")),
+    }
+
+
 def activation(*, dry_run: bool = False) -> dict:
     """Les emails d'activation des tenants qui les ont déclarés (`OTO_ACTIVATION`) :
     brancher le connecteur, lancer un premier processus, le programmer — chacun une
@@ -865,13 +996,6 @@ def digest_lecteurs(*, dry_run: bool = False) -> dict:
     return dl.balayer(dry_run=dry_run)
 
 
-def apify_runs(*, dry_run: bool = False) -> dict:
-    """Le coût des runs Apify lancés sur la clé plateforme que personne n'a relus, et
-    l'écart du mois avec ce qu'Apify compte (`apify_releve.py`)."""
-    from . import apify_releve
-    return apify_releve.maintenance(dry_run=dry_run)
-
-
 def higgsfield_jobs(*, dry_run: bool = False) -> dict:
     """Le prix des travaux Higgsfield soumis sur la clé plateforme, aboutis et que
     personne n'a relus (`higgsfield_releve.py`)."""
@@ -914,6 +1038,7 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "alertes-credential": alertes_credential,
     "instagram-tokens": instagram_tokens,
     "unipile-fin-de-droit": unipile_fin_de_droit,
+    "unipile-orphelins": unipile_orphelins,
     "apollo-phones": apollo_phones,
     "activation": activation,
     "digest-lecteurs": digest_lecteurs,
@@ -921,7 +1046,6 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "app-files": app_files,
     "app-reads": app_reads,
     "slack-agent-posts": slack_agent_posts,
-    "apify-runs": apify_runs,
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
     "lectures-sensibles": lectures_sensibles,
@@ -939,6 +1063,8 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 # ⚠️ `unipile-fin-de-droit` aussi : tiré chaque jour, fermé par
 # `OTO_UNIPILE_FIN_DE_DROIT` — c'est ce tir quotidien qui compte le délai, pas un
 # événement de fin de droit.
+# ⚠️ `unipile-orphelins` aussi : fermé par `OTO_UNIPILE_ORPHELINS`, et il lève tant que
+# la borne `OTO_UNIPILE_ORPHELINS_DEPUIS` n'est pas posée (une clé plateforme existe).
 # ⚠️ `activation` aussi : fermé par `OTO_ACTIVATION_ENVOI`, et sans réglage
 # (`OTO_ACTIVATION` vide) il ne lit rien.
 # Elle lit `org_entitlements`, qu'oto-commerce tient seul (#1097) : aucun travail d'ici
@@ -949,8 +1075,9 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
-        "instagram-tokens", "unipile-fin-de-droit", "apollo-phones", "activation", "digest-lecteurs", "copilot",
-        "app-files", "app-reads", "slack-agent-posts", "apify-runs", "higgsfield-jobs", "effacements",
+        "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
+        "activation", "digest-lecteurs", "copilot",
+        "app-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
         "lectures-sensibles")
 
 
