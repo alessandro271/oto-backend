@@ -329,3 +329,94 @@ def test_deux_lignes_a_la_meme_valeur_ne_creent_qu_un_enregistrement(
     assert out["created"] == 1 and out.get(attendu) == 1
     assert _ligne(ns, ids[1])["hubspot_id"] == _ligne(ns, ids[0])["hubspot_id"]
     assert _ligne(ns, ids[1])["hubspot_status"] == attendu
+
+
+# Lists may go through another row than the records (a personal connection hands lists
+# over to the team's or org's): each request is noted on the row that serves it.
+_LIGNE_ORG = ("org", "42", "hubspot", "")
+_LIGNE_PERSO = ("member", f"42:{SUB}", "hubspot", "")
+
+
+@pytest.fixture
+def deux_lignes(banc, monkeypatch):
+    """`bearer()` serves the person's row, `bearer_for_lists()` the org's — each notes
+    its row on the call's trace, as the single resolver does; every HubSpot request
+    records the row the trace names when it goes out."""
+    from oto_mcp import session_org
+
+    fn, client = banc
+
+    def servir(ligne):
+        def bearer(*a, **k):
+            session_org.note_call_trace(credential_row=ligne, key_mode=ligne[0],
+                                        resolved_connector="hubspot")
+            return "k"
+        return bearer
+
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer", servir(_LIGNE_PERSO))
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer_for_lists", servir(_LIGNE_ORG))
+    vues: list[tuple[str, tuple]] = []
+
+    def noter(nom, rendu):
+        def requete(*a, **k):
+            vues.append((nom, session_org.current_call_trace()["credential_row"]))
+            return rendu(*a, **k)
+        return requete
+
+    client.get_list.side_effect = noter(
+        "get_list", lambda *a, **k: {"list": {"processingType": "MANUAL"}})
+    client.create_object.side_effect = noter(
+        "create", client.create_object.side_effect)
+    client.update_object.side_effect = noter("update", lambda *a, **k: {})
+    client.add_list_memberships.side_effect = noter("add", lambda *a, **k: {})
+    releve: dict = {}
+    jeton = session_org.set_call_trace(releve)
+    yield fn, client, vues, releve
+    session_org.reset_call_trace(jeton)
+
+
+def test_la_liste_est_relevee_sur_la_ligne_qui_la_sert(deux_lignes):
+    fn, _client, vues, releve = deux_lignes
+    ns, ids = _table()
+    out = fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING, row_ids=ids,
+             on_existing="update", list_id="L9")
+    assert out["added_to_list"] == 3
+    assert {(nom, ligne) for nom, ligne in vues} == {
+        ("get_list", _LIGNE_ORG), ("create", _LIGNE_PERSO), ("update", _LIGNE_PERSO),
+        ("add", _LIGNE_ORG)}
+    # The call ends on the row that answered last: the list's.
+    assert releve["credential_row"] == _LIGNE_ORG and releve["key_mode"] == "org"
+
+
+def test_un_refus_de_la_cle_de_liste_marque_cette_ligne(deux_lignes, monkeypatch):
+    """HubSpot refuses the list's key: THAT row is marked, and the call (records
+    written) ends on the records' row — the list's row gets no success."""
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp.connectors import health as connector_health
+
+    fn, client, _vues, releve = deux_lignes
+    client.add_list_memberships.side_effect = UpstreamHTTPError(401, {"message": "no"})
+    marques = []
+    monkeypatch.setattr(connector_health, "marquer_rejet_a_l_appel",
+                        lambda ligne, message: marques.append(ligne))
+    ns, ids = _table()
+    out = fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING, row_ids=ids,
+             on_existing="update", list_id="L9")
+    assert out["created"] == 2 and out["updated"] == 1
+    assert marques == [_LIGNE_ORG]
+    assert releve["credential_row"] == _LIGNE_PERSO
+
+
+def test_une_liste_illisible_est_relevee_sur_sa_ligne(deux_lignes):
+    """A refusal reading the list goes out with the list's row on the trace: the
+    error envelope marks that row, not the person's."""
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    fn, client, _vues, releve = deux_lignes
+    client.get_list.side_effect = UpstreamHTTPError(401, {"message": "no"})
+    ns, ids = _table()
+    with pytest.raises(UpstreamHTTPError):
+        fn(datastore=ns, object_type="contacts", field_mapping=_MAPPING, row_ids=ids,
+           list_id="L9")
+    assert releve["credential_row"] == _LIGNE_ORG
+    assert not client.create_object.called and not client.update_object.called

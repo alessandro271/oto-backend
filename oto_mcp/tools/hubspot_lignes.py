@@ -26,7 +26,8 @@ from typing import Literal, Optional, Union
 
 from fastmcp import FastMCP
 
-from .. import session_org
+from .. import error_taxonomy, session_org
+from ..connectors import health as connector_health
 from ..datastore import par_reference as pr
 from ..datastore.identite import AdresseJson as Adresse
 from ..auth import hubspot as hubspot_auth
@@ -261,10 +262,16 @@ def register(mcp: FastMCP) -> None:
                                **pr.colonnes_annoncees(declarees, dry_run=True))
 
         # The list's client FIRST: a personal connection is refused before anything is
-        # written, and `bearer()` (records) sets the call's default owner last.
-        lc = (HubSpotClient(api_key=hubspot_auth.bearer_for_lists())
-              if a_pousser and list_id else None)
+        # written, and `bearer()` (records) sets the call's default owner last. The two
+        # may be different rows (lists go through the team's or org's connection): each
+        # is put back on the call's trace before the requests it serves, so that the
+        # journal and the health tracking name the row that answered.
+        lc, ligne_liste = None, {}
+        if a_pousser and list_id:
+            lc = HubSpotClient(api_key=hubspot_auth.bearer_for_lists())
+            ligne_liste = hubspot_auth.served_row()
         c = _client() if a_pousser else None
+        ligne_fiches = hubspot_auth.served_row()
         # `pousses` = what joins the list; `ecrits` = what was created or modified
         # in HubSpot (the billed quantity). An existing record left intact (`list_only`)
         # is in the first, never in the second.
@@ -273,7 +280,9 @@ def register(mcp: FastMCP) -> None:
         proprietes_inconnues: list[str] = []
         try:
             if c is not None and list_id:
+                hubspot_auth.serve_row(ligne_liste)
                 fiche = lc.get_list(list_id) or {}
+                hubspot_auth.serve_row(ligne_fiches)
                 if (fiche.get("list") or fiche).get("processingType") == "DYNAMIC":
                     raise pr.refus("hubspot_list_dynamic",
                                    f"list {list_id} is DYNAMIC: its members are "
@@ -370,12 +379,20 @@ def register(mcp: FastMCP) -> None:
                 recu.echec(rid, pr.code_de_retour(ecrit))
 
         if list_id and pousses:
+            hubspot_auth.serve_row(ligne_liste)
             try:
                 for i in range(0, len(pousses), _PAGE):
                     lc.add_list_memberships(list_id, pousses[i:i + _PAGE])
                 recu.compter("added_to_list", len(pousses))
             except UpstreamHTTPError as e:
                 recu.arret = recu.arret or f"hubspot_list_http_{getattr(e, 'status_code', None)}"
+                # The call still answers (records were written): the list's row is
+                # marked if HubSpot refused its key, and never gets the success that
+                # would lift a mark — the trace goes back to the records' row.
+                if error_taxonomy.credential_rejected_in_chain(e):
+                    connector_health.marquer_rejet_a_l_appel(
+                        ligne_liste.get("credential_row"), str(e))
+                hubspot_auth.serve_row(ligne_fiches)
 
         # The BILLED line counts the records written, as N calls to
         # hubspot_object would have (`tool_calls.quantity`).
