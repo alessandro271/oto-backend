@@ -161,6 +161,11 @@ def test_un_hmac_DECRIT_par_le_proprietaire_verifie_comme_un_preset():
     ({"header": "x-sig", "header_format": "key_value"}, "signature_key"),
     ({"header": "x-sig", "tolerance_s": 99999}, "tolerance_s"),
     ({"header": "x-sig", "template": "{body}"}, "unknown key"),
+    # Un horodatage présent mais NON signé se réécrit : il ne prouve aucune fraîcheur,
+    # et laisserait l'agent sans plafond alors qu'il est rejouable.
+    ({"header": "x-sig", "timestamp_header": "x-ts"}, "rewritten"),
+    ({"header": "x-sig", "header_format": "key_value", "signature_key": "v1",
+      "timestamp_key": "t"}, "rewritten"),
 ])
 def test_une_description_INCOHERENTE_est_refusee_en_disant_quoi_corriger(params, morceau):
     with pytest.raises(signature_hmac.ParametresInvalides) as e:

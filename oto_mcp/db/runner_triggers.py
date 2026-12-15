@@ -1025,6 +1025,9 @@ def brancher_la_source(trigger_id: int, org_id: int, *, hook_auth: str,
         cur = conn.execute(
             "UPDATE runner_triggers SET hook_slug = %s, hook_auth = %s, "
             "hook_secret_hash = %s, hook_signing_secret_enc = %s, "
+            # Une source branchée par le serveur ne lit ni paramètres ni fenêtre
+            # d'installation : ceux d'un mode précédent ne doivent pas survivre.
+            "hook_auth_config = NULL, "
             f"hook_sources = %s::jsonb, {_DATE_DU_CHANGEMENT} "
             f"WHERE id = %s AND org_id = %s AND kind = 'webhook' AND {_SOURCES_INCHANGEES}",
             (hook_slug, hook_auth, secret_hash, signing_secret_enc, json.dumps(sources),

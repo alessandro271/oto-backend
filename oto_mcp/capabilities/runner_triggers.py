@@ -641,7 +641,9 @@ class Delivery(BaseModel):
     #: fenêtre — un rejeu ou une horloge dérivée) | `refused_no_model` (l'agent ne
     #: déclare aucun modèle : rien n'est enfilé) | `refused_requires` (un agent qu'il
     #: exige n'a pas réussi aujourd'hui : l'échéance est sautée) | `refused_model_disabled`
-    #: (un admin de l'org a éteint le modèle de l'agent : rien n'est enfilé). Un refus garde son MOTIF : c'est lui qui rend une
+    #: (un admin de l'org a éteint le modèle de l'agent : rien n'est enfilé) | `setup_ping`
+    #: (l'essai d'une source pendant la fenêtre d'installation : 200, rien n'est
+    #: enfilé, ni accepté ni refusé). Un refus garde son MOTIF : c'est lui qui rend une
     #: source mal branchée réparable plutôt que mystérieuse.
     #: ⚠️ Figé à la RÉCEPTION : `queued` = « acceptée, travail enfilé », jamais
     #: « encore en attente ». Ce que le travail est devenu depuis, c'est `job_status`.

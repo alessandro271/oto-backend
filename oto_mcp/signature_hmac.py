@@ -103,7 +103,9 @@ class ParametresHmac:
     def horodatee(self) -> bool:
         """La source date-t-elle ses livraisons ? Sans horodatage, une livraison
         capturée garde une signature valide indéfiniment (seul `id_header` la borne)."""
-        return bool(self.timestamp_header or self.timestamp_key)
+        # SIGNÉ, pas seulement présent : un horodatage hors du message signé se
+        # réécrit, et ne borne aucun rejeu (`depuis_dict` le refuse d'ailleurs).
+        return "timestamp" in self.signed
 
     def en_dict(self) -> dict:
         """Ce qui se STOCKE et se SERT : aucun secret n'y est, les valeurs par défaut
@@ -164,7 +166,12 @@ def depuis_dict(d: Any) -> ParametresHmac:
         raise ParametresInvalides("`timestamp_key` is only read with `header_format=key_value`.")
     if p.timestamp_key and p.timestamp_header:
         raise ParametresInvalides("give `timestamp_key` OR `timestamp_header`, not both.")
-    if "timestamp" in p.signed and not p.horodatee:
+    if (p.timestamp_header or p.timestamp_key) and "timestamp" not in p.signed:
+        raise ParametresInvalides(
+            "a timestamp that is not part of the signed message can be rewritten: it "
+            "proves no freshness. Pick a `signed` that includes `timestamp`, or drop "
+            "`timestamp_header` / `timestamp_key`.")
+    if "timestamp" in p.signed and not (p.timestamp_header or p.timestamp_key):
         raise ParametresInvalides(
             f"`signed={p.signed}` signs a timestamp: set `timestamp_header` "
             "(or `timestamp_key` with `header_format=key_value`).")
