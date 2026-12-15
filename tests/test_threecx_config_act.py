@@ -13,6 +13,7 @@ Ce que ce fichier verrouille :
 - un argument fourni qu'une op n'utilise pas est refusé.
 """
 import asyncio
+from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
@@ -52,7 +53,7 @@ def pbx(monkeypatch):
     enregistrées."""
     c = MagicMock()
     c.schema.return_value = Schema.parse(_META)
-    monkeypatch.setattr("oto_mcp.tools.threecx.client", lambda: c)
+    monkeypatch.setattr("oto_mcp.tools.threecx.client", lambda: nullcontext(c))
     return c
 
 

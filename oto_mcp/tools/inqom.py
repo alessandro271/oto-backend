@@ -36,8 +36,11 @@ whose account starts with a prefix. Reading everything has a second use: an expe
 line does not carry its supplier, it is on the third-party line (40x/41x)
 of the same entry, which the tool attaches (`third_party_accounts`).
 
-Fixed host (`api.inqom.com`): no credential field designates a
-destination, so no egress guard (`oto_mcp/egress.py`) to set here.
+Fixed host (`api.inqom.com`): no credential field designates a destination. A
+document's download link, though, is Inqom's choice (a storage host): the export
+fetches it on a session of its own, pinned by the egress guard (`egress_transport`),
+which `download_document` accepts because its adapter guards its connections
+(`guarded_transport`); the API token never rides on it.
 """
 from __future__ import annotations
 
@@ -50,7 +53,7 @@ from typing import Literal, Optional
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, output_projection
+from .. import access, egress, egress_transport, output_projection
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 from . import ecriture_non_cablee
@@ -562,10 +565,15 @@ def register(mcp: FastMCP) -> None:
         tranche = rows[(numero - 1) * _EXPORT_PART:numero * _EXPORT_PART]
         buf = io.BytesIO()
         echecs = []
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        # The storage links go out on a session pinned by the egress guard. Their host is
+        # Inqom's choice, never the account's: no named exception (`egress.AUCUN`).
+        with egress_transport.session(connector="inqom", field="document_url",
+                                      titulaire=egress.AUCUN) as liens, \
+                zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for r in tranche:
                 try:
-                    f = client.download_document(dossier_id, r["document_id"])
+                    f = client.download_document(dossier_id, r["document_id"],
+                                                 session=liens)
                 except UpstreamHTTPError as e:
                     erreur = f"HTTP {e.status_code}: {str(e.body)[:200]}"
                 except ValueError as e:  # a download URL refused by the host check

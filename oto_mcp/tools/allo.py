@@ -49,7 +49,7 @@ from typing import Any, Literal, Optional
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, transit
+from .. import access, egress, egress_transport, transit
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
 from .lecture import ACTE, LECTURE
@@ -380,8 +380,13 @@ def register(mcp: FastMCP) -> None:
     connector_verify.register(_NAME, _verify)
 
     def _client() -> AlloClient:
+        # The client's session is pinned by the egress guard (`egress_transport`): the
+        # library downloads a recording's link, Allo's choice, on its adapter
+        # (`guarded_transport`). Hosts fixed by the library or the vendor's: no named
+        # exception (`egress.AUCUN`).
         key, _is_platform = access.resolve_api_key(_NAME)
-        return AlloClient(api_key=key)
+        return egress_transport.pinned(AlloClient(api_key=key), connector=_NAME,
+                                       field="recording_url", titulaire=egress.AUCUN)
 
     def _run(fn):
         try:

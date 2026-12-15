@@ -346,7 +346,8 @@ def test_les_outils_sortent_au_nom_de_la_ligne_resolue(monkeypatch):
     monkeypatch.setattr("oto.tools.threecx.ThreeCXClient", _Double)
     monkeypatch.setattr(access, "resolve_credential", resolu(GROUPE))
     assert egress.titulaire_des_champs(access.resolve_credential_fields("threecx")) == GROUPE
-    threecx.client()
+    with threecx.client():
+        pass
     for t in (MEMBRE, AUTRE_ORG):
         monkeypatch.setattr(access, "resolve_credential", resolu(t))
         with pytest.raises(egress.EgressRefused, match="destination refusée"):
