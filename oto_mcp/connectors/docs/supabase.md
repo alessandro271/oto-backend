@@ -18,7 +18,8 @@ off by default: an org admin sets the Supabase access level to `full`; the membe
 - "set `status = 'won'` on the row where `id = 42`" (`update_rows`, `where` required)
 - "delete the leads where `status` is `lost` and `updated_at < 2026-01-01`" (`delete_rows`, `where` required)
 - `where` is a list of conditions, all of which must hold: `=`, `<>`, `<`, `<=`, `>`, `>=`, `in`, `is null`, `is not null`
-- an update or a delete touches at most `max_affected` rows (default 50, up to 1000): above it, the call fails and nothing is written
+- an update or a delete touches at most `max_affected` rows of the table (default 50, up to 1000): above it, the call fails and nothing is written. the cap counts the table's own rows only: rows changed elsewhere by a foreign-key cascade or a trigger of your own are not counted
+- a partitioned table is written with its partitions, whatever their schema: their rows are the table's own
 - system columns (`ctid`, `xmin`, `xmax`, `cmin`, `cmax`, `tableoid`) are refused
-- prepare with `dry_run=true`: the SQL it would run, and for update/delete how many rows match today
+- prepare with `dry_run=true`: the SQL it would run, and for update/delete how many rows match today (`would_exceed` when that is above `max_affected`)
 - free SQL writes are not offered: for schema changes, migrations or SQL of your own, use the official Supabase MCP server

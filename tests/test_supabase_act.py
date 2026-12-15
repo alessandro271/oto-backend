@@ -332,6 +332,17 @@ def test_dry_run_writes_nothing_and_counts_read_only(calls):
     assert out["max_affected"] == 50
 
 
+def test_dry_run_says_when_the_count_is_above_the_cap(calls):
+    out = _act(op="delete_rows", table="leads", where=[_eq("id", 1)], dry_run=True)
+    assert (out["would_affect"], out["max_affected"], out["would_exceed"]) == (7, 50, False)
+    out = _act(op="delete_rows", table="leads", where=[_eq("id", 1)], max_affected=6,
+               dry_run=True)
+    assert (out["would_affect"], out["max_affected"], out["would_exceed"]) == (7, 6, True)
+    out = _act(op="delete_rows", table="leads", where=[_eq("id", 1)], max_affected=7,
+               dry_run=True)
+    assert out["would_exceed"] is False
+
+
 def test_dry_run_update_counts_with_its_own_numbering(calls):
     out = _act(op="update_rows", table="leads", values={"a": 1}, where=[_eq("id", 1)],
                dry_run=True)
@@ -422,6 +433,17 @@ def test_a_partitioned_table_is_written_without_only(calls, relation):
     relation["kind"] = "p"
     _act(op="delete_rows", table="leads", where=[_eq("id", 1)])
     assert calls[0]["query"].startswith('WITH w AS (DELETE FROM "public"."leads" WHERE ')
+
+
+@pytest.mark.parametrize("pk", [["Order Id"], ["id", "näme"], ["1id"]])
+def test_a_primary_key_name_outside_letters_digits_underscore_is_refused(calls, relation,
+                                                                         pk):
+    relation["pk"] = pk
+    with pytest.raises(McpError) as e:
+        _act(op="delete_rows", table="leads", where=[_eq("n", 1)])
+    assert "primary key column name not supported" in e.value.error.message
+    assert e.value.error.data == {"code": "supabase_primary_key_unsupported"}
+    assert calls == []
 
 
 def test_without_a_primary_key_a_delete_returns_its_filter_columns(calls, relation):

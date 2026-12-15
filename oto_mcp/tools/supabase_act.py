@@ -22,7 +22,9 @@ official Supabase MCP server is the tool for deeper work. Every statement is bui
 `{column, op, value}`, ANDed, `op` from a closed list (`FILTER_OPS`). An update or a
 delete touches at most `max_affected` rows (default `MAX_AFFECTED`, at most
 `MAX_AFFECTED_CAP`): the cap is checked in the SAME statement (`_capped`), which fails —
-and so writes nothing — when the filter selects more.
+and so writes nothing — when the filter selects more. It counts the rows of the table
+named only: the rows a foreign-key cascade or a trigger of the org's own changes elsewhere
+are not in it.
 
 What the construction guarantees:
 - an identifier (schema, table, column) matches `_IDENT` — letters, digits, underscore —
@@ -35,7 +37,9 @@ What the construction guarantees:
   written unqualified (`"col"`, never `t."col"`), so Postgres never reads it as a call;
 - the relation is an ordinary or a partitioned table (`pg_class.relkind` read first,
   `TABLE_KINDS`): never a view, a foreign table or another kind; an update or a delete of
-  an ordinary table names it `ONLY`, so the tables that inherit from it are not reached;
+  an ordinary table names it `ONLY`, so the tables that inherit from it are not reached.
+  A partitioned table's partitions are written, whatever their schema: their rows ARE
+  the table's;
 - the table is in `public` or in a schema the connection opens; Supabase's and Postgres's
   own schemas never open (`RESERVED_SCHEMAS`);
 - the project is one the connection lists as open to writes — none listed, none open,
@@ -369,7 +373,15 @@ def register(mcp: FastMCP) -> None:
         if kind not in TABLE_KINDS:
             raise _bad(f"{schema}.{table} is not a table (relkind {kind!r}): only ordinary "
                        "and partitioned tables are written", "supabase_not_a_table")
-        return kind, [str(c) for c in pk if str(c).lower() not in SYSTEM_COLUMNS]
+        pk = [str(c) for c in pk]
+        unsupported = [c for c in pk if not _IDENT.fullmatch(c)]
+        if unsupported:
+            # The answer names the primary key: a name this tool cannot write is refused.
+            raise _bad(f"{schema}.{table}: primary key column name not supported "
+                       f"({', '.join(map(repr, unsupported))}) — this tool writes columns "
+                       "named with letters, digits and underscores only",
+                       "supabase_primary_key_unsupported")
+        return kind, [c for c in pk if c.lower() not in SYSTEM_COLUMNS]
 
     @mcp.tool(annotations=ACTE)
     def supabase_act(
@@ -411,13 +423,16 @@ def register(mcp: FastMCP) -> None:
         `where` (required, non-empty for update_rows and delete_rows): a list of
         conditions, all of which must hold — `{"column": "id", "op": "=", "value": 42}`.
         `op` is one of =, <>, <, <=, >, >=, in (value: a list), is null, is not null (no
-        value). An update or a delete touches at most `max_affected` rows (default 50, at
-        most 1000): above it, the call fails and nothing is written.
+        value). An update or a delete touches at most `max_affected` rows of the table
+        (default 50, at most 1000): above it, the call fails and nothing is written. The
+        cap counts the table's own rows; what a foreign-key cascade or a trigger changes
+        elsewhere is not counted. A partitioned table's partitions are written with it.
 
         Answer: `count` (rows written) and up to 50 of them (`rows`), each with its
         primary key and the columns written. dry_run=true returns the SQL and parameters
         it would run without running them; for update_rows/delete_rows it also counts,
-        read-only, how many rows `where` selects now (`would_affect`).
+        read-only, how many rows `where` selects now (`would_affect`, and `would_exceed`
+        when that is above `max_affected`).
 
         The org's access level must be `full`: at `read` (the default) this tool is not
         served.
@@ -505,5 +520,6 @@ def register(mcp: FastMCP) -> None:
                 n = _run(rc.key, project_ref, count[0], count[1], read_only=True)
                 out["would_affect"] = (n[0] or {}).get("n") if n else 0
                 out["max_affected"] = cap
+                out["would_exceed"] = (out["would_affect"] or 0) > cap
             return out
         return _answer(op, _run(rc.key, project_ref, sql, params))
