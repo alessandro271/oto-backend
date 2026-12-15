@@ -1155,11 +1155,12 @@ def claim_next_job(org_id: Optional[int], worker_sub: str,
 #: REPLI PLAFOND → clé API (OTO-130, 27/09/2026)
 #:
 #: Un travail d'ABONNEMENT dont le SEUL obstacle est un PLAFOND de consommation
-#: (`paused_limit`, échéance FUTURE) — jamais `needs_login`/`disconnected` (la
-#: personne doit se reconnecter, ce repli ne répare rien de ça), jamais un pool
-#: VIDE (personne ne prête, ce n'est pas une pause, c'est une absence) — peut
-#: REJOUER sur la clé de modèle API de son org, au même tier, plutôt qu'attendre
-#: la réinitialisation du forfait. Ça déplace une dépense réelle d'un abonnement
+#: (`paused_limit`, échéance FUTURE) — par défaut jamais `needs_login`/`disconnected`
+#: (la personne doit se reconnecter ; voir « QUAND » plus bas pour l'élargissement,
+#: sous l'interrupteur d'instance), jamais un pool VIDE (personne ne prête, ce n'est
+#: pas une pause, c'est une absence) — peut REJOUER sur la clé de modèle API de son
+#: org, au même tier, plutôt qu'attendre la réinitialisation du forfait. Ça déplace
+#: une dépense réelle d'un abonnement
 #: personnel gratuit vers des jetons facturés à l'org : **décision produit,
 #: assumée, jamais silencieuse** — chaque repli s'écrit dans la charge du
 #: travail (`_plateforme.repli`), au même endroit que le rapport de forfait.
@@ -1196,6 +1197,29 @@ def claim_next_job(org_id: Optional[int], worker_sub: str,
 #:   n'est pas ACCORDÉE attend, comme avant ;
 #: - même cas étroit, mêmes bornes, même stamp : le payeur s'écrit dans
 #:   `_plateforme.repli.payeur` (`PAYEUR_CLE_ORG` | `PAYEUR_CLE_PLATEFORME`).
+#:
+#: QUAND se replier (22/11/2026, `docs/repli-cle-plateforme.md` §Quand se replier) : le
+#: réglage d'org `repli_quand`, posé par un org_admin, et LU SEULEMENT sur une instance
+#: qui permet le repli sur la clé de plateforme (`repli_cle_plateforme_permis`, décision
+#: du 15/12/2026). Interrupteur éteint, `_jointures_de_repli` ne lit pas la colonne,
+#: et chaque clause se réduit à la règle ci-dessus, à l'identique ; aucun garde neuf,
+#: aucun mot neuf dans le stamp. Allumé : `plafond` (le défaut, et toute org qui n'a rien
+#: réglé) est la règle ci-dessus ; `plafond_ou_deconnexion` ÉLARGIT le seul cas
+#: déclencheur — ni la porte, ni le payeur, ni les bornes :
+#: - voie personnelle : l'abonnement du demandeur ouvert ici est AUSSI repliable quand il
+#:   est `needs_login` ou `disconnected` (`_deconnecte` : sandbox posé, depuis
+#:   `DECONNEXION_TENUE_S`) ;
+#: - voie du pool : au moins un prêteur vivant, et CHACUN en pause pour l'org OU
+#:   déconnecté — un pool mélangé plafond + déconnexion se replie ;
+#: - sans mode réglé, un demandeur SANS abonnement ouvert ici n'a que le pool (il
+#:   complète) : quand aucun prêteur ne peut servir, c'est ce pool que le repli remplace
+#:   (`voiep`), au lieu de la voie personnelle où il n'a rien.
+#: Restent en ATTENTE : un pool sans prêteur, un demandeur sans abonnement hors de ce
+#: dernier cas, `repli_api` fermé, une org sans payeur. Et, interrupteur allumé, un
+#: modèle ÉTEINT par l'org (`orgs.disabled_models`) — celui du travail ou celui
+#: d'arrivée — ne se replie jamais (`_modeles_allumes`), quel que soit le réglage.
+#: Une déconnexion se stampe (`_plateforme.repli.cause = CAUSE_DECONNEXION`,
+#: `reason = signed_out`) ; un plafond garde le stamp d'avant, mot pour mot.
 #: ────────────────────────────────────────────────────────────────────────────
 
 #: QUI PAIE un repli — les mots mêmes du payeur d'un travail conclu
@@ -1213,6 +1237,21 @@ def payeur_du_repli(repli: Optional[dict]) -> Optional[str]:
     if not isinstance(repli, dict):
         return None
     return repli.get("payeur") or PAYEUR_CLE_ORG
+
+
+#: POURQUOI un travail s'est replié (22/11/2026). Seul `CAUSE_DECONNEXION` s'écrit, dans
+#: `_plateforme.repli.cause`, à la prise : un repli au plafond garde le stamp d'avant,
+#: mot pour mot (sans `cause`, il se lit `CAUSE_PLAFOND`) — comme le payeur.
+CAUSE_PLAFOND = "plafond"
+CAUSE_DECONNEXION = "deconnexion"
+
+
+def cause_du_repli(repli: Optional[dict]) -> Optional[str]:
+    """La cause stampée d'un repli (`_plateforme.repli`), `CAUSE_PLAFOND` pour un repli
+    sans le champ ; None si ce n'est pas un repli."""
+    if not isinstance(repli, dict):
+        return None
+    return repli.get("cause") or CAUSE_PLAFOND
 
 
 #: Le plafond de jetons d'un run replié, quand son agent n'en déclare pas. Mesuré en
@@ -1255,40 +1294,150 @@ def _pause_pour_l_org(ab: str, org: str, seuil_defaut_pct: int) -> str:
         false)"""
 
 
-def _forfait_de_repli(rj: str, modep: str) -> str:
-    """SQL : le FORFAIT qu'un repli remplace — celui du demandeur en mode personnel,
-    le pool de l'org en mode pool. Un seul repli en vol par forfait."""
-    return (f"({rj}.payload->>'model_family') || ':' || CASE WHEN {modep}.actif "
+def _forfait_de_repli(rj: str, voie: str) -> str:
+    """SQL : le FORFAIT qu'un repli remplace — celui du demandeur en voie personnelle,
+    le pool de l'org en voie du pool (`voie` = l'alias de la voie du REPLI, `voiep`).
+    Un seul repli en vol par forfait."""
+    return (f"({rj}.payload->>'model_family') || ':' || CASE WHEN {voie}.actif "
             f"THEN 'org:' || {rj}.org_id ELSE 'sub:' || {rj}.sub END")
 
 
-def _jointures_de_repli(seuil_defaut_pct: int) -> str:
-    """Les trois lectures qui décident si un travail `rj` est repliable : sa voie
-    (`_par_le_pool`, la même que la réservation), la pause de son demandeur (voie
-    personnelle, et seulement dans une org où son abonnement est ouvert :
-    `_ABONNEMENT_OUVERT_ICI`), et celle de TOUS les prêteurs vivants de son pool
-    (voie du pool) — la même dans la liste des candidats et dans la prise, qui la
-    revérifie."""
+#: Combien de temps un abonnement doit être resté déconnecté (ou à reconnecter) avant
+#: qu'un travail se replie à cause de lui (`plafond_ou_deconnexion`, 22/11/2026). Le
+#: repli PAYE des jetons : un `needs_login` écrit le temps d'un jeton qui se renouvelle,
+#: ou une déconnexion défaite dans la minute, ne doit pas acheter un run. ⚠️ L'horloge
+#: est `updated_at` : toute écriture de la ligne la rajeunit — le sens sûr (le repli
+#: attend un peu plus), comme `pause_en_vigueur`.
+DECONNEXION_TENUE_S = 600
+
+
+def _deconnecte(ab: str) -> str:
+    """SQL : l'abonnement `ab` est-il DÉCONNECTÉ pour le repli — `needs_login` ou
+    `disconnected`, un sandbox posé (une ligne sans sandbox n'a jamais été connectée :
+    rien à reconnecter, la lecture de `_abonnement.reparable`), et depuis au moins
+    `DECONNEXION_TENUE_S` ? Toujours vrai ou faux, jamais NULL (lu sous `bool_and`)."""
+    return (f"COALESCE({ab}.statut IN ('{user_subscriptions.A_RECONNECTER}', "
+            f"'{user_subscriptions.DECONNECTE}') AND {ab}.sandbox_id IS NOT NULL "
+            f"AND {ab}.updated_at <= NOW() - make_interval(secs => "
+            f"{int(DECONNEXION_TENUE_S)}), false)")
+
+
+def _quand_se_replier(deconnexion: bool) -> str:
+    """SQL : la lecture `quand` — ce que l'org a choisi (`repli_quand`) et si elle a
+    réglé un MODE. ⚠️ Interrupteur d'instance ÉTEINT (`deconnexion` faux) : deux
+    constantes, la colonne n'est pas lue — un réglage resté posé est ignoré, et chaque
+    clause de `_jointures_de_repli` se réduit à celle d'avant."""
+    from .org_subscription_pool import REPLI_AUSSI_DECONNECTE
+    if not deconnexion:
+        return "CROSS JOIN LATERAL (SELECT FALSE AS deconnexion, FALSE AS mode_regle) quand"
+    return f"""CROSS JOIN LATERAL (
+             SELECT COALESCE(bool_or(q.repli_quand = '{REPLI_AUSSI_DECONNECTE}'), FALSE)
+                        AS deconnexion,
+                    COALESCE(bool_or(q.mode IS NOT NULL), FALSE) AS mode_regle
+               FROM org_model_subscription_modes q
+              WHERE q.org_id = rj.org_id AND q.famille = {_FAMILLE_RJ}
+            ) quand"""
+
+
+def _jointures_de_repli(seuil_defaut_pct: int, deconnexion: bool) -> str:
+    """Les lectures qui décident si un travail `rj` est repliable, et POURQUOI — la même
+    dans la liste des candidats et dans la prise, qui la revérifie (une seule écriture) :
+
+    - `modep` : sa voie, la même que la réservation (`_par_le_pool`, jamais `sonde`) ;
+    - `quand` : ce que l'org a choisi (`repli_quand`, 22/11/2026), lu seulement si
+      `deconnexion` (l'instance le permet, `repli_cle_plateforme_permis`) ;
+    - `perso` : voie personnelle, l'abonnement du demandeur ouvert ICI
+      (`_ABONNEMENT_OUVERT_ICI`), en pause pour l'org du travail (`_pause_pour_l_org`) —
+      ou, si l'org l'a choisi, déconnecté (`_deconnecte`) ;
+    - `voiep` : la voie du REPLI — celle de la réservation, plus un cas, sous
+      `plafond_ou_deconnexion` seulement : sans mode réglé, le pool COMPLÈTE, et un
+      demandeur SANS abonnement ouvert ici n'a que lui. Quand aucun prêteur ne peut
+      servir, la réservation le renvoie sur une voie personnelle où il n'a rien ; le
+      repli, lui, remplace le pool qu'il aurait emprunté ;
+    - `pool` : voie du pool, au moins un prêt VIVANT, et CHACUN en pause pour l'org — ou,
+      si l'org l'a choisi, en pause OU déconnecté.
+
+    Chaque lecture rend sa `cause` (`CAUSE_PLAFOND` exactement quand la règle d'avant
+    tient, `CAUSE_DECONNEXION` sinon) et son échéance (`reset_at`, NULL pour une
+    déconnexion, qui n'en a pas). Repliable = l'une des deux rend une ligne
+    (`_REPLIABLE`).
+
+    ⚠️ `quand.deconnexion` faux (interrupteur éteint, ou réglage `plafond`) : chaque
+    clause se réduit À L'IDENTIQUE à celle d'avant — `voiep` vaut `modep`, la cause est
+    toujours `CAUSE_PLAFOND`, et une pause porte toujours son échéance (elle est future,
+    `pause_en_vigueur`) — d'où un même ensemble de travaux repliables, et la même
+    échéance."""
     from .org_subscription_pool import PRET_VIVANT
+    pause = _pause_pour_l_org("ab", "rj.org_id", seuil_defaut_pct)
     return f"""
       LEFT JOIN LATERAL (SELECT {_par_le_pool()} AS actif) modep ON TRUE
+      {_quand_se_replier(deconnexion)}
       LEFT JOIN LATERAL (
-             SELECT ab.limit_reset_at
-               FROM user_model_subscriptions ab
-              WHERE NOT modep.actif AND ab.sub = rj.sub
-                AND ab.famille = rj.payload->>'model_family'
-                AND {_ABONNEMENT_OUVERT_ICI}
-                AND {_pause_pour_l_org("ab", "rj.org_id", seuil_defaut_pct)}
+             SELECT CASE WHEN e.pause THEN e.limit_reset_at END AS reset_at,
+                    CASE WHEN e.pause THEN '{CAUSE_PLAFOND}'
+                         ELSE '{CAUSE_DECONNEXION}' END AS cause
+               FROM (SELECT ab.limit_reset_at, {pause} AS pause,
+                            {_deconnecte("ab")} AS deconnecte
+                       FROM user_model_subscriptions ab
+                      WHERE NOT modep.actif AND ab.sub = rj.sub
+                        AND ab.famille = {_FAMILLE_RJ}
+                        AND {_ABONNEMENT_OUVERT_ICI}) e
+              WHERE e.pause OR (quand.deconnexion AND e.deconnecte)
             ) perso ON TRUE
+      CROSS JOIN LATERAL (
+             SELECT modep.actif
+                    OR (quand.deconnexion AND NOT quand.mode_regle
+                        AND rj.org_id IS NOT NULL
+                        AND NOT ({_ABONNEMENT_OUVERT_ICI} AND EXISTS (
+                                SELECT 1 FROM user_model_subscriptions propre
+                                 WHERE propre.sub = rj.sub
+                                   AND propre.famille = {_FAMILLE_RJ})))
+                        AS actif
+            ) voiep
       LEFT JOIN LATERAL (
-             SELECT MAX(ab.limit_reset_at) AS reset_at
-               FROM user_model_subscription_loans l
-               {PRET_VIVANT}
-              WHERE modep.actif AND l.org_id = rj.org_id
-                AND l.famille = rj.payload->>'model_family'
+             SELECT CASE WHEN bool_and(e.pause) THEN MAX(e.limit_reset_at) END AS reset_at,
+                    CASE WHEN bool_and(e.pause) THEN '{CAUSE_PLAFOND}'
+                         ELSE '{CAUSE_DECONNEXION}' END AS cause
+               FROM (SELECT ab.limit_reset_at, {pause} AS pause,
+                            {_deconnecte("ab")} AS deconnecte
+                       FROM user_model_subscription_loans l
+                       {PRET_VIVANT}
+                      WHERE voiep.actif AND l.org_id = rj.org_id
+                        AND l.famille = {_FAMILLE_RJ}) e
              HAVING COUNT(*) > 0
-                AND bool_and({_pause_pour_l_org("ab", "rj.org_id", seuil_defaut_pct)})
+                AND bool_and(e.pause OR (quand.deconnexion AND e.deconnecte))
             ) pool ON TRUE"""
+
+
+#: Le travail est repliable (`_jointures_de_repli`), pourquoi, et l'échéance qui l'a
+#: déclenché — trois lectures des mêmes jointures, pour les candidats et la prise.
+_REPLIABLE = "(perso.cause IS NOT NULL OR pool.cause IS NOT NULL)"
+_CAUSE = "COALESCE(perso.cause, pool.cause)"
+_ECHEANCE = "COALESCE(perso.reset_at, pool.reset_at)"
+
+
+def _modeles_allumes(vers: str) -> str:
+    """SQL : l'org du travail `rj` n'a éteint (`orgs.disabled_models`, #1778) ni le
+    modèle du travail, ni son modèle d'ARRIVÉE (`vers`, une expression SQL). Un modèle
+    éteint s'arrête, il ne se replie jamais : rerouté, un `sub:*` éteint tournerait sur
+    un modèle allumé ; replié vers un modèle éteint, le travail serait arrêté à la remise
+    (`_avec_cle`) au lieu d'attendre.
+
+    ⚠️ Lu seulement sous l'interrupteur d'instance (`repli_cle_plateforme_permis`) :
+    éteint, le repli est celui d'avant, à l'identique (décision du 15/12/2026). Lu AVANT
+    la limite des candidats, comme le reste de ce qui décide : trente travaux d'une org
+    au modèle d'arrivée éteint cacheraient sinon ceux d'une org qui peut replier."""
+    return f"""NOT EXISTS (SELECT 1 FROM orgs o_et
+                      WHERE o_et.id = rj.org_id
+                        AND (rj.payload->>'model' = ANY(o_et.disabled_models)
+                             OR {vers} = ANY(o_et.disabled_models)))"""
+
+
+def _modeles_d_arrivee() -> str:
+    """Le modèle d'arrivée de chaque modèle d'abonnement (`runner_models.repli_api`), en
+    JSON — le paramètre que les candidats lisent pour juger `_modeles_allumes` en SQL."""
+    return json.dumps({m: runner_models.repli_api(m)
+                       for m in runner_models.MODELES_PERSONNELS})
 
 
 _REPLI_EN_VOL = """SELECT 1 FROM runner_jobs vol
@@ -1466,10 +1615,15 @@ def candidats_repli_abonnement(org_id: Optional[int], org_ids: Optional[list],
     (`_pause_pour_l_org`). Voie du pool (`_par_le_pool`) : au moins un prêt VIVANT, et
     TOUS ses prêteurs le sont — un mélange avec un prêteur simplement déconnecté,
     ou servable, n'est PAS un pool « en pause », et n'ouvre aucun repli (l'état du
-    demandeur ne compte jamais en pool : il ne paie pas).
+    demandeur ne compte jamais en pool : il ne paie pas). Sur une instance qui permet
+    le repli sur la clé de plateforme, et sous `plafond_ou_deconnexion` (22/11/2026), un
+    abonnement déconnecté compte comme une pause, des deux côtés, et un demandeur sans
+    abonnement d'une org sans mode réglé suit son pool (`_jointures_de_repli`) ; un
+    prêteur SERVABLE empêche toujours le repli, et un modèle éteint ne se replie pas.
 
     Chaque candidat dit `deposee` : l'org a-t-elle une ligne de clé `depot` au coffre
-    (sa clé paiera), ou non (seule la clé de plateforme le pourrait).
+    (sa clé paiera), ou non (seule la clé de plateforme le pourrait) ; et sa `cause`
+    (`CAUSE_PLAFOND` | `CAUSE_DECONNEXION`).
 
     ⚠️ L'interrupteur de l'org (`repli_api`), ce qui PAIE et le forfait déjà en vol se
     filtrent ICI, AVANT la limite : filtrés après, vingt-cinq travaux plus anciens
@@ -1493,36 +1647,43 @@ def candidats_repli_abonnement(org_id: Optional[int], org_ids: Optional[list],
     qu'à un worker de ferme (`ferme`) : sinon, le repli ferait passer par la boucle
     un travail que l'org a réservé à la ferme. Et un worker de ferme ne replie que
     ce qu'il peut servir (`_servi_par_ce_worker`)."""
-    from .org_subscription_pool import repli_api_par_defaut
+    from .org_subscription_pool import repli_api_par_defaut, repli_cle_plateforme_permis
     if not familles:
         return []
     vers_ferme = "TRUE" if depot == FAMILLE_FERME else "FALSE"
+    # L'élargissement de `repli_quand` et le garde des modèles éteints vivent sous
+    # l'interrupteur d'instance (décision du 15/12/2026) : éteint, la lecture d'avant.
+    deconnexion = repli_cle_plateforme_permis()
+    vers = "(%s::jsonb ->> (rj.payload->>'model'))"
+    allumes, allumes_p = (("AND " + _modeles_allumes(vers), [_modeles_d_arrivee()])
+                          if deconnexion else ("", []))
 
     def lire(payeur_sql: str, enveloppe: str) -> list[dict]:
         base = f"""
             SELECT rj.id, rj.org_id, rj.sub, rj.due_at,
                    rj.payload->>'model' AS model,
                    rj.payload->>'model_family' AS model_family,
-                   reg.deposee,
-                   {_forfait_de_repli("rj", "modep")} AS forfait
+                   reg.deposee, {_CAUSE} AS cause,
+                   {_forfait_de_repli("rj", "voiep")} AS forfait
               FROM runner_jobs rj
-              {_jointures_de_repli(seuil_defaut_pct)}
+              {_jointures_de_repli(seuil_defaut_pct, deconnexion)}
               {_REGLAGE_DE_REPLI}
              WHERE (%s::bigint IS NULL OR rj.org_id = %s)
                AND (%s::bigint[] IS NULL OR rj.org_id = ANY(%s::bigint[]))
                AND rj.status = 'pending' AND rj.due_at <= NOW()
                AND rj.attempts < rj.max_attempts
                AND rj.payload->>'model_family' = ANY(%s)
-               AND (perso.limit_reset_at IS NOT NULL OR pool.reset_at IS NOT NULL)
+               AND {_REPLIABLE}
+               {allumes}
                AND COALESCE(reg_m.repli_api, %s)
                AND {payeur_sql}
                AND NOT EXISTS ({_REPLI_EN_VOL.format(
-                   forfait=_forfait_de_repli("rj", "modep"))})
+                   forfait=_forfait_de_repli("rj", "voiep"))})
                AND {_servi_par_ce_worker("rj", vers_ferme)}"""
         with _connect() as conn:
             return [dict(r) for r in conn.execute(
                 enveloppe.format(base=base),
-                (depot, org_id, org_id, org_ids, org_ids, list(familles),
+                (depot, org_id, org_id, org_ids, org_ids, list(familles), *allumes_p,
                  repli_api_par_defaut(), bool(ferme), limit)).fetchall()]
 
     # ⚠️ DEUX lectures, chacune sous SA limite (19/11/2026). Sous une seule, les
@@ -1554,6 +1715,12 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
     porteur (ou le pool) a pu redevenir servable, et une reconnexion gagne toujours
     contre un repli en cours de décision.
 
+    La revérification est la lecture même des candidats (`_jointures_de_repli`,
+    `_REPLIABLE`, et, sous l'interrupteur d'instance, `repli_quand` et
+    `_modeles_allumes`, 22/11/2026), pour TOUT payeur : un admin qui repasse à
+    `plafond`, une personne qui se reconnecte, un modèle éteint, une instance qui
+    referme l'interrupteur entre la lecture et la prise, gagnent.
+
     `payeur` (19/11/2026) : qui paiera le run replié, stampé dans `_plateforme.repli`
     seulement pour `PAYEUR_CLE_PLATEFORME` (un repli sur la clé de l'org garde le stamp
     d'avant, sans `payeur`). Pour `PAYEUR_CLE_PLATEFORME`, le WHERE revérifie AUSSI ce que l'org a choisi —
@@ -1580,26 +1747,32 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
     Le repli se STAMPE, jamais silencieusement : `_plateforme.repli` porte l'AVANT
     (`charge_avant`, rendue telle quelle par `defaire_le_repli`), l'APRÈS, le mode,
     le forfait, l'échéance qui a déclenché le repli et son PAYEUR — visible partout où
-    `payload` l'est déjà (`runner.jobs get/list`, `op=deliveries`)."""
-    from .org_subscription_pool import repli_api_par_defaut
+    `payload` l'est déjà (`runner.jobs get/list`, `op=deliveries`). Une DÉCONNEXION
+    (22/11/2026) s'y dit : `cause: deconnexion`, `reason: signed_out`, `reset_at` nul ;
+    un plafond garde le stamp d'avant, mot pour mot."""
+    from .org_subscription_pool import repli_api_par_defaut, repli_cle_plateforme_permis
     if payeur not in PAYEURS_DE_REPLI:
         raise ValueError(f"payeur de repli hors contrat : {payeur!r}")
     charge_apres = json.dumps(runner_models.charge(to_model))
+    deconnexion = repli_cle_plateforme_permis()
+    allumes, allumes_p = (("AND " + _modeles_allumes("%s::text"), [to_model])
+                          if deconnexion else ("", []))
     with _connect() as conn:
         conn.execute("SAVEPOINT prise_repli")
         row = conn.execute(
             f"""
             WITH cible AS (
                 SELECT rj.id, rj.payload,
-                       COALESCE(perso.limit_reset_at, pool.reset_at) AS reset_at,
-                       CASE WHEN modep.actif THEN 'pool' ELSE 'personnel' END AS mode,
-                       {_forfait_de_repli("rj", "modep")} AS forfait
+                       {_ECHEANCE} AS reset_at, {_CAUSE} AS cause,
+                       CASE WHEN voiep.actif THEN 'pool' ELSE 'personnel' END AS mode,
+                       {_forfait_de_repli("rj", "voiep")} AS forfait
                   FROM runner_jobs rj
-                  {_jointures_de_repli(seuil_defaut_pct)}
+                  {_jointures_de_repli(seuil_defaut_pct, deconnexion)}
                   {_REGLAGE_DE_REPLI}
                  WHERE rj.id = %s AND rj.status = 'pending' AND rj.due_at <= NOW()
                    AND rj.attempts < rj.max_attempts
-                   AND (perso.limit_reset_at IS NOT NULL OR pool.reset_at IS NOT NULL)
+                   AND {_REPLIABLE}
+                   {allumes}
                    AND NOT EXISTS (SELECT 1 FROM orgs o_susp WHERE o_susp.id = rj.org_id
                                     AND o_susp.suspended_at IS NOT NULL)
                    AND (%s::text <> '{PAYEUR_CLE_PLATEFORME}'
@@ -1622,7 +1795,8 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
                               'from_family', cible.payload->>'model_family',
                               'to_model', %s::text, 'to_family', %s::text,
                               'mode', cible.mode, 'forfait', cible.forfait,
-                              'reason', 'paused_limit',
+                              'reason', CASE WHEN cible.cause = '{CAUSE_PLAFOND}'
+                                             THEN 'paused_limit' ELSE 'signed_out' END,
                               'reset_at', to_jsonb(cible.reset_at),
                               'charge_avant', (
                                   SELECT COALESCE(jsonb_object_agg(k, v), '{{}}'::jsonb)
@@ -1634,6 +1808,11 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
                           -- mot (sans `payeur`, il se lit `PAYEUR_CLE_ORG`).
                           || CASE WHEN %s::text = '{PAYEUR_CLE_PLATEFORME}'
                                   THEN jsonb_build_object('payeur', %s::text)
+                                  ELSE '{{}}'::jsonb END
+                          -- La cause ne s'écrit que pour une DÉCONNEXION (jamais sous
+                          -- l'interrupteur éteint) : un plafond garde le stamp d'avant.
+                          || CASE WHEN cible.cause = '{CAUSE_DECONNEXION}'
+                                  THEN jsonb_build_object('cause', cible.cause)
                                   ELSE '{{}}'::jsonb END)
                    )
               FROM cible
@@ -1641,7 +1820,7 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
             RETURNING j.id, j.kind, j.run_id, j.payload, j.attempts, j.max_attempts,
                       j.lease_until, j.sub, j.org_id
             """,
-            (to_family, job_id, payeur, repli_api_par_defaut(),
+            (to_family, job_id, *allumes_p, payeur, repli_api_par_defaut(),
              worker_sub, int(lease_seconds), list(_CHARGE_DU_MODELE),
              charge_apres, REPLI_MAX_TOKENS, to_model, to_family,
              list(_CHARGE_DU_MODELE), payeur, payeur),
