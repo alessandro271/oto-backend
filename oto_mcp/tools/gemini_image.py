@@ -65,7 +65,7 @@ _READ_OPS = ("list_models", "estimate")
 _ACT_OPS = ("create_image",)
 
 DEFAULT_MODEL = "gemini-nano-banana-2.1"
-SIZES = ("1K", "2K", "4K")
+SIZES = ("1K", "2K", "4K", "8K")  # 8K: only a model whose `image_tokens` has it
 ASPECT_RATIOS = ("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
                  "1:4", "4:1", "1:8", "8:1")
 
@@ -82,6 +82,14 @@ PRICES: dict[str, dict] = {
         "input_per_m": {"TEXT": 1.50, "IMAGE": 1.50},
         "output_per_m": {"IMAGE": 30.0, "TEXT": 7.50},
         "image_tokens": {"1K": 1120, "2K": 1680, "4K": 3780},
+    },
+    # Nano Banana 3 (released 08/12/2026, stable): the same rates as 2.1, and an 8K size
+    # (11,340 tokens, $0.3402 an image), read off its model page and the pricing page on
+    # 15/12/2026. Not yet measured on a real call.
+    "gemini-nano-banana-3": {
+        "input_per_m": {"TEXT": 1.50, "IMAGE": 1.50},
+        "output_per_m": {"IMAGE": 30.0, "TEXT": 7.50},
+        "image_tokens": {"1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340},
     },
 }
 # The bound's allowance for the output that is NOT the image, in tokens, billed at the
@@ -246,6 +254,10 @@ def _check_shape(model: str, image_size: Optional[str], aspect_ratio: Optional[s
     if image_size is not None and image_size not in SIZES:
         raise _bad(f"`image_size` is one of {', '.join(SIZES)} (uppercase K), not "
                    f"{image_size!r}. Nothing was done.")
+    sizes = PRICES.get(model, {}).get("image_tokens")
+    if image_size is not None and sizes is not None and image_size not in sizes:
+        raise _bad(f"`image_size` {image_size} is not offered by {model}: it takes "
+                   f"{', '.join(sizes)}. Nothing was done.")
     if aspect_ratio is not None and aspect_ratio not in ASPECT_RATIOS:
         raise _bad(f"`aspect_ratio` is one of {', '.join(ASPECT_RATIOS)}, not "
                    f"{aspect_ratio!r}. Nothing was done.")
@@ -335,7 +347,7 @@ def register(mcp: FastMCP) -> None:
     def gemini_image(
         op: Literal["list_models", "estimate"],
         model: Optional[str] = None,
-        image_size: Optional[Literal["1K", "2K", "4K"]] = None,
+        image_size: Optional[Literal["1K", "2K", "4K", "8K"]] = None,
         prompt: Optional[str] = None,
         image_count: Optional[int] = None,
     ) -> Any:
@@ -348,13 +360,14 @@ def register(mcp: FastMCP) -> None:
           connector can price — the only ones the SHARED key serves.
         - `estimate` — the most one `create_image` would cost, in US dollars (`usd`),
           from the published price table: `model` (default `gemini-nano-banana-2.1`),
-          `image_size` (1K default, 2K, 4K), `prompt` and `image_count` (input images).
+          `image_size` (1K default, 2K, 4K; 8K on `gemini-nano-banana-3` only), `prompt`
+          and `image_count` (input images).
           No call to Google. The call itself bills what Google counted, usually less.
 
         Args:
             op: What to read (see above).
             model: `estimate`: the model code (default gemini-nano-banana-2.1).
-            image_size: `estimate`: 1K (default), 2K or 4K.
+            image_size: `estimate`: 1K (default), 2K, 4K, or 8K (gemini-nano-banana-3 only).
             prompt: `estimate`: the prompt, whose length counts in the bound.
             image_count: `estimate`: how many input images the call would send (0 to 14).
         """
@@ -400,7 +413,7 @@ def register(mcp: FastMCP) -> None:
         model: Optional[str] = None,
         images: Optional[list[dict]] = None,
         aspect_ratio: Optional[str] = None,
-        image_size: Optional[Literal["1K", "2K", "4K"]] = None,
+        image_size: Optional[Literal["1K", "2K", "4K", "8K"]] = None,
         max_usd: Optional[float] = None,
     ) -> dict:
         """Generate or edit an image with Gemini (Nano Banana). EVERY call spends: on your
@@ -414,7 +427,8 @@ def register(mcp: FastMCP) -> None:
           change) the prompt says what to do with them, e.g. "put this product on a
           marble table", "same character, now running". `aspect_ratio` (1:1, 16:9, 9:16,
           4:3, 3:4, 3:2, 2:3, 4:5, 5:4, 21:9, and 1:4, 4:1, 1:8, 8:1), `image_size` 1K
-          (default), 2K or 4K. `model` defaults to `gemini-nano-banana-2.1`; the SHARED
+          (default), 2K, 4K, or 8K on `gemini-nano-banana-3` only. `model` defaults to
+          `gemini-nano-banana-2.1`; `gemini-nano-banana-3` is the newest; the SHARED
           key serves only the models `gemini_image` op='list_models' marks `priced`.
           `max_usd` refuses the call before it is sent when its bound is above it.
 
@@ -427,10 +441,10 @@ def register(mcp: FastMCP) -> None:
         Args:
             op: What to do (see above).
             prompt: What to draw, or what to do with the input images.
-            model: The model code (default gemini-nano-banana-2.1).
+            model: The model code (default gemini-nano-banana-2.1; or gemini-nano-banana-3).
             images: Input images, in order, each a file reference, e.g. {"kind": "url", "url": "https://..."}, {"kind": "transit", "ref": "..."} or {"kind": "project_file", "project_id": 1, "file_id": 2}.
             aspect_ratio: e.g. 1:1, 16:9, 9:16 (the model's default when omitted).
-            image_size: 1K (default), 2K or 4K — uppercase K.
+            image_size: 1K (default), 2K, 4K, or 8K (gemini-nano-banana-3 only) — uppercase K.
             max_usd: Optional ceiling in US dollars: refused before it is sent when the call's bound is above it.
         """
         if op not in _ACT_OPS:

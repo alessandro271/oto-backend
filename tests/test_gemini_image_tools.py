@@ -184,6 +184,24 @@ def test_on_the_customers_own_key_an_unreadable_usage_serves_and_says_unknown(
     assert out["cost"]["usd"] is None and releve["quantity"] == 0 and len(depot) == 1
 
 
+_NB3 = "gemini-nano-banana-3"
+
+
+def test_nano_banana_3_is_priced_like_2_1_and_adds_8k():
+    assert G.PRICES[_NB3]["input_per_m"] == G.PRICES[_NB]["input_per_m"]
+    assert G.PRICES[_NB3]["output_per_m"] == G.PRICES[_NB]["output_per_m"]
+    # Google's published 8K image: 11,340 tokens, $0.3402.
+    assert G.PRICES[_NB3]["image_tokens"]["8K"] * 30.0 / 1e6 == pytest.approx(0.3402)
+    assert G.bound_usd(_NB3, "1K", "", 0) == G.bound_usd(_NB, "1K", "", 0)
+
+
+def test_nano_banana_3_is_served_on_the_shared_key_at_8k(client, cle, releve, depot):
+    _creer(model=_NB3, image_size="8K")
+    assert cle["units"] == [G.microdollars(G.bound_usd(_NB3, "8K", "an apple", 0))]
+    client.create_image.assert_called_once_with("an apple", _NB3, images=[], aspect_ratio=None,
+                                                image_size="8K")
+
+
 def test_estimate_is_free_and_calls_nobody(client, releve):
     out = _tool("gemini_image")(op="estimate", image_size="4K", image_count=1)
     assert out["usd"] == G.bound_usd(_NB, "4K", "", 1) and out["priced"]
@@ -231,7 +249,8 @@ def test_max_usd_below_the_bound_refuses_before_anything(client, cle, releve):
 
 
 @pytest.mark.parametrize("kw", [{"image_size": "4k"}, {"aspect_ratio": "7:3"},
-                                {"images": [{"kind": "url", "url": "https://x.test"}] * 15}])
+                                {"images": [{"kind": "url", "url": "https://x.test"}] * 15},
+                                {"image_size": "8K"}])
 def test_a_bad_shape_is_refused_before_anything(client, cle, kw):
     with pytest.raises(McpError):
         _creer(**kw)
