@@ -192,11 +192,15 @@ PRESETS: dict[str, ParametresHmac] = {
     # https://docs.stripe.com/webhooks#verify-manually
     # `Stripe-Signature: t=<s>,v1=<hex>[,v1=…][,v0=…]`, signé `{t}.{corps}`, clé = le
     # `whsec_…` TEL QUEL (pas décodé), tolérance par défaut de Stripe : 5 min.
+    # Aucun en-tête d'identifiant : l'`id` du corps signé (`runner_hook.
+    # _CHEMINS_ID_HMAC`) déduplique.
     "stripe": ParametresHmac(header="stripe-signature", header_format="key_value",
                              signature_key="v1", timestamp_key="t",
                              signed="timestamp.body"),
     # https://api.slack.com/authentication/verifying-requests-from-slack
     # `X-Slack-Signature: v0=<hex>` de `v0:{X-Slack-Request-Timestamp}:{corps}`, 5 min.
+    # Aucun en-tête d'identifiant : l'`event_id` du corps signé (`runner_hook.
+    # _CHEMINS_ID_HMAC`) déduplique.
     "slack_signature": ParametresHmac(header="x-slack-signature", prefix="v0=",
                                       signed="v0:timestamp:body",
                                       timestamp_header="x-slack-request-timestamp"),

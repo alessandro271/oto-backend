@@ -35,9 +35,6 @@ DDL_COLONNE_OUTILS_PLATEFORME = (
 COLONNE_HOOK_SOURCES = "hook_sources"
 DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                             f"{COLONNE_HOOK_SOURCES} JSONB")
-# L'effort de raisonnement que l'agent DÉCLARE (`runner_models.efforts_admis`), qui
-# l'emporte sur celui du catalogue : posée par la révision `20261209_0735_effort_agents`
-# ET par le démarrage, sous garde de catalogue — même DDL. NULL = celui du catalogue.
 # La configuration NON SECRÈTE de la porte d'un webhook (docs/runner-et-automatisations.md
 # §Toute source) : `{"params": {...}, "setup_until": "<iso>"}` — les paramètres de
 # signature d'un agent `hmac`, l'en-tête d'un agent `static_header`, la fin de la
@@ -47,6 +44,9 @@ DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXIS
 COLONNE_HOOK_AUTH_CONFIG = "hook_auth_config"
 DDL_COLONNE_HOOK_AUTH_CONFIG = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                                 f"{COLONNE_HOOK_AUTH_CONFIG} JSONB")
+# L'effort de raisonnement que l'agent DÉCLARE (`runner_models.efforts_admis`), qui
+# l'emporte sur celui du catalogue : posée par la révision `20261209_0735_effort_agents`
+# ET par le démarrage, sous garde de catalogue — même DDL. NULL = celui du catalogue.
 COLONNE_EFFORT = "effort"
 DDL_COLONNE_EFFORT = f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 # La date du dernier CHANGEMENT d'un agent — allumé, éteint, horaire, réglage, adresse,

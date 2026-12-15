@@ -294,6 +294,18 @@ class Prereglage:
         return self.schema in (NONE, QUERY_TOKEN) or self.rejouable
 
 
+#: L'identifiant de livraison des fournisseurs `hmac` qui n'en posent aucun en
+#: en-tête : le chemin, DANS le corps signé, lu seulement après la preuve — de quoi
+#: dédupliquer les livraisons (une retentative ne refait pas de déroulé).
+_CHEMINS_ID_HMAC = {
+    # https://docs.stripe.com/webhooks#handle-duplicate-events — l'`id` de
+    # l'événement (`evt_…`), le même à chaque retentative.
+    "stripe": "id",
+    # https://api.slack.com/apis/events-api#callback-field — `event_id`, unique par
+    # événement, le même à chaque retentative.
+    "slack_signature": "event_id",
+}
+
 PREREGLAGES: dict[str, Prereglage] = {p.nom: p for p in (
     Prereglage(BEARER, BEARER),
     Prereglage(STANDARD_WEBHOOKS, STANDARD_WEBHOOKS),
@@ -332,7 +344,8 @@ PREREGLAGES: dict[str, Prereglage] = {p.nom: p for p in (
     # Le schéma `hmac` : un fournisseur = un jeu de paramètres (`signature_hmac.
     # PRESETS`, chacun avec sa documentation), `hmac` = les paramètres de l'agent.
     Prereglage(HMAC, HMAC, secret_colle=True),
-    *(Prereglage(nom, HMAC, secret_colle=True, hmac=params)
+    *(Prereglage(nom, HMAC, secret_colle=True, hmac=params,
+                 chemin_id=_CHEMINS_ID_HMAC.get(nom))
       for nom, params in signature_hmac.PRESETS.items()),
     Prereglage(STATIC_HEADER, STATIC_HEADER),
     Prereglage(QUERY_TOKEN, QUERY_TOKEN),
@@ -991,6 +1004,12 @@ def _par_hmac(trigger_id: int, secret: Optional[str], corps: Any,
         raise
     verdict, externe = signature_hmac.verifier(cle, params, requete.entetes, requete.brut)
     del cle
+    chemin_id = prereglage(t.get("hook_auth")).chemin_id
+    if not externe and chemin_id and verdict == "ok":
+        # Sans en-tête d'identifiant (Stripe, Slack) : celui du corps SIGNÉ, lu
+        # seulement une fois la signature prouvée.
+        externe = _extraire(corps, chemin_id)
+    externe = externe[:_ID_MAX] if externe else None
     if verdict == "invalid":
         raise HookRefus(404, "hook_not_found", HOOK_INCONNU)
     if verdict == "stale":
@@ -999,9 +1018,9 @@ def _par_hmac(trigger_id: int, secret: Optional[str], corps: Any,
                            source=source, **({"external_id": externe} if externe else {}))
         raise HookRefus(
             400, "hook_stale_timestamp",
-            f"The signed timestamp is missing or more than {params.tolerance_s} s away "
-            "from our clock. A delivery is only accepted within that window: it cannot "
-            "be replayed later.")
+            f"The signed timestamp is unreadable or more than {params.tolerance_s} s "
+            "away from our clock. A delivery is only accepted within that window: it "
+            "cannot be replayed later.")
     _exiger_l_adresse(t, par_adresse_privee)
     return t, externe, corps
 

@@ -1797,6 +1797,12 @@ capacité REST `runner.trigger.hook_auth`, et rangés — non secrets — dans
   tout proxy — le journal d'accès d'uvicorn masque la valeur de `token` par son nom et
   Sentry ne reçoit pas la query de `/api/hooks/*`, mais ⚠️ le **reverse proxy** garde
   l'URL entière.
+- **Horodaté sans en-tête d'identifiant ⇒ identifiant lu dans le corps** : `stripe` et
+  `slack_signature` ne posent aucun identifiant de livraison en en-tête ; la
+  déduplication lit celui du corps SIGNÉ, après la preuve (`id` pour Stripe,
+  `event_id` pour Slack : `runner_hook._CHEMINS_ID_HMAC`, porté par `Prereglage.
+  chemin_id` comme pour `minari`). Une livraison déjà acceptée, reçue de nouveau dans
+  la fenêtre d'horodatage, ne refait donc pas de déroulé.
 - **`static_header` / `query_token` portent NOTRE porteur** (`Prereglage.
   porte_le_porteur`) : haché, comparé dans le WHERE (`trigger_par_secret(…, mode)`),
   `rotate_secret` marche, l'écran du porteur les sert (`_secret_par_lien.GENRES`). Le

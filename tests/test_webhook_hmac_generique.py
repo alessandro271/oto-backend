@@ -287,6 +287,50 @@ def test_route_github_mauvaise_signature_404_commun_rien_d_enfile(porte):
     assert porte["enfile"] is None and porte["livraisons"] == []
 
 
+# Slack, événement JSON (Events API), secret de l'exemple publié :
+# printf '%s' 'v0:1765800000:<corps>' | openssl dgst -sha256 -hmac '<secret>'
+SL_JSON = (b'{"type":"event_callback","team_id":"T1","event_id":"Ev01SYNTHETIC",'
+           b'"event_time":1765800000,"event":{"type":"app_mention","text":"hi"}}')
+SL_JSON_SIG = "v0=98486019b82bbd970314c0ab07753b9f037caed28b74cf477223d38870b36e2e"
+
+
+@pytest.mark.parametrize("nom,secret,brut,entetes,identifiant", [
+    ("stripe", ST_SECRET, ST_CORPS,
+     {"stripe-signature": f"t={MAINTENANT},v1={ST_SIG}"}, "evt_1"),
+    ("slack_signature", SL_SECRET, SL_JSON,
+     {"x-slack-signature": SL_JSON_SIG, "x-slack-request-timestamp": str(MAINTENANT)},
+     "Ev01SYNTHETIC"),
+])
+def test_route_sans_en_tete_d_identifiant_DEDUPLIQUE_par_le_corps(
+        porte, monkeypatch, nom, secret, brut, entetes, identifiant):
+    """Stripe et Slack ne posent aucun identifiant de livraison en en-tête : celui du
+    corps SIGNÉ le remplace. Un second envoi identique, dans la fenêtre, n'enfile
+    rien."""
+    monkeypatch.setattr(signature_hmac, "time",
+                        type("H", (), {"time": staticmethod(lambda: MAINTENANT)}))
+    monkeypatch.setattr(
+        runner_hook.db, "livraison_acceptee",
+        lambda c, t_, e: ({"job_id": 900} if ("queued", e) in porte["livraisons"]
+                          else None))
+    porte["t"].update(hook_auth=nom, secret=secret)
+    assert _tirer(entetes, brut)["job_id"] == 900
+    assert porte["livraisons"] == [("queued", identifiant)]
+    porte["enfile"] = None
+    out = _tirer(entetes, brut)
+    assert out["duplicate"] is True and out["job_id"] == 900
+    assert porte["enfile"] is None
+    assert porte["livraisons"] == [("queued", identifiant)]
+
+
+def test_route_l_identifiant_du_corps_n_est_pas_lu_sans_signature_VALIDE(porte, monkeypatch):
+    monkeypatch.setattr(signature_hmac, "time",
+                        type("H", (), {"time": staticmethod(lambda: MAINTENANT)}))
+    porte["t"].update(hook_auth="stripe", secret=ST_SECRET)
+    with pytest.raises(runner_hook.HookRefus) as e:
+        _tirer({"stripe-signature": f"t={MAINTENANT},v1={_faux(ST_SIG)}"}, ST_CORPS)
+    assert e.value.statut == 404 and porte["livraisons"] == []
+
+
 def test_route_hmac_DECRIT_s_ouvre_avec_les_parametres_de_l_agent(porte):
     porte["t"].update(hook_auth="hmac", hook_auth_config={
         "params": {"header": "x-my-signature", "prefix": "sha256="}})
