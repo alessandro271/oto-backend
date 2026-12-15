@@ -80,6 +80,9 @@ def _ddl() -> str:
     from oto_mcp.db.search import RANK_VECTOR_COLUMN
     pas.append("ALTER TABLE org_instructions ADD COLUMN IF NOT EXISTS "
                f"{RANK_VECTOR_COLUMN} tsvector")
+    # Et celles que posent les FRAGMENTS du schéma assemblé après coup (le drapeau
+    # d'indexation sémantique, `embeddings.INDEX_ELARGI`) : relevées sur le SQL servi.
+    pas += re.findall(r"ALTER TABLE org_instructions ADD COLUMN[^;]+", s)
     return creation + "".join(f"\n{q};" for q in pas)
 
 
