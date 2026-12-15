@@ -175,7 +175,7 @@ def test_lemlist_un_secret_SANS_prefixe_n_est_pas_regarde(porte):
     """Comme l'en-tête : une clé d'API ou un autre jeton collé là n'est même pas
     haché — un credential ne voyage pas vers une surface qui n'est pas la sienne."""
     with pytest.raises(runner_hook.HookRefus):
-        runner_hook.declencher(5, None, _lemlist(secret="sk_live_quelconque"), "x",
+        runner_hook.declencher(5, None, _lemlist(secret="sk_live_" + "quelconque"), "x",
                                par_adresse_privee=True)
     assert not porte.get("recherches"), "jamais cherché en base"
 

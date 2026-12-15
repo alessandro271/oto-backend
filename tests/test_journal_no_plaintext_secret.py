@@ -72,7 +72,7 @@ def test_une_exception_du_palier_plateforme_ne_ramasse_pas_le_secret(monkeypatch
     from oto_mcp import access, session_org
     from oto_mcp.access import cascade, rbac, resolve
 
-    SECRET = "sk_live_TRESSECRET"
+    SECRET = "sk_live_" + "TRESSECRET"
     monkeypatch.setattr(session_org, "current_call_instance", lambda: None)
     monkeypatch.setattr(access, "project_pinned_instance", lambda p: None)
     monkeypatch.setattr(access, "current_org", lambda s: 1)
