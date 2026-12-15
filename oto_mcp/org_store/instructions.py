@@ -370,8 +370,8 @@ def _write_version(conn, org_id: int, otype: str, oid: str, slug: str, *, versio
         """
         INSERT INTO org_instructions
             (org_id, owner_type, owner_id, slug, title, description, body_md, slots,
-             version, set_by, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+             version, set_by, updated_at, embed_dirty)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), TRUE)
         ON CONFLICT (owner_type, owner_id, slug) DO UPDATE SET
             title = EXCLUDED.title, description = EXCLUDED.description,
             body_md = EXCLUDED.body_md, slots = EXCLUDED.slots,

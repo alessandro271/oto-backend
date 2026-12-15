@@ -115,13 +115,14 @@ CREATE TABLE IF NOT EXISTS embed_consommation (
 # qu'il touche existent déjà).
 INDEX_ELARGI = """
 -- Drapeaux d'indexation. Défaut CONSTANT : catalogue seul, aucune réécriture (PG ≥ 11).
--- Procédures et profils : TRUE, les existants entrent dans la file du worker, qui les
--- draine SOUS son plafond du jour (petits textes, premier morceau seul). Textes de
--- fichier : FALSE, seule une extraction réussie le lève — aucun rattrapage.
+-- Défaut FALSE partout : AUCUN rattrapage de l'existant. Le drapeau ne se lève qu'à
+-- une écriture — version d'une procédure (`org_store.instructions._write_version`),
+-- fiche profil (`users.update_account_profile`), extraction réussie d'un fichier
+-- (`projects.save_extracted_text`) — et le worker le draine SOUS son plafond du jour.
 -- Pas d'index partiel : tables petites (procédures, profils), ou lue seulement sur
 -- extraction récente ; un CREATE INDEX au démarrage verrouillerait des tables servies.
-ALTER TABLE org_instructions ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE;
-ALTER TABLE user_account_profile ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE org_instructions ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE user_account_profile ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE project_file_texts ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Le vecteur de la fiche profil d'une personne — keyé par `sub` (la fiche n'a pas

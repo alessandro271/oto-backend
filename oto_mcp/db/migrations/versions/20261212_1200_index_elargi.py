@@ -12,9 +12,11 @@ CONSTANT, rangé au catalogue (PG ≥ 11), aucune réécriture. `lock_timeout` 5
 **Ordre avec le code : indifférent.** L'ancien code ignore les colonnes ; le nouveau
 démarre en posant le fragment avant de servir.
 
-**Dépense.** Procédures et profils existants entrent dans la file (`DEFAULT TRUE`) ;
-le worker les draine sous son plafond du jour, premier morceau seul. Les fichiers déjà
-extraits n'y entrent pas (`DEFAULT FALSE`).
+**Dépense.** Aucun rattrapage de l'existant : les trois drapeaux naissent à FALSE
+(`DEFAULT FALSE`). Seule une écriture les lève — nouvelle version d'une procédure,
+fiche profil créée ou modifiée, extraction réussie d'un fichier — et le worker draine
+sous son plafond du jour, premier morceau seul. La note personnelle suit la même règle
+(drapeau de `props`, levé par `set_init_guide_db`, hors du rattrapage de démarrage).
 
 Retour arrière : retire les colonnes et la table (les vecteurs de procédures et de
 fichiers restent dans `aux_embeddings`, inertes : plus aucune requête ne les lit).

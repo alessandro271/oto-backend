@@ -4,8 +4,8 @@
 
 Le démarrage pose le même fragment (`embeddings.INDEX_ELARGI`) : la révision doit le
 poser sur une base d'AVANT, ne rien faire sur une base que le démarrage a servie, et le
-retirer au retour arrière. Les procédures et fiches EXISTANTES entrent dans la file
-(défaut TRUE), les textes de fichier déjà extraits n'y entrent pas (défaut FALSE).
+retirer au retour arrière. AUCUN rattrapage : procédures, fiches et textes de fichier
+EXISTANTS n'entrent pas dans la file (défaut FALSE) — seule une écriture lève le drapeau.
 Joué sur une vraie base.
 """
 from __future__ import annotations
@@ -38,8 +38,8 @@ def _etat(dsn):
     return [(t, d) for t, d in cols], table[0]
 
 
-_POSE = ([("org_instructions", "true"), ("project_file_texts", "false"),
-          ("user_account_profile", "true")], True)
+_POSE = ([("org_instructions", "false"), ("project_file_texts", "false"),
+          ("user_account_profile", "false")], True)
 _ABSENT = ([], False)
 
 
@@ -67,9 +67,9 @@ def test_la_revision_pose_et_le_retour_arriere_retire(base_d_avant):
     command.upgrade(_alembic(), _REVISION)
     assert _etat(base_d_avant) == _POSE
     with psycopg.connect(base_d_avant) as c:
-        # Une fiche d'avant entre dans la file : le worker la draine sous son plafond.
+        # Une fiche d'avant N'entre PAS dans la file : aucun rattrapage de l'existant.
         assert c.execute("SELECT embed_dirty FROM user_account_profile "
-                         "WHERE sub = 'u-avant'").fetchone()[0] is True
+                         "WHERE sub = 'u-avant'").fetchone()[0] is False
     command.downgrade(_alembic(), _PRECEDENTE)
     assert _etat(base_d_avant) == _ABSENT
     command.upgrade(_alembic(), _REVISION)

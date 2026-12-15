@@ -55,9 +55,12 @@ NODE_INDEXABLE_SQL = f"(props->>'delivery' = 'on-demand' OR {NOTE_SQL})"
 # rouvrant jamais. Idempotent : une fois l'embedding posé, la ligne n'est plus
 # re-marquée. (Il suivait la recopie `guides`→`nodes`, retirée du démarrage le
 # 23/09/2026 avec la table elle-même — oto#239 ; il n'a plus d'ordre à respecter.)
+# ⚠️ Les guides on-demand SEULS, pas `NODE_INDEXABLE_SQL` : la note personnelle
+# n'entre dans la file qu'à son écriture (`set_init_guide_db`), aucun rattrapage des
+# notes d'avant l'index élargi.
 MARK_NODES_TO_EMBED_SQL = f"""
     UPDATE nodes SET props = props || '{{"embed_dirty": true}}'::jsonb
-     WHERE {NODE_INDEXABLE_SQL}
+     WHERE props->>'delivery' = 'on-demand'
        AND ({NODE_DIRTY_SQL}) IS NOT TRUE
        AND length(COALESCE(props->>'body_md', '')) > 0
        AND id NOT IN (SELECT ref FROM aux_embeddings WHERE kind = '{NODE_KIND}')

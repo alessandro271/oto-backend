@@ -241,6 +241,9 @@ def test_backfill_is_idempotent_and_scoped_to_the_new_keying():
     assert f"kind = '{A.NODE_KIND}'" in sql
     assert "IS NOT TRUE" in sql          # ne re-marque pas ce qui l'est déjà
     assert "props->>'delivery' = 'on-demand'" in sql
+    # La note personnelle (index élargi) n'est PAS rattrapée : elle n'entre dans la
+    # file qu'à son écriture (`set_init_guide_db`).
+    assert A.NOTE_SQL not in sql and "'init'" not in sql
 
 
 def test_the_legacy_table_appears_nowhere_in_the_search_module():

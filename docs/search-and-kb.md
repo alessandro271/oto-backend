@@ -170,11 +170,11 @@ pages relues. Le dashboard (REST) garde l'horodatage complet et `verified_at`.
 
 | genre | vecteur | file | périmètre de lecture |
 |---|---|---|---|
-| procédure | `aux_embeddings(kind='procedure', ref=org_instructions.id)` | `org_instructions.embed_dirty` (levé à chaque version) | = lexical : org active, vivante, hors `claude_md` — seules celles-ci sont payées |
+| procédure | `aux_embeddings(kind='procedure', ref=org_instructions.id)` | `org_instructions.embed_dirty` (levé à chaque version, création comprise) — **aucun rattrapage** des procédures d'avant | = lexical : org active, vivante, hors `claude_md` — seules celles-ci sont payées |
 | fichier | `aux_embeddings(kind='file', ref=project_files.id)` : nom + vitrine + début du texte | `project_file_texts.embed_dirty`, levé à une extraction **réussie** seulement — **aucun rattrapage** des fichiers extraits avant | projets accessibles |
 | source brute | `doc_embeddings` — **déjà** payées par le worker des pages, seule la lecture les ignorait | — | `kinds` qui demande `source` |
-| note personnelle | `aux_embeddings(kind='node')`, la couche `init` du palier `user` seule (`aux_embed.NOTE_SQL`) | `props.embed_dirty`, levé par `set_init_guide_db` | **sa propriétaire seule** |
-| fiche profil | `profile_embeddings(sub)`, CASCADE sur la fiche (effacement, bascule de compte) | `user_account_profile.embed_dirty` | **sa propriétaire seule** |
+| note personnelle | `aux_embeddings(kind='node')`, la couche `init` du palier `user` seule (`aux_embed.NOTE_SQL`) | `props.embed_dirty`, levé par `set_init_guide_db` — **aucun rattrapage** (hors de `MARK_NODES_TO_EMBED_SQL`) | **sa propriétaire seule** |
+| fiche profil | `profile_embeddings(sub)`, CASCADE sur la fiche (effacement, bascule de compte) | `user_account_profile.embed_dirty`, levé à chaque écriture de la fiche — **aucun rattrapage** | **sa propriétaire seule** |
 
 Toutes passent par le même worker, APRÈS les sources d'avant, sous le même plafond du
 jour, **premier morceau seul** (≤ 6 000 octets) : aucune ne peut faire exploser la
