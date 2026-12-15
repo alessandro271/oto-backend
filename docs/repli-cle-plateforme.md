@@ -118,7 +118,7 @@ clé, avec une clé de plateforme posée et accordée et un barème réel. Il li
   `platform`, fonction `messages:<modèle replié>`, rapproché du travail
   (`meta.runner_job_id`), et le solde de l'org débité d'autant — c'est ce que le
   commerce facture ;
-- au **relevé de la clé de plateforme** (`credits.jetons_du_jour`, ce que
+- au **relevé de la clé de plateforme** (`tours_en_jetons.jetons_du_jour`, ce que
   `platform_model_spend` rapproche de l'Admin API d'Anthropic, `anthropic_usage`) : les
   jetons sous le rang `platform` ;
 - à la **lentille `org.usage.tokens`** : le travail conclu, `paid_by = cle_plateforme`.

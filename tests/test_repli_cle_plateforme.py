@@ -664,8 +664,7 @@ def test_PREUVE_le_run_replie_est_compte_cle_plateforme_pour_l_org_du_travail(
       `platform_model_spend` lit) les compte sous le rang `platform` ;
     - la lentille `org.usage.tokens` lit le travail conclu `cle_plateforme` — sans que
       le worker l'ait déclaré : le payeur est celui que la PRISE a stampé."""
-    from oto_mcp import db
-    from oto_mcp.access import credits_tours as tours
+    from oto_mcp import db, tours_en_jetons
     from oto_mcp.capabilities import org_monitoring as OM
     from oto_mcp.capabilities import runner_jobs as RJ
     from oto_mcp.capabilities._types import ResolvedCtx
@@ -712,10 +711,8 @@ def test_PREUVE_le_run_replie_est_compte_cle_plateforme_pour_l_org_du_travail(
 
     # Le relevé de la clé de plateforme (ce que `platform_model_spend` rapproche de
     # l'Admin API d'Anthropic, `anthropic_usage`).
-    releve = db_credits.jetons_du_jour(tours.MODELE_CONNECTOR, tours.PREFIXE_DES_MODELES,
-                                       "platform", datetime.now(timezone.utc).date(),
-                                       tours.UNITES_DU_MODELE)
-    assert releve["messages:claude-sonnet-5-5"]["output_tokens"] >= 300
+    releve = tours_en_jetons.jetons_du_jour("platform", datetime.now(timezone.utc).date())
+    assert releve["claude-sonnet-5-5"]["output_tokens"] >= 300
 
     # La lentille d'usage : le travail conclu, payé par la clé de plateforme.
     lignes = [l for l in db.jetons_des_travaux(oid, 1)]
