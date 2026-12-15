@@ -1198,9 +1198,10 @@ def claim_next_job(org_id: Optional[int], worker_sub: str,
 #:   `_plateforme.repli.payeur` (`PAYEUR_CLE_ORG` | `PAYEUR_CLE_PLATEFORME`).
 #: ────────────────────────────────────────────────────────────────────────────
 
-#: QUI PAIE un repli, écrit dans `_plateforme.repli.payeur` à la prise — les mots
-#: mêmes du payeur d'un travail conclu (`result.paye_par`, `jetons_des_travaux`). Un
-#: repli pris avant le champ (sans `payeur`) se lit `PAYEUR_CLE_ORG` : c'était le seul.
+#: QUI PAIE un repli — les mots mêmes du payeur d'un travail conclu
+#: (`result.paye_par`, `jetons_des_travaux`). Seul `PAYEUR_CLE_PLATEFORME` s'écrit, dans
+#: `_plateforme.repli.payeur`, à la prise : un repli sans `payeur` (sur la clé de l'org,
+#: le stamp d'avant, inchangé) se lit `PAYEUR_CLE_ORG`.
 PAYEUR_CLE_ORG = "cle_org"
 PAYEUR_CLE_PLATEFORME = "cle_plateforme"
 PAYEURS_DE_REPLI = (PAYEUR_CLE_ORG, PAYEUR_CLE_PLATEFORME)
@@ -1553,8 +1554,9 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
     porteur (ou le pool) a pu redevenir servable, et une reconnexion gagne toujours
     contre un repli en cours de décision.
 
-    `payeur` (19/11/2026) : qui paiera le run replié, stampé dans `_plateforme.repli`.
-    Pour `PAYEUR_CLE_PLATEFORME`, le WHERE revérifie AUSSI ce que l'org a choisi —
+    `payeur` (19/11/2026) : qui paiera le run replié, stampé dans `_plateforme.repli`
+    seulement pour `PAYEUR_CLE_PLATEFORME` (un repli sur la clé de l'org garde le stamp
+    d'avant, sans `payeur`). Pour `PAYEUR_CLE_PLATEFORME`, le WHERE revérifie AUSSI ce que l'org a choisi —
     `repli_api` (ou le défaut de l'instance) et `repli_cle_plateforme` toujours
     ouverts, et toujours AUCUNE clé `to_family` déposée par elle : un admin qui referme
     le réglage, ou une org qui dépose sa clé, entre la lecture et la prise, gagne. La
@@ -1622,12 +1624,17 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
                               'mode', cible.mode, 'forfait', cible.forfait,
                               'reason', 'paused_limit',
                               'reset_at', to_jsonb(cible.reset_at),
-                              'payeur', %s::text,
                               'charge_avant', (
                                   SELECT COALESCE(jsonb_object_agg(k, v), '{{}}'::jsonb)
                                     FROM jsonb_each(cible.payload) AS e(k, v)
                                    WHERE k = ANY(%s::text[])),
-                              'at', to_jsonb(NOW())))
+                              'at', to_jsonb(NOW()))
+                          -- Le payeur ne s'écrit que pour la clé de PLATEFORME : un
+                          -- repli sur la clé de l'org garde le stamp d'avant, mot pour
+                          -- mot (sans `payeur`, il se lit `PAYEUR_CLE_ORG`).
+                          || CASE WHEN %s::text = '{PAYEUR_CLE_PLATEFORME}'
+                                  THEN jsonb_build_object('payeur', %s::text)
+                                  ELSE '{{}}'::jsonb END)
                    )
               FROM cible
              WHERE j.id = cible.id
@@ -1636,8 +1643,8 @@ def claim_fallback_job(job_id: int, worker_sub: str, to_model: str, to_family: s
             """,
             (to_family, job_id, payeur, repli_api_par_defaut(),
              worker_sub, int(lease_seconds), list(_CHARGE_DU_MODELE),
-             charge_apres, REPLI_MAX_TOKENS, to_model, to_family, payeur,
-             list(_CHARGE_DU_MODELE)),
+             charge_apres, REPLI_MAX_TOKENS, to_model, to_family,
+             list(_CHARGE_DU_MODELE), payeur, payeur),
         ).fetchone()
         row = dict(row) if row else None
         if row:
@@ -2509,7 +2516,8 @@ def jetons_des_travaux(org_id: int, jours: int) -> list[dict]:
     le serveur qui a choisi la clé et l'a remise (un repli que la remise n'a pas pu
     payer comme prévu est défait, et sa trace passe en `repli_defait`). Sans ça, le
     run qu'un abonnement épuisé a déplacé sur la clé de plateforme ne se lirait
-    `cle_plateforme` que si le worker le disait.
+    `cle_plateforme` que si le worker le disait. Seul ce payeur-là se stampe : sans
+    lui (repli sur la clé de l'org, ou aucun repli), la lecture est celle d'avant.
 
     ⚠️ Un poste non déclaré n'est PAS un zéro (`runner_fleets` lit de même). Le CASE
     ne somme que les nombres ; `non_mesures` compte les travaux dont l'entrée ou la

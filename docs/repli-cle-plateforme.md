@@ -28,7 +28,7 @@ de l'org du travail, comme n'importe quel travail servi sur cette clé
 
 | porte | qui la tient | fermée |
 | --- | --- | --- |
-| `OTO_REPLI_CLE_PLATEFORME_PERMIS` | l'instance | le réglage ne s'ouvre pas (409), un réglage ouvert est ignoré |
+| `OTO_REPLI_CLE_PLATEFORME_PERMIS` | l'instance | rien de neuf n'est servi (routes non montées), un réglage ouvert est ignoré |
 | `repli_api` (ou `OTO_REPLI_API_PAR_DEFAUT`) | l'org | rien ne replie, quel que soit le payeur |
 | `repli_cle_plateforme` | l'org (org_admin) | sans clé d'org, le travail attend, comme avant |
 
@@ -130,15 +130,19 @@ avant la déclaration du worker : c'est le serveur qui a choisi la clé et l'a r
 
 ## Surfaces
 
-- REST : `GET /api/orgs/{id}/model-subscriptions/{family}` rend `platform_key_fallback`,
-  `platform_key_fallback_permitted`, `platform_key_fallback_set_by`,
-  `platform_key_fallback_set_at` (le réglage TEL QU'IL EST, même si l'instance ne le
-  permet plus : l'écran dit les deux). `PUT …/{family}/platform-key-fallback`
-  `{"platform_key_fallback": true|false}`, org_admin ; `true` refusé
-  `409 platform_key_fallback_not_permitted` sur une instance qui ne le permet pas, `false`
-  toujours accepté.
-- MCP : `oto_org_settings domain=model_subscriptions platform_key_fallback=true|false`,
-  seul dans son appel (`one_setting_per_call`).
+- REST seulement, et seulement sur une instance qui le PERMET (`Capability.gate`, lu
+  au démarrage) : `GET /api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback`
+  (membre) rend `platform_key_fallback`, `platform_key_fallback_set_by`,
+  `platform_key_fallback_set_at` ; `PUT …/{family}/platform-key-fallback`
+  `{"platform_key_fallback": true|false}` (org_admin) le règle et rend la même chose.
+- Ailleurs, **rien de neuf n'est servi** : ni route (404, comme une route absente), ni
+  schéma OpenAPI, ni champ dans `GET …/model-subscriptions/{family}`, ni option ou texte
+  dans `oto_org_settings` (la console ne le porte sur aucune instance), et les
+  descriptions de `api_fallback` sont celles d'avant, mot pour mot. Une instance qui
+  le referme sans redémarrer : les routes encore montées répondent 404, sans rien lire
+  ni écrire.
+- Le stamp d'un repli sur la clé de l'org est celui d'avant : seul un repli sur la clé
+  de plateforme écrit `_plateforme.repli.payeur`.
 - Diagnostic d'une péremption (`_abonnement.raison_de_peremption`, pool au plafond) : sur
   une instance qui le permet, et sans clé d'org, le texte dit si le repli sur la clé de
   plateforme était fermé, ou ouvert sans avoir servi à temps (un repli en vol par

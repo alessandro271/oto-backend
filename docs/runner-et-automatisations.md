@@ -2929,10 +2929,12 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   clé de plateforme est la clé PARTAGÉE accordée à l'org, refacturée tour par tour à ses
   crédits (`meter_usage`), jamais la clé d'environnement du worker ; sans accord, sans
   prix du modèle replié au barème, ou pour une org qui règle les crédits de chaque
-  personne, le travail attend. Le payeur s'écrit dans `_plateforme.repli.payeur` (`cle_org` |
-  `cle_plateforme`), et la remise sert ce payeur ou défait le repli — jamais rien
-  d'autre. `oto_org_settings domain=model_subscriptions platform_key_fallback=true|false`,
-  ou `PUT /api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback`. Révision
+  personne, le travail attend. Un repli sur la clé de plateforme s'écrit
+  `_plateforme.repli.payeur = cle_plateforme` (sans ce champ, un repli est payé par la
+  clé de l'org), et la remise sert ce payeur ou défait le repli — jamais rien
+  d'autre. Réglé par `GET|PUT /api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback`,
+  routes montées seulement sur une instance qui le permet (ailleurs, rien de neuf n'est
+  servi). Révision
   `20261212_1500_repli_plateforme`. Détail, bornes et preuve de facturation :
   `docs/repli-cle-plateforme.md`.
 - **L'org le CHOISIT** : colonne `org_model_subscription_modes.repli_api`. Sans

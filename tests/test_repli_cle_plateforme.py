@@ -170,6 +170,11 @@ def _etat(job_id):
                                  "FROM runner_jobs WHERE id = %s", (job_id,)).fetchone())
 
 
+def _payeur(job_id):
+    from oto_mcp import db
+    return db.payeur_du_repli(_etat(job_id)["payload"]["_plateforme"]["repli"])
+
+
 def _attend(job_id):
     """Le travail ATTEND : en file, jamais pris, jamais arrêté, sa charge intacte."""
     e = _etat(job_id)
@@ -400,7 +405,8 @@ def test_une_org_qui_a_sa_cle_paie_sur_sa_cle(cle_de_plateforme):
     assert job["model_key"] == "sk-ant-api03-de-l-org"
     assert "meter_usage" not in job, "sa clé ne se refacture pas"
     plateforme = _etat(jid)["payload"]["_plateforme"]
-    assert plateforme["repli"]["payeur"] == "cle_org"
+    assert "payeur" not in plateforme["repli"], "le stamp d'avant, inchangé"
+    assert _payeur(jid) == "cle_org"
     assert "cle_partagee" not in plateforme
 
 
@@ -597,7 +603,7 @@ def test_une_cle_deposee_depuis_la_prise_DEFAIT_le_repli(cle_de_plateforme):
         conn.execute("UPDATE runner_jobs SET due_at = NOW() WHERE id = %s", (jid,))
     rejoue = _reserver([oid])
     assert rejoue["id"] == jid and rejoue["model_key"] == "sk-ant-api03-de-l-org"
-    assert _etat(jid)["payload"]["_plateforme"]["repli"]["payeur"] == "cle_org"
+    assert _payeur(jid) == "cle_org"
 
 
 @pytest.mark.parametrize("kw, mot", [({"metre": False}, "mesure"),
@@ -724,7 +730,8 @@ def test_PREUVE_le_run_replie_est_compte_cle_plateforme_pour_l_org_du_travail(
 
 
 def test_un_repli_sur_la_cle_de_l_org_se_lit_cle_org_a_la_lentille(cle_de_plateforme):
-    """Le même stamp, l'autre payeur : sa clé, rien au grand livre."""
+    """L'autre payeur : sa clé, rien au grand livre ; la lentille lit ce que le worker
+    déclare, comme avant le repli sur la clé de plateforme."""
     from oto_mcp import db
     from oto_mcp.capabilities import runner_jobs as RJ
     from oto_mcp.capabilities._types import ResolvedCtx
@@ -738,7 +745,8 @@ def test_un_repli_sur_la_cle_de_l_org_se_lit_cle_org_a_la_lentille(cle_de_platef
     assert _reserver([oid])["id"] == jid
     RJ._jobs(ResolvedCtx(sub=_WORKER, org_id=None, platform_worker=True),
              RJ.JobsInput(op="complete", job_id=jid, ok=True,
-                          result={"usage_input": 10, "usage_output": 5}))
+                          result={"usage_input": 10, "usage_output": 5,
+                                  "paye_par": "cle_org"}))
 
     assert [l["paye_par"] for l in db.jetons_des_travaux(oid, 1)] == ["cle_org"]
     with _connect() as conn:
@@ -791,3 +799,52 @@ def test_le_reglage_ne_touche_pas_au_repli_api_deja_regle(live):
 
     ligne = P.get_mode(oid, _F)
     assert (ligne["repli_api"], ligne["repli_cle_plateforme"]) == (False, False)
+
+
+# ── interrupteur ÉTEINT : le repli sur la clé de l'org, tel qu'avant ─────────
+
+#: Les clés du stamp d'un repli sur la clé de l'org AVANT le repli sur la clé de
+#: plateforme : ni plus, ni moins.
+_STAMP_D_AVANT = {"from_model", "from_family", "to_model", "to_family", "mode", "forfait",
+                  "reason", "reset_at", "charge_avant", "at"}
+
+
+@pytest.mark.parametrize("permis_valeur", [None, "1"])
+def test_un_repli_sur_la_cle_de_l_org_garde_le_stamp_d_avant(cle_de_plateforme, permis,
+                                                              permis_valeur):
+    """Interrupteur éteint comme allumé : le repli sur la clé de l'org n'écrit rien de
+    neuf dans la charge du travail."""
+    permis(permis_valeur)
+    n = _nom()
+    oid = _org(n, f"{n}-dem", plateforme=False)
+    _abonne(f"{n}-dem")
+    jid = _travail(oid, f"{n}-dem")
+    _cle_org(oid)
+
+    assert _reserver([oid])["id"] == jid
+    assert set(_etat(jid)["payload"]["_plateforme"]["repli"]) == _STAMP_D_AVANT
+
+
+@pytest.mark.parametrize("declare", [None, "cle_org", "abonnement"])
+def test_interrupteur_eteint_la_lentille_lit_ce_que_le_worker_declare(cle_de_plateforme,
+                                                                      permis, declare):
+    """Interrupteur éteint, la lentille de jetons sert exactement ce qu'elle servait :
+    le payeur que le worker a déclaré (`result.paye_par`), rien que le repli imposerait."""
+    from oto_mcp import db
+    from oto_mcp.capabilities import runner_jobs as RJ
+    from oto_mcp.capabilities._types import ResolvedCtx
+    permis(None)
+    n = _nom()
+    oid = _org(n, f"{n}-dem")
+    _abonne(f"{n}-dem")
+    jid = _travail(oid, f"{n}-dem")
+    _cle_org(oid)
+
+    assert _reserver([oid])["id"] == jid
+    RJ._jobs(ResolvedCtx(sub=_WORKER, org_id=None, platform_worker=True),
+             RJ.JobsInput(op="complete", job_id=jid, ok=True,
+                          result={"usage_input": 10, "usage_output": 5,
+                                  **({"paye_par": declare} if declare else {})}))
+
+    assert [l["paye_par"] for l in db.jetons_des_travaux(oid, 1)] == [declare]
+
