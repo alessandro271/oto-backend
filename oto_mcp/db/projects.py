@@ -2052,14 +2052,17 @@ def save_extracted_text(file_id: int, *, status: str, text: str = "",
     compteur qui borne la reprise d'un échec imprévu."""
     with _connect() as conn:
         conn.execute(
+            # `embed_dirty` : une extraction RÉUSSIE entre dans la file d'indexation
+            # sémantique (premier morceau seul, `aux_embed.list_dirty_files`).
             "INSERT INTO project_file_texts "
-            "  (file_id, status, extracted_text, pages, detail) "
-            "VALUES (%s, %s, %s, %s, %s) "
+            "  (file_id, status, extracted_text, pages, detail, embed_dirty) "
+            "VALUES (%s, %s, %s, %s, %s, %s = 'ok') "
             "ON CONFLICT (file_id) DO UPDATE SET "
             "  status = EXCLUDED.status, extracted_text = EXCLUDED.extracted_text, "
             "  pages = EXCLUDED.pages, detail = EXCLUDED.detail, "
-            "  attempts = project_file_texts.attempts + 1, extracted_at = NOW()",
-            (file_id, status, text, pages, detail),
+            "  attempts = project_file_texts.attempts + 1, extracted_at = NOW(), "
+            "  embed_dirty = EXCLUDED.embed_dirty",
+            (file_id, status, text, pages, detail, status),
         )
         from .search import stamp_rank_vector
         stamp_rank_vector(conn, "project_file_texts", "file_id = %s", (file_id,))

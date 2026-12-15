@@ -621,6 +621,11 @@ def set_init_guide_db(scope: str, owner_id: str, slug: str,
             return None
         _garder_si_remplace(conn, avant, dict(row), "init", reason, edited_by)
         _maintain_projections(conn, row, (body_md or "") if body_md != previous_body else None)
+        if scope == "user" and body_md != previous_body:
+            # La note personnelle est indexée (cherchable par sa propriétaire seule,
+            # `aux_embed.NOTE_SQL`) ; les readmes d'org/équipe/plateforme ne le sont pas.
+            conn.execute("UPDATE nodes SET props = props || '{\"embed_dirty\": true}'::jsonb "
+                         "WHERE id = %s", (row["id"],))
         return {**dict(row), "previous_rev": previous_rev}
 
 

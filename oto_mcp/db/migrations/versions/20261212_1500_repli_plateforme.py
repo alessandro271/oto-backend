@@ -23,7 +23,7 @@ Retour arrière : retire les colonnes (le réglage des orgs qui l'avaient ouvert
 leurs travaux au plafond sans clé d'org attendent de nouveau la réinitialisation).
 
 Révision : 20261212_1500_repli_plateforme
-Précédente : 20261210_1910_lect_sans_truncate
+Précédente : 20261212_1200_index_elargi
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from alembic import op
 from oto_mcp.db.schema.runs import MODEL_SUBSCRIPTION_REPLI_PLATEFORME
 
 revision = "20261212_1500_repli_plateforme"
-down_revision = "20261210_1910_lect_sans_truncate"
+down_revision = "20261212_1200_index_elargi"
 branch_labels = None
 depends_on = None
 

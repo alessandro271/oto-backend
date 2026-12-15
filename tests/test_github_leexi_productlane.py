@@ -697,3 +697,46 @@ def test_source_url_annoncee_trop_lourde_est_refusee_sans_commit(reseau):
         _call("github", "github_files", op="write", owner="o", repo="r",
               path="a.png", message="m", source_url="https://cdn.example.com/big.png")
     assert _puts(reseau) == []
+
+
+# --- leexi op='get' : sans la transcription mot à mot par défaut (#2435) -------------
+
+_APPEL = {"data": {"uuid": "c-1", "title": "Démo",
+                   "simple_transcript": [{"speaker": 0, "text": "Bonjour."}],
+                   "transcript": [{"word": "Bonjour.", "start": 0.1, "end": 0.6}]}}
+
+
+def test_leexi_get_laisse_la_transcription_mot_a_mot_par_defaut():
+    with _with("oto.tools.leexi.client.LeexiClient", _Fake(retour=_APPEL)):
+        out = _call("leexi", "leexi_calls", op="get", call_uuid="c-1")
+    appel = out["data"]
+    assert "transcript" not in appel
+    assert appel["simple_transcript"] == _APPEL["data"]["simple_transcript"]
+    assert out["projection"]["omitted"] == ["transcript"]
+    assert "with_word_transcript" in out["projection"]["hint"]
+
+
+def test_leexi_get_sert_les_mots_sur_demande():
+    with _with("oto.tools.leexi.client.LeexiClient", _Fake(retour=_APPEL)):
+        out = _call("leexi", "leexi_calls", op="get", call_uuid="c-1",
+                    with_word_transcript=True)
+    assert out == _APPEL
+
+
+def test_leexi_get_a_plat_aussi():
+    from oto_mcp.tools.leexi import _sans_transcript_mots
+    plat = dict(_APPEL["data"])
+    out = _sans_transcript_mots(plat)
+    assert "transcript" not in out and out["uuid"] == "c-1"
+    assert "transcript" in plat, "l'original n'est pas modifié"
+    assert _sans_transcript_mots({"data": {"uuid": "x"}}) == {"data": {"uuid": "x"}}
+
+
+@pytest.mark.parametrize("paragraphes", ["absent", None, [], ""])
+def test_leexi_get_garde_les_mots_sans_paragraphes(paragraphes):
+    appel = {"uuid": "c-2", "transcript": [{"word": "Bonjour.", "start": 0.1, "end": 0.6}]}
+    if paragraphes != "absent":
+        appel["simple_transcript"] = paragraphes
+    with _with("oto.tools.leexi.client.LeexiClient", _Fake(retour={"data": appel})):
+        out = _call("leexi", "leexi_calls", op="get", call_uuid="c-2")
+    assert out == {"data": appel}, "sans paragraphes, les mots sont le seul texte"

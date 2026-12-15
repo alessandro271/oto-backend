@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 RACINE = Path(__file__).resolve().parent.parent
-_PRECEDENTE = "20261210_1910_lect_sans_truncate"
+_PRECEDENTE = "20261212_1200_index_elargi"
 _REVISION = "20261212_1500_repli_plateforme"
 _COLONNES = ("repli_cle_plateforme", "repli_cle_plateforme_by", "repli_cle_plateforme_at")
 
