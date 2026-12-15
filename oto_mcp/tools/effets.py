@@ -1738,6 +1738,88 @@ PAS_UN_LOT: dict[str, str] = {
 }
 
 
+# --- the calls that spend ---------------------------------------------------------------
+
+#: The calls that SPEND — the provider's credits, or money — by tool: `None` for every
+#: call of a tool without `op`, else its paid ops (`"op op …"`). A paid call keeps the
+#: class of its verb in a recipe (`recipes/effets.classer`): `EFFETS` never loosens it,
+#: so it stays a declared write, never played in a test run, counted in `max_writes`.
+#: `tests/test_effets_declares.py` keeps it complete against the tools that note billed
+#: units (`resolve_api_key(…, units=…)`, `note_call_trace(units=… | quantity=…)`).
+PAYANTES: dict[str, Optional[str]] = {
+    # actors run at the provider, billed per run (`tools/apify.py`)
+    "apify_google_maps_places": None,
+    "apify_google_maps_reviews": None,
+    "apify_indeed_jobs": None,
+    "apify_linkedin_companies": None,
+    "apify_linkedin_company_employees": None,
+    "apify_linkedin_jobs": None,
+    "apify_linkedin_posts": None,
+    "apify_linkedin_profiles": None,
+    "apify_run": None,
+    "apify_run_sync": None,
+    "apify_website_contacts": None,
+    "apify_website_crawl": None,
+    "apify_welcome_to_the_jungle_jobs": None,
+    # matching and reveals consume Apollo credits
+    "apollo_bulk_match": None,
+    "apollo_match_person": None,
+    "apollo_reveal_phone": None,
+    "apollo_reveal_phone_result": None,
+    # billed per byte scanned
+    "bigquery_query": None,
+    "cloro_ask": None,
+    "cloro_google": "serp news",
+    # a reveal or an enrichment consumes Cognism credits; a search is a free preview
+    "cognism_enrich_account": None,
+    "cognism_enrich_contact": None,
+    "cognism_redeem": "contact account",
+    "elevenlabs_act": "create_speech create_music create_sound create_voice_design "
+                      "create_transcript",
+    "firecrawl_crawl": None,
+    "firecrawl_extract": None,
+    "firecrawl_map": None,
+    "firecrawl_scrape": None,
+    "firecrawl_search": None,
+    # Forager's price list (`tools/forager.FORAGER_CREDITS`): `*_totals` are free
+    "forager_job_post": "search",
+    "forager_organization": "search website",
+    "forager_person": "detail work_emails personal_emails phone_numbers reverse_by_email "
+                      "reverse_by_phone role_search",
+    "fullenrich_enrich_linkedin": None,
+    "fullenrich_result": None,
+    "gemini_image_act": "create_image",
+    "higgsfield_act": "create_generation",
+    "hunter_domain_search": None,
+    "hunter_email_finder": None,
+    "hunter_email_verify": None,
+    # its real upstream cost, in micro-dollars (`tools/jev.py`)
+    "jev_ask": None,
+    "jev_items": None,
+    "kaspr_enrich_linkedin": None,
+    "monid_run": None,
+    # via a paid third-party gateway (`providers/reddit.py`)
+    "reddit_post": None,
+    "reddit_search": None,
+    "reddit_search_subreddits": None,
+    "reddit_subreddit": None,
+    "searchapi_search": None,
+    "serpapi_google_finance": None,
+    "serpapi_google_flights": None,
+    "serpapi_google_hotels": None,
+    "serpapi_google_trends": None,
+    "serpapi_jobs": "search details",
+    "serpapi_search": None,
+    "tavily_crawl": None,
+    "tavily_extract": None,
+    "tavily_map": None,
+    "tavily_search": None,
+    "transcription_create": None,
+    "zerobounce_verify_batch": None,
+    "zerobounce_verify_email": None,
+}
+
+
 # --- reading it -------------------------------------------------------------------------
 
 def classes_par_op(outil: str) -> dict[Optional[str], str]:
@@ -1748,6 +1830,15 @@ def classes_par_op(outil: str) -> dict[Optional[str], str]:
     if isinstance(decl, str):
         return {None: decl}
     return {op: classe for classe, ops in decl.items() for op in ops.split()}
+
+
+def payante(outil: str, op: Optional[str]) -> bool:
+    """Does this call spend (`PAYANTES`)? A tool declared by op, called without one: yes
+    as soon as one of its ops does — a doubt is never free."""
+    if outil not in PAYANTES:
+        return False
+    ops = PAYANTES[outil]
+    return ops is None or op is None or op in ops.split()
 
 
 def lot(outil: str, op: Optional[str]) -> Optional[Lot]:

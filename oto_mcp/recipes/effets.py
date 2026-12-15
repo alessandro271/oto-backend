@@ -46,24 +46,23 @@ def verbe(outil: str, op: Optional[str]) -> str:
     return (texte or "").split("_", 1)[0].lower()
 
 
-def payant(outil: str) -> bool:
-    """L'outil est-il dans le périmètre PAYANT déclaré (`access/credits.perimetre`) ? Un
-    appel qui dépense des crédits garde la classe de son verbe : jamais joué en épreuve,
-    compté dans `max_writes`, quoi qu'`EFFETS` en dise."""
-    from ..access import credits
-    return outil in credits.perimetre()
+def payant(outil: str, op: Optional[str]) -> bool:
+    """L'appel dépense-t-il (`tools/effets.PAYANTES`) ? Un appel payant garde la classe de
+    son verbe : jamais joué en épreuve, compté dans `max_writes`, quoi qu'`EFFETS` en dise."""
+    from ..tools import effets as effets_declares
+    return effets_declares.payante(outil, op)
 
 
 def _lit_selon_effets(outil: str, op: Optional[str]) -> bool:
     """`tools/effets.EFFETS` déclare-t-il cet appel LECTEUR ? Un outil déclaré entier, appelé
     sans op ; ou l'op d'un outil multiplexé quand elle est déclarée. Une op non déclarée, une
     op passée à un outil déclaré entier, un outil jugé sur ses arguments (`JUGES`) ou un
-    outil payant (`payant`) : non."""
+    appel payant (`payant`) : non."""
     from ..tools import effets as effets_declares
     if outil in effets_declares.JUGES:
         # Sa classe dépend des ARGUMENTS (`urba_reglement` `ingest=true` écrit) : le verbe.
         return False
-    if payant(outil):
+    if payant(outil, op):
         return False
     try:
         par_op = effets_declares.classes_par_op(outil)
@@ -100,7 +99,7 @@ def classer(outil: str, op: Optional[str]) -> str:
     sert pas lève. Sinon le verbe, que `tools/effets.EFFETS` (relu op par op en revue) ne
     peut qu'ASSOUPLIR : une op qu'il déclare `lire` lit (#2449 : `minari_analytics` op
     `users`) ; il ne rend jamais une op plus stricte que son verbe, et n'assouplit jamais
-    un outil payant (`payant`)."""
+    un appel payant (`payant`)."""
     from ..connectors import descriptions
     decrite = descriptions.classe_d_un_appel(outil, op)
     if decrite is not None:
