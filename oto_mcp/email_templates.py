@@ -693,63 +693,71 @@ def send_org_erasure_confirm_email(to: str, *, org_name: str, confirm_url: str,
     """Le destinataire est le TITULAIRE (créateur admin, sinon l'admin le plus ancien),
     pas forcément celui qui a demandé : le mail dit qu'une demande existe, jamais « vous
     avez demandé ». Le bouton ouvre une page où l'on se connecte, relit et tape le nom :
-    il ne supprime rien au clic, d'où « Vérifier et confirmer »."""
+    il ne supprime rien au clic, d'où « vérifier et confirmer ». Seuls partent les comptes
+    des membres sans autre org (`effacement.perimetre`) : celui du titulaire est donc
+    annoncé sous condition. L'annulation passe par les réglages de l'org (`op=cancel`,
+    un admin), pendant le délai qui court depuis la confirmation. Voix funnel dans les
+    deux langues : vouvoiement/« you » + minuscules."""
     m = _charte.marque(brand)
     locale = locale or m.langue or None
     org = _email._esc(org_name)
     nom = _email._esc(m.nom)
     if locale == "en":
-        subject = f"Confirm the permanent deletion of {org_name}"
-        preheader = "Nothing is deleted until you confirm."
-        demande = (f"We received a request to permanently delete the workspace "
+        subject = f"confirm the permanent deletion of {org_name}"
+        preheader = "nothing is deleted until you confirm."
+        demande = (f"we received a request to permanently delete the organization "
                    f"<strong>{org}</strong> and its data from {nom}."
                    if par_operateur else
-                   f"An administrator of <strong>{org}</strong> asked to permanently "
-                   f"delete the workspace and its data from {nom}.")
+                   f"an administrator of <strong>{org}</strong> asked to permanently "
+                   f"delete the organization and its data from {nom}.")
         contenu = (
             f'<p style="{_charte.PARA}">{demande}</p>'
-            f'<p style="{_charte.PARA}">To go ahead, sign in with this email address, '
+            f'<p style="{_charte.PARA}">to go ahead, sign in with this email address, '
             "review what will be deleted, then confirm.</p>"
-            + _email._bouton(confirm_url, "Review and confirm", brand)
-            + f'<p style="{_charte.PARA}"><strong>What happens next</strong></p>'
+            + _email._bouton(confirm_url, "review and confirm", brand)
+            + f'<p style="{_charte.PARA}"><strong>what happens next</strong></p>'
             + _puces([
-                "As soon as you confirm, the workspace is suspended: nobody can access it.",
+                "as soon as you confirm, the organization is suspended: nobody can access "
+                "it.",
                 f"{delai_jours} days later it is permanently deleted: projects, tables, "
-                "agents, connected accounts, files and history, plus the login accounts of "
-                "members who belong to no other workspace, yours included. This cannot be "
-                "undone.",
-                "Invoices already issued are kept for the period required by law.",
+                "processes, agents, connected accounts, files and history, plus the login "
+                "accounts of members who belong to no other organization, yours too if it "
+                "belongs to no other organization. This cannot be undone.",
+                "invoices already issued are kept for the period required by law.",
             ])
-            + f'<p style="{_charte.PARA}">Changed your mind? Reply to this email within '
-            f"those {delai_jours} days and we will cancel the deletion.</p>"
-            f'<p style="{_charte.PARA}">Not expecting this? Ignore this email: nothing '
+            + f'<p style="{_charte.PARA}">changed your mind? an administrator can cancel '
+            "the deletion from the organization settings, within "
+            f"{delai_jours} days of your confirmation.</p>"
+            f'<p style="{_charte.PARA}">not expecting this? ignore this email: nothing '
             "is deleted without your confirmation, and the link expires in 72 hours.</p>")
     else:
-        subject = f"Confirmez la suppression définitive de {org_name}"
-        preheader = "Rien n'est supprimé tant que vous n'avez pas confirmé."
-        demande = (f"Nous avons reçu une demande de suppression définitive de "
+        subject = f"confirmez la suppression définitive de {org_name}"
+        preheader = "rien n'est supprimé tant que vous n'avez pas confirmé."
+        demande = (f"nous avons reçu une demande de suppression définitive de "
                    f"l'organisation <strong>{org}</strong> et de ses données sur {nom}."
                    if par_operateur else
-                   f"Un administrateur de <strong>{org}</strong> a demandé la suppression "
+                   f"un administrateur de <strong>{org}</strong> a demandé la suppression "
                    f"définitive de l'organisation et de ses données sur {nom}.")
         contenu = (
             f'<p style="{_charte.PARA}">{demande}</p>'
-            f'<p style="{_charte.PARA}">Pour la lancer, connectez-vous avec cette adresse, '
+            f'<p style="{_charte.PARA}">pour la lancer, connectez-vous avec cette adresse, '
             "vérifiez ce qui sera supprimé, puis confirmez.</p>"
-            + _email._bouton(confirm_url, "Vérifier et confirmer", brand)
-            + f'<p style="{_charte.PARA}"><strong>Ce qui se passe ensuite</strong></p>'
+            + _email._bouton(confirm_url, "vérifier et confirmer", brand)
+            + f'<p style="{_charte.PARA}"><strong>ce qui se passe ensuite</strong></p>'
             + _puces([
-                "Dès votre confirmation, l'organisation est suspendue : plus personne n'y "
+                "dès votre confirmation, l'organisation est suspendue : plus personne n'y "
                 "a accès.",
                 f"{delai_jours} jours plus tard, elle est supprimée définitivement : "
-                "projets, tableaux, agents, comptes connectés, fichiers et historique, "
-                "ainsi que les comptes des membres sans autre organisation, le vôtre "
-                "compris. C'est irréversible.",
-                "Les factures déjà émises sont conservées le temps imposé par la loi.",
+                "projets, tableaux, processus, agents, comptes connectés, fichiers et "
+                "historique, ainsi que les comptes des membres sans autre organisation, y "
+                "compris le vôtre s'il n'appartient à aucune autre organisation. C'est "
+                "irréversible.",
+                "les factures déjà émises sont conservées le temps imposé par la loi.",
             ])
-            + f'<p style="{_charte.PARA}">Vous changez d\'avis ? Répondez à ce mail pendant '
-            f"ces {delai_jours} jours et nous annulerons la suppression.</p>"
-            f'<p style="{_charte.PARA}">Vous n\'attendiez pas ce mail ? Ignorez-le : '
+            + f'<p style="{_charte.PARA}">vous changez d\'avis ? un administrateur peut '
+            "annuler l'effacement depuis les réglages de l'organisation, dans les "
+            f"{delai_jours} jours qui suivent votre confirmation.</p>"
+            f'<p style="{_charte.PARA}">vous n\'attendiez pas ce mail ? ignorez-le : '
             "rien n'est supprimé sans votre confirmation, et le lien expire dans "
             "72 heures.</p>")
     return _envoyer(m, to, subject, _charte.page(
@@ -763,18 +771,18 @@ def send_org_erasure_done_email(to: str, *, org_name: str | None, brand: str | N
     locale = locale or m.langue or None
     org = _email._esc(org_name or "")
     if locale == "en":
-        subject = f"{org_name or 'Your workspace'} has been deleted"
-        contenu = (f'<p style="{_charte.PARA}">The workspace <strong>{org}</strong> and its '
+        subject = f"{org_name or 'your organization'} has been deleted"
+        contenu = (f'<p style="{_charte.PARA}">the organization <strong>{org}</strong> and its '
                    f"data have been permanently deleted from {_email._esc(m.nom)}. Invoices "
                    "already issued are kept for the period required by law.</p>"
-                   f'<p style="{_charte.PARA_FIN}">This is the last email you will receive '
+                   f'<p style="{_charte.PARA_FIN}">this is the last email you will receive '
                    "about it.</p>")
     else:
-        subject = f"{org_name or 'Votre organisation'} a été supprimée"
-        contenu = (f'<p style="{_charte.PARA}">L\'organisation <strong>{org}</strong> et ses '
+        subject = f"{org_name or 'votre organisation'} a été supprimée"
+        contenu = (f'<p style="{_charte.PARA}">l\'organisation <strong>{org}</strong> et ses '
                    f"données ont été définitivement supprimées de {_email._esc(m.nom)}. Les "
                    "factures déjà émises sont conservées le temps que la loi impose.</p>"
-                   f'<p style="{_charte.PARA_FIN}">C\'est le dernier mail que vous recevrez à '
+                   f'<p style="{_charte.PARA_FIN}">c\'est le dernier mail que vous recevrez à '
                    "son sujet.</p>")
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=subject,
