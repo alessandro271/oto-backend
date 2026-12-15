@@ -96,9 +96,18 @@ def test_chaque_preregle_nomme_un_schema_CONNU():
     # par `/api/hooks/{id}`.
     connus = {runner_hook.BEARER, runner_hook.STANDARD_WEBHOOKS,
               runner_hook.BODY_SECRET, runner_hook.NONE, runner_hook.SLACK,
-              runner_hook.HMAC_CORPS}
+              runner_hook.HMAC_CORPS, runner_hook.HMAC, runner_hook.STATIC_HEADER,
+              runner_hook.QUERY_TOKEN}
     for p in runner_hook.PREREGLAGES.values():
         assert p.schema in connus, p
+        if p.schema == runner_hook.HMAC:
+            # Un fournisseur = des PARAMÈTRES (`signature_hmac.PRESETS`) ; `hmac` seul
+            # n'en porte pas : ce sont ceux de l'agent. Le secret vient de la source.
+            assert (p.hmac is None) == (p.nom == runner_hook.HMAC), p
+            assert p.secret_colle and p.secret_de_la_source, p
+            # Sans horodatage signé, rejouable : plafond exigé.
+            if p.hmac is not None:
+                assert p.exige_un_plafond == (not p.hmac.horodatee), p
         if p.schema == runner_hook.BODY_SECRET:
             assert p.champ_secret, f"{p.nom} : un body_secret sans champ n'ouvre rien"
         if p.schema == runner_hook.HMAC_CORPS:

@@ -33,6 +33,8 @@ _ACCEPTEES = {"queued", "delayed"}
 _GENRE = {
     "bearer": "Token in the Authorization header",
     "body_secret": "Token in the message's `secret` field",
+    "static_header": "Token in a header the sending app lets you name",
+    "query_token": "Token in the address, as `?token=`",
 }
 
 # Fixed words only on a refusal: the id came from the model.

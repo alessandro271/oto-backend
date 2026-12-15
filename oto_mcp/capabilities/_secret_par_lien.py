@@ -34,6 +34,8 @@ from ._types import ResolvedCtx
 GENRES = {
     "bearer": "bearer token (the sender sends it in an `Authorization: Bearer` header)",
     "body_secret": "token the sender puts in each message, as a top-level `secret` field",
+    "static_header": "token the sender sends in a header named on the agent's page",
+    "query_token": "token the sender appends to the address, as `?token=` (weakest)",
 }
 
 NOTE = ("The token was NOT returned to you: an AI never holds a webhook's token. Send "

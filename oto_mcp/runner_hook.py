@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
-from . import db, org_suspension, procedure_retiree, runner_models
+from . import db, org_suspension, procedure_retiree, runner_models, signature_hmac
 from .capabilities import _instruction, _limites_du_run, _modele, _projet_de_l_agent
 from .journal_erreurs import type_de
 
@@ -180,6 +180,27 @@ MINARI = "minari"
 #: Slack — `/api/hooks/{id}` ne l'ouvre jamais : aucune preuve de `_sans_signature`
 #: ne trouve un agent de ce préréglage (garde SQL sur `hook_auth`).
 SLACK = "slack"
+#: Le schéma « HMAC décrit par des paramètres » (15/12/2026, `signature_hmac`) :
+#: l'en-tête, l'algorithme, l'encodage, le préfixe, le message signé, l'horodatage et
+#: l'identifiant de livraison sont des DONNÉES — celles d'un fournisseur connu
+#: (`github`, `stripe`, `slack_signature`, `shopify`) ou celles que le propriétaire
+#: déclare (`hmac`, rangées dans `runner_triggers.hook_auth_config`). Aucune source
+#: n'y a de code à elle. Le secret est celui que la SOURCE affiche, collé, chiffré.
+HMAC = "hmac"
+#: NOTRE porteur `otoh_`, dans un en-tête au nom choisi par le propriétaire
+#: (`X-Api-Key`…) : pour une source qui sait poser un en-tête fixe mais pas
+#: `Authorization: Bearer`.
+STATIC_HEADER = "static_header"
+#: NOTRE porteur `otoh_` dans la QUERY de l'adresse (`?token=otoh_…`) : pour une
+#: source qui ne sait que recopier une URL. ⚠️ La plus faible des preuves : une URL
+#: se journalise chez la source et chez tout proxy (le nôtre compris) — d'où le
+#: plafond journalier exigé.
+QUERY_TOKEN = "query_token"
+#: Le nom de la clé de query qui porte le jeton — FIXE, et choisi parce que le journal
+#: d'accès masque déjà sa valeur par son nom (`journal_secrets.CLES_DE_REQUETE_SECRETES`).
+CLE_JETON_DE_REQUETE = "token"
+#: L'en-tête de `static_header` quand le propriétaire n'en nomme pas.
+ENTETE_STATIQUE_DEFAUT = "x-webhook-token"
 
 
 # ── Les PRÉRÉGLAGES de fournisseur (06/10/2026) ─────────────────────────────────
@@ -237,17 +258,32 @@ class Prereglage:
     tolerance_s: Optional[int] = None
     statut_accepte: int = 202
     secret_colle: bool = False
+    #: Schéma `hmac` : les paramètres du fournisseur (`signature_hmac.PRESETS`), ou
+    #: None pour `hmac` lui-même — ceux que le propriétaire a déclarés sur l'agent.
+    hmac: Optional[signature_hmac.ParametresHmac] = None
 
     @property
     def porte_le_porteur(self) -> bool:
-        """Ce préréglage s'ouvre-t-il avec NOTRE `otoh_` (en-tête ou corps) ?"""
-        return self.schema in (BEARER, BODY_SECRET)
+        """Ce préréglage s'ouvre-t-il avec NOTRE `otoh_` (en-tête, corps ou query) ?"""
+        return self.schema in (BEARER, BODY_SECRET, STATIC_HEADER, QUERY_TOKEN)
+
+    @property
+    def secret_de_la_source(self) -> bool:
+        """Le secret est-il celui que la SOURCE fabrique, COLLÉ par le propriétaire
+        (stocké chiffré) ? C'est sur ces préréglages-là que la fenêtre d'installation
+        a un sens : la source envoie souvent un essai AVANT de montrer son secret."""
+        return (self.schema in (STANDARD_WEBHOOKS, HMAC)
+                or (self.schema == HMAC_CORPS and self.secret_colle))
 
     @property
     def rejouable(self) -> bool:
         """Une livraison capturée se rejoue-t-elle ? Un `hmac_body` sans horodatage
         signé (Minari) : la signature reste bonne indéfiniment, seule la déduplication
-        par identifiant la borne, et pas pour tous les événements."""
+        par identifiant la borne, et pas pour tous les événements. Un `hmac` dont les
+        paramètres ne datent rien (GitHub, Shopify), pareil. `hmac` lui-même dépend
+        de ce que l'agent déclare : `exige_un_plafond(nom, params)`."""
+        if self.schema == HMAC:
+            return self.hmac is not None and not self.hmac.horodatee
         return self.schema == HMAC_CORPS and not self.chemin_horodatage
 
     @property
@@ -255,7 +291,7 @@ class Prereglage:
         """Un agent sur ce préréglage doit-il porter un `max_per_day` ? Sans preuve
         (`none`), quiconque voit l'adresse déclenche ; rejouable, quiconque a capturé
         un corps signé. Dans les deux cas, la dépense doit avoir un fond."""
-        return self.schema == NONE or self.rejouable
+        return self.schema in (NONE, QUERY_TOKEN) or self.rejouable
 
 
 PREREGLAGES: dict[str, Prereglage] = {p.nom: p for p in (
@@ -293,6 +329,13 @@ PREREGLAGES: dict[str, Prereglage] = {p.nom: p for p in (
     # https://api.minari.ai/docs/openapi.json (« Webhooks »)
     Prereglage(MINARI, HMAC_CORPS, entete_signature="x-webhook-signature",
                encodage="hex", chemin_id="call.call_id", secret_colle=True),
+    # Le schéma `hmac` : un fournisseur = un jeu de paramètres (`signature_hmac.
+    # PRESETS`, chacun avec sa documentation), `hmac` = les paramètres de l'agent.
+    Prereglage(HMAC, HMAC, secret_colle=True),
+    *(Prereglage(nom, HMAC, secret_colle=True, hmac=params)
+      for nom, params in signature_hmac.PRESETS.items()),
+    Prereglage(STATIC_HEADER, STATIC_HEADER),
+    Prereglage(QUERY_TOKEN, QUERY_TOKEN),
 )}
 HOOK_AUTHS = tuple(PREREGLAGES)
 
@@ -311,6 +354,58 @@ PLAFOND_SANS_PREUVE_DEFAUT = 100
 def prereglage(nom: Optional[str]) -> Prereglage:
     """Le préréglage d'un agent ; inconnu → le porteur (le comportement d'avant)."""
     return PREREGLAGES.get(nom or BEARER) or PREREGLAGES[BEARER]
+
+
+#: Les préréglages dont le secret vient de la SOURCE (fenêtre d'installation admise).
+SECRETS_DE_LA_SOURCE = tuple(p.nom for p in PREREGLAGES.values() if p.secret_de_la_source)
+#: Les préréglages du schéma `hmac` — ceux que la route juge par `_par_hmac`.
+PREREGLAGES_HMAC = tuple(p.nom for p in PREREGLAGES.values() if p.schema == HMAC)
+
+
+def config_du_hook(t: dict) -> dict:
+    """La configuration NON SECRÈTE de la porte d'un agent (`hook_auth_config`) :
+    `{"params": {...}, "setup_until": "<iso>"}`, `{}` si rien n'est posé."""
+    c = t.get("hook_auth_config")
+    if isinstance(c, str):
+        try:
+            c = json.loads(c)
+        except ValueError:
+            return {}
+    return c if isinstance(c, dict) else {}
+
+
+def parametres_hmac(t: dict) -> Optional[signature_hmac.ParametresHmac]:
+    """Les paramètres de signature d'un agent du schéma `hmac` : ceux du
+    fournisseur, sinon ceux que l'agent porte. None si rien de valide n'est posé —
+    la route refuse alors tout (le même 404), jamais un repli."""
+    p = prereglage(t.get("hook_auth"))
+    if p.schema != HMAC:
+        return None
+    if p.hmac is not None:
+        return p.hmac
+    try:
+        return signature_hmac.depuis_dict(config_du_hook(t).get("params"))
+    except signature_hmac.ParametresInvalides:
+        return None
+
+
+def exige_un_plafond(nom: Optional[str], params: Optional[dict] = None) -> bool:
+    """`Prereglage.exige_un_plafond`, plus le cas de `hmac` : ses paramètres (ceux
+    que l'agent déclare) disent s'il date ses livraisons. Des paramètres absents ou
+    illisibles se jugent au plus prudent : plafond exigé."""
+    p = prereglage(nom)
+    if p.schema == HMAC and p.hmac is None:
+        try:
+            return not signature_hmac.depuis_dict(params).horodatee
+        except signature_hmac.ParametresInvalides:
+            return True
+    return p.exige_un_plafond
+
+
+def entete_statique(t: dict) -> str:
+    """L'en-tête qu'attend un agent `static_header` (en minuscules)."""
+    nom = (config_du_hook(t).get("params") or {}).get("header")
+    return (nom or ENTETE_STATIQUE_DEFAUT).lower()
 
 
 def secret_du_corps(p: Prereglage, corps: Any) -> Optional[str]:
@@ -686,12 +781,54 @@ def _exiger_l_adresse(t: dict, par_adresse_privee: bool) -> None:
         raise HookRefus(404, "hook_not_found", HOOK_INCONNU)
 
 
+@dataclass(frozen=True)
+class RequeteRecue:
+    """Ce que la route sait de la requête, pour les preuves que l'AGENT décrit
+    (schéma `hmac`, `static_header`, `query_token`) : l'en-tête à lire n'est connu
+    qu'une fois l'agent lu. `entetes` est insensible à la casse (`Headers` de
+    Starlette, ou un dict aux clés en minuscules) ; `brut` les octets REÇUS ;
+    `jeton_requete` la valeur de `?token=`."""
+    entetes: Any
+    brut: bytes
+    jeton_requete: Optional[str] = None
+
+
+class _EnInstallation(Exception):
+    """L'agent est en fenêtre d'installation et la livraison n'a prouvé RIEN d'autre :
+    `declencher` répond un accusé de réception, sans enfiler (`_ping_d_installation`)."""
+
+    def __init__(self, t: dict):
+        super().__init__("setup ping")
+        self.t = t
+
+
+#: Combien d'en-têtes porteurs d'un `otoh_` sont essayés pour `static_header` : une
+#: requête n'en porte qu'un ; au-delà, c'est un balayage, pas une source.
+_ENTETES_ESSAYES_MAX = 4
+
+
+def _entetes_porteurs(entetes: Any) -> list[tuple[str, str]]:
+    """Les `(nom, valeur)` des en-têtes (hors `Authorization`, qui est au porteur) dont
+    la valeur est un `otoh_` — candidats d'un agent `static_header`."""
+    try:
+        paires = list(entetes.items())
+    except AttributeError:
+        return []
+    out = []
+    for nom, valeur in paires:
+        v = (valeur or "").strip()
+        if nom.lower() != "authorization" and v.startswith(HOOK_SECRET_PREFIX):
+            out.append((nom.lower(), v))
+    return out[:_ENTETES_ESSAYES_MAX]
+
+
 def _authentifier(trigger_id: int, secret: Optional[str],
                   signature: Optional[SignatureRecue],
                   source: Optional[str],
                   par_adresse_privee: bool = False,
                   corps: Any = None,
-                  signatures_corps: Optional[dict] = None
+                  signatures_corps: Optional[dict] = None,
+                  requete: Optional[RequeteRecue] = None
                   ) -> tuple[dict, Optional[str], Any]:
     """Le déclencheur que CETTE preuve ouvre, ou un refus. Rend
     `(déclencheur, identifiant de livraison ou None, corps à transmettre)`.
@@ -716,6 +853,10 @@ def _authentifier(trigger_id: int, secret: Optional[str],
     `signatures_corps` : les signatures `hmac_body` relevées par la route
     (`signatures_du_corps`), jugées APRÈS Standard Webhooks et AVANT les preuves non
     signées — chacune ne trouve que les agents de SON préréglage (garde SQL).
+
+    `requete` : de quoi juger les preuves que l'AGENT décrit (schéma `hmac`, puis
+    `static_header`, `query_token`, et la fenêtre d'installation). Absente (appel
+    hors route), ces étapes sont sautées : le comportement d'avant.
     """
     if signature is not None:
         t = db.trigger_signe(trigger_id)
@@ -730,7 +871,7 @@ def _authentifier(trigger_id: int, secret: Optional[str],
             # les autres preuves décident — et rien de la signature n'est retenu.
             return _par_signature_du_corps(trigger_id, secret, corps,
                                            par_adresse_privee, source,
-                                           signatures_corps)
+                                           signatures_corps, requete)
         try:
             cle = _dechiffrer_secret_de_signature(trigger_id, enveloppe)
         except Exception:  # noqa: BLE001 — journalisé, et c'est une panne de NOTRE côté
@@ -762,12 +903,13 @@ def _authentifier(trigger_id: int, secret: Optional[str],
         # passer une livraison pour le doublon d'une autre.
         return t, signature.msg_id[:_ID_MAX], corps
     return _par_signature_du_corps(trigger_id, secret, corps, par_adresse_privee,
-                                   source, signatures_corps)
+                                   source, signatures_corps, requete)
 
 
 def _par_signature_du_corps(trigger_id: int, secret: Optional[str], corps: Any,
                             par_adresse_privee: bool, source: Optional[str],
-                            signatures_corps: Optional[dict]
+                            signatures_corps: Optional[dict],
+                            requete: Optional[RequeteRecue] = None
                             ) -> tuple[dict, Optional[str], Any]:
     """Les signatures `hmac_body` (Linear…), puis — aucune n'ouvrant l'agent — les
     preuves non signées (`_sans_signature`).
@@ -818,18 +960,68 @@ def _par_signature_du_corps(trigger_id: int, secret: Optional[str], corps: Any,
         # d'être prouvées : rejouer ce corps sous un autre identifiant n'est
         # possible que dans la fenêtre (`tolerance_s`), comme un porteur fuité.
         return t, externe, corps
-    return _sans_signature(trigger_id, secret, corps, par_adresse_privee)
+    return _par_hmac(trigger_id, secret, corps, par_adresse_privee, source, requete)
+
+
+def _par_hmac(trigger_id: int, secret: Optional[str], corps: Any,
+              par_adresse_privee: bool, source: Optional[str],
+              requete: Optional[RequeteRecue]) -> tuple[dict, Optional[str], Any]:
+    """Le schéma `hmac` : la signature que décrivent les PARAMÈTRES de l'agent — ceux
+    d'un fournisseur (`signature_hmac.PRESETS`) ou ceux qu'il porte (`hmac`). Aucune
+    source n'a de code ici.
+
+    Même discipline que les autres signatures : l'agent est trouvé par son id ET un
+    préréglage `hmac` (garde SQL), un calcul leurre est fait quand rien ne
+    correspond, le même 404 pour une signature fausse, un `stale` nommé seulement
+    pour une signature VALIDE. Un agent `hmac` sans secret (fenêtre d'installation)
+    ou aux paramètres illisibles ne s'ouvre par aucune signature."""
+    if requete is None:
+        return _sans_signature(trigger_id, secret, corps, par_adresse_privee)
+    t = db.trigger_hmac(trigger_id, PREREGLAGES_HMAC)
+    enveloppe = (t or {}).get("hook_signing_secret_enc")
+    params = parametres_hmac(t) if t else None
+    if not t or not enveloppe or params is None:
+        signature_hmac.verifier(_SECRET_LEURRE, signature_hmac.STANDARD_WEBHOOKS,
+                                requete.entetes, requete.brut)
+        return _sans_signature(trigger_id, secret, corps, par_adresse_privee, requete)
+    try:
+        cle = _dechiffrer_secret_de_signature(trigger_id, enveloppe)
+    except Exception:  # noqa: BLE001 — journalisé, et c'est une panne de NOTRE côté
+        logger.exception("webhook %s : secret de signature indéchiffrable", trigger_id)
+        raise
+    verdict, externe = signature_hmac.verifier(cle, params, requete.entetes, requete.brut)
+    del cle
+    if verdict == "invalid":
+        raise HookRefus(404, "hook_not_found", HOOK_INCONNU)
+    if verdict == "stale":
+        with db._connect() as conn:
+            db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_STALE,
+                           source=source, **({"external_id": externe} if externe else {}))
+        raise HookRefus(
+            400, "hook_stale_timestamp",
+            f"The signed timestamp is missing or more than {params.tolerance_s} s away "
+            "from our clock. A delivery is only accepted within that window: it cannot "
+            "be replayed later.")
+    _exiger_l_adresse(t, par_adresse_privee)
+    return t, externe, corps
 
 
 def _sans_signature(trigger_id: int, secret: Optional[str], corps: Any,
-                    par_adresse_privee: bool) -> tuple[dict, Optional[str], Any]:
+                    par_adresse_privee: bool,
+                    requete: Optional[RequeteRecue] = None
+                    ) -> tuple[dict, Optional[str], Any]:
     """Les preuves NON signées, de la plus forte à la plus faible — chacune ne
     trouve QUE les agents de son préréglage (garde SQL), donc l'ordre n'ouvre
     jamais un agent par une preuve qu'il n'a pas choisie.
 
     1. le porteur en EN-TÊTE ;
     2. le porteur renvoyé dans le CORPS (préréglages `body_secret`) ;
-    3. RIEN — seulement par l'adresse privée, sur un agent qui l'a choisi.
+    3. le porteur dans un en-tête NOMMÉ par l'agent (`static_header`), puis dans la
+       query (`query_token`) — seulement depuis la route (`requete`) ;
+    4. RIEN — seulement par l'adresse privée, sur un agent qui l'a choisi ;
+    5. la fenêtre d'INSTALLATION — seulement par l'adresse privée, sur un agent dont
+       le secret de la source n'est pas encore collé : un accusé de réception, aucun
+       travail (`_EnInstallation`).
     """
     if secret:
         t = db.trigger_par_secret(trigger_id, hacher(secret))
@@ -845,6 +1037,20 @@ def _sans_signature(trigger_id: int, secret: Optional[str], corps: Any,
             _exiger_l_adresse(t, par_adresse_privee)
             externe = _extraire(corps, p.chemin_id) if p.chemin_id else None
             return t, (externe[:_ID_MAX] if externe else None), corps_sans_secret(p, corps)
+    if requete is not None:
+        for nom, valeur in _entetes_porteurs(requete.entetes):
+            t = db.trigger_par_secret(trigger_id, hacher(valeur), STATIC_HEADER)
+            # Le bon jeton dans un AUTRE en-tête que celui que l'agent a déclaré
+            # n'ouvre pas : c'est la porte choisie par son propriétaire.
+            if t and hmac.compare_digest(entete_statique(t), nom):
+                _exiger_l_adresse(t, par_adresse_privee)
+                return t, None, corps
+        jeton = (requete.jeton_requete or "").strip()
+        if jeton.startswith(HOOK_SECRET_PREFIX):
+            t = db.trigger_par_secret(trigger_id, hacher(jeton), QUERY_TOKEN)
+            if t:
+                _exiger_l_adresse(t, par_adresse_privee)
+                return t, None, corps
     if par_adresse_privee:
         # ⚠️ JAMAIS par l'id numérique : il se parcourt (`/1`, `/2`…), et sans
         # preuve, l'adresse est le seul secret. La garde est AUSSI en SQL
@@ -852,6 +1058,10 @@ def _sans_signature(trigger_id: int, secret: Optional[str], corps: Any,
         t = db.trigger_sans_preuve(trigger_id)
         if t:
             return t, None, corps
+        if requete is not None:
+            t = db.trigger_en_installation(trigger_id, SECRETS_DE_LA_SOURCE)
+            if t:
+                raise _EnInstallation(t)
     # ⚠️ MÊME refus qu'un id inconnu, et c'est délibéré : distinguer les cas
     # ferait de cette route un oracle sur les déclencheurs qui existent. Le
     # propriétaire, lui, voit `refused_secret` sur son écran — mais seulement si
@@ -870,7 +1080,8 @@ def declencher(trigger_id: int, secret: Optional[str], corps: Any,
                source: Optional[str] = None, *,
                signature: Optional[SignatureRecue] = None,
                par_adresse_privee: bool = False,
-               signatures_corps: Optional[dict] = None) -> dict:
+               signatures_corps: Optional[dict] = None,
+               requete: Optional[RequeteRecue] = None) -> dict:
     """LE geste : vérifier, lisser, enfiler. Rend ce que la route sérialise.
 
     Synchrone À DESSEIN — la route l'appelle dans un fil séparé (`run_in_threadpool`).
@@ -886,11 +1097,36 @@ def declencher(trigger_id: int, secret: Optional[str], corps: Any,
     # L'identifiant de livraison que la source déclare (signé, ou lu dans le corps
     # d'une source qui a prouvé détenir le secret), et le corps AMPUTÉ du secret
     # qu'il portait éventuellement.
-    t, externe, corps = _authentifier(trigger_id, secret, signature, source,
-                                      par_adresse_privee, corps=corps,
-                                      signatures_corps=signatures_corps)
+    try:
+        t, externe, corps = _authentifier(trigger_id, secret, signature, source,
+                                          par_adresse_privee, corps=corps,
+                                          signatures_corps=signatures_corps,
+                                          requete=requete)
+    except _EnInstallation as e:
+        return _ping_d_installation(e.t, source)
     rendu = Acceptee(enfiler(t, externe, source, corps=corps))
     rendu.statut_http = prereglage(t.get("hook_auth")).statut_accepte
+    return rendu
+
+
+def _ping_d_installation(t: dict, source: Optional[str]) -> dict:
+    """L'ESSAI d'une source pendant la fenêtre d'installation : 200, RIEN d'enfilé.
+
+    Beaucoup de sources envoient un essai à la création du webhook, AVANT de montrer
+    leur secret de signature — et désactivent le webhook si l'essai est refusé.
+    Pendant la fenêtre que le propriétaire a ouverte (courte, `setup_window_minutes`),
+    l'adresse privée de l'agent répond donc 200 à ce qui ne prouve rien d'autre.
+    ⚠️ Jamais un run sur une livraison non vérifiée : l'agent ne part pas, la
+    livraison est journalisée `setup_ping` (le propriétaire voit que la source est
+    branchée) et rien de son corps n'est gardé. Le secret collé ferme la fenêtre."""
+    with db._connect() as conn:
+        db.enregistrer(conn, t["id"], t["org_id"], db.SETUP_PING, source=source)
+    logger.info("webhook %s (org %s) : essai reçu pendant la fenêtre d'installation — "
+                "rien d'enfilé", t["id"], t["org_id"])
+    rendu = Acceptee({"ok": True, "setup": True, "job_id": None, "trigger_id": t["id"],
+                      "detail": "Setup ping received. Nothing runs until the agent's "
+                                "signing secret is set."})
+    rendu.statut_http = 200
     return rendu
 
 
