@@ -165,10 +165,10 @@ def test_la_redaction_tourne_avant(monkeypatch):
 
 
 def _rejoint(valeur):
-    """Le JSON d'origine : chaque `{"_note": …, "_morceaux": [...]}` recollé."""
+    """Le JSON d'origine : chaque `{"_hint": …, "_chunks": [...]}` recollé."""
     if isinstance(valeur, dict):
-        if list(valeur) == [une_fiche_par_ligne.CLE_NOTE, une_fiche_par_ligne.CLE_MORCEAUX]:
-            assert valeur[une_fiche_par_ligne.CLE_NOTE] == une_fiche_par_ligne.NOTE_MORCEAUX
+        if list(valeur) == [une_fiche_par_ligne.CLE_INDICE, une_fiche_par_ligne.CLE_MORCEAUX]:
+            assert valeur[une_fiche_par_ligne.CLE_INDICE] == une_fiche_par_ligne.INDICE_MORCEAUX
             return "".join(valeur[une_fiche_par_ligne.CLE_MORCEAUX])
         return {c: _rejoint(v) for c, v in valeur.items()}
     if isinstance(valeur, list):
@@ -191,7 +191,7 @@ def test_une_chaine_de_130k_se_sert_en_morceaux_un_par_ligne_sans_perte():
     assert len(lignes) >= 130_000 // une_fiche_par_ligne.MORCEAU
     assert max(len(ligne) for ligne in lignes) <= une_fiche_par_ligne.MORCEAU + 10
     parse = json.loads(texte)
-    morceaux = parse["content"]["_morceaux"]
+    morceaux = parse["content"]["_chunks"]
     assert all(len(m) <= une_fiche_par_ligne.MORCEAU for m in morceaux)
     assert all(m.endswith(" ") for m in morceaux[:-1]), "coupé sur une espace"
     assert _rejoint(parse) == charge
@@ -242,7 +242,7 @@ def test_des_lignes_dont_une_cellule_de_63k_se_lisent_ligne_a_ligne():
     assert not err
     lignes = texte.splitlines()
     assert max(len(ligne) for ligne in lignes) <= une_fiche_par_ligne.MORCEAU + 100
-    assert une_fiche_par_ligne.NOTE_MORCEAUX in texte, "le lecteur sait qu'il faut recoller"
+    assert une_fiche_par_ligne.INDICE_MORCEAUX in texte, "le lecteur sait qu'il faut recoller"
     parse = json.loads(texte)
-    assert "".join(parse["rows"][17]["notes"]["_morceaux"]) == cellule
+    assert "".join(parse["rows"][17]["notes"]["_chunks"]) == cellule
     assert _rejoint(parse) == charge
