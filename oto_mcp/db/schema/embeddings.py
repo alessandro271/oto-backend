@@ -73,3 +73,68 @@ CREATE TABLE IF NOT EXISTS datastore_row_embeddings (
 CREATE INDEX IF NOT EXISTS idx_datastore_row_embeddings_hnsw
     ON datastore_row_embeddings USING hnsw (embedding halfvec_cosine_ops);
 """
+
+# La file d'indexation : réservations, échecs, consommation du jour — fragment séparé :
+# la révision Alembic `20261123_1433_embed_file` l'exécute tel quel (une seule écriture
+# du DDL), et le démarrage d'une base neuve le pose avec le reste.
+EMBED_FILE = """
+-- L'état d'une source dans la file d'indexation (`embed_worker`), keyée comme le worker
+-- la nomme : `source` = 'doc' | 'brief' | 'node' | 'row', `ref` = son identifiant en
+-- texte ('<ns_id>/<row_id>' pour une ligne). Une ligne n'existe que pour une source
+-- réservée ou en échec ; un succès l'efface.
+-- `bail_jusqu_a` : réservation d'un processus — une source sous bail n'est prise par
+-- aucun autre. `tentatives` : échecs passagers d'affilée sur le texte `sha` ; au-delà
+-- de la borne du worker, la source sort de la file. `echec_raison` non NULL : la
+-- source est sortie de la file en échec (son drapeau d'indexation baissé), avec la
+-- réponse du fournisseur ; une nouvelle écriture de la source la remet dans la file.
+CREATE TABLE IF NOT EXISTS embed_sources (
+    source TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    bail_jusqu_a TIMESTAMPTZ,
+    sha TEXT,
+    tentatives INTEGER NOT NULL DEFAULT 0,
+    echec_raison TEXT,
+    echec_at TIMESTAMPTZ,
+    PRIMARY KEY (source, ref)
+);
+
+-- Les tokens d'embedding facturés par jour (UTC) à CETTE instance, tels que le
+-- fournisseur les compte (`usage.prompt_tokens`). Le worker s'arrête pour la journée
+-- au plafond (`OTO_EMBED_PLAFOND_TOKENS_JOUR`) ; `plafond_atteint_at` le dit, et sa
+-- pose (une seule fois par jour) déclenche l'alerte d'équipe.
+CREATE TABLE IF NOT EXISTS embed_consommation (
+    jour DATE PRIMARY KEY,
+    tokens BIGINT NOT NULL DEFAULT 0,
+    plafond_atteint_at TIMESTAMPTZ
+);
+"""
+
+# L'index sémantique élargi (12/12/2026) : procédures, fichiers, note et profil — fragment
+# séparé : la révision Alembic `20261212_1200_index_elargi` l'exécute tel quel, et le
+# démarrage d'une base neuve le pose avec le reste (en fin d'assemblage : les tables
+# qu'il touche existent déjà).
+INDEX_ELARGI = """
+-- Drapeaux d'indexation. Défaut CONSTANT : catalogue seul, aucune réécriture (PG ≥ 11).
+-- Défaut FALSE partout : AUCUN rattrapage de l'existant. Le drapeau ne se lève qu'à
+-- une écriture — version d'une procédure (`org_store.instructions._write_version`),
+-- fiche profil (`users.update_account_profile`), extraction réussie d'un fichier
+-- (`projects.save_extracted_text`) — et le worker le draine SOUS son plafond du jour.
+-- Pas d'index partiel : tables petites (procédures, profils), ou lue seulement sur
+-- extraction récente ; un CREATE INDEX au démarrage verrouillerait des tables servies.
+ALTER TABLE org_instructions ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE user_account_profile ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE project_file_texts ADD COLUMN IF NOT EXISTS embed_dirty BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Le vecteur de la fiche profil d'une personne — keyé par `sub` (la fiche n'a pas
+-- d'id numérique). CASCADE : la fiche effacée emporte son vecteur, et la bascule de
+-- compte (`users.merge`, qui réécrit `sub`) le suit. Pas de HNSW : on ne lit jamais
+-- que la ligne de l'appelant.
+CREATE TABLE IF NOT EXISTS profile_embeddings (
+    sub TEXT PRIMARY KEY REFERENCES user_account_profile(sub)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    content_sha TEXT NOT NULL,
+    embedding halfvec(1024) NOT NULL,
+    model TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""

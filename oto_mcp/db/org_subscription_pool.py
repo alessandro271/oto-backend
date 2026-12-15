@@ -232,7 +232,10 @@ def set_repli_cle_plateforme(org_id: int, famille: str, actif: bool,
 #:   plafond, la règle d'OTO-130 à l'identique ;
 #: - `plafond_ou_deconnexion` : AUSSI un abonnement déconnecté ou à reconnecter — celui du
 #:   demandeur, ou tous les prêteurs du pool (`runner_jobs._jointures_de_repli`).
-#: Il ne choisit ni le repli (`repli_api` reste la porte) ni le payeur.
+#: Il ne choisit ni le repli (`repli_api` reste la porte) ni le payeur. ⚠️ Il n'existe
+#: que sur une instance qui permet le repli sur la clé de plateforme
+#: (`repli_cle_plateforme_permis`, décision du 15/12/2026) : ailleurs, ni sa route ne
+#: l'écrit, ni le repli ne le lit.
 REPLI_AU_PLAFOND = "plafond"
 REPLI_AUSSI_DECONNECTE = "plafond_ou_deconnexion"
 REPLI_QUAND = (REPLI_AU_PLAFOND, REPLI_AUSSI_DECONNECTE)
@@ -246,7 +249,9 @@ def set_repli_quand(org_id: int, famille: str, quand: str, par: Optional[str]) -
     ⚠️ Une ligne qui NAÎT ici n'a rien choisi du repli API ni du mode, comme
     `set_repli_cle_plateforme` : `mode` NULL (le pool continue de compléter) et
     `repli_api` au DÉFAUT DE L'INSTANCE — naître à `FALSE` fermerait le repli de l'org par
-    effet de bord. Une ligne existante garde son `repli_api` et son payeur."""
+    effet de bord. Une ligne existante garde son `repli_api` et son payeur.
+
+    La permission de l'instance se juge à la capacité (route absente), pas ici."""
     if quand not in REPLI_QUAND:
         raise ValueError(f"repli_quand hors contrat : {quand!r}")
     with _connect() as conn:

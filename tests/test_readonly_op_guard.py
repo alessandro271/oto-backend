@@ -88,9 +88,11 @@ ECRITURES = {
     # `publish` rend un brouillon vivant, `delete_draft` le jette, `set_drafts` règle le
     # passage par un brouillon.
     "me.app": {"create", "update", "patch", "archive", "unarchive", "restore", "file",
-               "unfile", "put_file", "publish", "delete_draft", "set_drafts"},
+               "unfile", "put_file", "publish", "delete_draft", "set_drafts", "act_as",
+               # les rôles, le périmètre et l'accès par l'app de ses partages
+               "set_role", "set_scope", "grant_through_app", "revoke_through_app"},
     "me.doc": {"create", "bulk_create", "update", "patch", "delete", "move", "revert",
-               "set_public", "archive", "unarchive", "verify"},
+               "set_public", "archive", "unarchive", "verify", "set_owner"},
     "me.function": {"create", "propose", "run", "test", "publish", "refuse"},
     # `sample` appelle un outil facturé, `describe` écrit l'affichage de la recette.
     "me.recipe": {"create", "propose", "describe", "sample", "test", "publish", "run"},
@@ -114,6 +116,10 @@ ECRITURES = {
     "runs.thread": {"append"},
     "usage.notify_reporters": {"send"},
     "org.instruction.share.write": {"publish", "set", "unpublish"},
+    # Effacer une org : demander (un lien part), annuler, confirmer (l'org est suspendue
+    # et sa purge fixée). `plan`/`status`/`preview` sont des lectures.
+    "org.erasure": {"request", "cancel"},
+    "org.erasure_confirm": {"confirm"},
 }
 
 # Capacités dont l'`op` est un texte LIBRE (pas un `Literal`) : leurs ops ne se lisent

@@ -122,8 +122,27 @@ def _juge_urba_reglement(op: Optional[str], args: dict) -> Optional[str]:
     return "ecrire" if args.get("ingest") else None
 
 
+#: The `firecrawl_scrape` actions that only wait for or move through the page.
+_ACTIONS_SANS_EFFET = frozenset({"wait", "scroll"})
+
+
+def _juge_firecrawl_scrape(op: Optional[str], args: dict) -> Optional[str]:
+    """`actions` run in the page before capture: `wait` and `scroll` only read it; any
+    other (a click, typed text, a key pressed…) may act on the site: it writes."""
+    actions = args.get("actions")
+    if not actions:
+        return None
+    if not isinstance(actions, list):
+        return "ecrire"
+    for action in actions:
+        if not (isinstance(action, dict) and action.get("type") in _ACTIONS_SANS_EFFET):
+            return "ecrire"
+    return None
+
+
 JUGES: dict[str, Juge] = {
     "api_act": _juge_http_act,
+    "firecrawl_scrape": _juge_firecrawl_scrape,
     "urba_reglement": _juge_urba_reglement,
 }
 #: The judges that READ THE DATABASE, by tool and op: `effet()` on such a call is
@@ -242,7 +261,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "apify_website_contacts": "lire",
     "apify_website_crawl": "lire",
     "apify_welcome_to_the_jungle_jobs": "lire",
-    "apollo_act": {"envoyer": "send_email"},
+    # create_task: a to-do for a user of the team, nothing leaves Apollo; its batch
+    # (`contact_ids`, the same task on each) is bounded to LOT_MAX in the tool
+    "apollo_act": {"envoyer": "send_email", "ecrire": "create_task"},
     # a batched match, not a bulk mutation; reveal_phone_number orders an async reveal
     "apollo_bulk_match": "ecrire",
     # update: label_names REPLACES list membership
@@ -311,11 +332,13 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # status: active starts sending, paused/draft deactivates
     "brevoauto_automation": {"lire": "list get catalog", "ecrire": "create", "detruire": "status"},
     "brevoauto_connect_start": "ecrire",
-    "brevoauto_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "brevoauto_connect_status": "ecrire",
     "brevoauto_step": {"ecrire": "add configure", "detruire": "delete"},
     "brevoauto_trigger": {"ecrire": "add configure", "detruire": "delete"},
     "browser_connect_start": "ecrire",
-    "browser_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "browser_connect_status": "ecrire",
     # arbitrary JS on a logged-in session: may POST or DELETE anything
     "browser_eval": "detruire",
     "browser_fetch": "lire",
@@ -346,6 +369,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "cognism_enrich_contact": "lire",
     "cognism_entitlement": {"lire": "contact account"},
     "cognism_filter_values": "lire",
+    "cognism_opt_out": {"lire": "email id list"},
     "cognism_redeem": {"lire": "contact account"},
     "cognism_search": {"lire": "contact account"},
     # A note stays in the conversation, unseen by the contact; segments are added or removed
@@ -355,7 +379,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
                             "update_person_data add_segments",
                   "envoyer": "send_message", "detruire": "remove_segments"},
     "crunchbase_connect_start": "ecrire",
-    "crunchbase_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "crunchbase_connect_status": "ecrire",
     "crunchbase_get_company": "lire",
     "crunchbase_get_funding_rounds": "lire",
     "crunchbase_get_person": "lire",
@@ -367,6 +392,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "culture_spectacle_stats": "lire",
     # granting shares (Google notifies by default), `remove` revokes: judged on email/remove
     "drive_access": "detruire",
+    # replaces a file's content in place (new revision); dry_run=True, the default, only previews
+    "drive_act": {"detruire": "replace_content"},
     "drive_file": {"lire": "list metadata download export", "ecrire": "upload create_folder update", "detruire": "delete"},
     "dropcontact_credits": "lire",
     "dropcontact_enrich": "ecrire",
@@ -393,6 +420,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "firecrawl_extract": "ecrire",
     "firecrawl_extract_status": "lire",
     "firecrawl_map": "lire",
+    # `actions` other than wait/scroll write (`JUGES`)
     "firecrawl_scrape": "lire",
     "firecrawl_search": "lire",
     "fireflies_askfred": {"lire": "list_threads get_thread", "ecrire": "create_thread continue_thread", "detruire": "delete_thread"},
@@ -414,7 +442,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "folk_webhook": {"lire": "list", "envoyer": "create", "detruire": "update"},
     "foncier_beges": "lire",
     "foncier_comparables_app": "lire",
-    "foncier_conso_elec": "lire",
+    "foncier_conso_elec": {"lire": "annees conso"},
     "foncier_dpe": {"lire": "adresse stats tertiaire"},
     "foncier_dvf": {"lire": "prix_m2 comparables comparables_adresse"},
     "foncier_geocode": "lire",
@@ -504,11 +532,12 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "hithorizons_search_unstructured": "lire",
     "hithorizons_suggestions": "lire",
     # import only proposes candidate actions; call runs a saved action of any verb
-    "api_act": {"lire": "import", "detruire": "call request set_definition"},
+    # call_mcp: a remote tool of any effect — its annotations are the third party's word
+    "api_act": {"lire": "import", "detruire": "call request set_definition call_mcp"},
     "api_doc": "lire",
     "api_post": "envoyer",
-    # add_members may also remove (remove_record_ids); copy_from moves up to 100 000 records
-    "hubspot_list": {"lire": "search get members record_lists", "ecrire": "create restore", "detruire": "update delete add_members remove_members clear_members copy_from"},
+    # copy_from moves up to 100 000 records
+    "hubspot_list": {"lire": "search get members record_lists", "ecrire": "create restore add_members", "detruire": "update delete remove_members clear_members copy_from"},
     "hubspot_object": {"lire": "search list get associations", "ecrire": "create update add_note", "detruire": "delete merge"},
     # update PATCHes the raw definition: options given replace the whole option list
     "hubspot_property": {"lire": "list get groups", "ecrire": "create", "detruire": "update delete"},
@@ -519,7 +548,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "infosec_domain": {"lire": "whois dns email_security subdomains tls headers blocklist deliverability"},
     "inqom_balance": "lire",
     "inqom_company": "lire",
-    "inqom_document": "lire",
+    "inqom_document": {"lire": "get export"},
     "inqom_dossier": {"lire": "list get"},
     # not wired upstream yet: declared as the write it stands for
     "inqom_entry_create": "ecrire",
@@ -628,7 +657,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "linear_webhook": {"lire": "list", "envoyer": "create update", "detruire": "delete"},
     "linkedin_unipile_account": {"lire": "status contracts inmail_balance limits", "ecrire": "select"},
     # update can archive a thread; update_member can reject an applicant
-    "linkedin_unipile_act": {"envoyer": "send react_message publish_post comment_post react_post invite accept_invitation endorse", "detruire": "update update_member decline_invitation cancel_invitation"},
+    "linkedin_unipile_act": {"envoyer": "send react_message publish_post comment_post react_post invite accept_invitation invite_to_follow_page endorse", "detruire": "update update_member decline_invitation cancel_invitation"},
     "linkedin_unipile_facets": "lire",
     "linkedin_unipile_job": {"lire": "postings posting applicants applicant projects"},
     "linkedin_unipile_search": "lire",
@@ -706,17 +735,20 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "n8n_list_executions": "lire",
     "n8n_list_tags": "lire",
     "n8n_list_workflows": "lire",
-    # update may email/SMS the patient (send_appointment_modified_*); reschedule has no such flag.
-    "nextmotion_appointment": {"lire": "list get", "envoyer": "update reschedule", "detruire": "delete"},
+    # update never notifies the patient (send_appointment_modified_* forced to false);
+    # moving and deleting are done in Nextmotion (decision of 2026-12-04).
+    "nextmotion_appointment": {"lire": "list get", "ecrire": "update"},
     "nextmotion_availability": "lire",
-    # create of an appointment_request may notify the requesting person.
-    "nextmotion_calendar": {"lire": "list get", "ecrire": "update", "envoyer": "create", "detruire": "delete"},
+    # an appointment_request is read only (it may notify the requesting person).
+    "nextmotion_calendar": {"lire": "list get", "ecrire": "create update", "detruire": "delete"},
     # items/distributions/post_treatment read; update replaces sub_visit_types/pricings; update_post_treatment configures patient emails.
-    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution", "envoyer": "update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
+    "nextmotion_catalog": {"lire": "list get items distributions post_treatment", "ecrire": "create reorder add_item assign_distribution update_post_treatment", "detruire": "update delete set_items set_distributions unassign_distribution"},
     "nextmotion_clinic": "lire",
-    # kind="message" sends an email/SMS/WhatsApp to the patient.
-    "nextmotion_communication": {"envoyer": "create"},
+    # logs a call at the clinic; no message is sent to a patient from oto.
+    "nextmotion_communication": {"ecrire": "create"},
     "nextmotion_device_usage": "lire",
+    # the patient's file, read only — a sensitive read (lectures_sensibles), the org's members.
+    "nextmotion_dossier": {"lire": "visits visit consultations consultation treatments prescriptions prescription medical_history consents media documents"},
     # pay may fire send_reminder_on_invoice_paid; credit_note voids/refunds (payments, do_validate).
     "nextmotion_invoice": {"lire": "list get", "ecrire": "update validate", "envoyer": "pay", "detruire": "credit_note"},
     "nextmotion_journey": "lire",
@@ -732,7 +764,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "nextmotion_quote": {"lire": "list get", "ecrire": "update validate", "detruire": "delete"},
     # placeholders reads; update writes template and form bodies whole (overwrite).
     # create may register a webhook setting: data then leaves to its URL (decided: a send)
-    "nextmotion_setting": {"lire": "list get placeholders", "ecrire": "duplicate", "envoyer": "create", "detruire": "update delete"},
+    "nextmotion_setting": {"lire": "list get placeholders", "envoyer": "create", "detruire": "update delete"},
     "nextmotion_statistics": "lire",
     "notion_add_comment": "envoyer",
     "notion_append_blocks": "ecrire",
@@ -829,7 +861,8 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "pennylaneged_companies": "lire",
     "pennylaneged_company": "lire",
     "pennylaneged_connect_start": "ecrire",
-    "pennylaneged_connect_status": "lire",
+    # saves the connection session it checks (`browser_session.finalize`)
+    "pennylaneged_connect_status": "ecrire",
     "pennylaneged_create_folder": "ecrire",
     "pennylaneged_delete": "detruire",
     "pennylaneged_finalize": "ecrire",
@@ -937,7 +970,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "resend_contact": {"lire": "list get", "envoyer": "add_to_segment", "detruire": "upsert update delete remove_from_segment"},
     "resend_segment": {"lire": "list get", "ecrire": "create"},
     "routine_fire": "envoyer",
-    "salesforce_connect": {"ecrire": "start"},
     "salesforce_describe": "lire",
     "salesforce_note": {"lire": "list", "ecrire": "create"},
     "salesforce_query": {"lire": "soql sosl"},
@@ -946,6 +978,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "sante_essms_search": "lire",
     "sante_finess": "lire",
     "sante_finess_search": "lire",
+    "search_console_act": {"ecrire": "add_sitemap"},
     "searchapi_search": "lire",
     "sellsy_contact": {"lire": "list search get companies", "ecrire": "create update custom_fields", "detruire": "delete"},
     # validate is irreversible (freezes the invoice number); status may cancel or refuse a quote
@@ -969,9 +1002,11 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # conflict='replace' overwrites an existing file or folder
     "sharepoint_file": {"lire": "list get search download", "detruire": "upload create_folder"},
     "sharepoint_site": {"lire": "search get drives"},
+    "sheets_chart": {"lire": "list", "ecrire": "add", "detruire": "delete"},
     "sheets_create": "ecrire",
-    # writing cells is a write (decided), even over existing values; clear empties a range
-    "sheets_spreadsheet": {"lire": "metadata read", "ecrire": "write add_sheet rename_sheet number_format copy_sheet format column_width freeze dropdown", "detruire": "clear delete_sheet delete_rows"},
+    # writing cells is a write (decided), even over existing values; clear empties a range;
+    # merge keeps the top-left value only, the other cells' values are erased
+    "sheets_spreadsheet": {"lire": "metadata read", "ecrire": "write fill add_sheet rename_sheet insert_rows insert_columns hide show number_format copy_sheet format column_width auto_fit freeze dropdown unmerge conditional_format clear_conditional_formats sort filter clear_filter find_replace", "detruire": "clear delete_sheet delete_rows delete_columns merge"},
     "signwell_account": {"lire": "me api_application", "detruire": "delete_api_application"},
     "signwell_act": {"envoyer": "send_document remind_document"},
     # create sends one signature request per CSV row: a mass send with no countable list
@@ -982,6 +1017,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "signwell_template": {"lire": "get", "ecrire": "create update", "envoyer": "create_document", "detruire": "delete"},
     # registers a webhook: data then leaves to its URL (decided: a send)
     "signwell_webhook": {"lire": "list", "envoyer": "create", "detruire": "delete"},
+    # payroll entries the next payslip computation uses; add_hours with ajouter=False
+    # REPLACES the month's value without keeping it (decided: destroys, whatever `ajouter`)
+    "silae_act": {"ecrire": "add_variable_element add_bonus set_entries_confirmed", "detruire": "add_hours"},
     "silae_declaration": {"lire": "dsn_list dsn_content states"},
     "silae_dossier": {"lire": "list numbers collective_agreements current_period establishments organisms"},
     "silae_employee": {"lire": "list get jobs from_internal_id"},
@@ -1089,7 +1127,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "urba_lieu": "lire",
     "urba_qpv": "lire",
     "urba_qpv_proximite": "lire",
-    "urba_reglement": "lire",
+    "urba_reglement": {"lire": "extraits liste texte"},
     "urba_risques": "lire",
     "urba_socio": "lire",
     "urba_zonage": "lire",
@@ -1138,7 +1176,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "zerobounce_credits": "lire",
     "zerobounce_verify_batch": "lire",
     "zerobounce_verify_email": "lire",
-    "zoho_connect": {"lire": "modes", "ecrire": "start"},
     "zoho_modules": "lire",
     "zoho_note": {"lire": "list", "ecrire": "create"},
     "zoho_record": {"lire": "list get search", "ecrire": "create update", "detruire": "delete"},
@@ -1197,8 +1234,6 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_access_shadow": {"lire": "read"},
     "oto_admin_account": {"ecrire": "resume", "detruire": "suspend"},
     "oto_admin_agent_repair": {"lire": "list get diagnose causes", "ecrire": "close add_tool set_cause", "envoyer": "rerun escalate"},
-    # dark-launched capabilities (feature flag): declared before they mount
-    "oto_admin_cancel_contract": "detruire",
     # free-string `op`
     "oto_admin_connector_setting": {"lire": "list", "ecrire": "reload", "detruire": "set clear"},
     "oto_admin_guide": {"lire": "get list", "detruire": "set delete"},
@@ -1208,21 +1243,19 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_key_grant": {"lire": "list", "envoyer": "grant", "detruire": "revoke"},
     "oto_admin_legal_proof": "lire",
     "oto_admin_model_spend": "lire",
-    "oto_admin_monitoring": {"lire": "summary rest rest_calls connectors transport funnel calls call runs run gaps tool_quality agents_en_echec connecteurs_orphelins"},
+    "oto_admin_monitoring": {"lire": "summary rest rest_calls connectors transport funnel calls call runs run gaps tool_quality agents_en_echec connecteurs_orphelins journal_archive"},
     "oto_admin_org": {"lire": "list get entitlements", "ecrire": "create", "detruire": "archive"},
     "oto_admin_org_member": {"lire": "list connectors events", "envoyer": "add", "detruire": "remove set_role"},
     "oto_admin_platform_balances": "lire",
     "oto_admin_platform_instructions": {"lire": "list get drift", "detruire": "set"},
-    "oto_admin_set_contract": "detruire",
     "oto_admin_set_option": "detruire",
-    "oto_admin_set_plan": "detruire",
     "oto_admin_signal": {"lire": "list notify_preview", "ecrire": "set_status reroute", "envoyer": "notify_send"},
     "oto_admin_tenant": {"lire": "list get keys admins org_grants", "ecrire": "reload enable", "envoyer": "admin_add org_grant", "detruire": "key_clear admin_remove org_revoke disable"},
     "oto_admin_unipile_seat": {"lire": "list", "detruire": "release"},
     "oto_admin_user": {"lire": "list get", "detruire": "set_role"},
     "oto_admin_vault_health": "lire",
     # publish rend un brouillon vivant pour tous les lecteurs ; delete_draft le jette.
-    "oto_apps": {"lire": "list get revisions revision validate read_file", "ecrire": "create update patch unarchive file set_drafts", "detruire": "archive restore unfile put_file publish delete_draft"},
+    "oto_apps": {"lire": "list get revisions revision validate read_file roles reads source", "ecrire": "create update patch unarchive file set_drafts set_role set_scope grant_through_app", "envoyer": "act_as", "detruire": "archive restore unfile put_file publish delete_draft revoke_through_app"},
     "oto_clear_group": "ecrire",
     "oto_clear_org": "ecrire",
     "oto_clear_project": "ecrire",
@@ -1233,9 +1266,10 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_context": "lire",
     # reversible by oto_enable_tool
     "oto_disable_tool": "ecrire",
-    "oto_doc": {"lire": "list search get revisions backlinks shared_with_me outline verify", "ecrire": "create update patch move unarchive", "envoyer": "set_public", "detruire": "bulk_create delete revert archive"},
+    "oto_doc": {"lire": "list search get revisions backlinks shared_with_me outline verify", "ecrire": "create update patch move unarchive set_owner", "envoyer": "set_public", "detruire": "bulk_create delete revert archive"},
     "oto_doc_app": "lire",
     "oto_connector_app": "lire",
+    "oto_connector_connect": "lire",
     "oto_webhook_app": "lire",
     "oto_enable_tool": "ecrire",
     "oto_fleet": {"lire": "list get state", "ecrire": "create update take beat ack_stop", "envoyer": "launch", "detruire": "stop"},
@@ -1263,7 +1297,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_procedure_comments": "lire",
     "oto_profile": {"lire": "get", "ecrire": "update"},
     "oto_project": {"lire": "list list_templates get activity runs inventory lint", "ecrire": "create update unarchive copy link rank_link", "envoyer": "handoff publish_mcp", "detruire": "archive unlink unpublish_mcp"},
-    "oto_project_files": {"lire": "list", "detruire": "delete"},
+    "oto_project_files": {"lire": "list get", "detruire": "delete"},
     # `run` writes rows into a table through declared readers
     "oto_recipe": {"lire": "list get versions describe sample test", "ecrire": "create propose run", "envoyer": "publish"},
     # transfer hands ownership away
@@ -1358,6 +1392,8 @@ LOTS: dict[str, Lot] = {
     "apollo_bulk_match": Lot("people", max=10),
     "apollo_email:draft": Lot("recipients"),
     "apollo_sequence_contacts:add": Lot("contact_ids"),
+    "apollo_act:send_email": Lot("contact_ids"),
+    "apollo_act:create_task": Lot("contact_ids"),
     "brevo_campaign:create": Lot("email_to"),
     "brevo_campaign:update": Lot("email_to"),
     "brevo_campaign:test": Lot("email_to"),
@@ -1404,6 +1440,7 @@ LOTS: dict[str, Lot] = {
     "github_pulls:review_comment": Lot("reviewers", avec=("team_reviewers",)),
     "hellostock_demande_send": Lot("user_ids"),
     "hubspot_list:create": Lot("record_ids"),
+    "hubspot_list:add_members": Lot("record_ids"),
     "hubspot_list:restore": Lot("record_ids"),
     "hubspot_push_rows": Lot("row_ids"),
     "inqom_entry_create": Lot("entries"),
@@ -1576,7 +1613,7 @@ PAS_UN_LOT: dict[str, str] = {
     "hellostock_offre_update": "keywords",
     "api_act": "body operations",
     "api_post": "body",
-    "hubspot_list": "remove_record_ids properties processing_types",
+    "hubspot_list": "properties processing_types",
     "hubspot_object": "properties associations filters sorts merge_ids",
     "hubspot_property": "names",
     "jev_rows": "state_fields filters",
@@ -1584,7 +1621,7 @@ PAS_UN_LOT: dict[str, str] = {
     "klaviyo_consent": "channels",
     "klaviyo_events": "include",
     "klaviyo_profiles": "additional_fields include",
-    "leexi_calls": "owner_uuid participating_user_uuid customer_email_address customer_phone_number",
+    "leexi_calls": "owner_uuid participating_user_uuid customer_email_address customer_phone_number fields",
     "lemlist_act": "filters",
     "lemlist_campaign": "campaign_ids sender_user_ids senders channels",
     "lemlist_campaign_auto_review": "conditions",
@@ -1597,7 +1634,7 @@ PAS_UN_LOT: dict[str, str] = {
     "lemlist_task": "images videos filters",
     "lemlist_watchlist": "filters",
     "lever_add_candidate": "posting_ids",
-    "linear_issue": "label_ids include",
+    "linear_issue": "label_ids include fields",
     "linear_project": "team_ids include",
     "linear_webhook": "resource_types",
     "luma_act": "recipient_groups",
@@ -1613,6 +1650,7 @@ PAS_UN_LOT: dict[str, str] = {
     "nextmotion_appointment": "fields",
     "nextmotion_calendar": "fields",
     "nextmotion_catalog": "fields",
+    "nextmotion_dossier": "fields",
     "nextmotion_invoice": "fields",
     "nextmotion_lead": "fields",
     "nextmotion_patient": "fields",
@@ -1634,7 +1672,7 @@ PAS_UN_LOT: dict[str, str] = {
     "payfit_contract": "fields",
     "payfit_insurance": "insurance_contract_ids fields",
     "pennylane_bank": "bank_ids categories",
-    "pennylane_invoice": "lines categories",
+    "pennylane_invoice": "lines categories installments",
     "pennylane_ledger_entry": "clauses lines categories",
     "pennylane_ledger_lettering": "line_ids",
     "pennylane_quote": "lines",
@@ -1657,7 +1695,7 @@ PAS_UN_LOT: dict[str, str] = {
     "sharepoint_excel_act": "values",
     "sheets_create": "sheets",
     # a grid of cells written in place, not a batch of records
-    "sheets_spreadsheet": "options values",
+    "sheets_spreadsheet": "options values sort_by",
     "signwell_document": "files fields",
     "signwell_template": "template_ids files placeholders template_fields fields",
     "slack_act": "channels",
@@ -1684,7 +1722,7 @@ PAS_UN_LOT: dict[str, str] = {
     "data_review_app": "fields",
     "data_write": "force versions",
     "oto_admin_guide": "slots",
-    "oto_apps": "project_ids edits",
+    "oto_apps": "project_ids edits tables lines",
     "oto_connector": "connectors",
     "oto_doc": "pages fields",
     "oto_fleet": "tools",
@@ -1700,6 +1738,101 @@ PAS_UN_LOT: dict[str, str] = {
 }
 
 
+# --- the calls that spend ---------------------------------------------------------------
+
+#: The calls that SPEND — the provider's credits, or money — by tool: `None` for every
+#: call of a tool without `op`, else its paid ops (`"op op …"`). In a recipe
+#: (`recipes/effets.classer`), a paid call this table declares `lire` loosens to
+#: `ecrire`, never to `lire`: a declared write, never played in a test run, counted in
+#: `max_writes`.
+#: `tests/test_effets_declares.py` keeps it complete against the tools that note billed
+#: units (`resolve_api_key(…, units=…)`, `note_call_trace(units=… | quantity=…)`).
+PAYANTES: dict[str, Optional[str]] = {
+    # reports billed in Ahrefs API units (`tools/ahrefs.py`); account, lists, GSC, web
+    # analytics and public endpoints are free
+    "ahrefs_batch_analysis": None,
+    "ahrefs_brand_radar": None,
+    "ahrefs_keywords_explorer": None,
+    "ahrefs_rank_tracker": None,
+    "ahrefs_serp_overview": None,
+    "ahrefs_site_audit": None,
+    "ahrefs_site_explorer": None,
+    # actors run at the provider, billed per run (`tools/apify.py`)
+    "apify_google_maps_places": None,
+    "apify_google_maps_reviews": None,
+    "apify_indeed_jobs": None,
+    "apify_linkedin_companies": None,
+    "apify_linkedin_company_employees": None,
+    "apify_linkedin_jobs": None,
+    "apify_linkedin_posts": None,
+    "apify_linkedin_profiles": None,
+    "apify_run": None,
+    "apify_run_sync": None,
+    "apify_website_contacts": None,
+    "apify_website_crawl": None,
+    "apify_welcome_to_the_jungle_jobs": None,
+    # matching and reveals consume Apollo credits
+    "apollo_bulk_match": None,
+    "apollo_match_person": None,
+    "apollo_reveal_phone": None,
+    "apollo_reveal_phone_result": None,
+    # billed per byte scanned
+    "bigquery_query": None,
+    # spend the key owner's Clay credits; a search counts against the plan's quota
+    "clay_push_rows": None,
+    "clay_run_routine": None,
+    "cloro_ask": None,
+    "cloro_google": "serp news",
+    # a reveal or an enrichment consumes Cognism credits; a search is a free preview
+    "cognism_enrich_account": None,
+    "cognism_enrich_contact": None,
+    "cognism_redeem": "contact account",
+    "elevenlabs_act": "create_speech create_music create_sound create_voice_design "
+                      "create_transcript",
+    "firecrawl_crawl": None,
+    "firecrawl_extract": None,
+    "firecrawl_map": None,
+    "firecrawl_scrape": None,
+    "firecrawl_search": None,
+    # Forager's price list (`tools/forager.FORAGER_CREDITS`): `*_totals` are free
+    "forager_job_post": "search",
+    "forager_organization": "search website",
+    "forager_person": "detail work_emails personal_emails phone_numbers reverse_by_email "
+                      "reverse_by_phone role_search",
+    "fullenrich_enrich_linkedin": None,
+    "fullenrich_result": None,
+    "gemini_image_act": "create_image",
+    "higgsfield_act": "create_generation",
+    "hunter_domain_search": None,
+    "hunter_email_finder": None,
+    "hunter_email_verify": None,
+    # its real upstream cost, in micro-dollars (`tools/jev.py`)
+    "jev_ask": None,
+    "jev_items": None,
+    "kaspr_enrich_linkedin": None,
+    "monid_run": None,
+    # via a paid third-party gateway (`providers/reddit.py`)
+    "reddit_post": None,
+    "reddit_search": None,
+    "reddit_search_subreddits": None,
+    "reddit_subreddit": None,
+    "searchapi_search": None,
+    "serpapi_google_finance": None,
+    "serpapi_google_flights": None,
+    "serpapi_google_hotels": None,
+    "serpapi_google_trends": None,
+    "serpapi_jobs": "search details",
+    "serpapi_search": None,
+    "tavily_crawl": None,
+    "tavily_extract": None,
+    "tavily_map": None,
+    "tavily_search": None,
+    "transcription_create": None,
+    "zerobounce_verify_batch": None,
+    "zerobounce_verify_email": None,
+}
+
+
 # --- reading it -------------------------------------------------------------------------
 
 def classes_par_op(outil: str) -> dict[Optional[str], str]:
@@ -1710,6 +1843,15 @@ def classes_par_op(outil: str) -> dict[Optional[str], str]:
     if isinstance(decl, str):
         return {None: decl}
     return {op: classe for classe, ops in decl.items() for op in ops.split()}
+
+
+def payante(outil: str, op: Optional[str]) -> bool:
+    """Does this call spend (`PAYANTES`)? A tool declared by op, called without one: yes
+    as soon as one of its ops does — a doubt is never free."""
+    if outil not in PAYANTES:
+        return False
+    ops = PAYANTES[outil]
+    return ops is None or op is None or op in ops.split()
 
 
 def lot(outil: str, op: Optional[str]) -> Optional[Lot]:
@@ -1760,7 +1902,7 @@ def _fusionner(table: dict, derivees: dict, nom: str) -> None:
 def _deriver_les_decrits() -> None:
     from ..connectors import descriptions
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         _fusionner(EFFETS, descriptions.effets(d), "EFFETS")
         _fusionner(LOTS, {k: Lot(cle, max_, avec) for k, (cle, max_, avec) in
                           descriptions.lots(d, LOT_MAX).items()}, "LOTS")

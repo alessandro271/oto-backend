@@ -28,8 +28,38 @@ from dataclasses import dataclass
 from typing import Optional
 
 from ._conn import _connect
+from .index_concurrent import IndexConcurrent
 
 logger = logging.getLogger(__name__)
+
+#: La révision qui pose l'index des règlements d'un TRAVAIL.
+REVISION_REGLEMENTS_PAR_TRAVAIL = "20261210_1300_reglements_travail"
+
+#: Le prédicat des règlements rapprochés d'un travail : un tour d'agent hébergé, réglé
+#: (`credits_tours.appariement` écrit `runner_job_id` dans la `meta` de chaque règlement de
+#: tour, échéance comprise). Repris MOT POUR MOT par la requête qui le lit
+#: (`runner_jobs.jetons_des_travaux`) : un index partiel ne sert que la requête dont le
+#: WHERE implique son prédicat.
+PREDICAT_REGLEMENT_DE_TRAVAIL = "kind = 'settle' AND meta->>'runner_job_id' IS NOT NULL"
+
+#: Les unités réglées PAR TRAVAIL (lentille `org.usage.tokens`). ⚠️ Rien d'autre ne mène
+#: d'un travail à ses règlements : les deux index de `credit_movements` servent
+#: l'idempotence d'un versement et le curseur du commerce. Sans celui-ci, la lentille
+#: balaierait tout le grand livre, tous payeurs confondus, à chaque lecture.
+#:
+#: ⚠️ La clé est le TEXTE de `meta->>'runner_job_id'`, comparé à `rj.id::text` — jamais
+#: `(meta->>'runner_job_id')::bigint` : une conversion dans la requête ne se sert pas d'un
+#: index posé sur l'expression texte, et une conversion dans l'index lèverait sur la
+#: première `meta` dont la valeur ne serait pas un entier.
+#:
+#: Posé CONCURRENTLY par sa révision, ou par le démarrage d'une base neuve (`_init.py`),
+#: sous le verdict commun (`index_concurrent`).
+INDEX_REGLEMENTS_PAR_TRAVAIL = IndexConcurrent(
+    nom="idx_credit_movements_travail",
+    table="credit_movements",
+    forme=f"((meta->>'runner_job_id')) WHERE {PREDICAT_REGLEMENT_DE_TRAVAIL}",
+    revision=REVISION_REGLEMENTS_PAR_TRAVAIL,
+)
 
 # Les états d'une réservation.
 OUVERTE, REGLEE, LIBEREE, ECHUE = "open", "settled", "released", "expired"
@@ -300,10 +330,17 @@ class _Annuler(Exception):
 
 def reserver(*, call_uid: str, payer: str, connector: str, function: str, unit: str,
              scale_version: int, quantity: int, reserved: int, deadline_s: int,
-             forcer: bool, acting_sub: Optional[str] = None) -> Reservation:
+             forcer: bool, acting_sub: Optional[str] = None,
+             tour: Optional[dict] = None) -> Reservation:
     """Réserve `reserved` unités pour l'appel `call_uid`, échéance dans `deadline_s`.
     `acting_sub` = la personne qui a agi (pas le payeur) : notée sur la réservation, le
     flux de mouvements la rend avec chaque règlement (`docs/limites-de-depense.md`).
+    `tour` = ce qu'il faut pour écrire au journal d'appels un tour de modèle que
+    personne ne rapportera (org, run, rang de la clé, travail ou conversation ; le
+    compte est `acting_sub`, que suit la fusion de comptes —
+    `credits_tours.reserver_tour`), gardé dans `job` sous `tour` : la réservation
+    close sans règlement le rend (`regler`), et ce n'est pas une relève (pas de
+    `function`).
 
     `forcer=False` (application) : refuse — sans rien écrire — ce que le disponible ne
     couvre pas. `forcer=True` (mesure) : pose la réservation quand même, et dit
@@ -313,11 +350,12 @@ def reserver(*, call_uid: str, payer: str, connector: str, function: str, unit: 
         with _connect() as conn, conn.transaction():
             neuve = conn.execute(
                 "INSERT INTO credit_holds (call_uid, payer, connector, function, unit, "
-                "scale_version, quantity, reserved, deadline, acting_sub) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s), %s) "
-                "ON CONFLICT (call_uid) DO NOTHING RETURNING call_uid",
+                "scale_version, quantity, reserved, deadline, acting_sub, job) VALUES "
+                "(%s, %s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s), %s, "
+                "%s::jsonb) ON CONFLICT (call_uid) DO NOTHING RETURNING call_uid",
                 (call_uid, payer, connector, function, unit, scale_version, quantity,
-                 reserved, deadline_s, acting_sub or None)).fetchone()
+                 reserved, deadline_s, acting_sub or None,
+                 json.dumps({"tour": tour}) if tour is not None else None)).fetchone()
             if neuve is None:
                 return Reservation(posee=False, deja=True, insuffisant=False, disponible=0)
             row = conn.execute(
@@ -348,7 +386,7 @@ def regler(call_uid: str, *, montant: Optional[int], quantite: Optional[int],
             "UPDATE credit_holds SET state = %s, closed_at = NOW() "
             "WHERE call_uid = %s AND state = 'open' "
             "RETURNING payer, connector, function, unit, quantity, reserved, scale_version, "
-            "job",
+            "job, acting_sub",
             (etat, call_uid)).fetchone()
         if hold is None:
             return None
@@ -439,26 +477,6 @@ def reservations_ouvertes(prefixe: str) -> list[str]:
             "SELECT call_uid FROM credit_holds WHERE state = 'open' "
             "AND left(call_uid, length(%s)) = %s ORDER BY call_uid",
             (prefixe, prefixe)).fetchall()]
-
-
-def jetons_du_jour(connector: str, prefixe: str, key_mode: str, jour,
-                   unites: tuple[str, ...]) -> dict[str, dict[str, int]]:
-    """Par fonction de `connector` qui commence par `prefixe` (`messages:<modèle>`), la
-    somme, par unité, des jetons que ses règlements ont portés (`meta.tokens`) pour un
-    jour UTC, sous un rang de clé (`meta.key_mode`)."""
-    from datetime import datetime, time, timedelta, timezone
-    debut = datetime.combine(jour, time(0), tzinfo=timezone.utc)
-    colonnes = ", ".join(f"COALESCE(SUM((meta->'tokens'->>'{u}')::bigint), 0) AS \"{u}\""
-                         for u in unites)
-    with _connect() as conn:
-        rows = conn.execute(
-            f"SELECT function, {colonnes} FROM credit_movements WHERE kind = 'settle' "
-            "AND connector = %s AND left(function, length(%s)) = %s "
-            "AND meta->>'key_mode' = %s AND created_at >= %s AND created_at < %s "
-            "GROUP BY function",
-            (connector, prefixe, prefixe, key_mode, debut,
-             debut + timedelta(days=1))).fetchall()
-    return {r["function"]: {u: int(r[u]) for u in unites} for r in rows}
 
 
 # ── deux comptes d'une même personne ─────────────────────────────────────────

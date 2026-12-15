@@ -12,13 +12,20 @@ Invariants (plan lot 3 §4.2) :
   cross-org par construction) ; tableaux scopés par les listings datastore
   existants (owners du contexte + grants org/groupe, et le personnel dans l'org perso
   seulement — décision du 28/09/2026) ; procédures = org active ; guides = platform ∪
-  org active ∪ user (ce dernier dans l'org perso seulement).
+  org active ∪ user (ce dernier dans l'org perso seulement) ; ma NOTE personnelle et
+  ma FICHE profil (12/12/2026) = à moi SEUL, prédicat `sub` dans le SQL, dans toute
+  org (elles suivent la personne, comme leur injection au handshake).
 - **jamais de LLM au read** ; V1 lexicale (FTS `french` + repli d'accents).
 - la source connecteurs (registre en mémoire) est INJECTÉE par la capacité
   (`connectors_catalog`) — ce module ne remonte pas dans la couche adaptateur ;
 - la source apps aussi (`apps_catalog`) : les apps que la LISTE des apps de l'org rend
   (`capabilities/apps._org_list` — mêmes seams que la liste des projets), matchées
   en mémoire sur leur titre.
+
+Les sources brutes d'un projet (`docs.kind='source'`) sont un genre À PART, `source`,
+parcouru seulement quand on le demande (`KINDS_A_LA_DEMANDE`) ; `page` ne couvre que les
+pages de travail (`doc`, `note`), au lexical comme au sémantique. Sans `source` demandé,
+une réponse dont le périmètre en porte le dit (`sources_skipped`, `hint_sources`).
 
 Deux familles de hits : **passages** (prose — page/brief/procedure/guide + ligne de
 datastore, avec fragment surligné) et **conteneurs** (tableau/fichier/connecteur —
@@ -35,6 +42,7 @@ import contextvars
 import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
 from typing import Callable, Optional, Union
 
 from . import db, org_origin, ownership
@@ -42,8 +50,33 @@ from . import db, org_origin, ownership
 logger = logging.getLogger(__name__)
 
 _RRF_K = 60
+# Fraîcheur (12/12/2026) : après la fusion RRF, le score d'un hit est multiplié par un
+# facteur tiré de son `updated_at` — décroissance exponentielle de demi-vie
+# `FRAICHEUR_DEMI_VIE_JOURS`, jamais sous `FRAICHEUR_PLANCHER` (une page de référence
+# ancienne doit encore sortir) — puis par `BONUS_VERIFIEE` quand la page a été relue
+# (`verified_at`) depuis sa dernière écriture. Un hit sans date (tableau, connecteur)
+# garde le facteur 1. Pas de reranker : aucun fournisseur de rerank n'est branché, et
+# la recherche ne fait aucun appel de modèle de plus que l'embedding de la requête —
+# un reranker se brancherait ICI, sur `ordered`, avant la coupe.
+FRAICHEUR_DEMI_VIE_JOURS = 180.0
+FRAICHEUR_PLANCHER = 0.6
+# Les skills et les guides sont des règles stables : leur âge ne dit rien de leur
+# justesse, ils ne déclinent jamais (« procédure d'abord »).
+FRAICHEUR_EXEMPTES = frozenset({"procedure", "guide"})
+BONUS_VERIFIEE = 1.2
+# Note et fiche : une source d'UNE ligne, donc toujours au premier rang dès qu'elle
+# passe le seuil — un seuil plus serré que les 0,6 des autres sources, pour qu'elles
+# ne sortent pas à chaque recherche. Non calibré sur de vrais vecteurs (décision ouverte).
+MOI_DISTANCE_MAX = 0.5
 KINDS = ("page", "brief", "procedure", "guide", "tableau", "ligne", "fichier", "connecteur",
-         "app")
+         "app", "profil")
+# Les genres parcourus SEULEMENT quand on les demande (`kinds`), jamais par défaut :
+# `source` = les sources brutes d'un projet (`docs.kind='source'` : transcriptions,
+# imports), versées en continu et en nombre — elles noieraient les pages de travail
+# (`page` = `doc` et `note`). Quand le périmètre en porte et qu'on ne les a pas
+# demandées, la réponse le DIT (`sources_skipped`) : jamais un silence.
+KINDS_A_LA_DEMANDE = ("source",)
+GENRES = KINDS + KINDS_A_LA_DEMANDE
 
 # Repli d'accents côté Python (miroir de db.projects._fold) — pour les sources
 # matchées en mémoire (tableaux, connecteurs).
@@ -130,7 +163,8 @@ def search(sub: str, org_id: int, q: str, *,
            kinds: Optional[list[str]] = None, limit: int = 20,
            connectors_catalog: Optional[list[dict]] = None,
            query_embedding: Vecteur = None,
-           apps_catalog: Optional[list[dict]] = None) -> dict:
+           apps_catalog: Optional[list[dict]] = None,
+           now: Optional[datetime] = None) -> dict:
     """Le verbe « retrouver ». `scope='project'` restreint à UN projet (déjà validé
     accessible par le caller) ; défaut = tous les projets accessibles de l'org.
     `query_embedding` (fourni par le handler async, hors event loop) active la
@@ -167,7 +201,8 @@ def search(sub: str, org_id: int, q: str, *,
             "kind": "page", "ref": r["id"], "title": r["title"],
             "project_id": r["project_id"], "description": r.get("description") or None,
             "passage": r["headline"] if _headline_ok(r.get("headline")) else None,
-            "updated_at": r.get("updated_at"), "matched_by": "lexical"})
+            "updated_at": r.get("updated_at"), "verified_at": r.get("verified_at"),
+            "matched_by": "lexical"})
         # Sémantique (lot 3) : les pages proches du sens de la requête, fusionnées au
         # lexical par RRF (une page trouvée par les DEUX cumule ses deux rangs → remonte).
         _source(lambda v: db.search_docs_semantic(_pg(v), pids, limit=per_source),
@@ -177,7 +212,8 @@ def search(sub: str, org_id: int, q: str, *,
                            # de repli = début du corps (à défaut, le chapô), pour juger la
                            # pertinence sans ouvrir la page (oto-backend#6).
                            "passage": _snippet(r.get("body_excerpt") or r.get("description") or "") or None,
-                           "updated_at": r.get("updated_at"), "matched_by": "semantic"},
+                           "updated_at": r.get("updated_at"),
+                           "verified_at": r.get("verified_at"), "matched_by": "semantic"},
                 semantique=True)
     if "brief" in wanted:
         _source(lambda: db.search_project_briefs(q, pids, limit=per_source), lambda r: {
@@ -198,6 +234,14 @@ def search(sub: str, org_id: int, q: str, *,
             "description": r.get("description") or None,
             "passage": r["headline"] if _headline_ok(r.get("headline")) else None,
             "updated_at": r.get("updated_at"), "matched_by": "lexical"})
+        # Sémantique sur les procédures (12/12/2026) — même périmètre que le lexical.
+        _source(lambda v: db.search_procedures_semantic(_pg(v), org_id, limit=per_source),
+                lambda r: {"kind": "procedure", "ref": r["slug"],
+                           "title": r["title"] or r["slug"],
+                           "description": r.get("description") or None,
+                           "passage": _snippet(r.get("body_excerpt") or "") or None,
+                           "updated_at": r.get("updated_at"), "matched_by": "semantic"},
+                semantique=True)
     if "guide" in wanted:
         # Guides PERSONNELS (`owner_type='user'`) : dans l'org perso seulement, comme
         # tout objet personnel d'une liste (décision du 28/09/2026). `None` : aucun.
@@ -217,6 +261,20 @@ def search(sub: str, org_id: int, q: str, *,
                            "passage": _snippet(r.get("body_excerpt") or "") or None,
                            "updated_at": r.get("updated_at"), "matched_by": "semantic"},
                 semantique=True)
+    # ── ce qui est à MOI seul : ma note et ma fiche profil (12/12/2026) ────────────
+    # Le prédicat de propriété est dans le SQL (`sub` de l'appel), dans toute org : la
+    # note et la fiche suivent la personne, injectées à chacune de ses sessions. Jamais
+    # dans une recherche bornée à un projet (elles n'appartiennent à aucun).
+    moi = scope != "project"
+    if "guide" in wanted and moi:
+        _source(lambda: db.search_note_fts(q, sub), lambda r: _hit_note(r, "lexical"))
+        _source(lambda v: db.search_note_semantic(_pg(v), sub, max_distance=MOI_DISTANCE_MAX),
+                lambda r: _hit_note(r, "semantic"), semantique=True)
+    if "profil" in wanted and moi:
+        _source(lambda: db.search_profile_fts(q, sub), lambda r: _hit_profil(r, "lexical"))
+        _source(lambda v: db.search_profile_semantic(_pg(v), sub,
+                                                     max_distance=MOI_DISTANCE_MAX),
+                lambda r: _hit_profil(r, "semantic"), semantique=True)
 
     # ── conteneurs ──────────────────────────────────────────────────────────
     if "tableau" in wanted:
@@ -247,10 +305,28 @@ def search(sub: str, org_id: int, q: str, *,
             "passage": _snippet(r.get("headline") or "") or None,
             "project_id": r["project_id"],
             "updated_at": r.get("created_at"), "matched_by": "content"})
+        # Sémantique sur les fichiers (12/12/2026) : nom, vitrine et DÉBUT du texte (le
+        # premier morceau seul est embarqué) — même `kind`/`ref`, le RRF réunit.
+        _source(lambda v: db.search_files_semantic(_pg(v), pids, limit=per_source),
+                lambda r: {"kind": "fichier", "ref": r["id"],
+                           "title": r.get("title") or r["filename"],
+                           "passage": _snippet(r.get("body_excerpt") or "") or None,
+                           "project_id": r["project_id"],
+                           "updated_at": r.get("created_at"), "matched_by": "semantic"},
+                semantique=True)
     if "connecteur" in wanted and connectors_catalog:
         _source(lambda: _match_connectors(q, connectors_catalog), lambda r: r)
     if "app" in wanted and apps_catalog:
         _source(lambda: _match_apps(q, apps_catalog), lambda r: r)
+    # Les sources brutes, à la demande seulement (`KINDS_A_LA_DEMANDE`), en DERNIER :
+    # lexical, et sémantique depuis le 12/12/2026 — elles étaient déjà embarquées par le
+    # worker des pages (`docs.embed_dirty`), seule la lecture les ignorait.
+    if "source" in wanted:
+        _source(lambda: db.search_docs_fts(q, pids, limit=per_source, sources=True),
+                _hit_source)
+        _source(lambda v: db.search_docs_semantic(_pg(v), pids, limit=per_source,
+                                                  sources=True),
+                lambda r: _hit_source(r, "semantic"), semantique=True)
 
     ranked: list[tuple[float, dict]] = []
     for rows, to_hit in _interroger(sources, query_embedding):
@@ -273,8 +349,14 @@ def search(sub: str, org_id: int, q: str, *,
             fused[key] = (prev_s + score, merged)
         else:
             fused[key] = (score, hit)
-    ordered = sorted(fused.values(), key=lambda t: t[0], reverse=True)
+    instant = now or datetime.now(timezone.utc)
+    ordered = sorted(((s * facteur_fraicheur(h, instant), h) for s, h in fused.values()),
+                     key=lambda t: t[0], reverse=True)
     hits = [h for _, h in ordered[:limit]]
+    for h in hits:
+        # `verified_at` ne voyage que s'il vaut pour le texte actuel.
+        if "verified_at" in h and not verifiee(h):
+            del h["verified_at"]
     projects = db.project_labels(sorted({h["project_id"] for h in hits if h.get("project_id")}))
     for h in hits:
         if h.get("project_id") in projects:
@@ -312,7 +394,111 @@ def search(sub: str, org_id: int, q: str, *,
         out["hint"] = ("Aucun résultat — reformule (la V1 est lexicale : essaie les "
                        "mots exacts du contenu), ou navigue : `oto_project op=list` "
                        "puis l'épine du projet.")
+    out.update(_sources_non_parcourues(wanted, pids))
     return out
+
+
+def _instant(v) -> Optional[datetime]:
+    """Un horodatage de hit (datetime, date ou ISO) en datetime UTC ; None sinon."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, str):
+        try:
+            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if isinstance(v, date):
+        return datetime(v.year, v.month, v.day, tzinfo=timezone.utc)
+    return None
+
+
+def verifiee(hit: dict) -> bool:
+    """La page a-t-elle été relue (`verified_at`) depuis sa dernière écriture ?"""
+    v, u = _instant(hit.get("verified_at")), _instant(hit.get("updated_at"))
+    return v is not None and (u is None or v >= u)
+
+
+def facteur_fraicheur(hit: dict, now: datetime) -> float:
+    """Le multiplicateur de fraîcheur d'un hit : `0.5 ** (âge / demi-vie)` borné par
+    `FRAICHEUR_PLANCHER`, × `BONUS_VERIFIEE` si `verifiee`. Sans `updated_at` : 1."""
+    u = _instant(hit.get("updated_at"))
+    f = 1.0
+    if u is not None and hit.get("kind") not in FRAICHEUR_EXEMPTES:
+        age_j = max(0.0, (now - u).total_seconds() / 86400.0)
+        f = max(FRAICHEUR_PLANCHER, 0.5 ** (age_j / FRAICHEUR_DEMI_VIE_JOURS))
+    return f * BONUS_VERIFIEE if verifiee(hit) else f
+
+
+def _jour(v) -> Optional[str]:
+    i = _instant(v)
+    return i.date().isoformat() if i else None
+
+
+# La marque d'une page relue depuis sa dernière écriture, accolée à sa date (face agent).
+MARQUE_VERIFIEE = " ✓"
+
+
+def compacter_pour_agent(out: dict) -> dict:
+    """La réponse telle qu'un AGENT la lit (toute face sauf REST) : `updated_at` au JOUR
+    (`2026-11-03`, pas `2026-11-03 14:07:12`), suivi de `MARQUE_VERIFIEE` quand la page
+    est relue depuis sa dernière écriture — jamais de clé `verified_at`. Chaque hit est
+    donc PLUS COURT qu'avant ce lot, quelle que soit la part de pages relues. La face
+    REST (le dashboard) garde l'horodatage complet et `verified_at`."""
+    for h in out.get("hits") or []:
+        relue = verifiee(h)
+        h.pop("verified_at", None)
+        if h.get("updated_at") is not None:
+            h["updated_at"] = (_jour(h["updated_at"]) or "") + (MARQUE_VERIFIEE if relue else "")
+    return out
+
+
+def _passage(r: dict, matched_by: str) -> Optional[str]:
+    """Le fragment surligné (lexical), ou le début du texte (sémantique)."""
+    if matched_by == "lexical":
+        return r["headline"] if _headline_ok(r.get("headline")) else None
+    return _snippet(r.get("body_excerpt") or "") or None
+
+
+def _hit_source(r: dict, matched_by: str = "lexical") -> dict:
+    """Un hit `source` : une page dont le genre est `source`, même forme qu'une page —
+    `ref` est l'id qu'`oto_doc op=get` ouvre."""
+    return {"kind": "source", "ref": r["id"], "title": r["title"],
+            "project_id": r["project_id"], "description": r.get("description") or None,
+            "passage": _passage(r, matched_by),
+            "updated_at": r.get("updated_at"), "verified_at": r.get("verified_at"),
+            "matched_by": matched_by}
+
+
+def _hit_note(r: dict, matched_by: str) -> dict:
+    """Ma note personnelle : un guide du palier `user` (livraison `init`), que
+    `oto_guide op=read` ouvre par `{scope, slug, delivery}`."""
+    return {"kind": "guide", "ref": {"scope": "user", "slug": r["slug"], "delivery": "init"},
+            "title": "Note personnelle", "passage": _passage(r, matched_by),
+            "updated_at": r.get("updated_at"), "matched_by": matched_by}
+
+
+def _hit_profil(r: dict, matched_by: str) -> dict:
+    """Ma fiche profil (`oto_profile op=get`) — `ref` toujours `me`."""
+    return {"kind": "profil", "ref": "me", "title": "Fiche profil",
+            "passage": _passage(r, matched_by),
+            "updated_at": r.get("updated_at"), "matched_by": matched_by}
+
+
+def _sources_non_parcourues(wanted: set, pids: list[int]) -> dict:
+    """Le signal d'une recherche de pages qui n'a PAS parcouru les sources brutes du
+    périmètre : `sources_skipped` et la phrase qui dit comment les inclure. Rien quand
+    les sources étaient demandées, quand les pages ne l'étaient pas, ou quand le
+    périmètre n'en porte aucune. Une sonde de présence, jamais un compte."""
+    if "source" in wanted or "page" not in wanted or not db.sources_presentes(pids):
+        return {}
+    return {"sources_skipped": True,
+            "hint_sources": (
+                "Les sources brutes (transcriptions, imports) de ce périmètre n'ont pas "
+                "été parcourues : elles ne le sont que sur demande. Pour les inclure, "
+                "relance avec `kinds=['source']`, ou `kinds=['page','source']` avec les "
+                "pages de travail.")}
 
 
 def _accessible_namespaces(sub: str, org_id: int) -> list[dict]:
@@ -401,6 +587,9 @@ def _stamp_origins(hits: list[dict], sub: str, org_id: int,
             return org_origin.org_of(scope, owner_id, groups=groups)
         if h["kind"] == "connecteur":
             return None, True
+        if h["kind"] == "profil":
+            # Ma fiche : elle suit la personne, pas une org — inconnue, comme la note.
+            return org_origin.org_of("user", sub, groups=groups)
         if h["kind"] == "app":
             a = app_by_id.get(h["ref"])
             if a is None:

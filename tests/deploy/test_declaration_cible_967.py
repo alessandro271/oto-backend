@@ -56,12 +56,18 @@ def test_l_exemple_est_conforme(doc):
     # forme `<credential>_ID` d'une famille dynamique de l'inventaire : elle passe.)
     (lambda d: d["roles"]["prod"]["env"].update(OTO_MCP_OAUTH_RELAY_HOSTS="mcp.x.test"),
      "OTO_MCP_OAUTH_RELAY_HOSTS : variable absente de l'inventaire"),
+    (lambda d: d.update(python="3"), "python : MAJEUR.MINEUR ou MAJEUR.MINEUR.PATCH attendu"),
+    (lambda d: d.update(python=3.12), "python : MAJEUR.MINEUR ou MAJEUR.MINEUR.PATCH attendu"),
+    (lambda d: d.update(python="3.12.4.1"), "python : MAJEUR.MINEUR ou MAJEUR.MINEUR.PATCH attendu"),
     (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_ENV"]),
      "OTO_ENV n'est pas un secret facultatif"),
     (lambda d: d["roles"]["prod"].update(secrets_optionnels=["DATABASE_URL"]),
      "DATABASE_URL n'est pas un secret facultatif"),
     (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_EXPORT_CLE_CIBLE"]),
      "OTO_EXPORT_CLE_CIBLE n'est pas un secret facultatif"),
+    # Secret conditionnel : tiré dès que `OTO_FERME_URL` est posée, il ne se déclare pas.
+    (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_FERME_TOKEN"]),
+     "OTO_FERME_TOKEN n'est pas un secret facultatif"),
 ])
 def test_chaque_ecart_est_nomme(doc, modifier, attendu):
     modifier(doc)
@@ -111,6 +117,25 @@ def test_tout_se_derive_du_nom_et_du_role(doc):
         assert v[cle].startswith(("/opt/exemple/", "/etc/", "/var/lock/", "/usr/local/lib/exemple/"))
 
 
+def test_le_choix_d_interpreteur_est_facultatif(doc):
+    """`python` (MAJEUR.MINEUR) choisit l'interpréteur des venvs ; absent, c'est le plancher
+    du tag (deploy/cible/deployer.sh)."""
+    assert decl.variables(doc, "prod")["PYTHON_CHOISI"] == ""
+    doc["python"] = "3.12"
+    decl.valider(doc)
+    assert decl.variables(doc, "prod")["PYTHON_CHOISI"] == "3.12"
+    doc["python"] = "3.12.8"
+    decl.valider(doc)
+    assert decl.variables(doc, "prod")["PYTHON_CHOISI"] == "3.12.8"
+
+
+@pytest.mark.parametrize("python", ["3", "3.12.8.1", "3.12.", "v3.12", "3.12.x", "3.12-dev", 312])
+def test_un_choix_d_interpreteur_mal_forme_refuse(doc, python):
+    doc["python"] = python
+    with pytest.raises(decl.Refus, match="python : MAJEUR.MINEUR ou MAJEUR.MINEUR.PATCH attendu"):
+        decl.valider(doc)
+
+
 def test_un_role_non_declare_refuse(doc):
     del doc["roles"]["preprod"]
     with pytest.raises(decl.Refus, match="ne déclare pas ce rôle"):
@@ -146,3 +171,12 @@ def test_la_ligne_de_commande(doc, tmp_path, capsys):
     mauvaise.write_text("{")
     assert decl.main(["d", "verifier", str(mauvaise)]) == 1
     assert "déclaration illisible" in capsys.readouterr().err
+
+
+def test_la_ferme_est_facultative(doc):
+    """Une instance qui a sa ferme la déclare (l'exemple) ; une instance sans ferme ne
+    déclare rien, et c'est conforme : l'abonnement personnel n'y est pas proposé."""
+    assert "OTO_FERME_URL" not in decl.exigees_dans_env()
+    for r in doc["roles"].values():
+        r["env"].pop("OTO_FERME_URL", None)
+    assert decl.valider(copy.deepcopy(doc)) == doc

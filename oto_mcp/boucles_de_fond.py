@@ -33,7 +33,8 @@ la composition qui tient, c'est la base : chaque boucle tierce a SOIT une réser
 ligne à ligne qui sort le travail de la file (`transcription_worker`, `jev_jobs_worker`,
 `runner_tick`), SOIT le verrou de boucle, qui ne laisse jouer un tour qu'à un processus
 à la fois (`db/verrou_de_boucle.py` : `scheduler`, `alerte_agents_bloques`,
-`medecin_agents`, `alertes_slack_agents`, `billing_runner`). Une boucle tierce neuve
+`medecin_agents`, `alertes_slack_agents`). `embed_worker`, qui
+n'agit sur aucun tiers mais paie chaque appel, prend aussi le verrou de boucle. Une boucle tierce neuve
 choisit l'un ou l'autre : `tests/test_verrou_de_boucle.py` y veille.
 """
 from __future__ import annotations
@@ -102,6 +103,11 @@ def _extraction() -> Fonction:
     return file_extract_worker.run_extract_loop
 
 
+def _fichiers_echus() -> Fonction:
+    from . import fichiers_echus
+    return fichiers_echus.run_fichiers_echus_loop
+
+
 def _classement() -> Fonction:
     from . import rank_backfill_worker
     return rank_backfill_worker.run_rank_backfill_loop
@@ -110,6 +116,11 @@ def _classement() -> Fonction:
 def _formule_backfill() -> Fonction:
     from . import formula_backfill_worker
     return formula_backfill_worker.run_formula_backfill_loop
+
+
+def _images_connues() -> Fonction:
+    from . import images_connues_worker
+    return images_connues_worker.run_images_connues_loop
 
 
 def _transcription() -> Fonction:
@@ -159,17 +170,6 @@ def _runner_tick() -> Fonction:
     return runner_tick.run_runner_tick_loop
 
 
-def _facturation_armee() -> bool:
-    from . import billing
-    return (billing.is_enabled()
-            and os.environ.get("OTO_BILLING_RUNNER_ENABLED", "1") != "0")
-
-
-def _facturation() -> Fonction:
-    from . import billing_runner
-    return billing_runner.run_billing_loop
-
-
 def _hang_watch_armee() -> bool:
     from . import hang_watch
     return hang_watch.enabled()
@@ -185,8 +185,10 @@ BOUCLES: tuple[Boucle, ...] = (
     Boucle(nom="scheduler", tiers=True,
            armee=_interrupteur("OTO_SCHEDULER_ENABLED"), fonction=_scheduler),
     # Indexation sémantique (lot 3) : draine l'outbox `embed_dirty`. Appelle Mistral, un
-    # FOURNISSEUR : aucun effet chez un client. En double, elle coûte des jetons, elle ne
-    # touche personne. No-op sans MISTRAL_API_KEY (la recherche reste lexicale).
+    # FOURNISSEUR : aucun effet chez un client, mais chaque appel se paie. Un seul
+    # processus à la fois (verrou de boucle) et une réservation par source (bail en
+    # base, `db/embed_file.py`) ; un plafond de tokens par jour l'arrête. No-op sans
+    # MISTRAL_API_KEY (la recherche reste lexicale).
     Boucle(nom="embed_worker", tiers=False,
            armee=_interrupteur("OTO_EMBED_WORKER_ENABLED"), fonction=_embed),
     # Extraction du texte des fichiers déposés (#298), locale. Séparée de l'indexation
@@ -194,6 +196,11 @@ BOUCLES: tuple[Boucle, ...] = (
     # l'extraction ne dépend d'aucun service tiers : les deux pannes restent disjointes.
     Boucle(nom="file_extract_worker", tiers=False,
            armee=_interrupteur("OTO_FILE_EXTRACT_WORKER_ENABLED"), fonction=_extraction),
+    # Échéance des gros fichiers de projet (`fichiers_echus.py`) : retire l'objet et la
+    # ligne d'un fichier dont `expires_at` est passée. N'écrit qu'en base et au stockage
+    # de l'instance ; deux processus retirent au pire deux fois le même objet.
+    Boucle(nom="fichiers_echus", tiers=False,
+           armee=_interrupteur("OTO_FILES_EXPIRY_ENABLED"), fonction=_fichiers_echus),
     # Vecteurs de classement (#318) : remplit par tranches puis réconcilie. Hors du boot
     # par nécessité (la variante au boot tenait `datastore_rows` 7,55 s sous verrou).
     Boucle(nom="rank_backfill", tiers=False,
@@ -204,6 +211,14 @@ BOUCLES: tuple[Boucle, ...] = (
     Boucle(nom="formula_backfill", tiers=False,
            armee=_interrupteur("OTO_FORMULA_BACKFILL_ENABLED"),
            fonction=_formule_backfill),
+    # Images connues d'une app (`images_connues_worker.py`) : TÉLÉCHARGE chez des hôtes
+    # extérieurs les images apprises avant lecture, et les dépose dans le stockage média.
+    # Un appel sortant vers un tiers, à partir de travail en base : seule la prod.
+    # Éteinte tant qu'elle n'est pas déclarée : allumée par défaut, elle ferait refuser
+    # le démarrage d'une instance sans `OTO_ENV` qui éteignait les autres boucles tierces.
+    Boucle(nom="images_connues", tiers=True,
+           armee=_allumee_si_declaree("OTO_IMAGES_CONNUES_ENABLED"),
+           fonction=_images_connues),
     # Transcription (ADR 0074, #674) : appelle Mistral, un FOURNISSEUR. `tiers=True`
     # (oto#1363) : la page de résultat fige l'URL de SON environnement
     # (`config.dashboard_url()`) — en double prod/préprod, le gagnant de la course
@@ -244,10 +259,6 @@ BOUCLES: tuple[Boucle, ...] = (
     # l'app Slack de l'org. Éteinte tant qu'elle n'est pas déclarée.
     Boucle(nom="alertes_slack_agents", tiers=True, armee=_alertes_slack_agents_armee,
            fonction=_alertes_slack_agents),
-    # Échéances d'abonnement, relances, réconciliation, factures (ADR 0043) : PRÉLÈVE
-    # via Mollie. Armée par le drapeau billing ET son interrupteur propre.
-    Boucle(nom="billing_runner", tiers=True,
-           armee=_facturation_armee, fonction=_facturation),
     # Watchdog de blocage d'event loop (`hang_watch.py`, `docs/event-loop-perf.md`) :
     # ne draine rien en base, aucun effet chez un tiers — `tiers=False` au sens le
     # plus net du mot, elle tourne dans TOUS les environnements, préprod comprise,

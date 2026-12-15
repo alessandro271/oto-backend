@@ -378,11 +378,42 @@ def note_call_trace(**values) -> None:
     (le holder est l'objet que le contexte parent relira).
 
     No-op hors appel MCP : un seam de résolution ne doit jamais dépendre de la
-    présence du journal. Les valeurs `None` sont ignorées."""
+    présence du journal. Les valeurs `None` sont ignorées. La ref de la clé qui sert
+    l'appel (`instance`, posée par le résolveur unique) va aussi au relevé d'une lecture
+    sensible (`noter_compte_resolu`), face REST comprise."""
+    noter_compte_resolu(values.get("instance"))
     holder = _CALL_TRACE.get()
     if holder is None:
         return
     holder.update({k: v for k, v in values.items() if v is not None})
+
+
+# ── Les comptes résolus pendant l'appel d'une LECTURE SENSIBLE ───────────────
+# Le journal des lectures sensibles (`lectures_sensibles/garde.py`) nomme la clé du
+# coffre qui a servi chaque lecture : une org qui tient deux comptes du même connecteur
+# doit pouvoir dire de quel compte vient une référence de patient. Le résolveur unique
+# (`access.resolve._note_resolved_instance`) note la ref de la ligne du coffre
+# (`note_call_trace(instance=…)`), qui la verse ici ; la garde pose le holder autour de
+# l'appel marqué (`garde.en_cours`), sur les trois chemins — la face REST comprise, où
+# le relevé MCP ci-dessus n'est pas posé. Même holder MUTABLE que le relevé, pour la
+# même raison (threadpool). No-op hors d'un appel marqué.
+_COMPTES_RESOLUS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "oto_comptes_resolus", default=None)
+
+
+def set_comptes_resolus(holder: list) -> contextvars.Token:
+    return _COMPTES_RESOLUS.set(holder)
+
+
+def reset_comptes_resolus(token: contextvars.Token) -> None:
+    _COMPTES_RESOLUS.reset(token)
+
+
+def noter_compte_resolu(ref: Optional[str]) -> None:
+    """Ajoute la ref d'une clé du coffre résolue pendant l'appel marqué — une fois."""
+    holder = _COMPTES_RESOLUS.get()
+    if holder is not None and ref and ref not in holder:
+        holder.append(ref)
 
 
 # ── Avis de l'appel (ce que la RÉPONSE doit dire en tête) ────────────────────
@@ -411,6 +442,49 @@ def noter_avis(texte: str) -> None:
         holder.append(texte)
 
 
+# ── La FORME sous laquelle l'appel a désigné un tableau (`ref_kind`) ──────────
+# Le journal cite le tableau RÉSOLU (`ns_id`, nom canonique) : `957`, `slot:vivier` et
+# `mes_leads` y laissaient la même trace. Un nom est REFUSÉ depuis le retrait
+# (`datastore_by_name`) : la forme `name` compte ces refus. La forme est notée au point
+# où l'adresse reçue est jugée — `access.resolve_datastore_ref` pour `slot:`, les
+# résolutions par numéro (store `_resolve`, lien de projet, automatisation, portée d'un
+# jeton) pour `number`, le refus d'un nom (`datastore.errors.refus_tableau_par_nom`, par
+# où passent toutes les faces qui le refusent) pour `name` — et rejoint le journal :
+#   - face MCP : le relevé de l'appel (`_CALL_TRACE`), versé dans `args` par
+#     `calllog.apply_call_trace` (`server._TRACED_ARGS`) ;
+#   - face REST : le holder posé par le journal des routes (`api.routes.RestCallLogger`),
+#     versé dans les `args` de la ligne de route. Un holder À PART, et non le relevé
+#     MCP : ce relevé, posé en REST, ferait lire `key_mode`/`quantity` aux gardes de
+#     crédit et de budget qui le prennent pour un appel MCP.
+# Jamais le nom lui-même : seulement sa forme. Plusieurs tableaux désignés dans un même
+# appel : la forme la plus dépréciée l'emporte (`name` > `slot` > `number`).
+REF_NUMBER = "number"
+REF_SLOT = "slot"
+REF_NAME = "name"
+_RANG_REF = {REF_NUMBER: 0, REF_SLOT: 1, REF_NAME: 2}
+
+_REF_REST: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "oto_ref_rest", default=None)
+
+
+def set_ref_rest(holder: dict) -> contextvars.Token:
+    """Pose le holder de la requête REST (dict vide, relu par le journal des routes)."""
+    return _REF_REST.set(holder)
+
+
+def reset_ref_rest(token: contextvars.Token) -> None:
+    _REF_REST.reset(token)
+
+
+def noter_forme_tableau(forme: str) -> None:
+    """Note la forme d'une désignation de tableau dans les holders posés. No-op hors
+    appel MCP et hors requête REST. Une forme inconnue est une faute de l'appelant."""
+    rang = _RANG_REF[forme]
+    for holder in (_CALL_TRACE.get(), _REF_REST.get()):
+        if holder is not None and rang > _RANG_REF.get(holder.get("ref_kind"), -1):
+            holder["ref_kind"] = forme
+
+
 # ── L'ancien nom sous lequel l'appel est arrivé (`deprecations.TOOLS`) ─────────
 # Le bord du protocole (`middleware.alias`) et `oto_call` rétablissent le nom
 # d'aujourd'hui avant que le reste ne le lise ; ce qui a été DEMANDÉ ne reste lisible
@@ -432,6 +506,24 @@ def reset_nom_deprecie(token: contextvars.Token) -> None:
 def nom_deprecie_de_l_appel() -> Optional[str]:
     """L'ancien nom sous lequel l'appel courant est arrivé, ou None."""
     return _NOM_DEPRECIE.get()
+
+
+# ── La valeur dépréciée que l'appel a envoyée (`deprecations.VALEURS`) ─────────
+# Même compteur que l'ancien nom ci-dessus, pour une VALEUR réécrite par
+# `deprecations.valeur_canonique` (une valeur d'hier de `resource_type`). La
+# réécriture a lieu DANS la validation de l'entrée, souvent en threadpool : un `.set()`
+# n'y remonterait pas. Elle s'écrit donc dans les holders MUTABLES déjà posés autour
+# de l'appel — le relevé MCP (`_CALL_TRACE`, versé par `calllog.apply_call_trace`) et
+# celui de la requête REST (`_REF_REST`, versé par `api.routes.RestCallLogger`) —, sous
+# la clé `deprecated_value` de `args`. No-op hors appel.
+CLE_VALEUR_DEPRECIEE = "deprecated_value"
+
+
+def noter_valeur_depreciee(champ_valeur: str) -> None:
+    """Note `"<champ>=<valeur reçue>"` pour le journal de l'appel ou de la requête."""
+    for holder in (_CALL_TRACE.get(), _REF_REST.get()):
+        if holder is not None and champ_valeur:
+            holder[CLE_VALEUR_DEPRECIEE] = champ_valeur
 
 
 # ── View-as USER (« voir en tant que », face REST, LECTURE SEULE) ────────────

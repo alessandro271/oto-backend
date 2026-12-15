@@ -132,7 +132,7 @@ def redact_result(service: str, result):
     red = redact_payload(service, textes)
     if red is PASSTHROUGH or red == textes:
         return result
-    from fastmcp.tools.tool import ToolResult
+    from fastmcp.tools import ToolResult
     from mcp.types import TextContent
     suite = iter(red)
     return ToolResult(
@@ -148,7 +148,7 @@ def rebuild_result(result, redacted):
     """Réémet un `ToolResult` avec `redacted` sur les DEUX canaux : texte JSON +
     `structured_content` (seulement si l'original en portait un dict — sinon la
     donnée vivait dans le canal texte, le structuré reste vide)."""
-    from fastmcp.tools.tool import ToolResult
+    from fastmcp.tools import ToolResult
     from mcp.types import TextContent
     sc = getattr(result, "structured_content", None)
     return ToolResult(
@@ -161,7 +161,7 @@ def rebuild_result(result, redacted):
 
 def withheld_result(name: str):
     """`ToolResult` d'erreur « sortie retenue » (fail-closed) pour l'outil `name`."""
-    from fastmcp.tools.tool import ToolResult
+    from fastmcp.tools import ToolResult
     from mcp.types import TextContent
     return ToolResult(
         content=[TextContent(
@@ -183,6 +183,8 @@ EMPTY_MESSAGE_DEFAULT = "Aucun résultat pour cette recherche."
 # chemin chaud de CHAQUE appel, et un outil n'a pas à savoir comment on le rend.
 EMPTY_MESSAGES: dict[str, str] = {
     "fr_accords_search": "Aucun accord déposé pour ce SIREN.",
+    "sheets_spreadsheet": "La plage lue est vide : aucune cellule renseignée (0 ligne).",
+    "sheets_chart": "Ce classeur ne contient aucun graphique.",
 }
 
 # Clés de COLLECTION reconnues — liste FERMÉE, et c'est tout l'intérêt : « toute clé
@@ -256,6 +258,30 @@ def est_un_comptage(tool_name: str, arguments: dict | None) -> bool:
     return v is True or (isinstance(v, str) and v.strip().lower() == "true")
 
 
+#: Les LECTURES servies telles quelles, vides comprises : outil -> (argument, valeur).
+#: Une plage lue sans valeur rend `{"rows": [], "count": 0}`, la MEME forme que toute
+#: autre plage : la phrase de recherche vide n'a pas de sens pour une plage (on lit des
+#: cellules, on ne cherche rien) et obligeait l'agent a gerer deux formes pour un seul
+#: appel (signal 1471). Le constat des connecteurs orphelins rend `total: 0` dans son
+#: etat SAIN, a cote du detail par table et de `total_renommes` : rendu en phrase de
+#: vide, il effacait justement ces deux-la. Liste FERMEE, declaree.
+LECTURES_STRUCTUREES: dict[str, tuple[str, str]] = {
+    "sheets_spreadsheet": ("op", "read"),
+    "oto_admin_monitoring": ("op", "connecteurs_orphelins"),
+}
+
+
+def est_une_lecture_structuree(tool_name: str, arguments: dict | None) -> bool:
+    """Vrai quand l'appel est une lecture de `LECTURES_STRUCTUREES` : son resultat vide
+    se sert tel quel. `arguments` = ceux de l'outil vise, comme `est_un_comptage`."""
+    decl = LECTURES_STRUCTUREES.get(tool_name)
+    if not decl or not isinstance(arguments, dict):
+        return False
+    arg, valeur = decl
+    v = arguments.get(arg)
+    return isinstance(v, str) and v.strip().lower() == valeur
+
+
 def empty_message(tool_name: str) -> str:
     """Phrase à servir pour un résultat vide de `tool_name` : son gabarit déclaré,
     sinon la phrase générique."""
@@ -298,7 +324,7 @@ def is_empty_payload(payload) -> bool:
     - une **clé de collection reconnue** (`_COLLECTION_KEYS`) dont la valeur est une
       liste sans élément.
 
-    Quatre contradictions le disqualifient, parce qu'elles portent une information que
+    Cinq contradictions le disqualifient, parce qu'elles portent une information que
     la phrase effacerait :
     - une collection reconnue NON vide, ou un compteur non nul — la structure est
       alors rendue telle quelle plutôt que d'affirmer un vide qu'elle dément ;
@@ -306,6 +332,8 @@ def is_empty_payload(payload) -> bool:
       un plafond, ou assortie d'un conseil, n'est pas une absence de résultat ;
     - un **accusé d'écriture** (`ok`, `deleted`, `failed`, `imported`, `would_*`…) :
       « opération réussie, 0 élément » n'est pas « rien trouvé ».
+    - un **`result` peuplé** à la racine (objet, nombre, texte) : la valeur rendue par
+      `oto_function op=run` à côté d'un `files: []` n'est pas « rien trouvé ».
 
     Une clé de collection reconnue dont la valeur n'est PAS une liste (`data` porte
     souvent un objet) n'est ni un signal ni une contradiction : elle est ignorée. Le
@@ -334,7 +362,17 @@ def is_empty_payload(payload) -> bool:
         vide = True
     if not vide:
         return False
-    return not _porte_une_notice(payload) and not _est_un_accuse_d_ecriture(payload)
+    return (not _porte_une_notice(payload) and not _est_un_accuse_d_ecriture(payload)
+            and not _porte_un_resultat(payload))
+
+
+def _porte_un_resultat(payload: dict) -> bool:
+    """A root `result` that holds a VALUE (an object, a number, a non-empty string…)
+    contradicts an empty sibling collection: `oto_function op=run` answers
+    `{result: {...}, files: [], …}` for every function that writes no file, and the
+    empty `files` used to turn that whole answer into the "no result" sentence. Only
+    None / [] / {} / "" leave it silent; a populated list already returned above."""
+    return "result" in payload and payload["result"] not in (None, [], {}, "")
 
 
 def _enveloppe_vide(payload) -> bool:
@@ -381,7 +419,7 @@ def render_empty(result, tool_name: str):
     Phrase SEULE : y rajouter la structure « pour information » rétablirait très
     exactement le déclencheur qu'on retire.
     """
-    from fastmcp.tools.tool import ToolResult
+    from fastmcp.tools import ToolResult
     from mcp.types import TextContent
     return ToolResult(
         content=[TextContent(type="text", text=empty_message(tool_name))],

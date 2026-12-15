@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal, Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .. import ownership, search as search_mod
@@ -29,12 +29,17 @@ class SearchHit(BaseModel):
     désigner (le même slug peut exister en plateforme, en org et en perso).
     `matched_by` dit par quel chemin le hit est remonté — un même document trouvé
     par les deux voies est dédupliqué, ses rangs sommés (RRF)."""
-    kind: str                                    # page | brief | procedure | guide | tableau | ligne | fichier | connecteur | app
+    kind: str                                    # page | brief | procedure | guide | tableau | ligne | fichier | connecteur | app | profil | source
     ref: object
     title: str
     description: Optional[str] = None
     passage: Optional[str] = None                # extrait surligné, absent si non pertinent
+    # Face agent (tout sauf REST) : le jour seul, suivi de « ✓ » quand la page est relue
+    # depuis sa dernière écriture (`2026-11-03 ✓`). REST : l'horodatage complet.
     updated_at: Optional[str] = None
+    # REST seulement, pages et sources : relue depuis sa dernière écriture (« encore
+    # vraie »), absent sinon. Pèse dans le classement (`BONUS_VERIFIEE`).
+    verified_at: Optional[str] = None
     matched_by: Optional[str] = None             # lexical | semantic
     project_id: Optional[int] = None
     project_name: Optional[str] = None
@@ -67,13 +72,23 @@ class SearchResults(BaseModel):
     total: Optional[int] = None
     truncated: Optional[bool] = None
     hint_truncated: Optional[str] = None
+    # Présents UNIQUEMENT quand les pages ont été cherchées SANS les sources brutes et
+    # que le périmètre en porte : elles n'ont pas été parcourues, et la phrase dit
+    # comment les inclure. Une présence, pas un compte. Rien quand `source` était demandé.
+    sources_skipped: Optional[bool] = None
+    hint_sources: Optional[str] = None
 
 
 class SearchInput(BaseModel):
     q: str
     scope: Literal["org", "project"] = "org"
     project: Optional[int] = None
-    kinds: Optional[list[str]] = None      # sous-ensemble de search_mod.KINDS
+    # Sous-ensemble de `search_mod.GENRES`. Omis = `search_mod.KINDS`, sans `source`.
+    kinds: Optional[list[str]] = Field(default=None, description=(
+        "Kinds to search. Omitted = every kind EXCEPT `source`. `page` = working pages "
+        "(doc, note) only; `source` = a project's raw sources (transcripts, imports), "
+        "searched ONLY when listed: kinds=['source'], or kinds=['page','source'] for "
+        "both."))
     limit: int = 20
 
     @field_validator("kinds", mode="before")
@@ -88,9 +103,9 @@ class SearchInput(BaseModel):
     @classmethod
     def _known(cls, v):
         if v:
-            bad = set(v) - set(search_mod.KINDS)
+            bad = set(v) - set(search_mod.GENRES)
             if bad:
-                raise ValueError(f"kinds inconnus : {sorted(bad)} (valides : {list(search_mod.KINDS)})")
+                raise ValueError(f"kinds inconnus : {sorted(bad)} (valides : {list(search_mod.GENRES)})")
         return v
 
     @field_validator("limit")
@@ -143,21 +158,26 @@ async def _search(ctx: ResolvedCtx, inp: SearchInput) -> dict:
     catalog, apps = await run_in_threadpool(_preparer, ctx, inp)
 
     # Vecteur de requête (fusion sémantique) — None si désactivé/échec → lexical seul.
-    # Calculé dès qu'UNE source à sémantique est demandée : page/brief/guide + ligne (#67 V2.2).
+    # Calculé dès qu'UNE source à sémantique est demandée : toutes sauf tableau, connecteur
+    # et app (12/12/2026 : procédure, fichier, source et profil s'y ajoutent).
     # Lancé sur la boucle SANS l'attendre : la recherche (au threadpool) joue ses sources
     # lexicales pendant ce temps, et n'attend le vecteur que pour les sémantiques.
-    _semantic_kinds = {"page", "brief", "guide", "ligne"}
+    _semantic_kinds = {"page", "brief", "guide", "ligne", "procedure", "fichier", "source",
+                       "profil"}
     want_semantic = not inp.kinds or bool(_semantic_kinds & set(inp.kinds))
     from .. import embeddings
     qvec = (asyncio.run_coroutine_threadsafe(
                 embeddings.embed_query(q), asyncio.get_running_loop()).result
             if want_semantic else None)
 
-    return await run_in_threadpool(
+    out = await run_in_threadpool(
         search_mod.search,
         ctx.sub, ctx.org_id, q, scope=inp.scope, project_id=inp.project,
         kinds=inp.kinds, limit=inp.limit, connectors_catalog=catalog,
         query_embedding=qvec, apps_catalog=apps)
+    # Un agent lit chaque octet : dates au jour, relecture en une marque. Seul le
+    # dashboard (REST) garde l'horodatage complet et `verified_at`.
+    return out if getattr(ctx, "channel", None) == "rest" else search_mod.compacter_pour_agent(out)
 
 
 CAPABILITIES += [
@@ -168,28 +188,33 @@ CAPABILITIES += [
         Output=SearchResults,
         authz=SUB_ONLY,
         description=(
-            "SEARCH across everything readable in the active org — one query, ranked "
+            "SEARCH across everything readable in the active org, ranked "
             "together: project pages & briefs (passages with highlighted fragment), "
             "procedures, guides, containers by name (tableaux, files, connectors), AND "
             "datastore ROWS by content (kind=ligne — find the row where a value appears, "
             "not just the table's name), and apps by title (kind=app, the apps the org's "
             "app list shows you). "
-            "Lexical (French stemming, accent-insensitive); reformulate with the exact "
-            "words if 0 hits. `scope='project'`+`project=<id>` narrows to one project. "
+            "Recent and verified pages rank higher (`updated_at`: day, ✓ = verified); "
+            "0 hits: reformulate. `scope='project'`+`project=<id>` narrows to one project. "
             "`count` is what this response holds; when the cut bit, `total` says how "
             "many were FOUND and `truncated` is true — 20 hits out of 300 must not "
             "read as « that is all there is ». "
-            "`kinds` filters (page|brief|procedure|guide|tableau|ligne|fichier|connecteur|app). "
+            "`kinds` filters (page|brief|procedure|guide|tableau|ligne|fichier|connecteur|app|"
+            "profil|source; your note/profile: you only). "
+            "A project's RAW SOURCES (transcripts, imports: kind=source) are NOT "
+            "searched unless `kinds` lists `source`; `page` covers working pages only. "
+            "When they were skipped and exist, the response says so: `sources_skipped` "
+            "and `hint_sources`. "
             "Every hit carries WHERE the object lives, not how you reach it: "
-            "`origin_org_id` (the org it lives in) and `other_org` — true = it lives in "
+            "`origin_org_id` (its org) and `other_org` — true = it lives in "
             "ANOTHER org than the active one (a share: never present it as the active "
             "org's own); false = it lives in the active org, or in no org (platform "
             "guide, connector); null = UNKNOWN (a personal table/row or personal note "
             "does not record its org yet) — say so, do not guess. "
-            "SEARCH when you know what you're looking for; NAVIGATE (oto_project op=get "
-            "include=['spine']) when the question is structural. Then open the hit: "
-            "oto_doc op=get (page), data_rows (tableau/ligne), oto_procedure op=get, "
-            "oto_apps op=get app_id=<ref> (app)."),
+            "SEARCH what you know; NAVIGATE (oto_project op=get include=['spine']) for "
+            "structure. Then open the hit: "
+            "oto_doc op=get (page, source), data_rows (tableau/ligne), oto_procedure op=get, "
+            "oto_apps op=get app_id=<ref> (app), oto_profile (profil)."),
         mcp="oto_search",
         rest=RestBinding("GET", "/api/me/search"),
     ),

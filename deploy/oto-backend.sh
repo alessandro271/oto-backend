@@ -58,6 +58,13 @@ BG_DRAIN_UNIT=oto-mcp-drain-prod
 # Notre lanceur est celui DU TAG (deploy/lanceur_secrets.py, secrets par nom sous /prod) :
 # rien n'est propagé d'une couleur à l'autre. Box passée le 30/09/2026 (#967, lot 5).
 BG_LANCEUR=versionne
+# Le Python des couleurs (24/11/2026 : oto.cx en 3.12, `requires-python` inchangé à >=3.10).
+# Chemin EXACT, au patch : l'interpréteur géré par uv posé par infra, jamais téléchargé au
+# déploiement. Une montée recrée le venv de la couleur qu'elle installe s'il ne rend pas
+# cette version, et refuse de démarrer une couleur qui ne la rend pas ; le retour arrière
+# n'y touche pas. ⚠️ Changer de patch = poser le nouvel interpréteur PUIS changer cette
+# ligne, jamais l'inverse : docs/deploiement.md § Le Python des couleurs.
+BG_PYTHON=/opt/oto-mcp-python/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12
 
 . /opt/deploy/oto-mcp-bluegreen.sh
 
@@ -68,20 +75,25 @@ BG_LANCEUR=versionne
 # activée : le chemin figé /opt/oto-mcp de #533 lirait la couleur PRÉCÉDENTE.
 # Ne fait JAMAIS échouer le déploiement — une maintenance manquée se rattrape,
 # un service arrêté non.
+# L'archive du journal suit la même pose depuis #1807 : posée à la main avant, elle visait
+# /opt/oto-mcp, un arbre fixe, et tournait sur un script en retard sur le tag servi.
 install_timers() {
-  local tree="$1" u
-  for u in oto-mcp-maintenance.service oto-mcp-maintenance.timer; do
-    if [ ! -f "$tree/deploy/$u" ]; then
-      echo "maintenance : $u absent de $tree (tag antérieur au lot 0) — ignoré"
-      return 0
-    fi
-    install -m 0644 "$tree/deploy/$u" "/etc/systemd/system/$u" || return 0
+  local tree="$1" base u
+  for base in oto-mcp-maintenance oto-journal-archive; do
+    for u in "$base.service" "$base.timer"; do
+      if [ ! -f "$tree/deploy/$u" ]; then
+        echo "$base : $u absent de $tree (tag antérieur) — ignoré"
+        continue 2
+      fi
+      install -m 0644 "$tree/deploy/$u" "/etc/systemd/system/$u" || continue 2
+    done
+    # L'unité nomme l'arbre par @ARBRE@ (elle passe par le lanceur, qui est dans le tag).
+    sed -i "s|@ARBRE@|$tree|g" "/etc/systemd/system/$base.service" || continue
+    systemctl daemon-reload || continue
+    systemctl enable --now "$base.timer" || continue
+    echo "$base : timer actif, prochain tir $(systemctl show -p NextElapseUSecRealtime --value "$base.timer")"
   done
-  # L'unité nomme l'arbre par @ARBRE@ (elle passe par le lanceur, qui est dans le tag).
-  sed -i "s|@ARBRE@|$tree|g" /etc/systemd/system/oto-mcp-maintenance.service || return 0
-  systemctl daemon-reload || return 0
-  systemctl enable --now oto-mcp-maintenance.timer || return 0
-  echo "maintenance : timer actif, prochain tir $(systemctl show -p NextElapseUSecRealtime --value oto-mcp-maintenance.timer)"
+  return 0
 }
 
 if bg_run "$REF"; then

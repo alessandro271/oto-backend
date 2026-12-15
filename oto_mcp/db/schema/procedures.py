@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS org_instructions (
     set_by TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- La personne à qui s'adresser au sujet de la procédure (`db/responsables.py`) :
+    -- un NOM, pas un droit, distinct du palier propriétaire (owner_type/owner_id).
+    -- NULL = l'auteur de sa première version, lu comme tel.
+    owner_sub TEXT,
     -- PK NOMMÉE : le DROP de la PK legacy (org_id, slug) dans _init cible
     -- `org_instructions_pkey` — un nom distinct protège l'install fraîche.
     CONSTRAINT org_instructions_owner_pkey PRIMARY KEY (owner_type, owner_id, slug)
@@ -204,7 +208,14 @@ CREATE TABLE IF NOT EXISTS procedure_comments (
     auteur_sub TEXT,
     body TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at TIMESTAMPTZ
+    deleted_at TIMESTAMPTZ,
+    -- Une SUGGESTION (`db/suggestions_commentaires.py`) : le texte proposé à la place
+    -- de `quote` (racine seule ; '' = retirer le passage, NULL = un commentaire), puis
+    -- qui l'a acceptée ou refusée, et quand.
+    suggestion TEXT,
+    resolution TEXT,
+    resolved_by TEXT,
+    resolved_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_procedure_comments_procedure
     ON procedure_comments (instruction_id, id) WHERE deleted_at IS NULL;

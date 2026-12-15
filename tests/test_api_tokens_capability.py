@@ -32,15 +32,18 @@ from oto_mcp.capabilities import _rest_adapter, api_tokens as at
 
 _JETONS = [{"id": 7, "label": "cli", "created_at": "2026-08-01", "last_used_at": None,
             "expires_at": None, "scopes": None, "revoked_at": None,
-            "revoked_by": None, "revoked_reason": None, "parent_id": None}]
-_PORTEE = {"namespaces": {"clients": "read"}}
+            "revoked_by": None, "revoked_reason": None, "parent_id": None,
+            "kind": "user", "created_by": None}]
+_PORTEE = {"namespaces": {"12": "read"}}
 
 
 # --- 1. LA garde : un jeton ne fabrique pas de jeton ------------------------
 
 _SANS_JETON = ("me.token.list", "me.token.create", "me.token.delete",
                "platform.token.list", "platform.token.create", "platform.token.delete")
-_AVEC_JETON = ("platform.key.list", "platform.key.create", "platform.key.delete")
+# La lecture des clés plateforme reste ouverte au jeton. Les poser et les retirer est
+# réservé à une session depuis #1913 (`tests/test_session_exigee.py`).
+_AVEC_JETON = ("platform.key.list",)
 
 
 @pytest.mark.parametrize("cle", _SANS_JETON)
@@ -61,9 +64,11 @@ def test_les_six_routes_de_jetons_refusent_un_porteur_de_jeton(cle):
 
 @pytest.mark.parametrize("cle", _AVEC_JETON)
 def test_les_cles_plateforme_n_heritent_pas_de_la_garde(cle):
-    """Le cran est posé route par route, pas en bloc : les clés plateforme n'ont aucune
-    raison de refuser un jeton, et l'adaptateur ne doit donc RIEN passer pour elles."""
-    assert _jouer_et_capturer_auth(cle) == {}
+    """Le cran est posé route par route, pas en bloc : la liste des clés plateforme
+    n'hérite pas de la garde des jetons, l'adaptateur ne lui passe donc RIEN sur le
+    jeton. La liste est en plus ouverte au service de facturation (`SERVICE_OU`)."""
+    attendu = {"allow_service": True} if cle == "platform.key.list" else {}
+    assert _jouer_et_capturer_auth(cle) == attendu
 
 
 def _jouer_et_capturer_auth(cle: str) -> dict:
@@ -94,17 +99,24 @@ def _jouer_et_capturer_auth(cle: str) -> dict:
 
 # --- Socle ------------------------------------------------------------------
 
+#: Le type et l'émetteur de chaque jeton créé par le socle, dans l'ordre.
+_NATURES: list = []
+
+
 @pytest.fixture()
 def socle(monkeypatch):
     vus: list = []
+    _NATURES.clear()
     monkeypatch.setattr(at.db, "get_user", lambda sub: {"sub": sub})
     monkeypatch.setattr(at.db, "list_api_tokens",
-                        lambda sub, include_revoked=False, parent_id=None:
+                        lambda sub, include_revoked=False, parent_id=None, kinds=("user",):
                         vus.append(("list", sub, include_revoked)) or list(_JETONS))
     monkeypatch.setattr(at.db, "create_api_token",
-                        lambda sub, label=None, ttl_days=None, scopes=None,
-                        parent_id=None, verrou_org=False, verrou_org_id=None:
-                        vus.append(("create", sub, label, ttl_days, scopes)) or "oto_SECRET")
+                        lambda sub, label=None, ttl_days=None, scopes=None, kind="user",
+                        parent_id=None, verrou_org=False, verrou_org_id=None,
+                        created_by=None:
+                        vus.append(("create", sub, label, ttl_days, scopes))
+                        or _NATURES.append((kind, created_by)) or "oto_SECRET")
     monkeypatch.setattr(at.db, "revoke_api_token",
                         lambda sub, tid, revoked_by, reason, parent_id=None:
                         vus.append(("revoke", sub, tid, revoked_by, reason)) or True)
@@ -161,33 +173,31 @@ def test_un_tableau_que_le_PORTEUR_ne_voit_pas_est_refuse(monkeypatch, socle,
                                                           super_admin, cle, pp):
     """Un tableau que le porteur ne voit pas est refusé : sinon le jeton serait muet
     et on le croirait branché. Depuis oto#158 le palier admin aussi : la portée se
-    RANGE par identifiant, dans le catalogue du porteur — pas de l'émetteur — et un
-    nom qui n'y désigne rien n'a pas d'identifiant à ranger."""
-    portee = {"namespaces": {"inconnu": "read"}}
+    RANGE par identifiant, dans le catalogue du porteur — pas de l'émetteur."""
+    portee = {"namespaces": {"999": "read"}}
     code, out = call(cle, path_params=pp, body={"scopes": portee})
     assert code == 400 and out["error"] == "unknown_namespace"
-    assert "inconnu" in out["detail"]
+    assert "999" in out["detail"]
 
 
-def test_un_nom_est_RANGE_sous_son_identifiant_et_la_reponse_le_rend(monkeypatch, socle):
+def test_un_identifiant_est_range_tel_quel_et_la_reponse_le_rend(monkeypatch, socle):
     """oto#158 : la portée nomme un tableau par son identifiant — un renommage ne
-    déplace plus ce que le jeton atteint. L'émission accepte encore un nom le temps du
-    préavis, et rend la portée RANGÉE : c'est ce que l'appelant doit envoyer ensuite."""
+    déplace plus ce que le jeton atteint. La réponse rend la portée RANGÉE."""
     stub_authz(monkeypatch)
-    code, out = call("me.token.create",
-                     body={"scopes": {"namespaces": {"clients": "read"}}})
+    code, out = call("me.token.create", body={"scopes": {"namespaces": {"12": "read"}}})
     assert code == 201, out
     assert out["scopes"] == {"namespaces": {"12": "read"}}
     assert socle[-1][4] == out["scopes"], "la portée rangée est celle qui est stockée"
-    code, out = call("me.token.create", body={"scopes": {"namespaces": {"12": "read"}}})
-    assert code == 201 and out["scopes"] == {"namespaces": {"12": "read"}}
 
 
-def test_un_nom_que_portent_DEUX_tableaux_est_refuse_jamais_tranche(monkeypatch, socle):
+@pytest.mark.parametrize("nom", ["clients", "doublon"])
+def test_un_NOM_de_tableau_est_refuse_sans_rien_resoudre(monkeypatch, socle, nom):
+    """Depuis le 08/11/2026 un nom de tableau est refusé à l'émission, même s'il désigne
+    un seul tableau visible : `datastore_by_name`, aucun jeton émis."""
     stub_authz(monkeypatch)
-    code, out = call("me.token.create",
-                     body={"scopes": {"namespaces": {"doublon": "read"}}})
-    assert code == 400 and out["error"] == "ambiguous_namespace"
+    code, out = call("me.token.create", body={"scopes": {"namespaces": {nom: "read"}}})
+    assert code == 400 and out["error"] == "datastore_by_name", out
+    assert f"`{nom}` is a table NAME" in out["detail"]
     assert socle == []
 
 
@@ -299,6 +309,19 @@ def test_un_jeton_inconnu_est_un_404(monkeypatch, socle):
     monkeypatch.setattr(at.db, "revoke_api_token", lambda sub, tid, **kw: False)
     code, out = call("me.token.delete", path_params={"token_id": "7"})
     assert code == 404 and out["error"] == "unknown_token"
+
+
+def test_un_jeton_emis_pour_un_tiers_a_son_type_et_son_emetteur(monkeypatch, socle,
+                                                               super_admin):
+    """Émis par un opérateur POUR un autre compte, le jeton n'est pas celui de la
+    personne : type `tiers`, émetteur nommé. Le sien reste `user`, sans émetteur."""
+    from oto_mcp.lectures_sensibles import garde
+    call("platform.token.create", path_params={"sub": "u-9"}, body={})
+    call("me.token.create", body={})
+    assert _NATURES[0][0] == at.db.KIND_TIERS and _NATURES[0][1]
+    assert _NATURES[1] == ("user", None)
+    assert at.db.KIND_TIERS not in garde.JETONS_D_UNE_PERSONNE
+    assert at.db.KIND_TIERS in at.db.KINDS_DU_COMPTE
 
 
 def test_emettre_pour_un_compte_inexistant_est_refuse(monkeypatch, socle, super_admin):

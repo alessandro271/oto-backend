@@ -25,6 +25,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import db, group_store, org_store, session_org
 from ..auth.hooks import current_user_sub_from_token
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +49,33 @@ def role_effectif(sub: Optional[str], role: Optional[str]) -> str:
     delegation bound (`verrou_org.role_plateforme`): under a runner job's delegation
     token the bearer is not the operator — `admin`/`super_admin` read `member` in
     `enforce` (`OTO_VERROU_ROLES_PLATEFORME`). The bound comes LAST, so the bootstrap
-    sub does not escape it."""
+    sub does not escape it.
+
+    Then the ADMINISTRATION guard (`garde_admin.borner`, CASA 3.3.1): the bearer of
+    the current request keeps `admin`/`super_admin` only in an interactive Logto
+    session whose account has a second factor enrolled — an `oto_` token, a session
+    without MFA, or an unverifiable one reads `member`. Applied LAST, after the
+    bootstrap override and the delegation bound: nothing escapes it."""
+    from .. import garde_admin
+    return garde_admin.borner(sub, _role_sans_garde(sub, role))
+
+
+def _role_sans_garde(sub: Optional[str], role: Optional[str]) -> str:
     from .. import verrou_org
     admin_sub = os.environ.get("OTO_MCP_ADMIN_SUB")
     if admin_sub and sub == admin_sub:
         role = SUPER_ADMIN
     role = role if role in ROLES else MEMBER
     return verrou_org.role_plateforme(sub, role)
+
+
+def role_hors_garde(sub: Optional[str]) -> str:
+    """The platform role of `sub` WITHOUT the administration guard — what a rule reads
+    to say WHY it refuses an operator (`garde_admin.motif_brut`). Never an
+    authorization verdict on its own."""
+    admin_sub = os.environ.get("OTO_MCP_ADMIN_SUB")
+    user = db.get_user(sub) if sub and sub != admin_sub else None
+    return _role_sans_garde(sub, (user or {}).get("role"))
 
 
 def get_user_role(sub: str) -> str:
@@ -326,7 +347,7 @@ def project_pinned_identity(connector: str, project_id: Optional[int] = None) ->
                   and link.get("target_ref") == connector and link.get("identity_ref")]
         return pinned[0] if len(pinned) == 1 else None
     except Exception as e:
-        logger.warning("project_pinned_identity fail-soft %s/%s: %s", pid, connector, e)
+        logger.warning("project_pinned_identity fail-soft %s/%s: %s", pid, connector, type_de(e))
     return None
 
 
@@ -352,7 +373,7 @@ def project_declared_identities(connector: str, project_id: int) -> list[str]:
                 and link.get("target_ref") == connector and link.get("identity_ref")]
     except Exception as e:  # noqa: BLE001
         logger.warning("project_declared_identities fail-soft %s/%s: %s",
-                       project_id, connector, e)
+                       project_id, connector, type_de(e))
         return []
 
 
@@ -374,7 +395,7 @@ def project_pinned_instance(provider: str, project_id: Optional[int] = None):
                 and link.get("target_ref") == provider
                 and (link.get("config") or {}).get("instance_ref")]
     except Exception as e:
-        logger.warning("project_pinned_instance fail-soft %s/%s: %s", pid, provider, e)
+        logger.warning("project_pinned_instance fail-soft %s/%s: %s", pid, provider, type_de(e))
         return None
     if not refs:
         return None
@@ -406,7 +427,11 @@ def resolve_datastore_ref(namespace: str) -> str:
     if the refusal were not there."""
     if (isinstance(namespace, str)
             and namespace.strip().lower().startswith(SLOT_PREFIX)):
-        return resolve_slot_tableau(namespace.strip()[len(SLOT_PREFIX):])
+        ns_id = resolve_slot_tableau(namespace.strip()[len(SLOT_PREFIX):])
+        # La FORME reçue, pour le journal (`session_org.noter_forme_tableau`) : le store
+        # ne verra plus que l'identifiant que le slot a rendu.
+        session_org.noter_forme_tableau(session_org.REF_SLOT)
+        return ns_id
     return namespace
 
 

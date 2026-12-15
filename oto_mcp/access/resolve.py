@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
 # `links`: where to set a key ACCORDING TO THE ACCOUNT'S PRODUCT — no template, no link
@@ -29,7 +29,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from .. import links
 from .. import (providers, credentials_store, db, group_store, instance_refs, org_store,
                 session_org, tenant_vault)
-from ..connectors import cle_perso
+from ..connectors import cle_perso, connect_link
 from . import (cascade, chain_shadow, credits, heritage, indices, limite_du_jour,
                platform_rate, prets, quotas, rbac, resolve_anon, scope, tenant_budget)
 from .resolved_credential import ResolvedCredential
@@ -75,7 +75,7 @@ def resolve_credential(provider: str, want: str = "auto",
         # checked HERE, at the single resolver, whatever path served the loan (`_account=`
         # at a team or org rung, `_instance=`, the Microsoft loan resolver).
         prets.exiger_service_prete(sub, provider, resolved)
-    except McpError:
+    except ErreurAmont:
         if emit_on_failure:
             _emit_connector_failure(provider, sub)
         raise
@@ -186,19 +186,19 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
     # PROJECT binding (ADR 0038 B5): the call's project (`_project=`) binds an
     # instance for this provider → HARD resolution, RE-GUARDED for the CALLER (the
     # binding was guarded for whoever set it; the caller of a shared project
-    # may be another member). Explicit `_instance=` (above) takes precedence — the
-    # most specific token of the call.
+    # may be another member). `_instance=` and a NAMED account outrank it: a default, not a lock.
+    # A name counts as in the cascade below — only on a connector multi-account in the
+    # context org; on a single-account one the cascade ignores it, so the binding serves.
+    named = account if account is not None else session_org.current_call_account()
     bound = scope.project_pinned_instance(porteur)
-    if bound is not None:
+    autre = bound is not None and named not in (None, "", bound.account or "")
+    # MEMBER scope (ADR 0033): "my key" exists ONLY in the context org — the `current_org`
+    # seam (MCP session ?? consultation ?? home, ADR 0023), read BEFORE the first tier.
+    active_org = scope.current_org(sub) if bound is None or autre else None
+    if bound is not None and not (autre and cascade._is_multi_account(provider, active_org)):
         if not heritage.instance_heritee(sub, bound):   # lent by a share (#480)
             rbac.guard_instance_access(sub, bound)
         return _resolve_pinned_instance(porteur, sub, bound)
-
-    # MEMBER scope (ADR 0033): "my key" exists ONLY in the context org —
-    # set in org A, it does not resolve from org B. The org is resolved via
-    # the `current_org` seam (MCP session ?? consultation ?? home, ADR 0023) BEFORE
-    # the first tier: no more org-agnostic per-user credentials.
-    active_org = scope.current_org(sub)
 
     # Account NAMED by the caller — explicit account (param) > call axis
     # `_account=` (#108) > project pin — resolved ONCE, before the walk:
@@ -354,9 +354,9 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
     if win is None:
         lien_org = heritage.org_du_lien(sub, active_org)   # #480: their account, not the org
         # byo-only: no platform tier (basic_auth mounts, multi-secrets).
-        if want == "byo":
-            raise CredentialUnavailable(ErrorData(
-                code=INVALID_PARAMS,
+        if want == "byo":   # the refusal carries the connection page (`connect_link`)
+            raise connect_link.sans_compte(
+                CredentialUnavailable, provider, sub=sub, org=lien_org,
                 message=(
                     indices.refus_sans_cle(
                         sub, active_org, provider,
@@ -364,10 +364,10 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
                         f"Set it{links.ou_poser_la_cle(sub, org=lien_org, connecteur=provider)}.")
                     + heritage.indice_refus(sub, active_org, provider)
                 ),
-            ))
+            )
         # The platform tier only exists if the registry ALLOWS it (gate in the walker).
-        raise CredentialUnavailable(ErrorData(
-            code=INVALID_PARAMS,
+        raise connect_link.sans_compte(
+            CredentialUnavailable, provider, sub=sub, org=lien_org,
             # The key is set on the CARRIER (delegation): sending someone to
             # "the Whatsapp section" of their account page, where there is no field,
             # is a dead end. The "a team has the key" hint is also looked up
@@ -379,7 +379,7 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
                                        indices._poser_ou_accorder(sub, lien_org, porteur))
                 + heritage.indice_refus(sub, active_org, porteur)
             ),
-        ))
+        )
 
     if check_usage and win.mode == "tenant":
         # Per-org budget of the tenant→org edge (L-keys PR 2) — no-op without an edge.

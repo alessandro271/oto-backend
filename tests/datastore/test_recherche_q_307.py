@@ -146,8 +146,8 @@ def tableau(live):
     from oto_mcp.db._conn import _connect
 
     db.upsert_user(SUB, email=f"{SUB}@recherche307.invalid", name=SUB)
-    ns = "t307-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("user", SUB, ns)
+    ns_id = db.create_datastore("user", SUB, "t307-" + uuid.uuid4().hex[:6])
+    ns = str(ns_id)
     with _connect() as conn:
         for rang, (rid, data) in enumerate(LIGNES.items()):
             conn.execute(
@@ -263,8 +263,10 @@ def test_les_index_des_valeurs_sont_poses_et_valides(live):
     from oto_mcp.db._conn import _connect
     from oto_mcp.db.search import INDEX_VALEURS
 
+    from oto_mcp.db.valeurs_servies import INDEX_A_REMPLIR
+
     with _connect() as conn:
-        for index in INDEX_VALEURS:
+        for index in (*INDEX_VALEURS, INDEX_A_REMPLIR):
             assert ic.scalaire_de(conn)(index.sql_validite) is True, index.nom
 
 

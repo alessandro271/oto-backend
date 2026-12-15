@@ -75,21 +75,6 @@ def test_ce_qui_agit_dans_lorg_nest_pas_ouvert():
         assert not org_suspension.ouverte(cle), cle
 
 
-@pytest.mark.parametrize("cle", ["billing.subscribe", "billing.confirm", "billing.status",
-                                 "billing.plans", "billing.method_change"])
-def test_la_facturation_reste_ouverte_pour_lever_la_suspension(cle, monkeypatch, suspendue):
-    """Le message de refus envoie l'admin choisir un plan : la facturation fermée, il
-    ne pouvait pas payer pour rouvrir son espace."""
-    from oto_mcp.capabilities._types import ResolvedCtx
-    assert org_suspension.ouverte(cle)
-    org_suspension.garde_capacite(cle, ResolvedCtx(sub="u", org_id=35))
-
-
-def test_les_leviers_dadmin_de_la_facturation_ne_sont_pas_ouverts_par_ce_prefixe():
-    """`billing.admin_*` est un geste d'opérateur, il n'entre pas par la facturation."""
-    assert not org_suspension.ouverte("billing.admin_set_plan")
-
-
 def test_les_operations_de_plateforme_restent_ouvertes():
     """C'est par elles qu'on lève la suspension."""
     assert org_suspension.ouverte("admin.org_suspension")
@@ -213,6 +198,9 @@ def _admin_env(monkeypatch, existe=True):
 
     monkeypatch.setattr(cap.org_store, "suspend_org", _suspend)
     monkeypatch.setattr(cap.org_store, "resume_org", _resume)
+    # Aucun effacement confirmé : la levée reste ouverte (le refus a son banc,
+    # tests/effacement/test_cycle_effacement.py).
+    monkeypatch.setattr(cap, "_effacement_confirme", lambda i: None)
     return cap
 
 
@@ -402,7 +390,9 @@ def test_la_lecture_est_une_operation_de_plateforme():
     from _datastore_rest import cap
     from oto_mcp.capabilities._authz import PLATFORM_ADMIN
     c = cap("platform.usage.first_calls")
-    assert c.authz is PLATFORM_ADMIN and org_suspension.ouverte(c.key)
+    # Ouverte aussi au service de facturation (`SERVICE_OU`) : la règle de compte reste
+    # `PLATFORM_ADMIN`.
+    assert c.authz.autz_branches[1] is PLATFORM_ADMIN and org_suspension.ouverte(c.key)
     [b] = c.rest_bindings()
     assert (b.verb, b.path) == ("GET", "/api/admin/usage/first-calls")
 

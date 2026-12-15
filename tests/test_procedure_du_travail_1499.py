@@ -126,14 +126,6 @@ def test_la_liste_du_travail_ne_rend_que_sa_procedure(travail):
     assert _slugs(out) == [(SLUG_ORG, "org")]
 
 
-def test_l_ancien_nom_de_la_liste_est_borne_aussi(travail):
-    from oto_mcp import deprecations
-    ancien = next(a for a, n in deprecations.CLES.items() if n == "guides")
-    travail(_agent(SLUG_ORG))
-    out = _appel(PORTEUR, op="list")
-    assert [g["slug"] for g in out[ancien]] == [SLUG_ORG]
-
-
 def test_la_liste_d_une_procedure_introuvable_est_vide(travail):
     travail(_agent(SLUG_EQUIPE))
     assert _appel(PORTEUR, op="list")["guides"] == []
@@ -419,13 +411,10 @@ def test_un_cycle_se_suit_une_fois(chaine, travail):
 
 
 def test_la_liste_rend_l_ensemble_chacune_a_son_palier(chaine, travail):
-    from oto_mcp import deprecations
-    ancien = next(a for a, n in deprecations.CLES.items() if n == "guides")
     travail(_agent(ORCH))
     out = _appel(PORTEUR, op="list")
     attendu = {(ORCH, "org"), (ETAPE_A, "org"), (ETAPE_B, "user"), (ETAPE_C, "org")}
     assert set(_slugs(out)) == attendu and len(out["guides"]) == len(attendu)
-    assert {g["slug"] for g in out[ancien]} == {s for s, _ in attendu}
     assert set(_slugs(_appel(PORTEUR, op="list", scope="user"))) == {(ETAPE_B, "user")}
     e = _refus(PORTEUR, op="list", scope="group")
     assert (e.status, e.code) == (403, CODE)
@@ -474,3 +463,26 @@ def test_un_nom_cite_qui_ne_se_resout_pas_ne_coute_aucune_lecture(chaine, monkey
         bavard: "org", ETAPE_A: "org"}
     # La racine (2 : perso puis org), les slugs des paliers (3), le corps d'A (1).
     assert len(lectures) <= 6, lectures
+
+
+# Le refus dit POURQUOI : quatre causes se lisaient pareil (« ni la procédure du travail ni
+# une qu'elle nomme »), chacune avec un geste différent. La règle, elle, ne change pas.
+
+@pytest.mark.parametrize("racine, voulu, attendus", [
+    # cité dans un corps, mais ce n'est pas une procédure lisible ici (équipe seule, guide)
+    (ORCH, EQUIPE_SEULE, [f"named in `{ORCH}`", "not a procedure"]),
+    # existe à l'org, mais aucun corps lu ne le nomme (seuls des corps masqués le font)
+    (ORCH, SLUG_AUTRE, ["exists, but no procedure this job reads names it",
+                        f"to the body of `{ORCH}`"]),
+    # cité, existe, mais au-delà de la borne de profondeur
+    (PROFOND[0], PROFOND[4], [f"named in `{PROFOND[3]}`", "lies beyond"]),
+    # n'existe nulle part
+    (ORCH, "nulle-part-1502", ["No procedure `nulle-part-1502` exists"]),
+], ids=["cite-non-procedure", "existe-non-nommee", "au-dela-de-la-borne", "inconnue"])
+def test_le_refus_dit_pourquoi(chaine, travail, racine, voulu, attendus):
+    travail(_agent(racine))
+    e = _refus(PORTEUR, op="get", slug=voulu)
+    assert (e.status, e.code) == (403, CODE)
+    for a in attendus:
+        assert a in e.message, e.message
+    assert "Readable here:" in e.message

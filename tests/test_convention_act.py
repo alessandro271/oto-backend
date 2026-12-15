@@ -66,7 +66,7 @@ VERBES_EFFET = re.compile(
     r"^(send|reply|forward|publish|broadcast|invite|remind|trash|archive|move|delete|"
     r"remove|rm|create|update|upsert|set|add|cancel|trigger|activate|post|react|"
     r"comment|review|push|upload|share|unshare|lend|revoke|disable|enable|call|request|"
-    r"import|accept|decline|endorse)(_|$)")
+    r"import|accept|decline|endorse|replace)(_|$)")
 #: Les ops qui SIMULENT : elles écrivent ce que personne ne voit et que rien ne détruit.
 SIMULATIONS = frozenset({"draft"})
 #: Les paramètres qui feraient agir l'outil qui lit.
@@ -102,7 +102,7 @@ def _servis_decrits() -> dict[str, dict]:
     """`{ns: description}` des connecteurs servis par le lecteur générique."""
     out = {}
     for c in descriptions.inscrits():
-        d = descriptions.charger(c.name)
+        d = descriptions.servie(c)
         out[descriptions.espace(d)] = d
     return out
 
@@ -159,7 +159,7 @@ def test_les_annotations_disent_qui_lit_et_qui_agit(par_connecteur):
         if act is not None:
             a = act.annotations
             assert a is not None and a.readOnlyHint is False, ns
-            ecrits = a.model_dump(exclude_unset=True)
+            ecrits = a.model_dump(exclude_unset=True, by_alias=True)
             assert "destructiveHint" in ecrits and "openWorldHint" in ecrits, (
                 f"`{ns}_act` : destructiveHint et openWorldHint s'ÉCRIVENT")
 
@@ -433,7 +433,7 @@ PAIRES_NEES = ("api", "slack", "linkedin_unipile")
 #: 21/10/2026) avant leur lecteur `<ns>` : leurs lecteurs gardent leur nom, ce qui atteint
 #: un tiers est dans `<ns>_act`, qui a déjà la forme cible.
 ACTEURS_NES = ("apollo", "lightfield", "luma", "pennylane", "signwell", "productlane",
-               "ahrefs", "lemlist")
+               "ahrefs", "lemlist", "drive")
 
 
 @pytest.mark.parametrize("ns", PAIRES_NEES)
@@ -448,7 +448,7 @@ def test_une_paire_nee_avant_la_migration_a_deja_la_forme_cible(par_connecteur, 
         assert not PARAMETRES_DECLENCHEURS.match(p), (ns, p)
     a = acteur.annotations
     assert a is not None and a.readOnlyHint is False
-    assert {"destructiveHint", "openWorldHint"} <= set(a.model_dump(exclude_unset=True))
+    assert {"destructiveHint", "openWorldHint"} <= set(a.model_dump(exclude_unset=True, by_alias=True))
     assert _ops(acteur) and all(VERBES_EFFET.match(op) for op in _ops(acteur)), (
         f"{ns}_act", _ops(acteur))
 
@@ -459,6 +459,6 @@ def test_un_acteur_ne_avant_son_lecteur_a_deja_la_forme_cible(par_connecteur, ns
     assert acteur is not None, ns
     a = acteur.annotations
     assert a is not None and a.readOnlyHint is False
-    assert {"destructiveHint", "openWorldHint"} <= set(a.model_dump(exclude_unset=True))
+    assert {"destructiveHint", "openWorldHint"} <= set(a.model_dump(exclude_unset=True, by_alias=True))
     assert _ops(acteur) and all(VERBES_EFFET.match(op) for op in _ops(acteur)), (
         f"{ns}_act", _ops(acteur))

@@ -1,11 +1,17 @@
 """QUAND un abonnement se replie : au plafond seulement, ou aussi DÉCONNECTÉ — EN BASE
 (22/11/2026, `docs/repli-cle-plateforme.md` §Quand se replier).
 
+0. interrupteur d'instance ÉTEINT (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, décision du
+   15/12/2026) : un réglage resté posé n'est pas lu, une déconnexion attend, le garde des
+   modèles éteints n'est pas ajouté, un plafond se stampe comme avant — le repli est
+   celui d'avant, à l'identique ;
+
 Le repli d'un abonnement ne partait que d'un forfait au plafond
 (`test_repli_plafond_api.py`, `test_repli_cle_plateforme.py` : inchangés, ils tiennent le
-défaut). Une org peut maintenant choisir `repli_quand = plafond_ou_deconnexion`. Ce que
-ces bancs tiennent, contre une vraie base et par le vrai chemin de réservation
-(`capabilities.runner_jobs._jobs`, un worker de plateforme qui mesure) :
+défaut). Sur une instance qui le permet, une org peut maintenant choisir
+`repli_quand = plafond_ou_deconnexion`. Ce que ces bancs tiennent, contre une vraie base
+et par le vrai chemin de réservation (`capabilities.runner_jobs._jobs`, un worker de
+plateforme qui mesure), interrupteur ALLUMÉ sauf en 0 :
 
 1. ce qui devient repliable — le demandeur déconnecté, un pool tout déconnecté, un pool
    mélangé plafond + déconnexion, et (sans mode réglé) le pool d'un demandeur sans
@@ -181,12 +187,103 @@ def _servi(job, jid, payeur):
         assert job["model_key"] == _CLE_ORG and "meter_usage" not in job
     else:
         assert job["model_key"] == _CLE_PLATEFORME and job["meter_usage"] is True
+    from oto_mcp import db
     repli = _etat(jid)["payload"]["_plateforme"]["repli"]
-    assert repli["payeur"] == payeur
+    assert db.payeur_du_repli(repli) == payeur
+    assert ("payeur" in repli) is (payeur == "cle_plateforme"), (
+        "le payeur ne s'écrit que pour la clé de plateforme")
     return repli
 
 
+def _stamp_d_avant(repli):
+    """Un repli au plafond garde le stamp d'avant, mot pour mot : ni `cause` ni autre
+    mot neuf, `reason` = `paused_limit`, son échéance."""
+    from oto_mcp import db
+    assert "cause" not in repli and db.cause_du_repli(repli) == "plafond"
+    assert repli["reason"] == "paused_limit" and repli["reset_at"] is not None
+
+
+def _eteindre(monkeypatch):
+    monkeypatch.delenv("OTO_REPLI_CLE_PLATEFORME_PERMIS", raising=False)
+
+
 _PAYEURS = ["cle_org", "cle_plateforme"]
+
+
+# ── 0. interrupteur d'instance ÉTEINT : le repli d'avant, à l'identique ──────
+
+def test_eteint_un_reglage_reste_pose_n_est_pas_lu(monkeypatch):
+    """Demandeur déconnecté, pool tout déconnecté, pool mélangé, pool d'un demandeur sans
+    abonnement : l'org a `plafond_ou_deconnexion` en base, l'instance est éteinte — tous
+    attendent, comme avant."""
+    n = _nom()
+    perso = _org(f"{n}a", f"{n}a-dem")
+    _abonne(f"{n}a-dem", "needs_login")
+    j1 = _travail(perso, f"{n}a-dem")
+    pool = _org(f"{n}b", f"{n}b-dem", f"{n}b-x", f"{n}b-y", mode="pool")
+    _abonne(f"{n}b-x", "paused_limit", pret_a=[pool])
+    _abonne(f"{n}b-y", "disconnected", pret_a=[pool])
+    j2 = _travail(pool, f"{n}b-dem")
+    complete = _org(f"{n}c", f"{n}c-dem", f"{n}c-p")
+    _abonne(f"{n}c-p", "paused_limit", pret_a=[complete])
+    j3 = _travail(complete, f"{n}c-dem", ouvert=False)
+    _eteindre(monkeypatch)
+
+    assert _reserver([perso, pool, complete]) is None
+    for jid in (j1, j2, j3):
+        _attend(jid)
+    assert _candidat(perso) == _candidat(pool) == _candidat(complete) == []
+
+
+def test_eteint_la_lecture_ne_nomme_pas_le_reglage():
+    from oto_mcp.db import runner_jobs as DBRJ
+    eteint, allume = DBRJ._jointures_de_repli(80, False), DBRJ._jointures_de_repli(80, True)
+    assert "repli_quand" not in eteint
+    assert "repli_quand" in allume
+
+
+def test_eteint_un_plafond_se_stampe_comme_avant(monkeypatch):
+    n = _nom()
+    oid = _org(n, f"{n}-dem")
+    _abonne(f"{n}-dem", "paused_limit")
+    jid = _travail(oid, f"{n}-dem")
+    _eteindre(monkeypatch)
+
+    repli = _servi(_reserver([oid]), jid, "cle_org")
+
+    _stamp_d_avant(repli)
+    assert set(repli) == {"from_model", "from_family", "to_model", "to_family", "mode",
+                          "forfait", "reason", "reset_at", "charge_avant", "at"}
+
+
+def test_eteint_le_garde_des_modeles_eteints_n_est_pas_ajoute(monkeypatch):
+    """Le garde `_modeles_allumes` vit sous l'interrupteur : éteint, la lecture des
+    candidats est celle d'avant — le modèle d'arrivée éteint n'y change rien."""
+    from oto_mcp.db import modeles_eteints
+    n = _nom()
+    oid = _org(n, f"{n}-dem")
+    _abonne(f"{n}-dem", "paused_limit")
+    jid = _travail(oid, f"{n}-dem")
+    assert modeles_eteints.poser(oid, "claude-sonnet-5-5", allume=False)
+    assert _candidat(oid) == [], "allumé : le garde mord"
+
+    _eteindre(monkeypatch)
+
+    assert [c["id"] for c in _candidat(oid)] == [jid], "éteint : la lecture d'avant"
+
+
+def test_eteint_entre_la_lecture_et_la_prise_la_deconnexion_ne_se_prend_pas(monkeypatch):
+    n = _nom()
+    oid = _org(n, f"{n}-dem")
+    _abonne(f"{n}-dem", "needs_login")
+    jid = _travail(oid, f"{n}-dem")
+    (cand,) = _candidat(oid)
+    assert (cand["id"], cand["cause"]) == (jid, "deconnexion")
+
+    _eteindre(monkeypatch)
+
+    assert _prendre(jid, "cle_org") is None
+    _attend(jid)
 
 
 # ── 1. ce qui devient repliable ─────────────────────────────────────────────
@@ -268,9 +365,8 @@ def test_sans_mode_regle_un_pool_au_plafond_se_replie_aussi_sous_le_nouveau_regl
     from oto_mcp.db import org_subscription_pool as P
     P.set_repli_quand(oid, _F, "plafond_ou_deconnexion", f"{n}-admin")
     repli = _servi(_reserver([oid]), jid, "cle_org")
-    assert (repli["cause"], repli["reason"], repli["mode"]) == (
-        "plafond", "paused_limit", "pool")
-    assert repli["reset_at"] is not None
+    _stamp_d_avant(repli)
+    assert repli["mode"] == "pool"
 
 
 def test_un_plafond_sous_le_nouveau_reglage_garde_sa_cause_et_son_echeance():
@@ -279,20 +375,16 @@ def test_un_plafond_sous_le_nouveau_reglage_garde_sa_cause_et_son_echeance():
     _abonne(f"{n}-dem", "paused_limit")
     jid = _travail(oid, f"{n}-dem")
 
-    repli = _servi(_reserver([oid]), jid, "cle_org")
-    assert (repli["cause"], repli["reason"]) == ("plafond", "paused_limit")
-    assert repli["reset_at"] is not None
+    _stamp_d_avant(_servi(_reserver([oid]), jid, "cle_org"))
 
 
-def test_sous_le_defaut_un_plafond_se_stampe_plafond():
-    """Le stamp s'enrichit sans rien changer d'autre : `reason` reste `paused_limit`."""
+def test_sous_le_defaut_un_plafond_garde_le_stamp_d_avant():
     n = _nom()
     oid = _org(n, f"{n}-dem", quand=None)
     _abonne(f"{n}-dem", "paused_limit")
     jid = _travail(oid, f"{n}-dem")
 
-    repli = _servi(_reserver([oid]), jid, "cle_org")
-    assert (repli["cause"], repli["reason"]) == ("plafond", "paused_limit")
+    _stamp_d_avant(_servi(_reserver([oid]), jid, "cle_org"))
 
 
 def test_un_repli_d_avant_le_champ_se_lit_plafond():

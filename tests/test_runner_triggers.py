@@ -248,6 +248,97 @@ def test_update_du_dossier(monkeypatch, sent, stored):
     assert vu == {"folder": stored}
 
 
+# ── l'effort de raisonnement se juge contre le modèle que l'agent UTILISERA ──────
+
+def _retouche_d_effort(monkeypatch, modele_stocke, effort_stocke=None):
+    monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {
+        "id": i, "sub": "alexis", "model": modele_stocke, "effort": effort_stocke,
+        "enabled": False})
+    vu = {}
+    monkeypatch.setattr(RT.db, "update_trigger",
+                        lambda i, o, champs, **k: vu.update(champs) or {"id": i, **champs})
+    return vu
+
+
+def test_retouche_sans_model_juge_l_effort_contre_le_modele_stocke(monkeypatch):
+    """`none` est admis par un modèle du catalogue, pas par Claude : sans `model` dans
+    la retouche, l'effort se juge contre celui de l'agent — refusé ici, pas écarté sans
+    bruit à chaque run."""
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), op="update", trigger_id=3, effort="none")
+    assert (e.value.status, e.value.code) == (400, "invalid_effort")
+    assert "low" in str(e.value) and vu == {}
+
+
+def test_retouche_sans_model_accepte_un_effort_admis_par_le_modele_stocke(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    _appel(_ctx(), op="update", trigger_id=3, effort="high")
+    assert vu == {"effort": "high"}
+
+
+def test_retouche_qui_pose_un_model_juge_l_effort_contre_lui(monkeypatch):
+    """Le modèle posé par la retouche prime sur le stocké : `none` passe vers un modèle
+    ouvert, même si l'agent tournait jusqu'ici sur Claude."""
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    monkeypatch.setattr(RT._modele, "famille_declaree", lambda m: "openrouter")
+    monkeypatch.setattr(RT._modele, "exige_modele_permis", lambda *a: None)
+    _appel(_ctx(), op="update", trigger_id=3, model="deepseek/deepseek-v4-pro", effort="none")
+    assert vu["effort"] == "none" and vu["model"] == "deepseek/deepseek-v4-pro"
+
+
+def test_retouche_effort_vide_revient_au_catalogue_sans_juger(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-haiku-4-5")
+    _appel(_ctx(), op="update", trigger_id=3, effort="")
+    assert vu == {"effort": None}
+
+
+def _vers_le_modele(monkeypatch, famille):
+    monkeypatch.setattr(RT._modele, "famille_declaree", lambda m: famille)
+    monkeypatch.setattr(RT._modele, "exige_modele_permis", lambda *a: None)
+
+
+def test_changer_de_modele_juge_l_effort_porte(monkeypatch):
+    """Le cas symétrique : la retouche pose `model` sans `effort`. L'effort que l'agent
+    porte (`low`, admis par Claude) n'est admis par aucun réglage de mistral-large : refusé
+    ici, avec la sortie (`effort=""`), plutôt que gardé en base et écarté à chaque run."""
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5", effort_stocke="low")
+    _vers_le_modele(monkeypatch, "mistral")
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), op="update", trigger_id=3, model="mistral-large-2512")
+    assert (e.value.status, e.value.code) == (400, "invalid_effort")
+    assert '`effort=""`' in str(e.value) and "`low`" in str(e.value) and vu == {}
+
+
+def test_changer_de_modele_nomme_les_efforts_admis(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "deepseek/deepseek-v4-pro", effort_stocke="minimal")
+    _vers_le_modele(monkeypatch, "anthropic")
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), op="update", trigger_id=3, model="claude-sonnet-5")
+    assert e.value.code == "invalid_effort" and "low, medium" in str(e.value) and vu == {}
+
+
+def test_changer_de_modele_garde_un_effort_qu_il_admet(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5", effort_stocke="low")
+    _vers_le_modele(monkeypatch, "openrouter")
+    _appel(_ctx(), op="update", trigger_id=3, model="deepseek/deepseek-v4-pro")
+    assert vu == {"model": "deepseek/deepseek-v4-pro"}
+
+
+def test_changer_de_modele_avec_effort_vide_passe(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5", effort_stocke="low")
+    _vers_le_modele(monkeypatch, "mistral")
+    _appel(_ctx(), op="update", trigger_id=3, model="mistral-large-2512", effort="")
+    assert vu == {"model": "mistral-large-2512", "effort": None}
+
+
+def test_changer_de_modele_sans_effort_porte_passe(monkeypatch):
+    vu = _retouche_d_effort(monkeypatch, "claude-sonnet-5")
+    _vers_le_modele(monkeypatch, "mistral")
+    _appel(_ctx(), op="update", trigger_id=3, model="mistral-large-2512")
+    assert vu == {"model": "mistral-large-2512"}
+
+
 def test_dossier_absent_nest_pas_touche(monkeypatch):
     monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {"id": i, "sub": "alexis"})
     vu = {}
@@ -473,6 +564,7 @@ def creation(monkeypatch):
                                      "families": ["anthropic"]})
     monkeypatch.setattr(RT.db, "triggers_for_procedure", lambda o, p: [])
     monkeypatch.setattr(RT.tool_alias, "canonical_names", lambda noms, sub: list(noms))
+    monkeypatch.setattr(OP.access, "is_platform_operator", lambda sub: sub == "alexis")
     monkeypatch.setattr(outils_du_travail.db, "charge_du_travail", lambda job: {
         "tools": ["fr_siret", "data_write", "oto_trigger"], "trigger_id": 5})
     vu: dict = {}
@@ -528,6 +620,52 @@ def test_une_personne_cree_un_agent_avec_n_importe_quelle_liste(creation):
     _appel(_ctx(), op="create", procedure="veille", cron="5 6 * * *",
            tools=["fr_siret", "apollo_search_people", "oto_admin_org"])
     assert creation.vu["tools"] == ["fr_siret", "apollo_search_people", "oto_admin_org"]
+
+
+def test_un_membre_ne_cree_pas_un_agent_avec_un_outil_d_operateur(creation):
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(sub="membre"), op="create", procedure="veille", cron="5 6 * * *",
+               tools=["fr_siret", "oto_admin_org"])
+    assert (e.value.status, e.value.code) == (403, "admin_tools_operator_only")
+    assert "oto_admin_org" in e.value.message
+    assert creation.vu == {}, "rien n'est écrit"
+
+
+# ── un `oto_admin_*` réservé : un opérateur seul l'ajoute (`admin_tools_operator_only`) ─
+
+def test_un_non_operateur_n_ajoute_pas_un_outil_d_operateur(agent_d_operateur):
+    """L'éditeur de l'agent d'un opérateur n'y ajoute pas un `oto_admin_*`."""
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(sub="editeur"), op="update", trigger_id=3,
+               tools=["fr_siret", "oto_admin_org", "oto_admin_signal", "oto_admin_user"])
+    assert (e.value.status, e.value.code) == (403, "admin_tools_operator_only")
+    assert "oto_admin_user" in e.value.message and "oto_admin_org" not in e.value.message
+    assert agent_d_operateur == {}, "rien n'est écrit"
+
+
+@pytest.mark.parametrize("outils", [
+    ["fr_siret", "oto_admin_org", "oto_admin_signal", "data_rows"],  # rien d'admin ajouté
+    ["fr_siret"],                                                    # réduite
+])
+def test_un_non_operateur_repose_ou_reduit_une_liste_d_operateur(agent_d_operateur, outils):
+    _appel(_ctx(sub="editeur"), op="update", trigger_id=3, tools=outils)
+    assert agent_d_operateur == {"tools": outils}
+
+
+def test_un_outil_d_admin_ouvert_a_un_role_d_org_s_ajoute(agent_d_operateur):
+    """`oto_admin_org_member` sert un responsable d'organisation : pas réservé."""
+    outils = ["fr_siret", "oto_admin_org", "oto_admin_signal", "oto_admin_org_member"]
+    _appel(_ctx(sub="editeur"), op="update", trigger_id=3, tools=outils)
+    assert agent_d_operateur == {"tools": outils}
+
+
+def test_un_operateur_ajoute_un_outil_d_operateur(monkeypatch):
+    monkeypatch.setattr(OP.access, "is_platform_operator", lambda sub: sub == "alexis")
+    OP.exiger_outils_d_admin_a_sa_portee("alexis", ["oto_admin_user"])
+    with pytest.raises(AuthzDenied) as e:
+        OP.exiger_outils_d_admin_a_sa_portee("membre", ["fr_siret", "oto_admin_user"],
+                                             ["fr_siret"])
+    assert e.value.code == "admin_tools_operator_only"
 
 
 def test_platform_tools_ne_se_pose_pas_a_la_creation():

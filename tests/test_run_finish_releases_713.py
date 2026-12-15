@@ -72,8 +72,9 @@ def _outil(nom: str):
 
 def _table(n: int):
     from oto_mcp import db
-    ns = "file-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("user", SUB, ns)
+    ns_id = db.create_datastore("user", SUB, "file-" + uuid.uuid4().hex[:6])
+    ns = str(ns_id)
+
     for i in range(n):
         db.datastore_insert_row(ns_id, f"r{i}", {"siren": f"85045{i:04d}", "statut": "a_faire"})
     return ns, ns_id
@@ -120,7 +121,7 @@ def _claim_sans_run_id(ctx, ns: str, worker: str) -> dict:
         return await outil.run(c.message.arguments)
 
     async def _go():
-        return await CallContextMiddleware(frozenset()).on_call_tool(mctx, _next)
+        return await CallContextMiddleware().on_call_tool(mctx, _next)
 
     return asyncio.run(_go()).structured_content
 

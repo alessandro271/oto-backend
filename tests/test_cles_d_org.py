@@ -94,7 +94,7 @@ def _cree(body):
 
 
 def test_la_cle_est_portee_par_le_compte_de_l_org_et_verrouillee(admin):
-    code, out = _cree({"label": "crm", "scopes": {"namespaces": {"clients": "write"}}})
+    code, out = _cree({"label": "crm", "scopes": {"namespaces": {"12": "write"}}})
     assert code == 201, out
     assert out["token"] == "oto_CLE" and out["scopes"] == {"namespaces": {"12": "write"}}
     _, sub, kw = admin[-1]
@@ -107,7 +107,7 @@ def test_la_cle_est_portee_par_le_compte_de_l_org_et_verrouillee(admin):
 def test_la_portee_se_range_dans_l_org_de_la_cle(admin):
     """Quelle que soit l'org active de l'admin : le store voit le compte de l'org,
     verrouillé sur elle, et le verrou ne survit pas à l'émission."""
-    _cree({"scopes": {"namespaces": {"clients": "read"}}})
+    _cree({"scopes": {"namespaces": {"12": "read"}}})
     (vus_store,) = [e[1] for e in admin if e[0] == "store"]
     assert vus_store == [("org-2", verrou_org.Verrou(sub="org-2", org_id=2))]
     assert verrou_org.courant() is None
@@ -115,7 +115,7 @@ def test_la_portee_se_range_dans_l_org_de_la_cle(admin):
 
 @pytest.mark.parametrize("scopes,erreur", [
     (None, "scopes_required"), ({"runner": True}, "invalid_scopes"),
-    ({"namespaces": {"inconnu": "read"}}, "unknown_namespace")])
+    ({"namespaces": {"999": "read"}}, "unknown_namespace")])
 def test_une_cle_d_org_est_toujours_portee(admin, scopes, erreur):
     code, out = _cree({"scopes": scopes})
     assert code == 400 and out["error"] == erreur, out
@@ -172,6 +172,7 @@ def test_ce_qu_emet_une_cle_emettrice_reste_verrouille(monkeypatch):
                      body={"scopes": {"namespaces": {"12": "write"}}, "ttl_days": 30})
     assert code == 201, out
     assert (vus[-1]["verrou_org"], vus[-1]["verrou_org_id"]) == (True, 2)
+    assert vus[-1]["kind"] == "org", "l'enfant d'une clé d'org est une clé d'org"
 
 
 # --- 3. La base -----------------------------------------------------------------
@@ -211,6 +212,20 @@ def test_le_compte_est_membre_de_son_org_sans_ligne_de_membre(base):
     assert sql("SELECT 1 FROM org_members WHERE sub = %s", (sub,)) == []
     autre = org_store.create_org("Clés d'org B")
     assert org_store.get_org_role(autre, sub) is None
+
+
+def test_le_compte_n_est_pas_membre_pour_une_lecture_sensible(base):
+    """Sur base : le compte de service d'une org n'est pas `membre` au sens des lectures
+    sensibles (aucune ligne `org_members`), quand une personne membre l'est."""
+    db, org_store, sql = base
+    from oto_mcp.lectures_sensibles import garde
+    org = org_store.create_org("Clés d'org lecture sensible")
+    sub = org_store.assurer_compte_de_service(org, by="admin-1")
+    assert org_store.get_org_role(org, sub) == "org_member"   # ce que l'union dirait
+    assert not garde.membre(sub, org)
+    db.upsert_user("personne-ls", "personne-ls@exemple.test")
+    org_store.add_org_member(org, "personne-ls", "org_member", actor="admin-1")
+    assert garde.membre("personne-ls", org)
 
 
 def test_le_compte_ne_recoit_pas_d_org_perso(base):
@@ -256,12 +271,12 @@ def test_archiver_l_org_revoque_ses_cles(base):
 def test_une_cle_d_org_sans_echeance_recoit_le_plafond(admin):
     """Une clé d'org confiée à une intégration naissait non expirante ; elle reçoit
     désormais 90 jours, rendus ET écrits."""
-    code, out = _cree({"scopes": {"namespaces": {"clients": "read"}}})
+    code, out = _cree({"scopes": {"namespaces": {"12": "read"}}})
     assert code == 201 and out["ttl_days"] == 90, out
     assert [e for e in admin if e[0] == "create"][-1][2]["ttl_days"] == 90
 
 
 def test_une_cle_d_org_au_dela_du_plafond_est_refusee(admin):
-    code, out = _cree({"scopes": {"namespaces": {"clients": "read"}}, "ttl_days": 365})
+    code, out = _cree({"scopes": {"namespaces": {"12": "read"}}, "ttl_days": 365})
     assert code == 400 and out["error"] == "token_ttl_too_long", out
     assert not [e for e in admin if e[0] == "create"]

@@ -35,6 +35,7 @@ from .orgs import instructions as orgs_instructions
 from ._authz import ORG_ADMIN_OF_OR_OPERATOR, SUB_ONLY
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +83,8 @@ class AgentContextView(BaseModel):
     # `"\n\n".join(couches non vides) == instructions`.
     layers: list[ContextLayer]
     # Le guide d'org résolu, tel que le sert `oto_procedure op=get` — forme non
-    # redéclarée ici pour ne pas en tenir deux copies. Servi sous ses DEUX noms le
-    # temps du préavis (#519) ; `doctrine` s'en va le 30/11/2026.
+    # redéclarée ici pour ne pas en tenir deux copies.
     guide: dict
-    doctrine: dict
     tools: ToolsView
 
 
@@ -104,7 +103,7 @@ async def _tools_view(ctx: ResolvedCtx) -> dict:
         hidden = await session_visibility.compute_hidden_tools(
             types.SimpleNamespace(fastmcp=inst), ctx.sub, org=ctx.org_id)
     except Exception as e:           # derive-only : on n'échoue pas la vue
-        logger.warning("agent-context tools view failed for %s: %s", ctx.sub, e)
+        logger.warning("agent-context tools view failed for %s: %s", ctx.sub, type_de(e))
         return {"available": False}
     by_ns: dict[str, dict] = {}
     for t in all_tools:
@@ -139,7 +138,6 @@ async def _agent_context(ctx: ResolvedCtx, inp: AgentContextInput) -> dict:
         "instructions": "\n\n".join(l["body"] for l in layers if l["body"]),
         "layers": [{**l, "chars": len(l["body"])} for l in layers if l["body"]],
         "guide": guide,
-        "doctrine": guide,   # ALIAS déprécié (retrait 30/11/2026, #519)
         "tools": await _tools_view(ctx),
     }
 

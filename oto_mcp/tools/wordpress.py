@@ -37,9 +37,9 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from oto.tools.common.errors import UpstreamHTTPError
 
-from .. import access, egress
+from .. import access, egress, egress_transport
 from ..connectors import verify as connector_verify
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from . import wordpress_blocks
 
 if TYPE_CHECKING:
@@ -92,7 +92,7 @@ def _translate(e: Exception) -> McpError:
     from oto.tools.wordpress import (WordPressMediaFieldsError, WordPressRateLimited,
                                      WordPressRedirect)
 
-    if isinstance(e, McpError):
+    if isinstance(e, ErreurAmont):
         return e
     if isinstance(e, WordPressMediaFieldsError):
         # The media EXISTS (and it is public): sending the caller back to retry would create a duplicate.
@@ -140,7 +140,7 @@ def _translate(e: Exception) -> McpError:
 def _run(fn):
     try:
         return fn()
-    except McpError:
+    except ErreurAmont:
         raise
     except Exception as e:  # noqa: BLE001 — translated, or re-raised as is by _translate
         raise _translate(e) from e
@@ -180,16 +180,19 @@ def _diff(current: dict, changes: dict) -> dict:
     return out
 
 
-def _guard(site_url: str) -> bool:
+def _guard(site_url: str, *, titulaire: tuple) -> bool:
     """Before any client is built: egress guard, then HTTPS
-    (`auth.wordpress.http_allowed`). Returns `allow_http` for the client."""
+    (`auth.wordpress.http_allowed`), on behalf of the credential's holder
+    (`titulaire`, `egress.titulaire_de`). Returns `allow_http` for the client."""
     from ..auth.wordpress import http_allowed
 
-    egress.check_url(site_url, connector="wordpress", field="site_url")
-    return http_allowed(site_url)
+    egress.check_url(site_url, connector="wordpress", field="site_url",
+                     titulaire=titulaire)
+    return http_allowed(site_url, titulaire=titulaire)
 
 
-def _verify(fields: dict, config: dict | None = None) -> None:
+def _verify(fields: dict, config: dict | None = None,
+            instance: tuple | None = None) -> None:  # noqa: ARG001 (config: probe contract)
     """"Test the connection" probe — `GET wp/v2/users/me?context=edit`.
 
     Authenticated, no side effects, free. `context=edit` is only served to an
@@ -198,10 +201,17 @@ def _verify(fields: dict, config: dict | None = None) -> None:
     site side), never a limit of the probe."""
     from oto.tools.wordpress import WordPressClient
 
-    allow_http = _guard(fields.get("site_url") or "")
+    from ..auth.wordpress import site_session
+
+    # `instance` = the probed vault row: its holder decides the exceptions (a key
+    # being set, with no row yet, has none).
+    titulaire = egress.titulaire_d_instance(instance)
+    allow_http = _guard(fields.get("site_url") or "", titulaire=titulaire)
     try:
-        me = WordPressClient(fields["site_url"], fields["username"],
-                             fields["application_password"], allow_http=allow_http).me()
+        with site_session(titulaire=titulaire) as s:
+            me = WordPressClient(fields["site_url"], fields["username"],
+                                 fields["application_password"], allow_http=allow_http,
+                                 session=s).me()
     except UpstreamHTTPError as e:
         if e.status_code == 401:
             raise connector_verify.NonAutorise(_translate(e).error.message) from e
@@ -213,13 +223,18 @@ def _verify(fields: dict, config: dict | None = None) -> None:
 def _client(account: Optional[str] = None) -> WordPressClient:
     from oto.tools.wordpress import WordPressClient
 
+    from ..auth.wordpress import site_session
+
+    # On behalf of the resolved row's holder (`egress.titulaire_des_champs`).
     creds = access.resolve_credential_fields("wordpress", account)
+    titulaire = egress.titulaire_des_champs(creds)
     site = creds.get("site_url") or ""
     try:
-        allow_http = _guard(site)
+        allow_http = _guard(site, titulaire=titulaire)
         return WordPressClient(site, creds.get("username") or "",
                                creds.get("application_password") or "",
-                               allow_http=allow_http)
+                               allow_http=allow_http,
+                               session=site_session(titulaire=titulaire))
     except ValueError as e:   # egress guard, HTTP, URL or credentials missing
         raise _bad(f"unusable WordPress credential: {e}") from e
 
@@ -774,7 +789,7 @@ def register(mcp: FastMCP) -> None:
                 media = _upload(c, featured_image, alt_text=featured_image_alt)
                 body["featured_media"] = media.get("id")
             post = _run(lambda: c.update(route, id, body) if id else c.create(route, body))
-        except McpError as e:
+        except ErreurAmont as e:
             # Terms and image are created BEFORE the post: a failure here leaves them
             # in place. We name them — never orphaned objects nobody knows about.
             left = []

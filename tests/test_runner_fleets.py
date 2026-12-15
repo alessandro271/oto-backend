@@ -210,6 +210,34 @@ def test_retirer_de_tools_un_outil_que_le_reglage_nomme_est_refuse(monkeypatch):
     assert rendu["fleet"]["tools"] == ["data_rows", "data_write", "fr_get"]
 
 
+def test_un_non_operateur_n_ajoute_pas_un_outil_d_operateur_a_une_campagne(monkeypatch):
+    """Même règle qu'un agent (`admin_tools_operator_only`) : un `oto_admin_*` réservé au
+    rôle plateforme n'entre dans la liste que par un opérateur ; reposer la liste passe."""
+    from oto_mcp import db
+    from oto_mcp.capabilities import _outils_plateforme as OP
+    monkeypatch.setattr(OP.access, "is_platform_operator", lambda sub: sub == "alexis")
+    monkeypatch.setattr(db, "get_fleet", lambda fid, org: {
+        "id": fid, "tools": ["data_rows", "oto_admin_org"]})
+    monkeypatch.setattr(db, "update_fleet", lambda fid, org, champs: {"id": fid, **champs})
+    # Le droit par objet n'est pas jugé ici (propriétaire ou admin de l'org) : la règle
+    # vise ce qu'un auteur autorisé ajoute à la liste.
+    from oto_mcp.capabilities import runner_fleets as RF
+    monkeypatch.setattr(RF, "_exiger_d_ecrire",
+                        lambda ctx, fid, geste: db.get_fleet(fid, ctx.org_id))
+
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(sub="membre"), op="update", fleet_id=1,
+               tools=["data_rows", "oto_admin_org", "oto_admin_user"])
+    assert (e.value.status, e.value.code) == (403, "admin_tools_operator_only")
+
+    rendu = _appel(_ctx(sub="membre"), op="update", fleet_id=1,
+                   tools=["data_rows", "oto_admin_org"])
+    assert rendu["fleet"]["tools"] == ["data_rows", "oto_admin_org"]
+    rendu = _appel(_ctx(), op="update", fleet_id=1,
+                   tools=["data_rows", "oto_admin_org", "oto_admin_user"])
+    assert rendu["fleet"]["tools"][-1] == "oto_admin_user"
+
+
 def test_aucun_modele_servi_ne_porte_de_monnaie():
     """Les tarifs changent et diffèrent par fournisseur : une valeur monétaire figée
     en base devient fausse sans que rien ne le dise. Et un NUMERIC servi tel quel
@@ -504,6 +532,35 @@ def test_sans_temperature_declaree_rien_nest_pose(monkeypatch):
     assert vu["temperature"] is None
 
 
+# L'effort de raisonnement : déclaré à la création comme la température, jugé contre le
+# modèle du passage (`runner_models.efforts_admis`).
+
+
+
+def test_la_flotte_declare_son_effort_et_il_atteint_la_base(monkeypatch):
+    from oto_mcp import db
+    vu = {}
+    monkeypatch.setattr(db, "create_fleet", lambda *a, **k: vu.update(k) or {"id": 1})
+    _appel(_ctx(), **_creation(effort="high"))
+    assert vu["effort"] == "high"
+
+
+def test_la_flotte_sans_effort_garde_le_catalogue(monkeypatch):
+    from oto_mcp import db
+    vu = {}
+    monkeypatch.setattr(db, "create_fleet", lambda *a, **k: vu.update(k) or {"id": 1})
+    _appel(_ctx(), **_creation())
+    assert vu["effort"] is None
+
+
+def test_la_flotte_refuse_un_effort_que_son_modele_n_admet_pas(monkeypatch):
+    from oto_mcp import db
+    monkeypatch.setattr(db, "create_fleet", lambda *a, **k: {"id": 1})
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), **_creation(effort="none"))     # Claude : low à max
+    assert e.value.code == "invalid_effort" and "low" in str(e.value)
+
+
 def test_la_temperature_ne_se_change_PAS_en_vol():
     """Même raison que `provider`/`model` : deux lignes du même passage écrites à
     deux températures ne sont pas comparables, et rien dans la donnée ne dirait
@@ -532,7 +589,7 @@ def _ligne(**surcharges) -> dict:
         "project_id": 9, "tools": ["data_rows", "data_write"],
         "input": "Lis la procédure `p` et applique-la.", "max_steps": 40,
         "namespace": "vivier", "row_filter": {"lot": "a"}, "provider": "mistral",
-        "model": "mistral-large-2512", "temperature": 0.0, "descriptions_outils": None,
+        "model": "mistral-large-2512", "temperature": 0.0, "effort": None, "descriptions_outils": None,
         "workers": 3, "max_rows": 100,
         "max_tokens": 1_000_000, "max_consecutive_failures": 5,
         "max_tokens_per_row": 50_000, "max_run_seconds": 900,

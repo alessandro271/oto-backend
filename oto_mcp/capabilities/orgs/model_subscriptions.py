@@ -19,7 +19,8 @@ Le REPLI d'un forfait épuisé, sur la même ressource et toujours réglé seul 
 API déposée par l'org (`PUT …/{family}/api-fallback`, la porte), et — sur une instance
 qui le permet — vers la clé de PLATEFORME pour une org sans clé
 (`PUT …/{family}/platform-key-fallback`, 19/11/2026, `docs/repli-cle-plateforme.md`) ;
-et QUAND, au plafond ou aussi déconnecté (`PUT …/{family}/fallback-when`, 22/11/2026).
+et, sur la même instance seulement, QUAND se replier : au plafond, ou aussi déconnecté
+(`PUT …/{family}/fallback-when`, 22/11/2026, même document §Quand se replier).
 
 Lecture = membre ; écriture = org_admin. Une déclaration → deux surfaces : REST
 `/api/orgs/{id}/model-subscriptions/{family}` ici, MCP par la console
@@ -46,7 +47,7 @@ _PATH_MODE = "/api/orgs/{id}/model-subscriptions/{family}/mode"
 _PATH_REPLI = "/api/orgs/{id}/model-subscriptions/{family}/api-fallback"
 _PATH_REPLI_PLATEFORME = "/api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback"
 _PATH_REPLI_QUAND = "/api/orgs/{id}/model-subscriptions/{family}/fallback-when"
-#: `repli_quand` (la base) ↔ `fallback_when` (les surfaces) ; une ligne d'avant : `limit`.
+#: `repli_quand` (la base) ↔ `fallback_when` (la surface) ; une ligne d'avant : `limit`.
 _QUAND_SERVI = {org_subscription_pool.REPLI_AU_PLAFOND: "limit",
                 org_subscription_pool.REPLI_AUSSI_DECONNECTE: "limit_or_signed_out"}
 _QUAND_RECU = {v: k for k, v in _QUAND_SERVI.items()}
@@ -135,40 +136,10 @@ class OrgPlafond(BaseModel):
     api_fallback: bool = Field(
         default=False,
         description=("`true`: a job whose subscription (the requester's, or the whole "
-                     "pool) is EXHAUSTED — or signed out, per `fallback_when` — replays "
-                     "on this org's own deposited API key, same tier, instead of waiting. "
-                     "`false`: those jobs wait. Without a setting of the org, the "
-                     "instance's default applies. It never spends anyone else's key — "
-                     "the platform key only through `platform_key_fallback`."))
-    platform_key_fallback: bool = Field(
-        default=False,
-        description=("The org's own choice, set by an org admin: `true` = when "
-                     "`api_fallback` is on and the org has deposited NO API key of its "
-                     "own, an exhausted job may replay on the instance's shared "
-                     "(platform) key instead, each model call billed to the org's "
-                     "credits — but only if that key is granted to the org. In force "
-                     "only while `platform_key_fallback_permitted` is `true`; an org "
-                     "with its own key always replays on its own key."))
-    platform_key_fallback_permitted: bool = Field(
-        default=False,
-        description=("Whether this instance allows the platform-key fallback at all. "
-                     "`false`: it cannot be turned on, and an earlier `true` is "
-                     "ignored."))
-    platform_key_fallback_set_by: Optional[str] = Field(
-        default=None, description="Who last set `platform_key_fallback`; null = never set.")
-    platform_key_fallback_set_at: Optional[str] = Field(
-        default=None, description="When `platform_key_fallback` was last set.")
-    fallback_when: Literal["limit", "limit_or_signed_out"] = Field(
-        default="limit",
-        description=("WHEN a job falls back, set by an org admin: `limit` (default) "
-                     "= only at the subscription's cap; `limit_or_signed_out` = also "
-                     "when it is signed out or needs a new login (see "
-                     "`set_fallback_when`). It neither turns the fallback on "
-                     "(`api_fallback`) nor picks who pays."))
-    fallback_when_set_by: Optional[str] = Field(
-        default=None, description="Who last set `fallback_when`; null = never set.")
-    fallback_when_set_at: Optional[str] = Field(
-        default=None, description="When `fallback_when` was last set.")
+                     "pool) is EXHAUSTED replays on this org's own deposited API key, "
+                     "same tier, instead of waiting for the plan to reset. `false`: those "
+                     "jobs wait. Without a setting of the org, the instance's default "
+                     "applies. It never spends anyone else's key."))
 
 
 class GetOrgPlafondInput(BaseModel):
@@ -199,18 +170,14 @@ class SetOrgRepliInput(BaseModel):
                      "on the org's OWN deposited API key, same tier, instead of waiting "
                      "for the plan to reset — at most one such run at a time per "
                      "subscription, each capped in tokens. Never spends anyone else's "
-                     "key: with no key deposited by this org, the jobs wait — unless "
-                     "the org also turned on `platform_key_fallback`. `false`: those "
-                     "jobs wait for the reset, whatever `platform_key_fallback` says. "
-                     "Unset, the instance's "
+                     "key: with no key deposited by this org, the jobs wait either way. "
+                     "`false`: those jobs wait for the reset. Unset, the instance's "
                      "default applies."))
 
 
-class SetOrgRepliQuandInput(BaseModel):
+class GetOrgRepliPlateformeInput(BaseModel):
     org_id: int
     family: str
-    when: Literal["limit", "limit_or_signed_out"] = Field(
-        description="`limit` (default): only at the cap; `limit_or_signed_out`: also signed out.")
 
 
 class SetOrgRepliPlateformeInput(BaseModel):
@@ -222,10 +189,61 @@ class SetOrgRepliPlateformeInput(BaseModel):
                      "replay on the instance's shared (platform) key, same tier, each "
                      "model call billed to the org's credits — only if that key is "
                      "granted to the org, at most one such run at a time per "
-                     "subscription, each capped in tokens. Refused "
-                     "(`platform_key_fallback_not_permitted`) on an instance that does "
-                     "not allow it. `false`: always accepted; those jobs wait as "
-                     "before."))
+                     "subscription, each capped in tokens. `false`: those jobs wait "
+                     "for the reset, as before."))
+
+
+class OrgRepliPlateforme(BaseModel):
+    """Le réglage du repli sur la clé de PLATEFORME d'une org — servi À PART du plafond
+    (`OrgPlafond`), et seulement par une instance qui le permet : ailleurs, ni la route
+    ni ce schéma n'existent (`Capability.gate`)."""
+    org_id: int
+    family: str
+    platform_key_fallback: bool = Field(
+        description=("The org's own choice, set by an org admin: `true` = when "
+                     "`api_fallback` is on and the org has deposited NO API key of its "
+                     "own, an exhausted job may replay on the instance's shared "
+                     "(platform) key instead, each model call billed to the org's "
+                     "credits — but only if that key is granted to the org. An org with "
+                     "its own key always replays on its own key."))
+    platform_key_fallback_set_by: Optional[str] = Field(
+        default=None, description="Who last set `platform_key_fallback`; null = never set.")
+    platform_key_fallback_set_at: Optional[str] = Field(
+        default=None, description="When `platform_key_fallback` was last set.")
+
+
+class GetOrgRepliQuandInput(BaseModel):
+    org_id: int
+    family: str
+
+
+class SetOrgRepliQuandInput(BaseModel):
+    org_id: int
+    family: str
+    when: Literal["limit", "limit_or_signed_out"] = Field(
+        description=("`limit`: a job falls back only when its subscription is at its "
+                     "cap (the default). `limit_or_signed_out`: also when it is signed "
+                     "out or needs a new login, for 10+ minutes."))
+
+
+class OrgRepliQuand(BaseModel):
+    """QUAND les travaux d'abonnement d'une org se replient — servi À PART du plafond
+    (`OrgPlafond`), comme le repli sur la clé de plateforme, et seulement par une
+    instance qui le permet : ailleurs, ni la route ni ce schéma n'existent
+    (`Capability.gate`)."""
+    org_id: int
+    family: str
+    fallback_when: Literal["limit", "limit_or_signed_out"] = Field(
+        description=("The org's own choice, set by an org admin: `limit` (default) = a "
+                     "job falls back only at its subscription's cap; "
+                     "`limit_or_signed_out` = also when that subscription (the "
+                     "requester's, or every lender of the pool) is signed out or needs "
+                     "a new login for 10+ minutes. It neither turns the fallback on "
+                     "(`api_fallback`) nor picks who pays."))
+    fallback_when_set_by: Optional[str] = Field(
+        default=None, description="Who last set `fallback_when`; null = never set.")
+    fallback_when_set_at: Optional[str] = Field(
+        default=None, description="When `fallback_when` was last set.")
 
 
 def _exiger(org_id: int, famille: str) -> None:
@@ -238,32 +256,41 @@ def _exiger(org_id: int, famille: str) -> None:
             f"({', '.join(sorted(_abonnement.FAMILLES))}).")
 
 
-def _date(v):
-    return v.isoformat() if hasattr(v, "isoformat") else v
+def _exiger_l_instance() -> None:
+    """Le repli sur la clé de PLATEFORME n'existe que sur une instance qui le PERMET
+    (`OTO_REPLI_CLE_PLATEFORME_PERMIS`). Ailleurs, ses routes ne sont pas montées
+    (`gate`) ; si l'instance l'a refermé depuis le montage, le handler répond comme une
+    route absente, sans rien lire ni écrire."""
+    if not org_subscription_pool.repli_cle_plateforme_permis():
+        raise AuthzDenied(404, "not_found", "Not Found")
 
 
 def _repli_plateforme_servi(org_id: int, famille: str) -> dict:
-    """Le réglage du repli sur la clé de PLATEFORME, tel que l'org l'a posé, et si
-    l'instance le permet (19/11/2026). Le réglage est rendu TEL QU'IL EST, même quand
-    l'instance ne le permet plus : l'écran dit les deux, plutôt qu'un « fermé » qui
-    cacherait un réglage qu'il faudrait refermer avant de rouvrir l'instance. Et QUAND
-    l'org se replie (`fallback_when`, 22/11/2026), de la même ligne."""
+    """Le réglage du repli sur la clé de PLATEFORME, tel que l'org l'a posé."""
     ligne = org_subscription_pool.get_mode(org_id, famille) or {}
-    return {"platform_key_fallback": bool(ligne.get("repli_cle_plateforme")),
-            "platform_key_fallback_permitted":
-                org_subscription_pool.repli_cle_plateforme_permis(),
+    quand = ligne.get("repli_cle_plateforme_at")
+    return {"org_id": org_id, "family": famille,
+            "platform_key_fallback": bool(ligne.get("repli_cle_plateforme")),
             "platform_key_fallback_set_by": ligne.get("repli_cle_plateforme_by"),
-            "platform_key_fallback_set_at": _date(ligne.get("repli_cle_plateforme_at")),
+            "platform_key_fallback_set_at":
+                quand.isoformat() if hasattr(quand, "isoformat") else quand}
+
+
+def _repli_quand_servi(org_id: int, famille: str) -> dict:
+    """QUAND l'org se replie, tel qu'elle l'a posé (une org sans ligne lit `limit`)."""
+    ligne = org_subscription_pool.get_mode(org_id, famille) or {}
+    quand = ligne.get("repli_quand_at")
+    return {"org_id": org_id, "family": famille,
             "fallback_when": _QUAND_SERVI[ligne.get("repli_quand")
                                           or org_subscription_pool.REPLI_AU_PLAFOND],
             "fallback_when_set_by": ligne.get("repli_quand_by"),
-            "fallback_when_set_at": _date(ligne.get("repli_quand_at"))}
+            "fallback_when_set_at":
+                quand.isoformat() if hasattr(quand, "isoformat") else quand}
 
 
 def _servi(org_id: int, famille: str, admin: bool) -> dict:
     """`admin` : le lecteur gouverne l'org — lui seul lit le plafond de chaque prêteur."""
-    repli = {"api_fallback": org_subscription_pool.repli_api_actif(org_id, famille),
-             **_repli_plateforme_servi(org_id, famille)}
+    repli = {"api_fallback": org_subscription_pool.repli_api_actif(org_id, famille)}
     ligne = org_subscription_limits.get_limite(org_id, famille)
     de_l_org = ligne["limite_pct"] if ligne else _abonnement.DEFAUT_LIMITE_PCT
     preteurs = []
@@ -354,43 +381,58 @@ def _set_repli(ctx: ResolvedCtx, inp: SetOrgRepliInput) -> dict:
     return _servi(inp.org_id, inp.family, True)
 
 
+def _get_repli_plateforme(ctx: ResolvedCtx, inp: GetOrgRepliPlateformeInput) -> dict:
+    _exiger_l_instance()
+    _exiger(inp.org_id, inp.family)
+    return _repli_plateforme_servi(inp.org_id, inp.family)
+
+
 def _set_repli_plateforme(ctx: ResolvedCtx, inp: SetOrgRepliPlateformeInput) -> dict:
     """Le repli d'un abonnement épuisé sur la clé de PLATEFORME (19/11/2026) : le
     second moyen, explicite, pour une org de dire « je paie » quand elle n'a pas déposé
     de clé (`docs/repli-cle-plateforme.md`). Il choisit le PAYEUR, pas le repli :
     `api_fallback` reste la porte, et fermée rien ne replie.
 
-    ⚠️ L'OUVRIR exige une instance qui le permet (`OTO_REPLI_CLE_PLATEFORME_PERMIS`) :
-    ailleurs, refus nommé — l'org lirait « je paie » là où personne ne facture. Le
-    REFERMER passe toujours : un réglage resté ouvert sur une instance qui ne le permet
-    plus doit pouvoir se refermer. Vaut pour le travail SUIVANT."""
+    ⚠️ N'existe que sur une instance qui le permet (`_exiger_l_instance`) : ailleurs,
+    rien n'est lu ni écrit, ouvrir comme refermer — un réglage resté ouvert y est de
+    toute façon ignoré par le repli. Vaut pour le travail SUIVANT."""
+    _exiger_l_instance()
     _exiger(inp.org_id, inp.family)
-    if inp.platform_key_fallback and not org_subscription_pool.repli_cle_plateforme_permis():
-        raise AuthzDenied(
-            409, "platform_key_fallback_not_permitted",
-            "Cette instance ne permet pas le repli sur la clé de plateforme : un travail "
-            "au plafond sans clé d'org attend la réinitialisation de son forfait, ou "
-            "rejoue sur la clé que l'organisation dépose (Connecteurs).")
     org_subscription_pool.set_repli_cle_plateforme(inp.org_id, inp.family,
                                                    inp.platform_key_fallback, ctx.sub)
-    return _servi(inp.org_id, inp.family, True)
+    return _repli_plateforme_servi(inp.org_id, inp.family)
+
+
+def _get_repli_quand(ctx: ResolvedCtx, inp: GetOrgRepliQuandInput) -> dict:
+    _exiger_l_instance()
+    _exiger(inp.org_id, inp.family)
+    return _repli_quand_servi(inp.org_id, inp.family)
 
 
 def _set_repli_quand(ctx: ResolvedCtx, inp: SetOrgRepliQuandInput) -> dict:
     """QUAND l'org se replie (22/11/2026, `docs/repli-cle-plateforme.md` §Quand se
     replier) : au plafond seulement (`limit`, la règle d'avant), ou aussi déconnecté
-    (`limit_or_signed_out`). Ni la porte (`api_fallback`) ni le payeur, donc aucune
-    permission d'instance : chaque payeur garde ses portes. Vaut au travail SUIVANT."""
+    (`limit_or_signed_out`). Ni la porte (`api_fallback`) ni le payeur.
+
+    ⚠️ N'existe, comme le repli sur la clé de plateforme, que sur une instance qui le
+    PERMET (`_exiger_l_instance`, décision du 15/12/2026) : ailleurs, rien n'est lu ni
+    écrit, et un réglage resté posé est ignoré par le repli
+    (`runner_jobs._jointures_de_repli`). Vaut pour le travail SUIVANT."""
+    _exiger_l_instance()
     _exiger(inp.org_id, inp.family)
     org_subscription_pool.set_repli_quand(inp.org_id, inp.family, _QUAND_RECU[inp.when],
                                           ctx.sub)
-    return _servi(inp.org_id, inp.family, True)
+    return _repli_quand_servi(inp.org_id, inp.family)
 
 
 _ERREURS = (
     DeclaredError(404, "unknown_org", "l'org n'existe pas"),
     DeclaredError(400, "unknown_family", "une famille qui n'est pas servie par abonnement"),
 )
+
+# Une instance qui a refermé le repli depuis le montage : la route répond comme absente.
+_ERREURS_PLATEFORME = (DeclaredError(
+    404, "not_found", "l'instance ne permet pas le repli sur la clé de plateforme"),)
 
 CAPABILITIES += [
     Capability(
@@ -449,19 +491,32 @@ CAPABILITIES += [
                      "set by another org's tighter cap never triggers it; one replayed "
                      "run at a time per subscription, capped in tokens. It never spends "
                      "another party's key: without a key deposited BY THIS ORG the job "
-                     "waits, unless the org also turned on `platform_key_fallback` "
-                     "(`set_platform_key_fallback`). Applies from the next job; a running "
-                     "job is never "
+                     "waits either way. Applies from the next job; a running job is never "
                      "cut. Org admin."),
         rest=RestBinding("PUT", _PATH_REPLI, _ID),
+    ),
+    # Le repli sur la clé de PLATEFORME (19/11/2026) : montées seulement sur une
+    # instance qui le PERMET (`gate`, lu au montage). Ailleurs, ni route, ni schéma,
+    # ni texte : la surface est mot pour mot celle d'avant.
+    Capability(
+        key="org.model_subscriptions.get_platform_key_fallback",
+        handler=_get_repli_plateforme, Input=GetOrgRepliPlateformeInput,
+        authz=ORG_MEMBER_OF("org_id"), Output=OrgRepliPlateforme,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
+        description=("Read the org's platform-key fallback: whether a job whose model "
+                     "subscription is EXHAUSTED, of an org that has deposited no API "
+                     "key of its own, may replay on the instance's shared (platform) "
+                     "key, each model call billed to the org's credits; who set it and "
+                     "when."),
+        rest=RestBinding("GET", _PATH_REPLI_PLATEFORME, _ID),
     ),
     Capability(
         key="org.model_subscriptions.set_platform_key_fallback",
         handler=_set_repli_plateforme, Input=SetOrgRepliPlateformeInput,
-        authz=ORG_ADMIN_OF("org_id"), Output=OrgPlafond,
-        errors=_ERREURS + (DeclaredError(
-            409, "platform_key_fallback_not_permitted",
-            "l'instance ne permet pas le repli sur la clé de plateforme"),),
+        authz=ORG_ADMIN_OF("org_id"), Output=OrgRepliPlateforme,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
         description=("Allow or refuse, for this org, that a job whose model subscription "
                      "is EXHAUSTED replays on the instance's shared (platform) key when "
                      "the org has deposited no API key of its own — the second explicit "
@@ -472,18 +527,31 @@ CAPABILITIES += [
                      "model is priced in the credit scale and the org itself (not each "
                      "person) pays its credits — otherwise the job waits; same cases "
                      "as `api_fallback` (a cap with a future reset — and a signed-out "
-                     "subscription if `fallback_when` says so — never an empty pool), "
-                     "one replayed run at a time per subscription, capped in "
-                     "tokens. Turning it on is refused "
-                     "(`platform_key_fallback_not_permitted`) on an instance that does "
-                     "not allow it; turning it off always works. Applies from the next "
-                     "job; a running job is never cut. Org admin."),
+                     "subscription if `fallback-when` says so — never an empty pool), "
+                     "one replayed run at a time per subscription, capped in tokens. "
+                     "Applies from the next job; a running job is never cut. "
+                     "Org admin."),
         rest=RestBinding("PUT", _PATH_REPLI_PLATEFORME, _ID),
     ),
+    # QUAND se replier (22/11/2026) : sous le même interrupteur d'instance que la clé
+    # de plateforme (décision du 15/12/2026). Ailleurs, ni route, ni schéma, ni texte.
     Capability(
-        key="org.model_subscriptions.set_fallback_when", handler=_set_repli_quand,
-        Input=SetOrgRepliQuandInput, authz=ORG_ADMIN_OF("org_id"), Output=OrgPlafond,
-        errors=_ERREURS,
+        key="org.model_subscriptions.get_fallback_when",
+        handler=_get_repli_quand, Input=GetOrgRepliQuandInput,
+        authz=ORG_MEMBER_OF("org_id"), Output=OrgRepliQuand,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
+        description=("Read WHEN this org's subscription jobs fall back: `limit` "
+                     "(default) — only at the cap; `limit_or_signed_out` — also when "
+                     "signed out for 10+ minutes; who set it and when."),
+        rest=RestBinding("GET", _PATH_REPLI_QUAND, _ID),
+    ),
+    Capability(
+        key="org.model_subscriptions.set_fallback_when",
+        handler=_set_repli_quand, Input=SetOrgRepliQuandInput,
+        authz=ORG_ADMIN_OF("org_id"), Output=OrgRepliQuand,
+        errors=_ERREURS + _ERREURS_PLATEFORME,
+        gate=org_subscription_pool.repli_cle_plateforme_permis,
         description=("Choose WHEN this org's subscription jobs fall back: `limit` "
                      "(default) — only at the cap; `limit_or_signed_out` — also when "
                      "signed out or needing a new login for 10+ minutes: the "
@@ -494,7 +562,7 @@ CAPABILITIES += [
                      "Still waiting either way: a pool with no lender, a requester with "
                      "no subscription outside that pool case, a model the org switched "
                      "off. Reconnected, new jobs run on it again; replayed ones finish "
-                     "on the fallback key. Next job on. Org admin."),
+                     "on the fallback key. Applies from the next job. Org admin."),
         rest=RestBinding("PUT", _PATH_REPLI_QUAND, _ID),
     ),
 ]

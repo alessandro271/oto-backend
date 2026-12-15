@@ -33,8 +33,9 @@ import pytest
 @pytest.fixture
 def table(live):
     from oto_mcp import db
-    ns = "camp-" + uuid.uuid4().hex[:6]
-    ns_id = db.create_datastore("user", "sub-agent", ns)
+    ns_id = db.create_datastore("user", "sub-agent", "camp-" + uuid.uuid4().hex[:6])
+    ns = str(ns_id)
+
     db.set_datastore_schema(ns_id, {"fields": [{"key": "siren"}, {"key": "statut"}]})
     for i in range(3):
         db.datastore_insert_row(ns_id, f"r{i}", {"siren": f"5511100{i}", "statut": "a_faire"})
@@ -252,7 +253,7 @@ async def test_the_middleware_pins_the_active_run_from_the_stack():
         vu["explicite"] = session_org.current_call_run()
         return "ok"
 
-    await CallContextMiddleware(frozenset()).on_call_tool(ctx, _call_next)
+    await CallContextMiddleware().on_call_tool(ctx, _call_next)
 
     assert vu["run"] == "run-empile", (
         "sans jeton explicite, le run ACTIF de la pile doit être vu du datastore — "
