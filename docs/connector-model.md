@@ -72,7 +72,9 @@ La plupart des connecteurs n'ont que **1 + 2**. Seuls les **connecteurs à optio
 > sans en avoir les effets) — flux, lien, indice et identités se DÉRIVENT du registre
 > (`credential_of="microsoft"`). Un service peut avoir un PALIER ADMIN que nulle carte
 > ne demande (`SERVICE_ADMIN_TIER` : Teams, lire les messages d'un canal) : vérifié à
-> l'usage, dit par l'indice de la fiche, accordé par le lien d'approbation. Entra cumule les consentements d'un compte : un seul refresh token,
+> l'usage, dit par l'indice de la fiche, accordé par le lien d'approbation ; ou un palier
+> À LA DEMANDE (`SERVICE_ON_DEMAND_TIER` : Outlook, lire une boîte partagée ou déléguée),
+> même mécanique mais que la fiche tait — seul le refus de la lecture le dit. Entra cumule les consentements d'un compte : un seul refresh token,
 > `meta.scopes` = l'union normalisée, relue à chaque renouvellement (`.default`).
 > Le coffre et les coordonnées d'application posés sous `sharepoint` sont COPIÉS au
 > démarrage (`copier_depuis_sharepoint`, idempotent par marque `copied_to`) : la base est
@@ -260,7 +262,20 @@ si chacun de ses scopes est dans la fermeture des scopes du niveau par `scope_im
   porteur du credential en `connector`), lu **à l'appel** — pas l'instantané de cardinalité.
   Résolution : l'équipe active si elle a une valeur, sinon l'org, sinon `full`. Monotone
   (ADR 0012) : une équipe restreint, n'élargit jamais (`docs/groups-and-roles.md`). Une valeur
-  en base qui n'est pas un niveau déclaré **lève**.
+  en base qui n'est pas un niveau déclaré **lève**. ⚠️ Un **service** qui emprunte un compte
+  (`credential_of`, les services Google) range son niveau sous **son propre nom**, pas sous
+  le porteur : le niveau gouverne CE service (`access_levels.setting_connector`).
+- **Interrupteur d'instance** (`instance_gates`, niveau → nom d'un interrupteur de
+  `access_levels.INSTANCE_GATES`) : un niveau qui change le produit pour toutes les orgs
+  (un scope d'écriture à déclarer au fournisseur) est **fermé** tant que l'instance ne
+  l'allume pas. Fermé, le poser est refusé (409 `access_level_off_on_instance`) et une
+  valeur posée s'applique comme le niveau par défaut (source `instance`) — visibilité,
+  garde et consentement lisent le niveau rabattu. Premier déclarant : `search_console`
+  (connexion Google), `read` par défaut (`webmasters.readonly`, le consentement d'avant),
+  `full` = `webmasters` (implique la lecture), derrière `GOOGLE_SEARCH_CONSOLE_WRITE` ; un
+  compte qui détient l'un ou l'autre scope couvre les lectures (`auth/google.SCOPE_IMPLIES`),
+  seul `webmasters` couvre `search_console_act`, et le niveau voyage signé dans le state
+  Google (`l`) pour borner un compte partagé au retour.
 - **Application** (seulement sous un niveau ≠ `full`) : couche `access_level` de la visibilité
   (`docs/tool-visibility.md`), ops non couvertes retirées de l'enum `op` servi, garde d'appel
   fail-closed `access_level_denied` aux deux sites (middleware de contexte, `oto_call`) —

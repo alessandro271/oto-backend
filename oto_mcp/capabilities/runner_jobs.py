@@ -26,11 +26,11 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import (_abonnement, _acces_agent, _cle_exigee, _limites_du_run,
+from . import (_abonnement, _acces_agent, _cle_exigee, _limites_du_run, _refus_de_depense,
                _lignes_reservables, _modele, _ordre_de_service, _temps_gagne_borne)
 from .. import (db, outils_du_travail, runner_consigne, runner_models, time_saved, tool_alias,
-               tours_au_cout)
-from ..db import user_subscriptions
+               tours_au_cout, tours_en_jetons)
+from ..db import org_subscription_pool, user_subscriptions
 from ..access import credits as budget
 from ..access import credits_tours as tours
 from ..access import limite_du_jour
@@ -103,6 +103,11 @@ class JobsInput(BaseModel):
         "waiting for the stored reset."))
     # reserve / meter — le rang du tour dans la tentative (0, 1, 2…).
     turn: Optional[int] = Field(None, ge=0)
+    attempt: Optional[int] = Field(None, ge=1, description=(
+        "reserve / meter: the attempt this turn belongs to, as `claim` served it "
+        "(`attempts`). When given and it is not the job's current attempt, the turn is "
+        "refused (409 `attempt_mismatch`): a report from an earlier attempt is never "
+        "counted under the current one. Unset: the current attempt is assumed."))
     # reserve — le `max_tokens` de l'appel : la seule borne connue avant l'appel.
     max_tokens: Optional[int] = Field(None, ge=1)
     engine: Optional[Literal["farm"]] = Field(None, description=(
@@ -721,29 +726,28 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
             return _refuser_sans_cle(job, appelant, _SANS_DEPOT)
         return job
     cle, workspace = _cle_de_modele(job["org_id"], depot)
-    if not cle and (job.get("payload") or {}).get("_plateforme", {}).get("repli"):
-        # ⚠️ UN TRAVAIL REPLIÉ NE SE SERT JAMAIS SUR NOTRE CLÉ (OTO-130). Il a été
-        # déplacé d'un abonnement gratuit vers une clé d'org PRÉCISÉMENT parce que
-        # cette clé était lisible ; si elle ne l'est plus à la remise, les deux
-        # issues d'en dessous sont fausses pour lui : le servir sans clé le ferait
-        # payer par la PLATEFORME (le cas `return job`), et l'arrêter
+    paye_par = db.payeur_du_repli(
+        ((job.get("payload") or {}).get("_plateforme") or {}).get("repli"))
+    if paye_par == db.PAYEUR_CLE_PLATEFORME:
+        # Le repli que l'org a choisi de faire payer par la clé de PLATEFORME
+        # (19/11/2026) : servi sur la clé partagée refacturée, ou DÉFAIT — jamais une
+        # des issues d'en dessous (voir `_servir_le_repli_sur_la_plateforme`).
+        return _servir_le_repli_sur_la_plateforme(job, depot, appelant, bool(cle),
+                                                  metre=metre, ferme=ferme)
+    if not cle and paye_par:
+        # ⚠️ UN TRAVAIL REPLIÉ SUR LA CLÉ DE L'ORG NE SE SERT JAMAIS SUR NOTRE CLÉ
+        # (OTO-130). Il a été déplacé d'un abonnement gratuit vers une clé d'org
+        # PRÉCISÉMENT parce que cette clé était lisible ; si elle ne l'est plus à la
+        # remise, les deux issues d'en dessous sont fausses pour lui : le servir sans
+        # clé le ferait payer par la PLATEFORME (le cas `return job`), et l'arrêter
         # définitivement le tuerait alors qu'il avait de quoi attendre.
         #
         # La troisième issue est la bonne, et elle n'existait pas : défaire le
         # repli et le rendre à la file, tel qu'il était. Il redevient un travail
         # d'abonnement qui attend sa réinitialisation — ce qu'il aurait fait si on
         # ne l'avait jamais touché.
-        if db.defaire_le_repli(job["id"], appelant,
-                               f"clé `{depot}` de l'org illisible à la remise"):
-            logger.warning("repli DÉFAIT pour le travail %s (org %s) : la clé `%s` "
-                           "n'était plus lisible à la remise — rendu à la file sur "
-                           "son abonnement", job.get("id"), job.get("org_id"), depot)
-            return None
-        # Le défaire a échoué (course sur la prise) : on ne sert RIEN plutôt que de
-        # servir sur notre clé. Le bail expirera et le travail repartira.
-        logger.warning("repli du travail %s NON défait (course) — rien n'est servi",
-                       job.get("id"))
-        return None
+        return _defaire_a_la_remise(job, appelant,
+                                    f"clé `{depot}` de l'org illisible à la remise")
     payeur = None
     depose = _depot_pose(job["org_id"], depot) if not cle else True
     if depose is None:
@@ -784,6 +788,12 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
                 return None
             if payeur is not None and (
                     bloc := limite_du_jour.refus(job.get("sub"), job["org_id"])) is not None:
+                if limite_du_jour.code(bloc) == limite_du_jour.CODE_LISTE_INCONNUE:
+                    # Ce processus ne sait pas encore qui est bloqué : pas notre clé
+                    # maintenant, mais rien à reprocher au travail — il retourne à la
+                    # file, sans compter la tentative.
+                    db.rendre_a_la_file(job["id"], appelant, _ATTEND_LA_LISTE_DES_BLOCAGES)
+                    return None
                 # LA LIMITE DU JOUR : un admin de l'org a fixé une limite de dépense que
                 # la personne sous le compte de laquelle l'agent tourne (ou l'org entière)
                 # a atteinte. Le travail ne part pas sur notre clé ; la clé de l'org, elle,
@@ -887,6 +897,166 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
             **({"meter_usage": True} if payeur else {})}
 
 
+def _defaire_a_la_remise(job: dict, appelant: str, raison: str) -> None:
+    """Défait le repli d'un travail que la remise ne peut pas servir comme la prise
+    l'avait décidé (`db.defaire_le_repli`) : il retrouve son abonnement et la file,
+    tentative rendue. Rien n'est servi, dans tous les cas — un défaire perdu à la
+    course laisse le bail expirer, jamais une clé qu'on n'a pas choisie."""
+    if db.defaire_le_repli(job["id"], appelant, raison):
+        logger.warning("repli DÉFAIT pour le travail %s (org %s) : %s — rendu à la file "
+                       "sur son abonnement", job.get("id"), job.get("org_id"), raison)
+        return None
+    # Le défaire a échoué (course sur la prise) : on ne sert RIEN plutôt que de
+    # servir sur une clé que le repli n'a pas choisie. Le bail expirera.
+    logger.warning("repli du travail %s NON défait (course) — rien n'est servi",
+                   job.get("id"))
+    return None
+
+
+def _cle_de_plateforme_du_repli(org_id: int, sub: Optional[str], depot: str,
+                                model: Optional[str], *, metre: bool,
+                                ferme: bool) -> tuple[Any, str]:
+    """La clé de PLATEFORME qui paierait le repli d'un travail de cette org vers
+    `model` (dépôt `depot`), et le palier sous lequel elle se refacture :
+    `(clé partagée, palier)` — ou `(None, raison)` quand elle ne le peut pas
+    (19/11/2026, `docs/repli-cle-plateforme.md`).
+
+    ⚠️ UNE lecture, jugée DEUX fois : par la prise (`db.repli_disponible`, à qui la
+    capacité l'injecte) et par la remise (`_servir_le_repli_sur_la_plateforme`). Ce
+    qui décide est ce qui sert : une prise jugée sur moins prendrait un travail que la
+    remise défait aussitôt, à chaque sondage.
+
+    « Peut payer » veut dire : la clé PARTAGÉE accordée à l'org (la cascade ordinaire,
+    au nom du demandeur et dans l'org du travail), au palier que l'opérateur
+    REFACTURE (`budget.rang_refacture` : la plateforme ou le tenant primaire — une clé
+    de tenant non primaire, ce tenant la paie, et il n'a rien demandé), servie à un
+    worker qui MESURE chaque appel, hors ferme, sous la limite du jour et au-dessus du
+    plancher de crédits, sur une instance qui facture ces appels (mode ≠ `off`, le
+    modèle replié TARIFÉ au barème), au compte de l'ORG — jamais d'une org qui règle
+    les crédits de chaque personne, où le payeur serait le demandeur.
+    JAMAIS la clé d'environnement du worker (le `return job` sans clé de `_avec_cle`) :
+    rien ne la mesure, la plateforme paierait sans que l'org soit facturée. Une org à
+    qui la clé n'est pas accordée n'y gagne pas un accès : son travail attend.
+
+    ⚠️ Et jamais une org qui a DÉPOSÉ sa clé, même illisible au coffre (`_depot_pose`
+    vrai ou inconnu) : elle paie déjà son fournisseur."""
+    if ferme:
+        return None, ("la ferme ne reçoit jamais une clé refacturée (Claude Code, "
+                      "appels non mesurés)")
+    if not metre:
+        return None, "worker qui ne mesure pas chaque appel au modèle"
+    if not org_subscription_pool.repli_cle_plateforme_permis():
+        return None, "l'instance ne permet plus le repli sur la clé de plateforme"
+    if not sub:
+        return None, "travail sans demandeur : aucun accès à la clé partagée à juger"
+    depose = _depot_pose(org_id, depot)
+    if depose is not False:
+        return None, (f"l'organisation a déposé sa clé `{depot}`" if depose else
+                      f"coffre illisible pour la clé `{depot}` de l'organisation")
+    if tours_au_cout.au_cout(model):
+        # Les familles journalisées au coût ont leur propre quota d'accord : ce repli ne
+        # les connaît pas (aucun abonnement n'y mène aujourd'hui), il ne les sert pas.
+        return None, f"`{model}` se facture au coût, hors du repli sur la clé de plateforme"
+    if tours.mode_du_modele(model, "runner") == "off":
+        return None, "les appels au modèle ne sont pas facturés sur cette instance"
+    try:
+        tarife = tours.modele_tarife(model)
+        paie = tours.payeur_du_travail(sub, org_id)
+    except Exception:
+        logger.warning("repli sur la clé de plateforme (org %s) : barème ou mode de "
+                       "payeur illisible — le travail attend", org_id, exc_info=True)
+        return None, "barème de crédits illisible"
+    if not tarife:
+        # Sans ses quatre lignes au barème, le run replié ne se facture pas : servi en
+        # `report` (rien ne se règle), arrêté au premier tour en `enforce`. Ni l'un ni
+        # l'autre n'est le run payé que l'org a choisi : il attend.
+        return None, f"`{model}` n'a pas de prix au barème de crédits de l'instance"
+    if paie != f"org:{org_id}":
+        # ⚠️ Une org dont le payeur est la PERSONNE (`credit_payer_modes`) : le run
+        # replié se réglerait sur le solde du DEMANDEUR, que le réglage d'un org_admin
+        # n'engage pas — le défaut même que `_cle_ok_pour_repli` ferme. Il attend.
+        return None, ("l'organisation règle les crédits de chaque personne : le "
+                      "réglage d'un org_admin n'engage pas le solde du demandeur")
+    try:
+        partagee = _cle_exigee.cle_partagee(org_id, depot, sub=sub, strict=True)
+    except _cle_exigee.CleIllisible:
+        return None, f"clé partagée `{depot}` illisible"
+    if partagee is None:
+        return None, f"la clé partagée `{depot}` n'est pas accordée à l'organisation"
+    palier = budget.rang_refacture(partagee.mode, partagee.entity_id)
+    if palier is None:
+        return None, f"la clé partagée `{depot}` qui sert l'organisation n'est pas refacturée"
+    if limite_du_jour.refus(sub, org_id) is not None:
+        return None, "limite de dépense du jour atteinte"
+    manque = tours.sous_le_plancher(sub, org_id, model)
+    if manque is not None:
+        return None, ("solde de crédits illisible" if manque["code"] == budget.INDISPONIBLE
+                      else "solde de crédits sous le plancher d'un travail")
+    return partagee, palier
+
+
+def plateforme_paie_le_repli(candidat: dict, depot: str, *, metre: bool,
+                             ferme: bool) -> bool:
+    """Le jugement que la prise reçoit (`db.repli_disponible(plateforme_paie=…)`) :
+    la clé de plateforme paierait-elle le repli de ce candidat ? La lecture de la
+    remise (`_cle_de_plateforme_du_repli`), sur le modèle d'ARRIVÉE."""
+    partagee, _ = _cle_de_plateforme_du_repli(
+        candidat["org_id"], candidat.get("sub"), depot, candidat.get("to_model"),
+        metre=metre, ferme=ferme)
+    return partagee is not None
+
+
+def _servir_le_repli_sur_la_plateforme(job: dict, depot: str, appelant: str,
+                                       cle_org_lue: bool, *, metre: bool,
+                                       ferme: bool) -> Optional[dict]:
+    """La remise d'un travail replié que la prise a fait payer par la clé de
+    PLATEFORME (`_plateforme.repli.payeur = cle_plateforme`, 19/11/2026).
+
+    Deux issues, et deux seulement :
+    - **servi** sur la clé partagée refacturée, estampillé (`cle_partagee`) et
+      `meter_usage` — chaque appel au modèle se réserve puis se règle au budget de
+      l'org du travail, exactement comme un travail ordinaire sur cette clé ;
+    - **défait** (`_defaire_a_la_remise`) dans TOUT autre cas, raison écrite.
+
+    ⚠️ Aucune des autres issues de `_avec_cle` ne lui va. Arrêter
+    (`_refuser_sans_cle`) tuerait un travail qui avait de quoi attendre son forfait ;
+    rendre à la file (`rendre_a_la_file`, `_doute_du_coffre`) le laisserait estampillé
+    `anthropic`, qu'un worker reprendrait plus tard ; le servir sans clé le ferait
+    tourner sur la clé d'environnement du worker, que rien ne mesure.
+
+    ⚠️ Une org qui a déposé SA clé depuis la prise : défait aussi. Le servir sur sa clé
+    ferait mentir le stamp (`payeur`), et le sondage suivant le rejoue sur elle."""
+    if cle_org_lue:
+        return _defaire_a_la_remise(
+            job, appelant, f"l'organisation a déposé sa clé `{depot}` depuis la prise : "
+            "le repli se rejoue sur elle")
+    partagee, palier = _cle_de_plateforme_du_repli(
+        job["org_id"], job.get("sub"), depot, (job.get("payload") or {}).get("model"),
+        metre=metre, ferme=ferme)
+    if partagee is None:
+        return _defaire_a_la_remise(
+            job, appelant, f"clé de plateforme non servie à la remise : {palier}")
+    if not db.estampiller_cle_partagee(job["id"], appelant, depot, palier):
+        # Plus à ce worker (course) : rien n'est servi sur une clé qu'on ne saurait pas
+        # refacturer. Le bail expirera, et la remise suivante rejugera.
+        logger.warning("travail replié %s : estampille de la clé partagée `%s` NON "
+                       "écrite — rien n'est servi", job.get("id"), depot)
+        return None
+    try:
+        workspace = (partagee.config or {}).get("workspace_id") or None
+    except Exception:
+        logger.warning("travail replié %s : config de la clé partagée `%s` illisible — "
+                       "servie sans workspace", job.get("id"), depot, exc_info=True)
+        workspace = None
+    # Trace de REMISE, comme celle de `_avec_cle` : jamais la clé.
+    logger.info("clé de modèle `%s` remise à %s pour l'org %s (travail %s, repli d'un "
+                "abonnement au plafond, clé partagée, rang %s)", depot, appelant,
+                job["org_id"], job.get("id"), palier)
+    return {**job, "model_key": partagee.key,
+            **({"model_workspace": workspace} if workspace else {}),
+            "meter_usage": True}
+
+
 def _postes_du_resultat(r: dict) -> dict:
     """Les quatre postes d'un usage rapporté par le worker, sous les noms des unités
     du budget (`credits_tours.UNITES_DU_MODELE`)."""
@@ -895,12 +1065,21 @@ def _postes_du_resultat(r: dict) -> dict:
             "cache_read_input_tokens": r.get("usage_cache_read")}
 
 
-def _tentative_partagee(ctx: ResolvedCtx, job_id: int) -> Optional[dict]:
+def _tentative_partagee(ctx: ResolvedCtx, job_id: int,
+                        tentative: Optional[int]) -> Optional[dict]:
     """La tentative en cours de ce worker, si une clé PARTAGÉE la paie ; None si la clé
-    de l'org la paie. 404 si le travail n'est plus à lui."""
+    de l'org la paie. 404 si le travail n'est plus à lui. `tentative` = celle que le
+    worker dit (`attempt`) : différente de la tentative en cours, 409
+    `attempt_mismatch` — le tour d'une tentative passée ne se compte jamais sous la
+    clé de la suivante (`cle_du_tour`). Absente : la tentative en cours."""
     prise = db.tentative_en_cours(job_id, ctx.sub)
     if prise is None:
         raise AuthzDenied(404, "job_not_found", "job inconnu")
+    if tentative is not None and tentative != prise["attempts"]:
+        raise AuthzDenied(409, "attempt_mismatch",
+                          f"This turn belongs to attempt {tentative}, but the job is at "
+                          f"attempt {prise['attempts']}: a turn of an earlier attempt is "
+                          "not counted under the current one. Stop this attempt.")
     est = prise.get("cle_partagee")
     if not isinstance(est, dict) or est.get("tentative") != prise["attempts"]:
         return None
@@ -910,7 +1089,8 @@ def _tentative_partagee(ctx: ResolvedCtx, job_id: int) -> Optional[dict]:
 _REFUS_DU_TOUR = {budget.INSUFFISANT: 402, budget.SANS_BAREME: 422, budget.INDISPONIBLE: 503}
 
 
-def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int) -> dict:
+def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int,
+                      tentative: Optional[int] = None) -> dict:
     """UN appel au modèle, payé par une clé PARTAGÉE, réservé AVANT d'être envoyé : son
     `max_tokens` de sortie, au barème du modèle que nomme sa charge
     (`access/credits_tours.reserver_tour` : le worker n'a pas à le redire). Le worker
@@ -919,27 +1099,40 @@ def _reserver_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, max_tokens: int)
 
     - Refusé en `enforce` seulement : `insufficient_credits` (402), `credits_unpriced`
       (422), `spend_ledger_unavailable` (503, rejouable). `report` réserve quand même.
-    - Refusé quel que soit le mode : `daily_spend_limit` (429), la personne sous le
-      compte de laquelle l'agent tourne ou son org a atteint une limite de dépense du
-      jour (`access/limite_du_jour`).
+    - Refusé quel que soit le mode, selon la cause du blocage poussé
+      (`access/limite_du_jour`) : `daily_spend_limit` (429), la personne sous le compte
+      de laquelle l'agent tourne ou son org a atteint une limite de dépense du jour ;
+      `spend_credits_exhausted` (402), les crédits qui paient sont épuisés ;
+      `spend_blocks_unavailable` (503), ce processus n'a encore jamais lu la liste des
+      blocages (à réessayer).
+    - Refusé quel que soit le mode : `attempt_mismatch` (409), la tentative que le
+      worker dit n'est pas celle en cours (`_tentative_partagee`).
     - **Idempotent** : le même tour redemandé rend la même réponse.
-    - Un travail servi par la clé de SON org n'a rien à réserver : `held: false`."""
-    prise = _tentative_partagee(ctx, job_id)
+    - Un travail servi par la clé de SON org n'a rien à réserver : `held: false`.
+    - La réservation garde de quoi écrire le tour au journal d'appels s'il n'est
+      jamais rapporté (`credits_tours.contexte_du_tour`)."""
+    prise = _tentative_partagee(ctx, job_id, tentative)
     if prise is None:
         return {"ok": True, "held": False}
     # Une limite de dépense du jour (fixée par un admin de l'org, appliquée par le
     # commerce) : l'agent compte pour la personne sous le compte de laquelle il tourne
     # (`runner_jobs.sub`), et l'org entière peut être bloquée.
     if (bloc := limite_du_jour.refus(prise["sub"], prise["org_id"])) is not None:
-        raise AuthzDenied(429, "daily_spend_limit", limite_du_jour.message(bloc))
+        raise _refus_de_depense.du_blocage(bloc)
     if tours_au_cout.au_cout(prise.get("model")):
         # Un modèle journalisé AU COÛT ne se réserve pas — son prix n'est connu qu'après —,
         # mais sur la clé de PLATEFORME, l'appel ne part pas au-delà du quota de l'accord.
         _exiger_quota_du_tour(prise)
         return {"ok": True, "held": False}
     try:
-        r = tours.reserver_tour(tours.cle_du_tour(job_id, prise["attempts"], tour), prise["sub"],
-                                 prise["org_id"], max_tokens, prise.get("model"))
+        r = tours.reserver_tour(
+            tours.cle_du_tour(job_id, prise["attempts"], tour), prise["sub"],
+            prise["org_id"], max_tokens, prise.get("model"),
+            tour=tours.contexte_du_tour(
+                org=prise["org_id"], run_id=prise.get("run_id"),
+                key_mode=prise["cle_partagee"].get("mode"),
+                meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
+                      "turn": int(tour)}))
     except tours.TourRefuse as e:
         raise AuthzDenied(_REFUS_DU_TOUR[e.code], e.code, str(e)) from None
     return {"ok": True, **r}
@@ -965,11 +1158,14 @@ def _exiger_quota_du_tour(prise: dict) -> None:
                           _cle_exigee.raison_quota_atteint(depot, atteint))
 
 
-def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> dict:
+def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict,
+                    tentative: Optional[int] = None) -> dict:
     """L'usage d'UN appel au modèle, payé par une clé PARTAGÉE, réglé au budget d'unités
     — AVANT que le worker continue (18/10/2026) : ses quatre comptes de jetons, chacun
-    sous sa ligne du barème (`access/credits_tours.regler_tour`). L'entrée et le cache, qui
-    ne se réservent pas, se règlent au-delà de la réservation (`exceeded`).
+    sous sa ligne du barème (`access/credits_tours.regler_tour`), après les avoir écrits
+    au journal d'appels (`_journaliser_en_jetons`, quel que soit le mode). L'entrée et
+    le cache, qui ne se réservent pas, se règlent au-delà de la réservation
+    (`exceeded`).
 
     - **Refusé** (422) quand l'entrée ou la sortie n'est pas déclarée : rien ne se
       règle, et le worker s'arrête. Le cache non déclaré se lit zéro, et le règlement
@@ -978,7 +1174,10 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
       reçu la réponse) ne se règle pas deux fois — `duplicate: true`.
     - Un registre qu'on ne peut écrire refuse en `enforce` (503, le worker s'arrête) ;
       `report` le journalise et rend `metered: false`.
-    - Un travail servi par la clé de SON org n'a rien à régler : `metered: false`."""
+    - Un travail servi par la clé de SON org n'a rien à régler : `metered: false`.
+    - **Refusé** (409 `attempt_mismatch`) quand la tentative que le worker dit n'est pas
+      celle en cours : le tour n'est pas compté sous une clé qui n'est pas la sienne.
+      Sans tentative dite, la tentative en cours."""
     postes = _postes_du_resultat(usage)
     if postes["input_tokens"] is None or postes["output_tokens"] is None:
         raise AuthzDenied(422, "usage_unmeasured",
@@ -989,12 +1188,13 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
         raise AuthzDenied(422, "usage_unmeasured",
                           "un compte de jetons est un entier positif ou nul.")
     cache_non_declare = any(v is None for v in postes.values())
-    prise = _tentative_partagee(ctx, job_id)
+    prise = _tentative_partagee(ctx, job_id, tentative)
     if prise is None:
         return {"ok": True, "metered": False}
     est = prise["cle_partagee"]
     if tours_au_cout.au_cout(prise.get("model")):
         return _journaliser_un_tour(job_id, tour, usage, postes, prise)
+    _journaliser_en_jetons(job_id, tour, usage, postes, prise, cache_non_declare)
     try:
         r = tours.regler_tour(
             tours.cle_du_tour(job_id, prise["attempts"], tour), prise["sub"], prise["org_id"],
@@ -1016,6 +1216,36 @@ def _regler_un_tour(ctx: ResolvedCtx, job_id: int, tour: int, usage: dict) -> di
         return {"ok": True, "metered": False}
     return {"ok": True, "metered": True, "amount": r["amount"], "exceeded": r["exceeded"],
             "duplicate": not r["settled"]}
+
+
+def _journaliser_en_jetons(job_id: int, tour: int, usage: dict, postes: dict, prise: dict,
+                           cache_non_declare: bool) -> None:
+    """Le tour au journal d'appels, EN JETONS (`tours_en_jetons.compter_tour`), AVANT le
+    budget d'unités : c'est là qu'il se compte, quel que soit le mode du budget.
+
+    - **Le modèle qui fait foi est celui du travail** (`prise["model"]`), comme pour un
+      tour au coût (`_journaliser_un_tour`) : jamais celui que le worker DÉCLARE, qui
+      pourrait en nommer un moins cher. Ce qu'il déclare est gardé à part
+      (`args.servi`) ; un modèle déclaré autre que celui du travail (à la date de
+      version près) est signalé (`tours_en_jetons.signaler_modele_divergent`).
+
+    - **Idempotent** : un rapport rejoué porte la même clé (`cle_du_tour`, la tentative
+      en cours) et n'écrit pas le tour deux fois.
+    - **Ne coupe jamais le tour** : l'appel a eu lieu ; une ligne qu'on ne peut écrire
+      est signalée (suivi d'erreurs, compteur), dans tous les modes."""
+    uid = tours.cle_du_tour(job_id, prise["attempts"], tour)
+    servi = usage.get("model")
+    servi = servi.strip() if isinstance(servi, str) and servi.strip() else None
+    meta = {"runner_job_id": int(job_id), "attempt": prise["attempts"], "turn": int(tour),
+            **({"servi": servi} if servi else {}),
+            **({"cache_non_declare": True} if cache_non_declare else {})}
+    tours_en_jetons.signaler_modele_divergent(
+        uid, servi=servi, attendu=prise.get("model"), org=prise["org_id"],
+        key_mode=prise["cle_partagee"].get("mode"), meta=meta)
+    tours_en_jetons.compter_tour(
+        uid, model=prise.get("model"), sub=prise["sub"], org=prise["org_id"],
+        run_id=prise.get("run_id"), tokens=postes,
+        key_mode=prise["cle_partagee"].get("mode"), meta=meta)
 
 
 def _journaliser_un_tour(job_id: int, tour: int, usage: dict, postes: dict,
@@ -1287,8 +1517,16 @@ _PORTEE_DU_JOUR = {"member": f"celle de {_PERSONNE_DU_TRAVAIL}",
 
 
 def _limite_du_jour(job: dict, bloc: dict) -> str:
-    """La raison d'un travail arrêté par une limite de dépense du jour."""
+    """La raison d'un travail arrêté par un blocage de dépense, selon sa cause : une
+    limite de dépense du jour, ou les crédits épuisés."""
     fin = bloc["until"].strftime("%Y-%m-%d %H:%M UTC")
+    if limite_du_jour.code(bloc) == limite_du_jour.CODE_CREDITS:
+        suite = (_SUITE_RECURRENT if _agent_a_horloge(job)
+                 else "relance ce travail une fois les crédits rechargés.")
+        return (f"{limite_du_jour.CODE_CREDITS} : crédits épuisés "
+                f"({_PORTEE_DU_JOUR.get(bloc['scope'], 'une portée')}), jusqu'à {fin} au "
+                f"plus tard. Travail non exécuté sur la clé partagée. Un admin peut "
+                f"recharger les crédits ; sinon {suite}")
     suite = (_SUITE_RECURRENT if _agent_a_horloge(job)
              else f"relance ce travail après {fin}.")
     return (f"{limite_du_jour.CODE} : limite de dépense du jour atteinte "
@@ -1296,6 +1534,10 @@ def _limite_du_jour(job: dict, bloc: dict) -> str:
             f"l'org, jusqu'à {fin}. Travail non exécuté sur la clé partagée. Un admin peut "
             f"relever la limite (Réglages → Usage) ; sinon {suite}")
 
+
+_ATTEND_LA_LISTE_DES_BLOCAGES = (
+    "en attente de la liste des blocages de dépense, pas encore lue par ce serveur : la "
+    "clé partagée n'est servie qu'une fois sue la limite du jour.")
 
 _ATTEND_UN_WORKER_QUI_MESURE = (
     "en attente d'un worker qui mesure chaque appel au modèle : la clé partagée n'est "
@@ -1442,7 +1684,7 @@ def _produire_pour_une_campagne(org_id: Optional[int], bail_s: int) -> Optional[
                      # Le modèle déclaré par le passage, et la famille qui route le
                      # travail. Une flotte sans modèle — ou d'un modèle hors
                      # catalogue — n'envoie rien : n'importe quel worker la sert.
-                     **runner_models.charge(f.get("model")),
+                     **runner_models.charge(f.get("model"), f.get("effort")),
                      "input": message,
                      "label": f"flotte {f.get('namespace')} — {f['procedure']}"},
             fleet_id=f["id"], sub=f["sub"], seulement_si_servable=True)
@@ -1795,6 +2037,16 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
                 "`org_key_only` exige `provider` : un worker qui ne tourne que sur "
                 "la clé de l'organisation doit nommer QUEL dépôt il consomme — "
                 "sans lui, il n'y a aucune clé à attendre et rien à servir.")
+        if inp.provider in runner_models.FAMILLES_PRIVEES and not inp.org_ids:
+            # Une famille PRIVÉE (le GPU de l'instance) n'est servie qu'aux orgs que son
+            # worker nomme. Sans `org_ids`, sa présence se lirait nue et TOUTES les orgs
+            # verraient le modèle servi : la réserve ne tiendrait qu'à une variable
+            # d'environnement bien écrite. Refusé ici, avant toute lecture de la file.
+            raise AuthzDenied(
+                400, "private_family_without_org_ids",
+                f"`provider={inp.provider}` est une famille privée : un worker qui la "
+                "sert nomme les organisations qu'il sert (`org_ids`). Sans elles, il "
+                "la servirait à toutes.")
         ferme = _engine_ferme(ctx, inp)
         bail = max(30, min(inp.lease_seconds, 3600))
         # ⚠️ Un worker d'ABONNEMENT ne prend QUE sa famille, qu'il l'ait demandé ou
@@ -1850,9 +2102,15 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
             # ⚠️ Sans `forfait_sonde` : le repli sur la clé de l'org lit la pause
             # STOCKÉE, quel que soit le worker — une pause ancienne qu'une sonde
             # revérifiera reste une pause pour le repli (décision du 22/10/2026).
-            job = db.repli_disponible(ctx.org_id, inp.org_ids, ctx.sub,
-                                      inp.provider, _abonnement.DEFAUT_LIMITE_PCT,
-                                      lease_seconds=bail, ferme=ferme)
+            # Le second payeur (19/11/2026) : la clé de PLATEFORME, pour une org sans
+            # clé qui l'a choisi — jugée par la lecture de la remise, avec CE worker
+            # (mesure-t-il ? est-il la ferme ?), pour ne prendre que ce qu'il servira.
+            depot = inp.provider
+            job = db.repli_disponible(
+                ctx.org_id, inp.org_ids, ctx.sub, depot, _abonnement.DEFAUT_LIMITE_PCT,
+                lease_seconds=bail, ferme=ferme,
+                plateforme_paie=lambda cand: plateforme_paie_le_repli(
+                    cand, depot, metre=inp.meters_usage, ferme=ferme))
         if job is None:
             return {"job": None}
         # La charge servie est composée AVANT la délégation : tout ce qui se décide
@@ -1915,13 +2173,13 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
         if inp.job_id is None or inp.turn is None or inp.max_tokens is None:
             raise AuthzDenied(400, "missing_fields",
                               "reserve exige `job_id`, `turn` et `max_tokens`")
-        return _reserver_un_tour(ctx, inp.job_id, inp.turn, inp.max_tokens)
+        return _reserver_un_tour(ctx, inp.job_id, inp.turn, inp.max_tokens, inp.attempt)
 
     if inp.op == "meter":
         if inp.job_id is None or inp.turn is None or not inp.result:
             raise AuthzDenied(400, "missing_fields",
                               "meter exige `job_id`, `turn` et `result` (l'usage du tour)")
-        return _regler_un_tour(ctx, inp.job_id, inp.turn, inp.result)
+        return _regler_un_tour(ctx, inp.job_id, inp.turn, inp.result, inp.attempt)
 
     if inp.op == "forfait":
         return _trancher_le_forfait(ctx, inp)
@@ -1998,6 +2256,20 @@ CAPABILITIES += [
                           "l'org a atteint une limite de dépense du jour "
                           "(`access/limite_du_jour`) : l'appel n'est pas envoyé, le worker "
                           "s'arrête (4xx, non rejoué)"),
+            DeclaredError(402, "spend_credits_exhausted",
+                          "`reserve` d'un tour sur une clé refacturée quand un blocage "
+                          "pour crédits épuisés vise la personne sous le compte de "
+                          "laquelle l'agent tourne ou l'org (`access/limite_du_jour`) : "
+                          "l'appel n'est pas envoyé, le worker s'arrête (4xx, non rejoué)"),
+            DeclaredError(503, "spend_blocks_unavailable",
+                          "`reserve` d'un tour sur une clé refacturée quand ce processus "
+                          "n'a encore jamais lu la liste des blocages de dépense depuis "
+                          "son démarrage (`access/limite_du_jour`) : l'appel n'est pas "
+                          "envoyé, à réessayer"),
+            DeclaredError(409, "attempt_mismatch",
+                          "`reserve` ou `meter` dont `attempt` n'est pas la tentative en "
+                          "cours du travail (un rapport d'une tentative passée) : le tour "
+                          "n'est ni réservé ni compté, l'exécutant s'arrête"),
             DeclaredError(409, "fleet_not_serving",
                           "`enqueue fleet_id=` désignant une automatisation ni armée ni en "
                           "cours (`draft`, `stopping`, `stopped`…) : l'exécution "

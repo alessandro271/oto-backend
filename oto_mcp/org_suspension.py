@@ -24,8 +24,7 @@ celles-là (`docs/orgs-suspendues.md` §4).
 
 **Ce qui reste ouvert** (`OUVERTES`) : se voir, lister ses orgs, lire l'org, en
 changer. Sans ça, un membre dont l'org PAR DÉFAUT est suspendue ne pourrait même plus
-passer à une autre. La facturation de l'org (`billing.*` hors `admin_*`) : sans elle,
-l'admin ne pourrait pas payer pour lever la suspension. Les opérations de plateforme
+passer à une autre. Les opérations de plateforme
 (`admin.*`, `platform.*`) aussi, et le service du commerce (sans org, jamais gardé) :
 c'est par eux qu'on suspend et qu'on lève.
 
@@ -52,6 +51,7 @@ import time
 from typing import Optional
 
 from . import org_store
+from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -89,12 +89,6 @@ OUVERTES = frozenset({
 })
 
 
-#: La facturation de l'org reste ouverte, sauf ses leviers d'opérateur : c'est par
-#: elle qu'un admin choisit un plan et lève la suspension (le message de refus l'y
-#: envoie). Préfixe plutôt que liste : un geste de facturation ajouté plus tard ne
-#: doit pas se retrouver refusé dans l'org même qu'il sert à rouvrir.
-_FACTURATION, _FACTURATION_OPERATEUR = "billing.", "billing.admin_"
-
 #: Les outils hors capacité qu'une org suspendue sert encore : se voir, lire un
 #: schéma — et `oto_call` lui-même, dont la CIBLE repasse par la garde, dans l'org
 #: que ses axes posent (le garder ici refuserait l'appel avant que `_org` ne bascule
@@ -124,7 +118,7 @@ def _suspendues() -> frozenset:
             if lu_a is None:
                 raise                   # jamais lue : refuser, pas laisser passer
             logger.warning("liste des orgs suspendues illisible, dernière liste gardée "
-                           "(%d org(s)) : %s", len(_cache["ids"]), e)
+                           "(%d org(s)) : %s", len(_cache["ids"]), type_de(e))
             _cache["lu_a"] = time.monotonic() - TTL_S + RETRY_S
             return _cache["ids"]
         _cache.update(ids=ids, lu_a=time.monotonic())
@@ -187,9 +181,7 @@ _OPERATEUR = ("admin.", "platform.")
 
 def ouverte(cap_key: str) -> bool:
     """Une capacité qu'une org suspendue sert encore."""
-    return (cap_key in OUVERTES or cap_key.startswith(_OPERATEUR)
-            or (cap_key.startswith(_FACTURATION)
-                and not cap_key.startswith(_FACTURATION_OPERATEUR)))
+    return cap_key in OUVERTES or cap_key.startswith(_OPERATEUR)
 
 
 def _outils_de_capacite() -> frozenset:

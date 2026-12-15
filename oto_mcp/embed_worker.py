@@ -45,6 +45,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import db, embeddings
 from .db import embed_file, verrou_de_boucle
+from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -129,15 +130,22 @@ def _docs() -> Source:
     )
 
 
-def _aux(kind: str) -> Source:
+def _aux(kind: str, liste: Optional[Callable[..., list[dict]]] = None) -> Source:
+    """Une source keyée `(kind, ref)` dans `aux_embeddings`, premier morceau seul.
+    `liste` : sa liste propre (procédures, fichiers) ; défaut, `list_dirty_aux` filtrée
+    sur le genre (briefs et nœuds)."""
     def stockes(ref: str) -> dict:
         sha = db.get_aux_embedding_sha(kind, int(ref))
         return {0: {"sha": sha}} if sha else {}
 
+    def lister(n: int, st: int) -> list[dict]:
+        rows = (liste(n, stable_s=st) if liste is not None
+                else [r for r in db.list_dirty_aux(n, stable_s=st) if r["kind"] == kind])
+        return [{"ref": str(r["ref"]), "text": r["text"]} for r in rows]
+
     return Source(
         nom=kind,
-        lister=lambda n, st: [{"ref": str(r["ref"]), "text": r["text"]}
-                              for r in db.list_dirty_aux(n, stable_s=st) if r["kind"] == kind],
+        lister=lister,
         multi=False,
         stockes=stockes,
         poser=lambda ref, rang, sha, lit: db.upsert_aux_embedding(
@@ -170,8 +178,32 @@ def _lignes() -> Source:
     )
 
 
+def _profils() -> Source:
+    """La fiche profil d'une personne (`profile_embeddings`, keyée par `sub`)."""
+    def stockes(ref: str) -> dict:
+        sha = db.get_profile_embedding_sha(ref)
+        return {0: {"sha": sha}} if sha else {}
+
+    return Source(
+        nom=db.PROFIL_SOURCE,
+        lister=lambda n, st: [{"ref": r["ref"], "text": r["text"]}
+                              for r in db.list_dirty_profiles(n, stable_s=st)],
+        multi=False,
+        stockes=stockes,
+        poser=lambda ref, rang, sha, lit: db.upsert_profile_embedding(
+            ref, sha, lit, embeddings.MODEL),
+        finir=lambda ref, n, sha: db.clear_profile_dirty(ref),
+        sortir=lambda ref: db.clear_profile_dirty(ref),
+    )
+
+
 def sources() -> tuple[Source, ...]:
-    return (_docs(), _aux("brief"), _aux(db.NODE_KIND), _lignes())
+    # L'index élargi du 12/12/2026 (procédures, profils, fichiers ; la note passe par
+    # `node`) vient APRÈS les sources d'avant, dans chaque tour. Le plafond du jour est
+    # UN compteur commun : il borne la dépense totale, pas la part de chacune.
+    return (_docs(), _aux("brief"), _aux(db.NODE_KIND), _lignes(),
+            _aux(db.PROCEDURE_KIND, db.list_dirty_procedures), _profils(),
+            _aux(db.FILE_KIND, db.list_dirty_files))
 
 
 # ── le tour ──────────────────────────────────────────────────────────────────
@@ -394,6 +426,6 @@ async def run_embed_loop(interval: int = _POLL_S) -> None:
                             "%d en échec, %d tokens%s.", b.indexees, b.inchangees,
                             b.en_echec, b.tokens, f" — arrêt : {b.arret}" if b.arret else "")
         except Exception as e:  # noqa: BLE001
-            logger.warning("embed_worker: tour en échec : %s", e)
+            logger.warning("embed_worker: tour en échec : %s", type_de(e))
         attente = prochaine_attente(attente, b) if b is not None else interval
         await asyncio.sleep(attente)

@@ -24,6 +24,7 @@ query string et les paramètres de chemin.
 from __future__ import annotations
 
 import logging
+from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -461,7 +462,7 @@ def _set_preparer(ctx: ResolvedCtx, inp: CredentialSetInput) -> _PoseCredentiell
 
 
 async def _set(ctx: ResolvedCtx, inp: CredentialSetInput) -> dict:
-    from ..mcp_errors import McpError
+    from ..mcp_errors import ErreurAmont
     from ..connectors import verify as connector_verify
 
     # Le SQL avant et après la vérification part au threadpool (le serveur est mono-loop :
@@ -472,7 +473,7 @@ async def _set(ctx: ResolvedCtx, inp: CredentialSetInput) -> dict:
     if connector_verify.supports(inp.provider) and not pending:
         try:
             await connector_verify.run(inp.provider, fields)
-        except McpError as e:
+        except ErreurAmont as e:
             raise AuthzDenied(400, "verify_failed", e.error.message)
         except Exception as e:  # noqa: BLE001 — l'échec d'auth EST le résultat
             raise AuthzDenied(400, "verify_failed", str(e))
@@ -567,7 +568,7 @@ def _clear(ctx: ResolvedCtx, inp: CredentialClearInput) -> dict:
             # noqa: SILENT — l'avertissement est un service rendu, pas une garde : son
             # échec n'a pas à faire échouer un retrait légitime, déjà effectué.
             logger.warning("retrait %s : dépendances de déclencheurs illisibles (%s)",
-                           inp.provider, e)
+                           inp.provider, type_de(e))
     return out
 
 

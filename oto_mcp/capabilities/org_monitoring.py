@@ -33,6 +33,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from .. import db
+from ..db.usage import BILLABLE_TOUR_ARGS
 from . import audit_log, monitoring
 from ._authz import COMMERCE_SERVICE, ORG_ADMIN_OF, ORG_MEMBER_OF
 from ._lecture_bornee import bornee
@@ -50,7 +51,7 @@ _ID = {"id": "org_id"}
 #
 # ① **Rétention en ligne `OTO_JOURNAL_RETENTION_DAYS` jours, 30 par défaut** (90
 #    jusqu'au 22/10/2026) — portée par le timer `oto-journal-archive`, qui EXPORTE
-#    chaque mois clos au froid S3, lisible à la demande, puis le supprime.
+#    chaque jour clos au froid S3, lisible à la demande, puis le supprime.
 #    ⚠️ Jusqu'au 2026-08-28 la fenêtre effective était de ~30 jours et personne ne
 #    l'avait décidé : le boot purgeait à 30 j sans archiver, donc plus court que la
 #    politique écrite, qu'il vidait d'avance (ADR 0065 lot 0, oto-backend#426). Un
@@ -386,10 +387,12 @@ class RunContentArchived(BaseModel):
     """Le corps d'un run parti à l'archive froide (#665, option B du 23/09/2026).
 
     Présent ⟹ la timeline ne porte plus que ce que l'archive a gardé en base (les
-    bornes `run_start`/`run_finish`, et les appels des mois non archivés) : la page
+    bornes `run_start`/`run_finish`, et les appels des jours non archivés) : la page
     affiche `message` à la place du contenu, jamais une timeline réduite sans un mot."""
-    archived_at: str                 # date de l'archivage (la plus récente si plusieurs mois)
-    months: list[str]                # mois 'YYYY-MM' du run partis au froid
+    archived_at: str                 # date de l'archivage (la plus récente si plusieurs périodes)
+    # Périodes du run parties au froid : jours 'YYYY-MM-DD' depuis le 30/11/2026, mois
+    # 'YYYY-MM' avant. Le nom `months` est gardé (contrat inchangé, cf. `run_content_archived`).
+    months: list[str]
     message: str                     # la phrase à afficher, telle quelle
 
 
@@ -827,8 +830,10 @@ class BillableCallRow(BaseModel):
     call_id: int
     # L'identifiant d'appel stable (`tool_calls.call_uid`) : celui que portent les
     # mouvements de crédits d'un appel (`call_uid`, et `call_id` de leur `meta`). C'est
-    # par lui qu'un grand livre apparie un mouvement à l'appel qui l'a consommé. `None`
-    # = ligne antérieure à la colonne.
+    # par lui qu'un grand livre apparie un mouvement à l'appel qui l'a consommé. Sur une
+    # ligne de tour de modèle, la clé DÉTERMINISTE du tour (`runner:<travail>:<tentative>:
+    # <tour>`, `copilot:<conversation>:<rang>`) : deux lignes à la même clé sont UN tour,
+    # à compter une fois. `None` = ligne antérieure à la colonne.
     call_uid: Optional[str] = None
     tool: Optional[str] = None
     created_at: Optional[str] = None
@@ -861,6 +866,17 @@ class BillableCallRow(BaseModel):
     # qu'UN run a consommé. Un identifiant de travail, pas une personne. `None` =
     # appel hors run.
     run_id: Optional[str] = None
+    # Sur une ligne de TOUR DE MODÈLE (outil `anthropic`, compté en jetons ; ou une
+    # famille journalisée à son coût, `openrouter`) : le modèle et ses quatre comptes
+    # de jetons, de quoi tarifer le tour sans lire les arguments. Liste FERMÉE
+    # (`db.usage.BILLABLE_TOUR_ARGS`). `None` sur toute autre ligne, et pour un compte
+    # que le tour n'a pas déclaré — jamais 0 à la place.
+    model: Optional[str] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    # Jetons écrits au cache (création), et lus depuis le cache.
+    cache_creation_input_tokens: Optional[int] = None
+    cache_read_input_tokens: Optional[int] = None
 
 
 class OrgBillableCalls(BaseModel):
@@ -1018,6 +1034,7 @@ def _releve(inp: OrgBillableCallsInput, *, avec_personne: bool) -> dict:
                    "key_mode": r.get("key_mode"),
                    "job_id": r.get("job_id"), "found": r.get("found"),
                    "run_id": r.get("run_id"),
+                   **{c: r.get(c) for c in BILLABLE_TOUR_ARGS},
                    **({"sub": r.get("sub")} if avec_personne else {})}
                   for r in page["calls"]],
         "total": page["total"],
@@ -1159,7 +1176,9 @@ def _connections(ctx: ResolvedCtx, inp: OrgConnectionsInput) -> dict:
 # de paiement — la clé de l'org, la clé de la plateforme ET l'abonnement Claude —
 # parce que les jetons d'un abonnement ne coûtent aucun crédit mais restent de la
 # consommation. Ce que le grand livre de crédits ne voit pas. Aucun prix ici : des
-# jetons, comme le worker les a déclarés (`runner_jobs.result`).
+# jetons, comme le worker les a déclarés (`runner_jobs.result`) — et, à côté, ce que le
+# grand livre a RÉGLÉ pour les tours de ces travaux (`budget_units`), en unités de
+# budget : le commerce seul les convertit en ce qu'il facture.
 #
 # Admin seulement, comme la page Usage qui la lit : c'est la consommation de toute
 # l'org, agents privés compris (le consommateur nomme ce qu'il connaît, le reste reste
@@ -1189,6 +1208,17 @@ class OrgTokenRow(BaseModel):
     # et `seconds` est alors un minorant.
     seconds: int = 0
     untimed: int = 0
+    # ⚠️ Des UNITÉS de budget, jamais des crédits ni une monnaie : le cœur ne connaît pas
+    # le taux, le commerce seul convertit (`db/schema/credits.py`, `service_credits`).
+    budget_units: int = Field(0, description=(
+        "Budget units the credit ledger SETTLED for the model turns of this row's jobs "
+        "(`settle` movements of `anthropic.messages:<model>`, matched to each job by its "
+        "`runner_job_id`, every attempt, paid by the org): a positive integer, 0 when "
+        "no turn was settled by the org — a subscription, the org's own key, or turns a "
+        "member pays for (a `user:` payer, never shown here). Units, not "
+        "credits: the commerce that bills them converts. Turns of models billed at the "
+        "cost the provider reports (OpenRouter) are not in it: they are journaled in "
+        "micro-dollars, never settled in units."))
 
 
 class OrgTokens(BaseModel):
@@ -1208,7 +1238,8 @@ def _tokens(ctx: ResolvedCtx, inp: OrgTokensInput) -> dict:
          "model": r["modele"], "jobs": r["travaux"], "input": r["entree"],
          "output": r["sortie"], "cache_read": r["lecture_cache"],
          "cache_write": r["ecriture_cache"], "unmeasured": r["non_mesures"],
-         "seconds": r["secondes"], "untimed": r["non_chronometres"]}
+         "seconds": r["secondes"], "untimed": r["non_chronometres"],
+         "budget_units": r["unites_reglees"]}
         for r in rows]}
 
 

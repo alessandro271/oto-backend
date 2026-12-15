@@ -82,7 +82,8 @@ class AuthzDenied(Exception):
 
     `retry_after` = les secondes à attendre avant de réessayer, sur un refus qui passe
     (429 `sandbox_busy`) : la face REST le pose en en-tête `Retry-After`, la face MCP
-    dans les données de l'erreur (`{code, retry_after_seconds}`)."""
+    dans les données de l'erreur (`{code, status, retry_after_seconds}` ; `code` et
+    `status` y sont toujours)."""
 
     def __init__(self, status: int, code: str, message: str = "",
                  details: Optional[dict] = None, retry_after: Optional[int] = None):

@@ -11,7 +11,8 @@ Ce module ne répare rien, il SIGNALE :
   sélection d'un membre, l'exposition, les credentials d'une entité, les réglages, le kit
   d'une org quand il équipe un nouveau membre). Un nom
   absent du catalogue est journalisé en ERREUR, une fois par (table, nom) et par
-  processus, en nommant le connecteur et la table. La lecture rend ses lignes telles
+  processus, en nommant le connecteur et la table (l'ancien nom d'un connecteur
+  RENOMMÉ, en INFO : ses lignes sont des restes de copie). La lecture rend ses lignes telles
   quelles : pas de repli, pas de suppression ; un nom orphelin ne monte toujours aucun
   outil, mais il ne disparaît plus sans un mot.
 - `constat()` : la lecture, seule et bornée, de TOUTES les tables qui nomment un
@@ -114,6 +115,16 @@ def signaler(table: str, noms: Iterable[str]) -> frozenset[str]:
         neufs = sorted(n for n in orphelins if (table, n) not in _SIGNALES)
         _SIGNALES.update((table, n) for n in neufs)
     for nom in neufs:
+        nouveau = providers.CONNECTEURS_RENOMMES.get(nom)
+        if nouveau is not None:
+            # L'ancien nom d'un connecteur RENOMMÉ : ses lignes sont les restes d'une
+            # copie sous le nouveau nom, que le constat compte à part. Une erreur à
+            # chaque démarrage masquerait les vraies.
+            logger.info(
+                "ancien nom de connecteur : la table %s nomme %r, renommé %r — ses lignes "
+                "restent après leur copie, retirées par `oto-mcp maintenance orphelins` "
+                "(#905)", table, nom, nouveau)
+            continue
         logger.error(
             "connecteur orphelin : la table %s nomme %r, absent du catalogue servi — "
             "la référence ne résout rien et reste en base (rien n'est supprimé). "

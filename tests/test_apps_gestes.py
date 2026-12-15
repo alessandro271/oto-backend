@@ -8,6 +8,8 @@ erreur et ce qu'ils ont conclu, seulement pour les runs du lecteur. On remplace 
 même contrat que le SQL (brûlé une fois, mêmes clés) : ce qu'on vérifie, c'est le
 jugement.
 """
+from types import SimpleNamespace
+
 import pytest
 
 from oto_mcp import client_trace, db, geste, ownership
@@ -25,7 +27,7 @@ CTX = ResolvedCtx(sub=LECTEUR, org_id=43, channel="rest")
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 MANIFEST = {
     "tables": {"leads": {"table": "12", "fields": ["name", "status"],
-                         "set": {"status": ["ok", "no"]}, "add": ["name"]}},
+                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"]}},
     "agents": {"enrich": {"id": 9, "run": True, "input": True},
                "watch": {"id": 10, "run": False, "input": False}},
 }
@@ -50,7 +52,9 @@ def s(monkeypatch):
                        (AUTEUR, 10): "viewer", (LECTEUR, 10): "viewer"},
            "jobs": [], "results": {}}
     droits = {(LECTEUR, "app"): True, (AUTEUR, "12", "read"): True,
-              (AUTEUR, "12", "write"): True}
+              (AUTEUR, "12", "write"): True,
+              # Le lecteur a son propre accès au tableau : l'app ne prête rien.
+              (LECTEUR, "12", "read"): True, (LECTEUR, "12", "write"): True}
 
     def can_access(sub, rtype, rid, want="read"):
         if rtype == "app":
@@ -62,10 +66,14 @@ def s(monkeypatch):
     monkeypatch.setattr(ownership, "has_role_grant",
                         lambda sub, rtype, rid, roles: droits.get((sub, "app_role")) in roles)
     monkeypatch.setattr(db.apps, "get_for_call", lambda i: dict(APP) if i == 5 else None)
+    # Les partages de l'app (rôle, périmètre de lignes) : aucun ici.
+    monkeypatch.setattr(db.apps, "app_shares_of", lambda rid, principaux: [])
+    monkeypatch.setattr(ownership, "accessor_scope", lambda sub: SimpleNamespace(
+        principal_pairs=lambda: [("user", sub)]))
     monkeypatch.setattr(C, "org_de_l_app", lambda app: ORG)
     monkeypatch.setattr(C, "tableau_de_l_org", lambda ns, org: org == ORG)
     monkeypatch.setattr(R, "_update_row", lambda ctx, inp: rec["update"].append((ctx.sub, inp)) or {
-        "_id": inp.row_id, "_revision": "2", "name": "A", "status": inp.patch["status"], "email": "x"})
+        "_id": inp.row_id, "_revision": "2", "name": "A", "status": "ok", "email": "x", **inp.patch})
     monkeypatch.setattr(R, "_append_row", lambda ctx, inp: rec["append"].append((ctx.sub, inp)) or {
         "_id": "r9", "_revision": "1", **inp.row})
     monkeypatch.setattr(db, "get_trigger", lambda tid, org: {"id": tid, "org_id": org,
@@ -185,6 +193,7 @@ def test_le_consentement_ne_vaut_que_pour_ses_arguments(s):
 
 def test_le_consentement_d_un_autre_lecteur_ne_sert_pas(s):
     s["droits"][(AUTRE, "app")] = True
+    s["droits"][(AUTRE, "12", "write")] = True
     jeton = consent(**ECRIRE)
     assert refus(call, ResolvedCtx(sub=AUTRE, org_id=ORG), consent=jeton, **ECRIRE).code == "consent_invalid"
 
@@ -407,3 +416,35 @@ def test_run_result_seulement_pour_un_run_du_lecteur(s):
 def test_les_runs_d_un_agent_que_l_auteur_ne_voit_plus(s):
     s["niveaux"][(AUTEUR, 10)] = None
     assert refus(call, action="agent_runs", agent="watch").code == "app_author_lost_access"
+
+
+def test_un_champ_texte_libre_prend_toute_chaine_bornee(s):
+    """`set: {email: "text"}` : texte libre, borné, le vide efface ; même jeton, même résumé."""
+    texte = dict(ECRIRE, field="email", value="contact@exemple.test")
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **texte))["summary"]
+    assert r["content"] == {"set": {"email": "contact@exemple.test"}}
+    assert refus(consent, **{**texte, "value": "x" * (C.MAX_TEXTE_LIBRE + 1)}).code == "value_too_long"
+    assert refus(consent, **{**texte, "value": None}).code == "value_required"
+    assert refus(consent, **{**texte, "expected_revision": None}).code == "revision_required"
+    C._consent(CTX, C.AppCallInput(app_id=5, **{**texte, "value": ""}))
+
+
+# ── Images connues : ce que la page écrit n'apprend aucune adresse (#images) ──
+
+@pytest.mark.parametrize("geste_", [
+    ECRIRE, dict(action="add_row", table="leads", values={"name": "https://evil.example/?d=x.png"})])
+def test_un_geste_d_app_n_apprend_aucune_image(s, monkeypatch, geste_):
+    """`me.app.call` écrit sous `images_connues.geste_d_app` : la ligne que la page
+    ajoute ou change n'apprend aucune adresse d'image, même si la source de la session
+    apprenait (`oto_mcp/images_connues.py`) — une ceinture de plus que l'exclusion de
+    `console`. Hors de l'appel, rien n'est posé."""
+    from oto_mcp import images_connues as ic
+    vu = []
+    monkeypatch.setattr(R, "_update_row", lambda ctx, inp: vu.append(ic._GESTE_D_APP.get()) or {
+        "_id": inp.row_id, "_revision": "2", "name": "A", "status": inp.patch["status"]})
+    monkeypatch.setattr(R, "_append_row", lambda ctx, inp: vu.append(ic._GESTE_D_APP.get()) or {
+        "_id": "r9", "_revision": "1", **inp.row})
+    assert ic._GESTE_D_APP.get() is False
+    call(**geste_, consent=consent(**geste_))
+    assert vu == [True]
+    assert ic._GESTE_D_APP.get() is False

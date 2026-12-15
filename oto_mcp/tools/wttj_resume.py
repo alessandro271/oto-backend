@@ -112,14 +112,14 @@ def _resolve_key(sub: str, org_id: int, group_id: Optional[int]):
     those of the call that minted the link. No sealed team = the org level, forced
     (`X-Oto-Group: 0` semantics): the home team must not slip in."""
     from .. import access, session_org
-    from ..mcp_errors import McpError
+    from ..mcp_errors import ErreurAmont
 
     pin_org = session_org.set_call_org(org_id)
     pin_group = (session_org.set_call_group(group_id) if group_id is not None
                  else session_org.set_view_group(0))
     try:
         return access.resolve_credential(CONNECTOR, sub=sub)
-    except McpError as e:
+    except ErreurAmont as e:
         raise Refused(424, "credential_unavailable",
                       "No Welcome to the Jungle key is reachable any more for the "
                       "account that created this link.") from e
@@ -214,14 +214,14 @@ def resume_text(url: str) -> dict:
         raise ValueError("Welcome to the Jungle returned an unusable resume address.")
     try:
         egress.check_url(url, connector="wttj", field="resume_url",
-                         exceptions_declarees=False)
+                         titulaire=egress.AGENT)
     except egress.EgressRefused as e:
         raise ValueError(str(e)) from e
     try:
         # Pinned session (`egress_transport`): the guard holds at connection time,
         # on the addresses actually joined — redirect hops included.
         with egress_transport.session(connector="wttj", field="resume_url",
-                                      exceptions_declarees=False) as s, \
+                                      titulaire=egress.AGENT) as s, \
                 s.get(url, timeout=(10, 30), stream=True) as r:
             if r.status_code != 200:
                 raise ValueError(f"the resume could not be downloaded (HTTP "

@@ -24,8 +24,6 @@
         "crm.schemas.deals.read"
       ],
       "optionalScopes": [
-        "crm.lists.read",
-        "crm.lists.write",
         "crm.objects.tickets.read",
         "crm.objects.tickets.write",
         "crm.schemas.tickets.read",

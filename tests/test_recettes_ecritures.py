@@ -84,6 +84,50 @@ def test_une_recette_lit_les_comptes_et_les_exports_d_une_campagne_lemlist_sans_
     assert not any(d.startswith("lemlist_campaign") for d in ec.declarables())
 
 
+def test_une_recette_lit_les_membres_d_une_liste_hubspot_et_n_y_fait_qu_ajouter():
+    """Dédoublonner des listes HubSpot commence par en lire les membres. `members` et
+    `record_lists` ne sont pas des verbes de `effets.LIRE` : sans entrée forcée, la
+    lecture était une écriture, refusée en épreuve, et la recette impubliable (21/11/2026).
+    `add_members` et `create` restent déclarables (décisions des 22/11 et 07/12/2026) ;
+    `update`, `copy_from` et `restore` sont fermés, et retirer ou vider une liste détruit."""
+    for op in ("search", "get", "members", "record_lists"):
+        assert ec.juger("hubspot_list", {"op": op}) == ("lire", None), op
+    for op in ("add_members", "create"):
+        assert ec.juger("hubspot_list", {"op": op}) == ("ecrire", f"hubspot_list:{op}"), op
+    for op in ("update", "remove_members", "clear_members",
+               "copy_from", "delete", "restore"):
+        assert ec.juger("hubspot_list", {"op": op})[0] == "refus", op
+    assert {d for d in ec.declarables() if d.startswith("hubspot_list")} == {
+        "hubspot_list:add_members", "hubspot_list:create"}
+
+
+def test_add_members_d_une_liste_hubspot_n_y_retire_rien():
+    """`add_members` prend aussi `remove_record_ids` : en recette, l'op déclarée « ajout »
+    qui retirerait des membres est refusée ; vide ou absent, elle passe."""
+    sens, message = ec.juger("hubspot_list", {"op": "add_members", "record_ids": ["1"],
+                                               "remove_record_ids": ["2"]})
+    assert sens == "refus" and "remove_record_ids" in message
+    for vide in (None, []):
+        assert ec.juger("hubspot_list", {"op": "add_members", "record_ids": ["1"],
+                                         "remove_record_ids": vide})[0] == "ecrire"
+
+
+def test_le_lot_d_une_liste_hubspot_se_compte_fiche_par_fiche():
+    """`record_ids` est le lot de `create` et d'`add_members` : `max_writes` le compte
+    fiche par fiche, et un lot hors bornes est refusé — jamais un lot entier pour une
+    écriture."""
+    from oto_mcp.recipes.pont import MAX_FICHES_PAR_APPEL, _fiches
+    lot = ec.lot_de("hubspot_list")
+    assert lot == "record_ids"
+    assert _fiches({"op": "add_members", "record_ids": ["1", "2", "3"]}, lot) == 3
+    assert _fiches({"op": "add_members", "record_ids": "1"}, lot) is None
+    assert _fiches({"op": "add_members", "record_ids": []}, lot) == 0
+    assert _fiches({"op": "add_members",
+                    "record_ids": ["x"] * (MAX_FICHES_PAR_APPEL + 1)}, lot) \
+        == MAX_FICHES_PAR_APPEL + 1
+    assert ec.lot_de("allo_act") is None
+
+
 def test_une_recette_lit_les_watch_lists_les_desinscriptions_et_les_fiches_lemlist():
     """Lire les prises d'une watch list, la liste de désinscription et les fiches du CRM
     lemlist avant de pousser : des lectures, sans déclaration. Tout ce qui crée, modifie,
@@ -132,6 +176,128 @@ def test_effets_classe_par_le_verbe(outil, op, classe):
     assert effets.classer(outil, op) == classe
 
 
+@pytest.mark.parametrize("outil,op,classe", [
+    # #2449 : `users` n'est pas un verbe de lecture, mais EFFETS le déclare `lire`.
+    ("minari_analytics", "users", "lire"),
+    ("minari_analytics", "overview", "lire"),
+    # #2361 : un outil Pennylane sans op, déclaré lecteur entier.
+    ("pennylane_transactions", None, "lire"),
+    ("pennylane_bank_accounts", None, "lire"),
+    ("pennylane_invoice", "matched_transactions", "lire"),
+    # #2048 / #1837 : `post` / `soql` ne sont pas des verbes de lecture. `reddit_post`
+    # est payant : assoupli jusqu'à l'écriture déclarée, jamais jusqu'à la lecture.
+    ("reddit_post", None, "ecrire"),
+    ("salesforce_query", "soql", "lire"),
+])
+def test_effets_assouplit_par_la_declaration(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil,op,classe", [
+    # EFFETS plus contraignant que le verbe : le verbe reste (jamais plus strict).
+    ("pennylane_invoice", "update", "ecrire"),
+    ("lemlist_lead", "resume", "ecrire"),
+    # Classe jugée sur les arguments (`ingest=true` écrit) : EFFETS n'assouplit pas.
+    ("urba_reglement", "texte", "ecrire"),
+])
+def test_effets_ne_durcit_jamais(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil,op,classe", [
+    # Déclaré lecteur ENTIER (sans op) : une op reçue n'en hérite pas, son verbe reste.
+    ("pennylane_transactions", "delete", "detruire"),
+    ("reddit_post", "update", "ecrire"),
+])
+def test_un_outil_declare_entier_n_assouplit_pas_une_op(outil, op, classe):
+    assert effets.classer(outil, op) == classe
+
+
+@pytest.mark.parametrize("outil", ["browser_connect_status", "brevoauto_connect_status",
+                                   "crunchbase_connect_status",
+                                   "pennylaneged_connect_status"])
+def test_une_connexion_enregistree_ne_se_lit_pas(outil):
+    # Elle enregistre la session de connexion : une écriture, jamais jouée en épreuve.
+    assert effets.classer(outil, None) == "ecrire"
+
+
+def test_firecrawl_scrape_juge_sur_ses_actions_garde_son_verbe():
+    # `actions` peut agir sur le site (`JUGES`) : sans arguments, le verbe.
+    assert effets.classer("firecrawl_scrape", None) == "ecrire"
+
+
+@pytest.mark.parametrize("outil,op", [
+    ("hunter_email_finder", None), ("cognism_redeem", "contact"),
+    ("cognism_enrich_contact", None), ("apollo_match_person", None),
+    ("forager_person", "work_emails"), ("apify_google_maps_places", None),
+    ("zerobounce_verify_email", None), ("firecrawl_map", None), ("tavily_extract", None),
+    ("bigquery_query", None), ("serpapi_google_trends", None), ("fullenrich_result", None),
+    ("ahrefs_site_explorer", None), ("reddit_subreddit", None),
+])
+def test_un_appel_payant_s_assouplit_en_ecriture(outil, op):
+    # EFFETS le dit lecteur ; il dépense : il reste une écriture déclarée.
+    assert effets.payant(outil, op)
+    assert effets.classer(outil, op) == "ecrire"
+
+
+@pytest.mark.parametrize("outil,op", [
+    # Une lecture gratuite d'un fournisseur payant reste assouplie.
+    ("cognism_search", "contact"), ("forager_person", "role_search_totals"),
+    ("forager_account", "balance_totals"),
+])
+def test_une_lecture_gratuite_d_un_fournisseur_payant_s_assouplit(outil, op):
+    assert not effets.payant(outil, op)
+    assert effets.classer(outil, op) == "lire"
+
+
+def test_un_appel_payant_au_verbe_d_envoi_s_ecrit_sans_envoyer():
+    # Passerelle payée à la requête (#2048) : déclaré en écriture, sans `allow_sending`.
+    assert effets.payant("reddit_post", None)
+    assert ec.classer_appel("reddit_post", {}, multiplexe=False) == ("ecrire", "reddit_post")
+    assert ec.probleme_de_declaration("reddit_post") is None
+    assert ec.envoient(["reddit_post"]) == []
+
+
+def test_un_appel_payant_se_declare_au_pont():
+    assert ec.classer_appel("cognism_redeem", {"op": "contact"}, multiplexe=True) == \
+        ("ecrire", "cognism_redeem:contact")
+    assert ec.probleme_de_declaration("cognism_redeem:contact") is None
+    assert ec.classer_appel("hunter_email_finder", {}, multiplexe=False) == \
+        ("ecrire", "hunter_email_finder")
+
+
+def test_effets_jamais_plus_strict_que_le_verbe():
+    from oto_mcp.tools import effets as declares
+    rang = {c: i for i, c in enumerate(effets.CLASSES)}
+    plus_strictes = []
+    for outil in declares.EFFETS:
+        try:
+            par_op = declares.classes_par_op(outil)
+        except declares.EffetNonDeclare:
+            continue
+        for op in par_op:
+            if rang[effets.classer(outil, op)] > rang[effets.classer_par_verbe(outil, op)]:
+                plus_strictes.append(f"{outil}:{op}")
+    assert not plus_strictes, plus_strictes
+
+
+def test_minari_users_se_lit_au_pont_sans_declaration():
+    assert ec.classer_appel("minari_analytics", {"op": "users"}, multiplexe=True) == \
+        ("lire", "minari_analytics:users")
+
+
+def test_pennylane_transactions_se_lit_au_pont():
+    assert ec.classer_appel("pennylane_transactions", {}, multiplexe=False) == \
+        ("lire", "pennylane_transactions")
+
+
+@pytest.mark.parametrize("nom", ["pennylane_transactions", "minari_analytics:users",
+                                 "reddit_post"])
+def test_une_ancienne_declaration_d_une_lecture_reste_valide(nom):
+    # Listée dans `writes` avant qu'EFFETS ne la dise lectrice : la recette se valide.
+    assert ec.probleme_de_declaration(nom) is None
+
+
 @pytest.mark.parametrize("nom", ["slack_act:send", "hubspot_object:create",
                                  "slack_post_message", "notion_act:create_page"])
 def test_une_ecriture_de_connecteur_se_declare(nom):
@@ -176,3 +342,41 @@ def test_max_sends_est_un_entier_positif_ou_absent():
     with pytest.raises(Exception) as e:
         code.valider(corps)
     assert "max_sends" in str(e.value.problemes)
+
+
+def test_au_pont_le_lot_d_une_liste_hubspot_mord_sur_max_writes(monkeypatch):
+    """Au pont, `max_writes=2` : un `add_members` de trois fiches n'est pas joué, un de
+    deux l'est et compte deux écritures ; `remove_record_ids` n'atteint jamais l'outil."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from oto_mcp.recipes import pont
+    from oto_mcp.tools import meta
+
+    joues: list = []
+
+    async def resoudre(fastmcp, outil):
+        return SimpleNamespace(name=outil, parameters={"properties": {"op": {}}})
+
+    async def executer(tool, sub, outil, arguments):
+        joues.append(arguments)
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(meta, "resoudre_outil", resoudre)
+    monkeypatch.setattr(pont, "_executer", executer)
+    compteur = pont.compteur_neuf()
+    appeler = pont.appeleur_de_recette(
+        None, "sub-recette", datastore=None, ecrire=True,
+        ecritures=frozenset({"hubspot_list:add_members"}), max_ecritures=2,
+        compteur=compteur)
+    trois = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                 "record_ids": ["1", "2", "3"]}))
+    assert trois["code"] == "budget_exhausted" and joues == []
+    retire = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                  "record_ids": ["1"],
+                                                  "remove_record_ids": ["2"]}))
+    assert retire["code"] == "write_op_not_allowed" and joues == []
+    deux = asyncio.run(appeler("hubspot_list", {"op": "add_members", "list_id": "9",
+                                                "record_ids": ["1", "2"]}))
+    assert deux == {"ok": True, "result": {}}
+    assert compteur["writes"] == {"hubspot_list:add_members": 2}

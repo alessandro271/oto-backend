@@ -85,6 +85,22 @@ def test_un_catalogue_resolu_ne_dit_rien(caplog):
     assert _erreurs(caplog) == []
 
 
+def test_l_ancien_nom_d_un_connecteur_renomme_s_ecrit_en_info_pas_en_erreur(caplog):
+    """Ses lignes sont les restes d'une copie sous le nouveau nom : une erreur à chaque
+    démarrage masquerait les vraies. Il reste rendu comme orphelin (il ne résout rien)."""
+    from oto_mcp import providers
+    ancien, nouveau = next(iter(providers.CONNECTEURS_RENOMMES.items()))
+    with caplog.at_level(logging.INFO, logger=orphelins.__name__):
+        vus = orphelins.signaler("connector_credentials", [ancien, FANTOME])
+    assert vus == {ancien, FANTOME}
+    (erreur,) = _erreurs(caplog)
+    assert repr(FANTOME) in erreur
+    infos = [r.getMessage() for r in caplog.records
+             if r.name == orphelins.__name__ and r.levelno == logging.INFO]
+    (info,) = infos
+    assert repr(ancien) in info and repr(nouveau) in info
+
+
 # ── le chargement signale, et rend ses lignes telles quelles ──────────────────
 
 def test_la_selection_chargee_signale_et_rend_tout(monkeypatch, caplog):

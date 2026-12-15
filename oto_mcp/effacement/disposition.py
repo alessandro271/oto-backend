@@ -88,6 +88,17 @@ PIERRE_TOMBALE_NOM = "org effacée"
 EXCEPTIONS: dict[str, Decision] = {
     "orgs": Decision(PIERRE_TOMBALE, "la ligne reste, sans rien de personnel : les pièces "
                      "comptables conservées la désignent"),
+    # Le journal des lectures sensibles (#2029) : la preuve de qui a lu quel dossier.
+    # L'effacement de l'org ne l'efface pas — le déclencheur d'ajout seul le refuserait
+    # d'ailleurs — : il suit sa purge datée, à la durée posée par la plateforme. La durée
+    # reste avec lui : sans elle, ces lignes ne seraient plus jamais purgées.
+    "lectures_sensibles": conserver("preuve des lectures de dossiers sensibles, en ajout "
+                                    "seul : purgée à la durée posée par la plateforme "
+                                    "pour l'org (180 jours au moins), jamais par "
+                                    "l'effacement"),
+    "lectures_sensibles_conservation": conserver(
+        "la durée de conservation de ce journal : sans elle, ses lignes gardées ne "
+        "seraient plus jamais purgées"),
 }
 
 # Chaque table NON exportée, tranchée.
@@ -97,6 +108,8 @@ NON_EXPORTEES: dict[str, Decision] = {
     "connector_selection_reconciled": effacer("marque de cache de l'org"),
     "apollo_phone_reveals": effacer("commandes de reveal de l'org ou de ses comptes"),
     "unipile_pending": effacer("connexion en cours d'un compte qui part"),
+    "large_upload_slots": effacer("dépôts de gros fichiers en cours dans les projets "
+                                  "de l'org"),
     "apify_runs": effacer("suivi des runs de l'org sur la clé plateforme"),
     "higgsfield_jobs": effacer("suivi des travaux de l'org sur la clé plateforme"),
     "agent_episodes": effacer("pannes et relances des agents de l'org"),
@@ -152,6 +165,13 @@ NON_EXPORTEES: dict[str, Decision] = {
     "embed_consommation": sans_objet("tokens d'embedding facturés à l'instance, par jour"),
     "agent_causes": sans_objet("catalogue de la plateforme des causes de panne d'agent, "
                                "une par empreinte de motif, sans org ni propriétaire"),
+    # Le registre n'a pas d'org : ce sont ses RATTACHEMENTS qui en portent une. Une adresse
+    # dont la dernière org est effacée est retirée, sa copie avec, par la boucle
+    # (`db/images_connues.balayer`).
+    "images_connues": sans_objet("registre d'instance des images connues des apps ; une "
+                                 "adresse sans org rattachée est retirée avec sa copie"),
+    "images_connues_orgs": effacer("rattachements des images connues à l'org : la "
+                                   "dernière org partie, l'adresse et sa copie suivent"),
     "connector_schemas": sans_objet("cache des schémas d'outils"),
     "copilot_slack_events": expire("déduplication des messages Slack, quelques jours, "
                                    "sans propriétaire"),
@@ -189,6 +209,7 @@ AUTO_REFERENCES: dict[str, str] = {
     "grants": "revoquer",
     "connector_instances": "detacher",
     "procedure_comments": "cascade",
+    "doc_comments": "cascade",
     # La bibliothèque publique se nomme par sa VUE, comme dans le classement de l'export
     # (#526) : `par_table_physique` la résout en sa table.
     "guide_library": "set_null",

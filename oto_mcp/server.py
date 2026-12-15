@@ -33,6 +33,7 @@ from . import db, instructions, tenancy
 from .api import routes as api_routes
 from .config import require_env, mcp_audience_alts
 from .tools import register_all
+from .journal_erreurs import type_de
 
 logger = logging.getLogger("oto_mcp")
 
@@ -176,9 +177,10 @@ class _IatGatedVerifier(JWTVerifier):
             except Exception as e:  # noqa: BLE001
                 # Toujours un 401 (rien ne passe sur une vérification qui a levé), mais
                 # DIT : une panne JWKS de tenant faisait une vague de 401 sans une ligne
-                # (#424, verdict C). Le type et le message, jamais le jeton.
-                logger.warning("vérification du jeton du tenant %s en échec (%s: %s) — 401",
-                               slug, type(e).__name__, str(e)[:200])
+                # (#424, verdict C). Le type seul : le message d'une erreur de
+                # vérification peut recopier le jeton.
+                logger.warning("vérification du jeton du tenant %s en échec (%s) — 401",
+                               slug, type_de(e))
                 result = None
         if not result:
             return None
@@ -248,7 +250,8 @@ def _registry_and_issuers() -> "tuple[tenancy.IssuerRegistry, dict]":
     alt = os.environ.get("LOGTO_ENDPOINT_ALT", "").strip().rstrip("/")
     drains = [f"{alt}/oidc"] if alt else []
     registry = tenancy.IssuerRegistry(
-        tenancy.build(issuer, drain_issuers=drains, tenants=tenancy.load_tenants()))
+        tenancy.build(issuer, drain_issuers=drains, tenants=tenancy.load_tenants(),
+                      primary_tool_prefix=tenancy.load_primary_tool_prefix()))
     by_issuer: dict = {}
     for entry in registry.entries():
         if entry.issuer == issuer:
@@ -526,7 +529,7 @@ _SERVER_INSTRUCTIONS = instructions.render()
 # Même clé sur la ligne de route REST (`api.routes.RestCallLogger`).
 _TRACED_ARGS = ("ns_id", "doctrine_version", "instance", "readonly_forced",
                 "readonly_forced_bilan", "found_work_emails", "found_personal_emails", "found_phones",
-                "apify_run_id", "higgsfield_request_id", "guide_scope",
+                "apify_run_id", "higgsfield_request_id", "apollo_reveal_request_id", "guide_scope",
                 db.usage._ARG_PROCEDURE, "recipe_bridge_refusals",
                 "ref_kind")
 
@@ -591,14 +594,14 @@ def _prepare_database() -> None:
         with _timed("backfill_personal_orgs"):
             org_store.backfill_personal_orgs()
     except Exception as e:
-        logger.warning("backfill_personal_orgs at boot failed: %s", e)
+        logger.warning("backfill_personal_orgs at boot failed: %s", type_de(e))
     # Orgs nées à NULL avant que `create_org` ne dérive le front lui-même (console
     # admin, orgs perso) → front de leur tenant. One-shot idempotent.
     try:
         with _timed("backfill_org_front"):
             org_store.backfill_org_front()
     except Exception as e:
-        logger.warning("backfill_org_front at boot failed: %s", e)
+        logger.warning("backfill_org_front at boot failed: %s", type_de(e))
     # ADR 0033 : credentials per-user (hors oauth) → scope membre (sub, org maison).
     # Re-chiffrement (l'AAD change) — APRÈS backfill_personal_orgs (org maison garantie).
     # One-shot idempotent, no-op aux boots suivants.
@@ -607,7 +610,7 @@ def _prepare_database() -> None:
         with _timed("backfill_member_scope"):
             credentials_store.backfill_member_scope()
     except Exception as e:
-        logger.warning("backfill_member_scope at boot failed: %s", e)
+        logger.warning("backfill_member_scope at boot failed: %s", type_de(e))
     # Les copies du coffre des connecteurs renommés (`sharepoint` → porteur `microsoft`,
     # `http` → `api`) : COPIES re-chiffrées, additives — la base est partagée, le code
     # servi d'avant lit encore l'ancien nom. Idempotentes par marque
@@ -621,7 +624,7 @@ def _prepare_database() -> None:
             with _timed(nom):
                 copier()
         except Exception as e:
-            logger.warning("%s at boot failed: %s", nom, e)
+            logger.warning("%s at boot failed: %s", nom, type_de(e))
     # (Le backfill ADR 0044 §F R2 — clés plateforme legacy → instances scope PLATFORM —
     # a été RETIRÉ le 2026-07-28 : la fenêtre R2→R4 est close, `platform_keys` est droppée
     # par les migrations (`db/_init.py`) et les lectures passent par le coffre unifié. Il
@@ -633,7 +636,7 @@ def _prepare_database() -> None:
         with _timed("backfill_unipile_member_scope"):
             db.backfill_unipile_member_scope()
     except Exception as e:
-        logger.warning("backfill_unipile_member_scope at boot failed: %s", e)
+        logger.warning("backfill_unipile_member_scope at boot failed: %s", type_de(e))
     # (La reprise des droits déclarés au démarrage — `reprise_droits` — est RETIRÉE
     # avec la réconciliation interne (#1097) : oto-commerce pose seul les droits de
     # `org_entitlements`, par l'API de service. Le cœur n'en écrit plus aucun.)
@@ -641,7 +644,7 @@ def _prepare_database() -> None:
     try:
         instructions.seed_platform_blocks()
     except Exception as e:
-        logger.warning("seed_platform_blocks at boot failed: %s", e)
+        logger.warning("seed_platform_blocks at boot failed: %s", type_de(e))
     # Seed des guides plateforme on-demand depuis les fichiers `guides/*.md`
     # (idempotent — la DB est la source de vérité éditable, ADR 0042 tout-DB).
     try:
@@ -649,7 +652,7 @@ def _prepare_database() -> None:
         with _timed("seed_platform_guides"):
             guide_store.seed_platform_guides()
     except Exception as e:
-        logger.warning("seed_platform_guides at boot failed: %s", e)
+        logger.warning("seed_platform_guides at boot failed: %s", type_de(e))
     # Surcharges de propriétés de connecteur (L6 pièce 2 c2) : LECTURE, pas travail —
     # une poignée de lignes, chargées en mémoire pour que le chemin chaud n'ait jamais
     # à les demander (la cardinalité est consultée jusqu'à 4× par appel d'outil, sur un
@@ -661,7 +664,7 @@ def _prepare_database() -> None:
         with _timed("load_connector_settings"):
             cardinality.reload()
     except Exception as e:
-        logger.warning("load_connector_settings at boot failed: %s", e)
+        logger.warning("load_connector_settings at boot failed: %s", type_de(e))
     logger.info("boot: préparation de la base %.0f ms (une seule fois par process)",
                 (time.monotonic() - debut) * 1000)
 
@@ -688,7 +691,8 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     kwargs: dict = {}
     if transport in ("http", "streamable_http") and verifier is not None:
         kwargs["auth"] = _build_auth(verifier)
-    instance = FastMCP("oto", instructions=_SERVER_INSTRUCTIONS, **kwargs)
+    from .middleware.outils_d_interface import SansOutilsDInterface
+    instance = SansOutilsDInterface("oto", instructions=_SERVER_INSTRUCTIONS, **kwargs)
     # Lier l'instance pour que les handlers de capacité (guide) résolvent le
     # manifeste « referenced_tools » sans se faire passer l'instance.
     from . import tool_registry
@@ -747,6 +751,24 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     # le même appel. Il est au-dessus d'`alias` parce qu'`alias` est le premier à la
     # demander. Mesuré sur cette chaîne : 10 allers-retours PG par `tools/call` avant,
     # 0 dans la boucle après.
+    # -3. L'ère MCP 2026-07-28 reste fermée tant que l'instance ne l'ouvre pas
+    # (`OTO_MCP_PROTOCOLE_2026`) : un client récent retombe sur le handshake, comme avant
+    # FastMCP 4. LE PLUS EXTERNE : aucun autre middleware ne voit une requête refusée.
+    from .middleware.protocole_moderne import ProtocoleModerneMiddleware
+    instance.add_middleware(ProtocoleModerneMiddleware())
+
+    # -2. Une exception d'outil part en résultat `isError`, comme sous l'SDK mcp 1.x
+    # (FastMCP 4 la ferait partir en erreur JSON-RPC) : LE PLUS EXTERNE, pour que tout
+    # ce qui est au-dessous — journal, Sentry, enveloppe — voie encore l'exception.
+    from .middleware.erreur_en_resultat import ErreurEnResultatMiddleware
+    instance.add_middleware(ErreurEnResultatMiddleware())
+
+    # -1 ter. Un outil réservé à un écran d'app ne s'appelle pas par son nom simple
+    # (FastMCP 4 l'accepterait) ; l'écran l'appelle par son nom haché. Hors de la liste,
+    # il l'est déjà (`SansOutilsDInterface`).
+    from .middleware.outils_d_interface import OutilsDInterfaceMiddleware
+    instance.add_middleware(OutilsDInterfaceMiddleware())
+
     from .middleware.identity_scope import IdentityScopeMiddleware
     instance.add_middleware(IdentityScopeMiddleware())
 
@@ -842,9 +864,7 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     # le handler ET les hooks post-tool (rédaction, calllog) lisent la MÊME org que
     # l'appel. Garde d'appartenance au point d'entrée.
     from .middleware.call_context import CallContextMiddleware
-    instance.add_middleware(
-        CallContextMiddleware(_mcp_adapter.reserved_org_tool_names(_cap_registry.CAPABILITIES))
-    )
+    instance.add_middleware(CallContextMiddleware())
     # 2 bis. Le verdict du rappel de contexte (0 quater) — DANS la portée du contexte
     # d'appel, qui porte l'org de l'appel (`_org=`, projet, run), et hors boucle.
     instance.add_middleware(ConstatContexteMiddleware())
@@ -962,6 +982,15 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     from .middleware.compat import CompatMiddleware
     instance.add_middleware(CompatMiddleware())
 
+    # Les LECTURES SENSIBLES (#2029, `lectures_sensibles/garde.py`) : la garde avant
+    # l'appel d'un outil marqué (direct, admin de l'org de l'appel) et le journal écrit
+    # AVANT de rendre. Sous le journal d'appels (le refus y a sa ligne, le `call_uid`
+    # du geste relie les deux journaux) et sous le tampon de compatibilité (la garde lit
+    # les arguments traduits) ; au-dessus du délai et de Sentry (un appel coupé n'écrit
+    # rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
+    from .middleware.lecture_sensible import LectureSensibleMiddleware
+    instance.add_middleware(LectureSensibleMiddleware())
+
     # 8. Capture des exceptions de tools vers Sentry (no-op si OTO_SENTRY_DSN absent) —
     # INNERMOST des appels d'outil (la visibilité anonyme, sous lui, n'agit qu'au handshake) :
     # au plus près du handler, capture le vrai traceback AVANT le calllog
@@ -1034,8 +1063,7 @@ def build_root_app(app, anon_app):
        au-dessus du compteur des refus du transport : la TAILLE DU CORPS (`borne_corps`,
        routes d'upload reconnues à leur contrat dans la table vivante de `app`), puis
        l'INACTIVITÉ des sessions MCP (`borne_session`, qui arme aussi, en application,
-       le gestionnaire de session des deux faces au démarrage, et les équipe dans tous
-       les modes : `sessions_mcp`, libération des réponses et ligne de contrôle).
+       le gestionnaire de session des deux faces au démarrage).
        Mode mesure par défaut, sous le même interrupteur que la limite de débit.
     6. **garde de déconnexion client** (#352), la couche la plus EXTERNE — entre uvicorn
        et tout le reste. Un POST `/mcp` dont le client est parti en cours de route
@@ -1068,7 +1096,7 @@ def build_root_app(app, anon_app):
                         VersionHeader(
                             ResponseCharset(
                                 subdomain_project.HostDispatch(app, anon_app)))),
-                    faces=(app, anon_app), noms_faces=("authentifiee", "anonyme")),
+                    faces=(app, anon_app)),
                 routes=routes)))
 
 
@@ -1087,14 +1115,15 @@ def main():
     # (lecture en `data::text`, multi-processus) restent sur l'issue pour plus tard.
     sys.setswitchinterval(0.001)
 
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    # Hors préproduction, pas de niveau sous INFO ; toute trace d'exception sans son
+    # message (#2067). Déjà fait par `cli` avant l'import : rappelé ici, fastmcp importé.
+    from . import journal_erreurs
+    journal_erreurs.configurer()
     # Les clients HTTP écrivent une ligne INFO par requête (« HTTP Request: POST … 200 ») :
     # ~6 300 par heure pour le seul worker d'indexation le 23/11/2026, de quoi faire
-    # tourner le journal système. Leurs avertissements et erreurs restent.
-    for bavard in ("httpx", "httpcore"):
+    # tourner le journal système. Leurs avertissements et erreurs restent. `urllib3`
+    # (sous `requests`) écrit le chemin des requêtes sortantes en DEBUG : plafonné pareil.
+    for bavard in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(bavard).setLevel(logging.WARNING)
 
     # Garde-fou (revue de sécurité 2026-08-29, oto-backend#572) : refuse de démarrer
@@ -1162,12 +1191,19 @@ def main():
     # jamais lu « défaut » en silence. Cf. `access/platform_rate.verifier_reglages`.
     from .access import platform_rate
     platform_rate.verifier_reglages()
+    # Ère MCP 2026-07-28 (`OTO_MCP_PROTOCOLE_2026`) : même garde.
+    from .middleware import protocole_moderne
+    protocole_moderne.verifier_reglages()
     # Budget d'unités : même garde (`access/credits.verifier_reglages`).
     from .access import credits as budget
     budget.verifier_reglages()
     # Budget d'opérations Google Ads (`OTO_GOOGLE_ADS_DAILY_OPS`) : même garde.
     from .tools import google_ads as google_ads_outils
     google_ads_outils.verifier_reglages()
+    # Plafond par org des reveals de téléphone Apollo sur la clé plateforme
+    # (`OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY`) : même garde.
+    from .tools import apollo as apollo_outils
+    apollo_outils.verifier_reglages()
     # Chemins des liens de l'instance (`OTO_DASHBOARD_LINK_PATHS`) : une déclaration
     # illisible ou un type de lien inconnu refuse le démarrage ici, jamais nos chemins
     # par défaut en silence. Cf. `links.verifier_reglages`.
@@ -1190,6 +1226,12 @@ def main():
     # écrit. Cf. `identite_instance`.
     from . import identite_instance
     identite_instance.verifier()
+
+    # Les exceptions de la garde d'egress (`OTO_EGRESS_ALLOW`) : une entrée mal formée
+    # refuse le démarrage ici, jamais un repli sur une liste partielle. Cf.
+    # `egress.verifier_reglages`.
+    from . import egress
+    egress.verifier_reglages()
 
     # Les réglages du tampon de compatibilité (`OTO_MCP_COMPAT_*`) : une valeur
     # illisible refuse le démarrage ici. Cf. `deprecations.verifier_reglages`.
@@ -1312,7 +1354,7 @@ def main():
             try:
                 await tool_registry.warm_registry(mcp)
             except Exception as e:
-                logger.warning("warm_registry at boot failed: %s", e)
+                logger.warning("warm_registry at boot failed: %s", type_de(e))
             tasks = [asyncio.create_task(f()) for f in _bg_loops]
             try:
                 async with _prev_lifespan(app_):
@@ -1329,7 +1371,7 @@ def main():
                 try:
                     await embeddings.fermer_client()
                 except Exception as e:
-                    logger.warning("embeddings client close at shutdown failed: %s", e)
+                    logger.warning("embeddings client close at shutdown failed: %s", type_de(e))
 
         app.router.lifespan_context = _lifespan
 
@@ -1342,6 +1384,8 @@ def main():
             host=host,
             port=port,
             log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+            # Le formateur d'uvicorn, sans message dans les traces (#2067).
+            log_config=journal_erreurs.config_uvicorn(),
             # Revue de sécurité 2026-08-29 (oto-backend#572, point informatif n°9) :
             # ne pas annoncer la pile en clair sur chaque réponse anonyme.
             server_header=False,

@@ -60,6 +60,11 @@ async def pop_run(ctx: Any, run_id: str) -> Optional[dict]:
     return removed
 
 
+async def dans_la_pile(ctx: Any, run_id: str) -> bool:
+    """Ce run est-il ouvert dans la pile de CETTE session ? Sans la modifier."""
+    return any(e.get("run_id") == run_id for e in await _read_stack(ctx))
+
+
 async def active_run_id(ctx: Any) -> Optional[str]:
     """run_id du run actif (sommet de pile) ou None hors de tout run."""
     stack = await _read_stack(ctx)

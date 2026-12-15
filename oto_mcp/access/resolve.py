@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
 # `links`: where to set a key ACCORDING TO THE ACCOUNT'S PRODUCT — no template, no link
@@ -75,7 +75,7 @@ def resolve_credential(provider: str, want: str = "auto",
         # checked HERE, at the single resolver, whatever path served the loan (`_account=`
         # at a team or org rung, `_instance=`, the Microsoft loan resolver).
         prets.exiger_service_prete(sub, provider, resolved)
-    except McpError:
+    except ErreurAmont:
         if emit_on_failure:
             _emit_connector_failure(provider, sub)
         raise
@@ -186,19 +186,19 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
     # PROJECT binding (ADR 0038 B5): the call's project (`_project=`) binds an
     # instance for this provider → HARD resolution, RE-GUARDED for the CALLER (the
     # binding was guarded for whoever set it; the caller of a shared project
-    # may be another member). Explicit `_instance=` (above) takes precedence — the
-    # most specific token of the call.
+    # may be another member). `_instance=` and a NAMED account outrank it: a default, not a lock.
+    # A name counts as in the cascade below — only on a connector multi-account in the
+    # context org; on a single-account one the cascade ignores it, so the binding serves.
+    named = account if account is not None else session_org.current_call_account()
     bound = scope.project_pinned_instance(porteur)
-    if bound is not None:
+    autre = bound is not None and named not in (None, "", bound.account or "")
+    # MEMBER scope (ADR 0033): "my key" exists ONLY in the context org — the `current_org`
+    # seam (MCP session ?? consultation ?? home, ADR 0023), read BEFORE the first tier.
+    active_org = scope.current_org(sub) if bound is None or autre else None
+    if bound is not None and not (autre and cascade._is_multi_account(provider, active_org)):
         if not heritage.instance_heritee(sub, bound):   # lent by a share (#480)
             rbac.guard_instance_access(sub, bound)
         return _resolve_pinned_instance(porteur, sub, bound)
-
-    # MEMBER scope (ADR 0033): "my key" exists ONLY in the context org —
-    # set in org A, it does not resolve from org B. The org is resolved via
-    # the `current_org` seam (MCP session ?? consultation ?? home, ADR 0023) BEFORE
-    # the first tier: no more org-agnostic per-user credentials.
-    active_org = scope.current_org(sub)
 
     # Account NAMED by the caller — explicit account (param) > call axis
     # `_account=` (#108) > project pin — resolved ONCE, before the walk:

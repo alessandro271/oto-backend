@@ -17,7 +17,6 @@ from .._authz import SUPER_ADMIN
 from .._session_exigee import exiger_session
 from .._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .members import _resolve_target
-from .update import ERREURS_ARCHIVAGE, archive_org_ou_409
 from ..registry import CAPABILITIES
 
 _ID = {"id": "org_id"}
@@ -79,7 +78,7 @@ def _archive_org(ctx: ResolvedCtx, inp: OrgIdInput) -> dict:
     exiger_session("Archiver une org")  # jamais sous un jeton (`_session_exigee`)
     if not org_store.get_org(inp.org_id):
         raise AuthzDenied(404, "unknown_org", f"Org #{inp.org_id} inconnue.")
-    archived = archive_org_ou_409(inp.org_id)
+    archived = org_store.archive_org(inp.org_id)
     # Même contrat que `org.archive` (`OrgArchived`) : idempotent, mais DIT. Un
     # `archived: false` nu a été lu comme un refus muet (org déjà archivée).
     return {"ok": True, "org_id": inp.org_id, "archived": archived,
@@ -98,11 +97,10 @@ CAPABILITIES += [
     ),
     Capability(
         key="org.admin.archive", handler=_archive_org, Input=OrgIdInput,
-        authz=SUPER_ADMIN, errors=ERREURS_ARCHIVAGE,
+        authz=SUPER_ADMIN,
         description="[super admin] Archive (soft-delete) an org: hidden from all "
                     "listings, reversible in DB. Members fall back to their other orgs. "
-                    "Refused (409 `org_has_active_subscription`) while the org has an "
-                    "active subscription: it must be canceled first. Idempotent: an org "
+                    "Idempotent: an org "
                     "already archived answers `archived: false, already_archived: true` "
                     "— nothing done, not a failure.",
         # MCP fusionné dans oto_admin_org(op=archive). REST conservé (dashboard).

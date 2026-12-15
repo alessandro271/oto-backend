@@ -32,6 +32,9 @@ unité de vidange (`BG_DRAIN`, `BG_DRAIN_UNIT`), mode du lanceur (`BG_LANCEUR`),
 des ports, arbres, amont et couleur qu'elle recevait déjà. **Aucune n'a de défaut** : une
 variable oubliée refuse le chargement en la nommant, et un pointeur de couleur absent est
 une panne nommée, plus une invitation à supposer « bleu ».
+Une seule variable est facultative et propre à notre box : `BG_PYTHON`, l'interpréteur de nos
+couleurs (`deploiement.md` § Le Python des couleurs) ; une cible ne la pose pas, son Python
+suit sa déclaration (§ Changer de Python).
 
 Le contrôle du trafic public après le reload de Caddy **attend, borné**, tant qu'aucune
 réponse HTTP ne revient (code 000) : au premier déploiement sur un nom d'hôte neuf, Caddy
@@ -856,11 +859,12 @@ contrôles se font par noms ou par code retour. Sur la box, en root. `<r>` = `pr
    peut ÉCRIRE dans le Secret Manager (la clé de la box est en lecture) : `scw secret secret
    create name=<NOM> path=<c> project-id=<projet> region=fr-par`, puis `scw secret version create`
    avec la valeur lue d'un fichier 0600 supprimé aussitôt (`scw secret version create --help`
-   pour la syntaxe ; jamais la valeur en argument visible). Requis (les huit de
+   pour la syntaxe ; jamais la valeur en argument visible). Requis (ceux de
    `env_secrets.secrets_requis()`, à vérifier contre le tag) : `DATABASE_URL`,
    `OTO_MCP_S3_ACCESS_KEY`, `OTO_MCP_S3_SECRET_KEY`, `OTO_MCP_MASTER_KEY`,
-   `OTO_MCP_OAUTH_STATE_SECRET`, `GOOGLE_WORKSPACE_CLIENT_SECRET`, `FOD_API_TOKEN`,
-   `OTO_FERME_TOKEN`, puis les facultatifs de l'étape 4. Origine des valeurs : le `.env` du rôle,
+   `OTO_MCP_OAUTH_STATE_SECRET`, `GOOGLE_WORKSPACE_CLIENT_SECRET`, `FOD_API_TOKEN` ;
+   `OTO_FERME_TOKEN` si le rôle pose `OTO_FERME_URL` (secret conditionnel,
+   `env_secrets.REQUIS_SI` : tiré sans déclaration) ; puis les facultatifs de l'étape 4. Origine des valeurs : le `.env` du rôle,
    sauf `OTO_MCP_MASTER_KEY` et le secret Mollie, lus une dernière fois dans leurs anciens
    secrets. ⚠️ **La base est partagée** : `DATABASE_URL` et `OTO_MCP_MASTER_KEY` ont la
    MÊME valeur sous `/prod` et `/preprod` — les autres peuvent différer (Mollie : live/test).
@@ -904,7 +908,7 @@ contrôles se font par noms ou par code retour. Sur la box, en root. `<r>` = `pr
     l'`ExecStart` par
     `ExecStart=/opt/<arbre>-%i/.venv/bin/python /opt/<arbre>-%i/deploy/lanceur_secrets.py`
     (`<arbre>` = `oto-mcp` ou `oto-mcp-canari`). Reporter le même changement dans le miroir de
-    `/data/infra/scripts/oto-backend-bluegreen/`.
+    la doc d'infra (privée).
 12. **Copies de `/opt/deploy/`** depuis le tag (`/root/lanceur-essai/deploy/`) : la bibliothèque
     `oto-mcp-bluegreen.sh`, le wrapper du rôle, `oto-mcp-drain.sh`. Le wrapper du dépôt déclare
     `BG_LANCEUR=versionne` : il se pose tel quel. Contrôle : `grep -v '^#' <fichier> | sha256sum`
