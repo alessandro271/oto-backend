@@ -574,7 +574,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     # add starts the "Added to List" flows
     "klaviyo_lists": {"lire": "list get members", "envoyer": "add", "detruire": "remove"},
     "klaviyo_profiles": {"lire": "list get", "ecrire": "upsert"},
-    "leexi_calls": {"lire": "search get", "ecrire": "create presign"},
+    "leexi_calls": {"lire": "search get transcript", "ecrire": "create presign"},
     # create with to_record sends the assistant into the meeting; launch_bot with stop_task removes one
     "leexi_meetings": {"lire": "list get", "envoyer": "create", "detruire": "launch_bot delete"},
     # update REPLACES the text of a language

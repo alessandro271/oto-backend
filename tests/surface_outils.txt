@@ -398,7 +398,7 @@ klaviyo_metrics	get list	1688eb6b74aaa8e9
 klaviyo_profiles	get list upsert	36830019a7799090
 klaviyo_reports	campaigns flows metric	c80811cf07de87d6
 klaviyo_segments	get list members	4f0b31b7ebd0d826
-leexi_calls	create get presign search	a4018f4c6b587848
+leexi_calls	create get presign search transcript	49238f89358fff24
 leexi_meetings	create delete get launch_bot list	95ef33dccb79e98d
 leexi_notes	delete get list update	39cecba23622cbd7
 leexi_teams	create delete get list update	ac4733fa900884fc
