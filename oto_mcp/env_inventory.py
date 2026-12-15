@@ -471,9 +471,11 @@ _REGLAGES: tuple[Variable, ...] = (
              "Permet qu'un travail d'abonnement Claude épuisé, d'une org SANS clé déposée "
              "qui l'a choisi (`repli_cle_plateforme`, réglé par un org_admin), rejoue sur "
              "la clé PARTAGÉE de la plateforme accordée à l'org, chaque appel refacturé à "
-             "ses crédits (`1`, `true`, `yes`, `on`). Absente, vide ou un non = rien de neuf "
-             "n'est servi (ses routes `…/platform-key-fallback` ne sont pas montées, lu "
-             "au démarrage) et un réglage déjà ouvert est ignoré. À ne déclarer que sur "
+             "ses crédits (`1`, `true`, `yes`, `on`) ; et qu'une org choisisse de se "
+             "replier AUSSI quand l'abonnement est déconnecté depuis dix minutes "
+             "(`repli_quand`). Absente, vide ou un non = rien de neuf n'est servi (ses "
+             "routes `…/platform-key-fallback` et `…/fallback-when` ne sont pas montées, "
+             "lu au démarrage) et un réglage déjà posé est ignoré. À ne déclarer que sur "
              "une instance qui facture sa clé partagée. Toute autre valeur lève.",
              ("oto_mcp/db/org_subscription_pool.py:196",)),
     Variable("OTO_CONNECTEURS_ACTIFS_PAR_DEFAUT", Classe.REGLAGE, "",

@@ -2909,10 +2909,28 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   usage (`limit_utilisation`) dépasse le seuil de CETTE org. La pause est portée par la
   personne : le seuil de 80 % d'une org la met en attente partout, mais une autre org
   qui tolère 95 % a encore de la marge sur ce forfait — elle ne paie pas le repli. Une
-  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Jamais**
-  `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne remplace
-  pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est une
-  absence, et l'org doit la voir.
+  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Par défaut,
+  jamais** `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne
+  remplace pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est
+  une absence, et l'org doit la voir.
+- **Ou, si l'instance le permet et que l'org l'a choisi, AUSSI un abonnement
+  déconnecté (22/11/2026).** Le réglage d'org `repli_quand` (org_admin, qui et quand),
+  sous le même interrupteur d'instance que le repli sur la clé de plateforme
+  (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, décision du 15/12/2026) : éteint, il n'est ni servi
+  ni lu, et le repli est la règle ci-dessus à l'identique. Allumé : `plafond` (le défaut —
+  la règle ci-dessus) ou `plafond_ou_deconnexion`, qui élargit le SEUL déclencheur, ni la
+  porte (`repli_api`) ni le payeur ni les bornes : l'abonnement du demandeur ouvert dans
+  l'org, `needs_login` ou `disconnected` (sandbox posé, depuis dix minutes au moins,
+  `DECONNEXION_TENUE_S`) ; en pool, chaque prêteur vivant en pause pour l'org OU
+  déconnecté (un pool mélangé se replie) ; sans mode réglé, le pool d'un demandeur qui
+  n'a pas d'abonnement ouvert ici. Restent en attente : un pool sans prêteur, un
+  demandeur sans abonnement hors de ce cas, un prêteur servable, `repli_api` fermé, une
+  org sans payeur, et un modèle ÉTEINT par l'org (`orgs.disabled_models`, celui du
+  travail ou celui d'arrivée, `_modeles_allumes`). Une déconnexion se stampe
+  (`_plateforme.repli.cause = deconnexion`, `reason = signed_out`). Reconnecté,
+  l'abonnement reprend les travaux suivants ; un travail déjà replié finit sur son
+  payeur. `PUT /api/orgs/{id}/model-subscriptions/{family}/fallback-when`. Révision
+  `20261215_1449_repli_quand`. Détail : `docs/repli-cle-plateforme.md` §Quand se replier.
 - **Qui paie : l'org, sur SA clé déposée, ou personne.** `_cle_ok_pour_repli` exige la
   clé de l'org au coffre — pas le barreau tenant, pas la clé de plateforme, pas la clé
   d'environnement du worker. ⚠️ **Ne pas lire `runner.org_key_required` ici** : ce réglage
@@ -2955,8 +2973,10 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   personnel, le pool de l'org en pool —, comme le chemin abonnement (`_deja_en_vol`).
   Même modèle, même palier : Opus reste Opus.
 - **Le repli se STAMPE, jamais silencieusement** : `payload._plateforme.repli` porte
-  l'avant, l'après, le mode et l'échéance qui l'a déclenché, visible partout où la charge
-  l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au relevé.
+  l'avant, l'après, le mode, sa raison (`reason`, et `cause` pour une déconnexion) et
+  l'échéance qui l'a déclenché (`reset_at`, nulle pour une déconnexion), visible partout
+  où la charge l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au
+  relevé.
 - **Le travail rerouté est un travail `anthropic` ORDINAIRE** : la charge du modèle
   d'arrivée (`runner_models.charge` — `model`, `model_family`, et son `effort` :
   `claude-haiku-4-5` répond 400 sans `effort=none`) est réécrite DANS l'écriture de la
