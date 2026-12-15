@@ -277,8 +277,8 @@ def test_la_route_verifie_les_OCTETS_recus(monkeypatch):
     vu = {}
 
     def _declencher(tid, secret, corps, source, *, signature=None,
-                    par_adresse_privee=False):
-        vu.update(sig=signature, secret=secret, corps=corps)
+                    par_adresse_privee=False, requete=None):
+        vu.update(sig=signature, secret=secret, corps=corps, requete=requete)
         return {"ok": True, "job_id": 1}
 
     monkeypatch.setattr(hooks.runner_hook, "declencher", _declencher)
@@ -293,6 +293,10 @@ def test_la_route_verifie_les_OCTETS_recus(monkeypatch):
     assert vu["sig"].brut == corps and vu["sig"].msg_id == "evt_9"
     assert runner_hook.verifier_signature(SECRET, vu["sig"]) == "ok"
     assert vu["corps"] == {"note_id": "not_1"}
+    # Les preuves que l'AGENT décrit (`hmac`, `static_header`…) reçoivent les mêmes
+    # octets et les en-têtes, insensibles à la casse.
+    assert vu["requete"].brut == corps
+    assert vu["requete"].entetes.get("Webhook-Id") == "evt_9"
 
 
 # ── 3. la POSE : secret en écriture seule, réglages inertes refusés ────────────

@@ -515,6 +515,8 @@ tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.p
 nom = "runner et automatisations"
 sources = [
   "oto_mcp/runner_*.py",
+  # La signature HMAC d'une source décrite par des paramètres (`runner_hook`, schéma `hmac`).
+  "oto_mcp/signature_hmac.py",
   "oto_mcp/run_*.py",
   "oto_mcp/routine_fire.py",
   # Les événements de l'app Slack publiée : un déclencheur d'agent (`runner_hook.enfiler`).
@@ -558,6 +560,7 @@ tests = [
   "tests/**/test_migration_20261212_repli_plateforme.py",
   "tests/**/test_migration_20261215_repli_quand.py",
   "tests/**/test_declencheur*.py",
+  "tests/**/test_webhook*.py",
   "tests/**/test_slack_events.py",
   "tests/**/test_slack_agent_posts_db.py",
   "tests/**/test_slack_reglage.py",

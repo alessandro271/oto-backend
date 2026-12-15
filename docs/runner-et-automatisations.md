@@ -1734,10 +1734,11 @@ préréglage de webhook.
 - **Ajouter une source** qui suit un schéma existant = une entrée dans
   `PREREGLAGES` + son banc (le vecteur publié par la source quand elle en a un).
   `test_l_API_de_pose_sert_EXACTEMENT_le_registre` garde la pose et le registre
-  alignés. Une source qui signe le corps brut dans UN en-tête, sans préfixe, est un
-  préréglage `hmac_body` de plus (paramètres, pas de code). Un **nouveau schéma**
-  (horodatage signé avec le corps à la Stripe/Slack, préfixe `sha256=` à la GitHub,
-  poignée de main de vérification) reste du code — une fois par schéma, pas par source.
+  alignés. Depuis le 15/12/2026, une source qui SIGNE en HMAC — préfixe, horodatage
+  signé, paires `t=…,v1=…` compris — n'est plus du code du tout : c'est le schéma
+  `hmac` (section suivante), un préréglage de données ou les paramètres de l'agent.
+  Reste du code : une **poignée de main** qui exige une réponse calculée (le
+  `url_verification` de Slack, le CRC de certaines plateformes) — une fois par forme.
 - ⚠️ **Base partagée, fenêtre de déploiement** : l'ancien code ne connaît pas
   `lemlist` ni `none` (ni, au renommage du 20/10, `body_secret`). Il les traite en **fermé** — son porteur filtre `bearer`, sa
   signature filtre `standard_webhooks` : 404, rien n'enfile. Une ligne posée
@@ -1748,6 +1749,93 @@ préréglage de webhook.
   (`oto_trigger op=get`), son `rotate_address` la renouvelle par un outil. ⚠️ **Ne
   poser aucun `none` avant que la prod porte ce lot**, et renouveler l'adresse
   (`hook_auth=none` redemandé) de tout agent posé pendant la fenêtre.
+
+#### Toute source, sans code : la porte DÉCRITE par des paramètres (15/12/2026)
+
+Le registre des préréglages passait déjà par une donnée par source, mais chaque forme
+de signature nouvelle (préfixe `sha256=`, horodatage signé, `t=…,v1=…`) restait du
+code. Une source se branche désormais **sans une ligne de code** : la porte d'un agent
+est décrite par des PARAMÈTRES, posés par son propriétaire (ou un admin) sur la même
+capacité REST `runner.trigger.hook_auth`, et rangés — non secrets — dans
+`runner_triggers.hook_auth_config` (`{params, setup_until}`, JSONB ; révision
+`20261215_1500_hook_auth_config` + démarrage). Trois modes neufs :
+
+| `hook_auth` | la preuve | le secret |
+|---|---|---|
+| `hmac` (+ `github`, `stripe`, `slack_signature`, `shopify`) | un HMAC décrit par `signature_hmac.ParametresHmac` | celui que la SOURCE affiche, collé (`signing_secret`), chiffré comme `standard_webhooks` |
+| `static_header` | NOTRE `otoh_` dans un en-tête que l'agent nomme (`{"header": "x-api-key"}`, défaut `x-webhook-token`) | frappé par nous, haché, rendu une fois (comme `bearer`) |
+| `query_token` | NOTRE `otoh_` dans `?token=` | idem — **la plus faible** : plafond exigé |
+
+- **`hmac`, le schéma générique** (`oto_mcp/signature_hmac.py`, module pur) :
+  `header`, `algorithm` (`sha256` | `sha1` | `sha512`), `encoding` (`hex` | `base64`),
+  `prefix` (`sha256=`, `v0=`, `v1,`), `header_format` (`plain` : signatures séparées
+  par des espaces ; `key_value` : paires `t=…,v1=…` avec `signature_key` /
+  `timestamp_key`), `signed` dans une liste FERMÉE (`body`, `timestamp.body`,
+  `v0:timestamp:body`, `id.timestamp.body` — pas de langage de gabarit sur des octets
+  hostiles), `timestamp_header` + `timestamp_ms` + `tolerance_s` (300 s par défaut,
+  ≤ 3600), `id_header` (déduplication), `secret_format` (`raw` : les octets UTF-8 du
+  secret, `whsec_` compris pour Stripe ; `whsec_base64` : Standard Webhooks). Une
+  description incohérente est refusée à la pose en disant quoi corriger
+  (`invalid_hook_auth_params`) ; une clé inconnue aussi.
+- **Un fournisseur = une donnée** : `signature_hmac.PRESETS`, chacun avec le lien de sa
+  documentation, et un banc contre un vecteur venu d'AILLEURS (les exemples publiés de
+  GitHub et de Slack ; `openssl` pour Stripe et Shopify) —
+  `tests/test_webhook_hmac_generique.py`. `standard_webhooks` garde son code historique
+  ; les mêmes paramètres le décrivent (`signature_hmac.STANDARD_WEBHOOKS`) et rendent le
+  même verdict sur le même vecteur.
+- **Mêmes gardes que les autres signatures** (`runner_hook._par_hmac`) : l'agent est lu
+  par son id ET un préréglage `hmac` (`trigger_hmac`, garde SQL) ; vérifiée sur les
+  octets reçus, avant le parse ; temps constant, toutes les signatures comparées ; un
+  calcul leurre quand rien ne correspond ; le même 404 pour une signature fausse ;
+  `hook_stale_timestamp` seulement pour une signature VALIDE. Un horodatage déclaré
+  est EXIGÉ.
+- **Rejouable ⇒ plafond** : sans horodatage signé (`github`, `shopify`, un `hmac` qui
+  n'en déclare pas), une livraison capturée garde une signature valide ; `id_header`
+  déduplique mais ne signe rien. `max_per_day` est alors exigé à la pose et ne se
+  retire pas (`runner_hook.exige_un_plafond`, qui lit les paramètres de l'agent), comme
+  pour `minari`. `query_token` aussi : une URL se journalise chez la source et chez
+  tout proxy — le journal d'accès d'uvicorn masque la valeur de `token` par son nom et
+  Sentry ne reçoit pas la query de `/api/hooks/*`, mais ⚠️ le **reverse proxy** garde
+  l'URL entière.
+- **Horodaté sans en-tête d'identifiant ⇒ identifiant lu dans le corps** : `stripe` et
+  `slack_signature` ne posent aucun identifiant de livraison en en-tête ; la
+  déduplication lit celui du corps SIGNÉ, après la preuve (`id` pour Stripe,
+  `event_id` pour Slack : `runner_hook._CHEMINS_ID_HMAC`, porté par `Prereglage.
+  chemin_id` comme pour `minari`). Une livraison déjà acceptée, reçue de nouveau dans
+  la fenêtre d'horodatage, ne refait donc pas de déroulé.
+- **`static_header` / `query_token` portent NOTRE porteur** (`Prereglage.
+  porte_le_porteur`) : haché, comparé dans le WHERE (`trigger_par_secret(…, mode)`),
+  `rotate_secret` marche, l'écran du porteur les sert (`_secret_par_lien.GENRES`). Le
+  bon jeton dans un AUTRE en-tête que celui que l'agent a nommé n'ouvre pas ; le même
+  jeton en `Authorization` non plus (c'est la porte `bearer`). Aucun secret collé
+  (`not_signature_mode`).
+- **La fenêtre d'INSTALLATION** (`setup_window_minutes`, 1–60). Beaucoup de sources
+  envoient un ESSAI dès la création du webhook — AVANT de montrer leur secret — et
+  désactivent le webhook si l'essai est refusé. Pour un préréglage dont le secret vient
+  de la source (`standard_webhooks`, `hmac` et ses préréglages, `minari` :
+  `Prereglage.secret_de_la_source`), la pose admet alors le mode SANS secret et ouvre
+  une fenêtre courte ; elle émet une adresse privée si l'agent n'en a pas. Pendant la
+  fenêtre, et seulement **par l'adresse privée** et **tant qu'aucun secret n'est
+  collé** (quatre gardes dans le WHERE de `trigger_en_installation`, horloge de la
+  base), une livraison qui ne prouve rien d'autre reçoit **200 `setup: true`** et
+  **RIEN n'est enfilé** — jamais un run sur une livraison non vérifiée. Elle est
+  journalisée `setup_ping` : ni acceptée (pas de doublon, pas de plafond consommé) ni
+  refusée. Coller le secret ferme la fenêtre (le WHERE l'ignore, et la pose l'efface) ;
+  OUVRIR une fenêtre efface le secret déjà posé (il la fermerait, ou serait celui d'un
+  autre préréglage).
+  Parcours type : créer l'agent ; poser `hook_auth=standard_webhooks
+  setup_window_minutes=15` ; créer le webhook chez la source avec l'adresse servie
+  (son essai reçoit 200) ; coller le `whsec_…` qu'elle affiche.
+- ⚠️ **Base partagée** : l'ancien code ne connaît aucun des modes neufs ; sa garde SQL
+  filtre par nom, il les traite donc en FERMÉ (404). Et il ignore la colonne.
+- ⚠️ Le corps reste jugé JSON **avant** la preuve (`invalid_json`) : un essai de
+  source en formulaire reçoit 400. Une poignée de main (Slack `url_verification`)
+  n'est pas servie : la signature passe, mais la réponse calculée n'est pas rendue.
+- **Pas de face MCP pour poser la porte** : le mode, les paramètres et la fenêtre
+  passent par la même capacité REST que le secret, qu'une personne règle sur l'écran
+  de l'agent. `oto_trigger` en sert l'ÉTAT (`hook_auth`, `hook_auth_params`,
+  `signing_secret_set`, `setup_window_until`) pour qu'un agent dise à la personne ce
+  qui manque.
 
 #### Brancher une source : le serveur inscrit le webhook lui-même (20/10/2026)
 
