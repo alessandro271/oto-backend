@@ -282,13 +282,14 @@ class CallContextMiddleware(Middleware):
             # `op` of the arguments (same guard, same place, as in `oto_call`).
             await access_level_gate.require_covered(
                 name, args, lambda: self._schema_of(context, name))
+            # Le quota de résolutions DNS de l'org de l'appel (`quota_dns`), posé APRÈS les
+            # axes et l'org du run : l'org que l'outil résout est celle qui paie ses
+            # résolutions. Hors boucle : l'org maison se lit en base. AVANT le relevé du
+            # budget : une lecture qui lève ne laisse aucun relevé ouvert sans règlement.
+            cle_dns = await run_in_threadpool(quota_dns.cle_de_l_appel)
             # Le budget d'unités : un outil du périmètre reçoit son relevé (identifiant,
             # arguments) avant de partir, la résolution de la clé plateforme y réserve.
             budget.ouvrir_appel(name, args)
-            # Le quota de résolutions DNS de l'org de l'appel (`quota_dns`), posé APRÈS les
-            # axes et l'org du run : l'org que l'outil résout est celle qui paie ses
-            # résolutions. Hors boucle : l'org maison se lit en base.
-            cle_dns = await run_in_threadpool(quota_dns.cle_de_l_appel)
             try:
                 with quota_dns.sous_la_cle(cle_dns):
                     result = await call_next(context)

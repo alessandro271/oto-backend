@@ -200,6 +200,145 @@ def test_un_fil_nu_n_herite_de_rien(cles_vues):
     assert cles_vues == [None]
 
 
+def test_une_cle_illisible_ne_laisse_aucun_releve_ouvert(monkeypatch):
+    """La clé se lit AVANT le relevé du budget : une lecture qui lève n'ouvre aucun relevé, donc rien ne reste à
+    régler ; l'erreur remonte, l'outil ne part pas."""
+    from oto_mcp.middleware import call_context
+
+    async def _rien(*a, **k):
+        return []
+
+    async def _aucun_refus(*a, **k):
+        return None
+
+    ouverts, regles = [], []
+    monkeypatch.setattr(call_context.run_org, "pin_for_call", _rien)
+    monkeypatch.setattr(call_context.guide_run, "reprendre_run_du_jeton", _aucun_refus)
+    monkeypatch.setattr(call_context.outils_du_travail, "exiger", _aucun_refus)
+    monkeypatch.setattr(call_context.activation_gate, "require_active", _aucun_refus)
+    monkeypatch.setattr(call_context.access_level_gate, "require_covered", _aucun_refus)
+    monkeypatch.setattr(call_context.budget, "ouvrir_appel", lambda *a, **k: ouverts.append(a))
+    monkeypatch.setattr(call_context.access, "regler_echec", lambda *a, **k: regles.append(a))
+    monkeypatch.setattr(call_context.access, "regler_appel", lambda *a, **k: regles.append(a))
+
+    def _illisible():
+        raise RuntimeError("base injoignable")
+
+    monkeypatch.setattr(quota_dns, "cle_de_l_appel", _illisible)
+    appele = []
+
+    class _Msg:
+        name = "fr_get"
+        arguments: dict = {}
+
+    class _Ctx:
+        message = _Msg()
+
+    async def _outil(_ctx):
+        appele.append(True)
+
+    with pytest.raises(RuntimeError, match="base injoignable"):
+        asyncio.run(call_context.CallContextMiddleware().on_call_tool(_Ctx(), _outil))
+    assert appele == [], "l'outil ne part pas sans sa clé"
+    assert len(ouverts) == len(regles) == 0, "aucun relevé ouvert sans son règlement"
+
+
+# ── Les points secondaires : une résolution chacun, sous la clé attendue ──────────
+
+def test_un_retour_oauth_resout_sous_l_org_du_state(cles_vues, monkeypatch):
+    from oto_mcp.auth import flow
+
+    etat = flow.ReturnState(sub="sub-oauth", org=41, app="dashboard", connector="carte", jti="j", data={})
+    monkeypatch.setattr(flow, "consume_state", lambda audience, data: True)
+
+    def _finish(data, code):
+        _resoudre()
+        return {"account": None, "scope": "member"}
+
+    retour = flow.OAuthReturn(audience="t-quota", callback_path="/t", label="T", default_card="carte",
+                              read=lambda state: etat, finish=_finish, cards=lambda: ["carte"])
+    flow.complete(retour, "sub-oauth", "code", "state")
+    _sans_cle_ni_none(cles_vues, "41")
+
+
+class _Requete:
+    """Ce que les routes des liens scellés lisent de la requête."""
+    path_params = {"token": "jeton"}
+    headers: dict = {}
+
+
+def test_un_lien_wttj_resout_sous_l_org_qu_il_scelle(cles_vues, monkeypatch):
+    from oto_mcp.api import wttj
+
+    monkeypatch.setattr(wttj.wttj_resume, "verify", lambda token: {"sub": "sub-wttj", "org": 42})
+    monkeypatch.setattr(wttj, "_journal", lambda *a, **k: None)
+
+    async def _open(payload, trace):
+        _resoudre()
+        return "https://cv.example/1"
+
+    monkeypatch.setattr(wttj, "_open", _open)
+    asyncio.run(wttj.resume_open(_Requete()))
+    _sans_cle_ni_none(cles_vues, "42")
+
+
+def test_un_lien_pennylane_firm_resout_sous_l_org_qu_il_scelle(cles_vues, monkeypatch):
+    from oto_mcp.api import pennylane_firm
+
+    monkeypatch.setattr(pennylane_firm.relais, "verifier", lambda token: {"sub": "sub-pl", "org": 43})
+    monkeypatch.setattr(pennylane_firm, "_journaliser", lambda *a, **k: None)
+    monkeypatch.setattr(pennylane_firm, "_json", lambda request, resultat: resultat)
+
+    async def _deposer(request, payload, trace):
+        _resoudre()
+        return {"id": 1}
+
+    monkeypatch.setattr(pennylane_firm, "_deposer", _deposer)
+    asyncio.run(pennylane_firm.relay_receive(_Requete()))
+    _sans_cle_ni_none(cles_vues, "43")
+
+
+def test_un_email_differe_part_sous_l_org_de_sa_ligne(cles_vues, monkeypatch):
+    from oto_mcp import scheduler
+
+    monkeypatch.setattr(scheduler.db, "claim_due_scheduled_emails", lambda: [{"id": 1, "org_id": 44}])
+    monkeypatch.setattr(scheduler, "_send_one", lambda row: _resoudre())
+    assert scheduler._process_due_batch() == 1
+    _sans_cle_ni_none(cles_vues, "44")
+
+
+def test_une_tranche_jev_rows_resout_sous_l_org_du_job(cles_vues, monkeypatch):
+    from oto_mcp import jev_jobs_worker
+    from oto_mcp.access import credits as budget
+    from oto_mcp.db import jev_jobs as db_jev
+    from oto_mcp.tools import jev
+
+    monkeypatch.setattr(jev_jobs_worker, "_gardes", lambda job: None)
+    monkeypatch.setattr(jev_jobs_worker, "_facturer", lambda *a, **k: None)
+    monkeypatch.setattr(budget, "ouvrir_appel", lambda *a, **k: None)
+    monkeypatch.setattr(access, "regler_echec", lambda *a, **k: None)
+    monkeypatch.setattr(db_jev, "finish_jev_job", lambda *a, **k: None)
+    monkeypatch.setattr(jev, "preparer", lambda adresse, **k: _resoudre())
+
+    def _qualifier(plan, **k):
+        _resoudre()
+        raise RuntimeError("arrêt de l'épreuve")
+
+    monkeypatch.setattr(jev, "qualifier", _qualifier)
+    job = {"id": 1, "sub": "sub-jev", "org_id": 45, "params": {}, "adresse": "a"}
+    assert jev_jobs_worker._tranche(job) == "failed"
+    _sans_cle_ni_none(cles_vues, "45")
+
+
+def test_la_copie_des_images_connues_resout_sous_sa_cle_de_service(cles_vues, monkeypatch):
+    from oto_mcp import images_connues_worker as w
+
+    monkeypatch.setattr(w.reg, "reserver", lambda n: [{"empreinte": "a"}, {"empreinte": "b"}])
+    monkeypatch.setattr(w, "_traiter", lambda img: (_resoudre(), w.reg.COPIEE)[1])
+    assert w._tour() == (2, 2)
+    _sans_cle_ni_none(cles_vues, "service:images_connues")
+
+
 def test_la_cle_d_une_execution_sans_org():
     assert quota_dns.cle(12) == "12"
     assert quota_dns.cle(None, "abc") == "sub:abc"

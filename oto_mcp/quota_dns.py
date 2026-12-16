@@ -10,6 +10,10 @@ dépôt résout par la même garde (`egress.resolved_addresses`) : il suit les m
 **La clé** (`cle`) : l'org de l'exécution (`str(org_id)`) ; à défaut le compte (`sub:<sub>`) ; à défaut un service
 de fond nommé (`service:<nom>`) ; à défaut `anonyme`. La lib ne la journalise jamais.
 
+**Limite acceptée** : sur le MCP anonyme d'un projet, la clé est l'org propriétaire du projet. Si un outil exposé
+résout un hôte choisi par l'appelant, un appelant anonyme peut occuper les 16 places de cette org
+(`url_guard.MAX_RESOLUTIONS_PER_SCOPE`) ; seule cette org en est touchée, les autres gardent les leurs.
+
 **Où elle est posée** — autour de chaque exécution qui peut atteindre un connecteur :
 - un appel d'outil MCP (`middleware.call_context.CallContextMiddleware`), l'org que l'appel a résolue ;
 - un appel relayé (`tools.meta.executer_cible` : `oto_call`, recettes, fonctions, cascades, agent intégré), l'org
