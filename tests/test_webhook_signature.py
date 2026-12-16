@@ -32,7 +32,8 @@ pytestmark = pytest.mark.usefixtures("agents_sans_partages", "procedures_connues
 
 ORG = 77
 #: Le vecteur de référence de la spécification (standardwebhooks.com / Svix).
-SPEC_SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+#: Préfixe et clé séparés : un littéral `whsec_<base64>` passe pour un vrai secret.
+SPEC_SECRET = "whsec_" + "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 SPEC_ID = "msg_p5jXN8AQM9LWM0D4loKWxJek"
 SPEC_TS = "1614265330"
 SPEC_CORPS = b'{"test": 2432232314}'

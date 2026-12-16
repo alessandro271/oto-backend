@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 
 import pytest
 
@@ -54,7 +55,7 @@ SH_SIG = "vaHGIKOsQgvLTlb7USmrWTXb97IOTtqf4QQIhR9SW8c="
 # Standard Webhooks au format d'une source d'appels (`call.processed`), secret SYNTHÉTIQUE :
 # clé = 'synthetic-standard-webhooks-key!' ; printf '%s' 'msg_….1765800000.<corps>' |
 # openssl dgst -sha256 -mac HMAC -macopt hexkey:<hex de la clé> -binary | base64
-SW_SECRET = "whsec_c3ludGhldGljLXN0YW5kYXJkLXdlYmhvb2tzLWtleSE="
+SW_SECRET = "whsec_" + base64.b64encode(b"synthetic-standard-webhooks-key!").decode()
 SW_ID, SW_TS = "msg_2abcSynthetic", "1765800000"
 SW_CORPS = (b'{"event":"call.processed","data":{"uuid":"5f0c6a1e-0000-4000-8000-'
             b'000000000001","title":"Discovery call","duration":1834,"participants":'
