@@ -7,9 +7,16 @@ lit l'import d'oto-core : un `.md` par page ou procédure, un `.csv` par tableau
 d'un dossier dans `<dossier>.md` à côté de lui. Un rapport dit ce qui a été converti,
 transformé ou laissé, en comptes et en identifiants, sans contenu.
 
-Trois responsabilités, un module chacune :
+Une conversion vise un espace d'arrivée : la répartition des projets entre espaces est un
+paramètre (`repartition`), jamais écrite dans le code.
+
+Les responsabilités, un module chacune :
 - `lecture` : les réponses de la source (instantané sur disque, ou face REST en lecture
   seule), ramenées au modèle (`modele`) ;
-- `correspondance` (avec `chemins` et `liens`) : le modèle rendu en entrées d'arbre ;
-- `zip_arbre` : les entrées écrites en ZIP, et les bornes de l'import vérifiées.
+- `repartition` : où va chaque projet, et quel projet pose un objet que plusieurs lient ;
+- `correspondance` (avec `chemins`, `liens` et `decoupage`) : le modèle rendu en entrées
+  d'arbre ;
+- `zip_arbre` : les entrées écrites en ZIP, et les bornes de l'import vérifiées ;
+- `fichiers` : les fichiers bruts téléchargés dans un dossier local, prêt à déposer ;
+- `rapport` : des comptes et des identifiants, sans contenu.
 """

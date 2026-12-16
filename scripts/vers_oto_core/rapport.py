@@ -21,7 +21,7 @@ PERTES_DE_CONSTRUCTION = (
     "ordre des pages entre sœurs (l'arbre importé se range par chemin)",
     "genre des pages (doc, note, source) : toutes deviennent des pages",
     "partages, liens publics, publication MCP, slots et liens de connecteurs du projet",
-    "octets des fichiers bruts du projet (une page en garde l'inventaire)",
+    "octets des fichiers bruts (une page en garde l'inventaire et l'emplacement prévu ; `--fichiers` les prépare à part)",
     "pages archivées (non lues)",
 )
 
@@ -33,6 +33,9 @@ class Rapport:
     bloquants: list[dict[str, Any]] = field(default_factory=list)
     laisses: list[dict[str, Any]] = field(default_factory=list)
     zip: dict[str, int] = field(default_factory=dict)
+    espace: str = ""
+    partages_perdus: list[dict[str, Any]] = field(default_factory=list)
+    fichiers: dict[str, int] = field(default_factory=dict)
 
     def bloquer(self, motif: str, **ids: Any) -> None:
         self.bloquants.append({"motif": motif, **ids})
@@ -40,13 +43,20 @@ class Rapport:
     def laisser(self, motif: str, **ids: Any) -> None:
         self.laisses.append({"motif": motif, **ids})
 
+    def partage_perdu(self, projet: int, partage: dict[str, Any]) -> None:
+        """Un partage sortant : oto-core n'en reçoit rien, il est à refaire à la main."""
+        self.partages_perdus.append({"projet": projet, **partage, "issue": "perdu à l'import"})
+
     def en_dict(self) -> dict[str, Any]:
         return {
+            "espace": self.espace,
             "projets": self.projets,
             "comptes": dict(sorted(self.comptes.items())),
             "laisses": self.laisses,
             "bloquants": self.bloquants,
             "zip": self.zip,
+            "fichiers": self.fichiers,
+            "partages_perdus": self.partages_perdus,
             "pertes_de_construction": list(PERTES_DE_CONSTRUCTION),
         }
 
@@ -56,14 +66,17 @@ class Rapport:
     def en_texte(self) -> str:
         c = self.comptes
         lignes = [
-            f"Projets : {', '.join(map(str, self.projets))}",
+            f"Espace : {self.espace or '(un seul)'} ; projets : {', '.join(map(str, self.projets))}",
             f"Nœuds : {c['noeud']} ({c['page']} pages dont {c['page_source']} sources, "
             f"{c['dossier']} dossiers, {c['procedure']} procédures, {c['tableau']} tableaux)",
             f"Lignes : {c['ligne']} ; colonnes : {c['colonne']}",
-            f"Fichiers laissés : {c['fichier_laisse']} ({c['octets_fichiers_laisses']} octets)",
+            f"Fichiers inventoriés : {c['fichier_inventorie']} ({c['octets_fichiers_inventories']} octets)"
+            + (f" ; téléchargés : {self.fichiers.get('telecharges', 0)} ({self.fichiers.get('octets', 0)} octets)"
+               if self.fichiers else ""),
             f"ZIP : {self.zip.get('octets', 0)} octets, {self.zip.get('octets_decompresses', 0)} décompressés",
             "Comptes : " + ", ".join(f"{k}={v}" for k, v in sorted(c.items())),
         ]
         lignes += [f"Laissé : {json.dumps(x, ensure_ascii=False)}" for x in self.laisses]
+        lignes += [f"Partage perdu à l'import : {json.dumps(x, ensure_ascii=False)}" for x in self.partages_perdus]
         lignes += [f"BLOQUANT : {json.dumps(x, ensure_ascii=False)}" for x in self.bloquants]
         return "\n".join(lignes)

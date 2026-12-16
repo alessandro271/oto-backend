@@ -19,13 +19,15 @@ class Page:
 
 @dataclass(frozen=True)
 class Fichier:
-    """Un fichier brut du projet : ses métadonnées seules, ses octets ne voyagent pas."""
+    """Un fichier brut du projet : ses métadonnées. Ses octets ne vont pas dans l'arbre ;
+    `adresse` est le lien signé et temporaire que la source a servi avec la liste."""
     id: int
     nom: str
     mime: str
     taille: int
     titre: Optional[str]
     description: Optional[str]
+    adresse: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,16 @@ class Procedure:
 
 
 @dataclass(frozen=True)
+class Liens:
+    """Ce qu'un projet lie, sans son contenu : de quoi savoir quel projet pose un tableau
+    ou une procédure que plusieurs projets lient. `tableaux` : `(numéro, nom)`."""
+    projet_id: int
+    org_id: Optional[int]
+    tableaux: list[tuple[int, str]]
+    procedures: list[str]
+
+
+@dataclass(frozen=True)
 class Projet:
     id: int
     nom: str
@@ -69,3 +81,10 @@ class Projet:
     liens_sans_equivalent: list[str] = field(default_factory=list)
     # Le slot d'un lien → ce qu'il désigne : `("tableau", ns_id)`.
     slots: dict[str, tuple[str, int]] = field(default_factory=dict)
+    # L'org qui possède le projet (celle de contexte, pour un projet personnel).
+    org_id: Optional[int] = None
+    # Les partages sortants du projet et de ce qu'il porte : `{"objet": "projet"|"page"|
+    # "tableau", "objet_id": …, "vers": "org"|"personne"|"public", "cible": …}`.
+    partages: list[dict[str, Any]] = field(default_factory=list)
+    # Faux quand la source n'a pas servi les partages : le rapport le dit, sans rien conclure.
+    partages_lus: bool = True

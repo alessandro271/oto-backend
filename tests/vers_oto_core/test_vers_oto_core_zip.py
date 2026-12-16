@@ -40,7 +40,8 @@ def test_cli_sur_un_instantane(tmp_path, capsys):
     source = tmp_path / "source"
     source.mkdir()
     for nom, contenu in {
-        "projet.json": {"id": 3, "name": "Exemple", "brief_md": "", "url": "https://t.test/projects/3", "links": []},
+        "projet.json": {"id": 3, "name": "Exemple", "brief_md": "", "url": "https://t.test/projects/3", "links": [],
+                        "owner_type": "org", "owner_id": 2},
         "docs-travail.json": {"docs": [{"id": 1, "title": "Page", "body_md": "Texte"}]},
         "files.json": {"files": []},
     }.items():
@@ -57,3 +58,49 @@ def test_cli_sur_un_instantane(tmp_path, capsys):
 def test_cli_source_incomplete_sort_en_2(tmp_path):
     assert main(["--instantane", str(tmp_path), "--sortie", str(tmp_path / "a.zip")]) == 2
     assert not (tmp_path / "a.zip").exists()
+
+
+def _projet_instantane(dossier, pid, nom, org, liens=(), docs=()):
+    dossier.mkdir()
+    for fichier, contenu in {
+        "projet.json": {"id": pid, "name": nom, "brief_md": "", "url": f"https://t.test/projects/{pid}",
+                        "owner_type": "org", "owner_id": org, "links": list(liens), "procedures": []},
+        "docs-travail.json": {"docs": list(docs)},
+        "files.json": {"files": []},
+        "schema-7.json": {"schema": {"key": "code", "fields": [{"key": "code", "type": "text"}]}},
+        "rows-7.json": {"rows": [{"_id": "x", "code": "A"}]},
+    }.items():
+        (dossier / fichier).write_text(json.dumps(contenu), encoding="utf-8")
+    return dossier
+
+
+def test_cli_un_espace_d_une_repartition(tmp_path):
+    lien = {"target_type": "tableau", "target_ref": "70", "datastore_id": 7, "datastore": "registre", "label": "Registre"}
+    a = _projet_instantane(tmp_path / "a", 1, "Alpha", 2, [lien])
+    b = _projet_instantane(tmp_path / "b", 2, "Beta", 2, [lien], [{"id": 9, "title": "Page", "body_md": "x"}])
+    c = _projet_instantane(tmp_path / "c", 3, "Autre org", 106)
+    procedures = tmp_path / "procedures-org.json"
+    procedures.write_text(json.dumps({"procedures": [{"id": 50, "slug": "veille", "title": "Veille",
+                                                      "body_md": "Corps."}]}), encoding="utf-8")
+    repartition = tmp_path / "repartition.json"
+    repartition.write_text(json.dumps({"espaces": {"un": [1], "deux": [2, 3]}, "procedures_non_liees": "deux"}),
+                           encoding="utf-8")
+    sortie, rapport = tmp_path / "deux.zip", tmp_path / "deux.json"
+    code = main(["--instantane", str(a), "--instantane", str(b), "--instantane", str(c), "--org", "2",
+                 "--repartition", str(repartition), "--espace", "deux", "--procedures-org", str(procedures),
+                 "--sortie", str(sortie), "--rapport", str(rapport)])
+    assert code == 0
+    with zipfile.ZipFile(sortie) as archive:
+        noms = archive.namelist()
+        assert "beta/tableaux.md" in noms and not any(n.endswith(".csv") for n in noms)
+        assert "posé dans l'espace « un »" in archive.read("beta/tableaux.md").decode()
+        assert "procedures/veille.md" in noms and not any(n.startswith("autre_org") for n in noms)
+    lu = json.loads(rapport.read_text(encoding="utf-8"))
+    assert lu["espace"] == "deux" and lu["projets"] == [2]
+    assert {"motif": "projet_autre_org", "projet": 3, "org": 106} in lu["laisses"]
+    assert any(x["motif"] == "partage_entre_espaces" and x["espace_hote"] == "un" for x in lu["laisses"])
+
+
+def test_cli_repartition_sans_espace_refusee(tmp_path):
+    with pytest.raises(SystemExit):
+        main(["--instantane", str(tmp_path), "--repartition", str(tmp_path / "r.json"), "--sortie", "x.zip"])

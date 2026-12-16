@@ -85,6 +85,9 @@ class _Transport:
             reponse = {"docs": [] if corps.get("kind") == "source" else _DOCS["docs"]}
         elif url.path.endswith("/files"):
             reponse = _FICHIERS
+        elif url.path == "/api/resources":
+            reponse = {"grants": [{"principal_type": "org", "principal_id": "99", "permission": "read"}]
+                       if corps["resource_type"] == "project" else []}
         elif url.path.endswith("/schema"):
             reponse = _SCHEMA
         else:
@@ -97,6 +100,9 @@ def test_rest_ne_fait_que_des_lectures():
     transport = _Transport()
     projet = LectureRest("https://instance.test/", 2, "jeton-de-test", ouvrir=transport).lire(4)
     assert [t.ns_id for t in projet.tableaux] == [7] and len(projet.tableaux[0].lignes) == 1
+    assert projet.partages == [{"objet": "projet", "objet_id": 4, "vers": "org", "cible": "99", "droit": "read"}]
+    assert {(c or {}).get("resource_type") for v, chemin, c in transport.vues if chemin == "/api/resources"} == {
+        "project", "doc", "datastore_namespace"}
     assert {(verbe, (corps or {}).get("op")) for verbe, _, corps in transport.vues} <= {
         ("POST", "get"), ("POST", "list"), ("GET", None)}
 
@@ -120,3 +126,59 @@ def test_une_page_rendue_deux_fois_n_est_prise_qu_une_fois(tmp_path):
     source = _instantane(tmp_path)
     (tmp_path / "docs-sources.json").write_text(json.dumps(_DOCS), encoding="utf-8")
     assert [p.id for p in source.lire(4).pages] == [1]
+
+
+def test_liens_et_org_d_un_projet(tmp_path):
+    projet = _projet() | {"owner_type": "user", "owner_id": "u1", "context_org_id": "2",
+                          "audit": {"dead_links": [{"target_type": "procedure", "target_ref": "9"}]}}
+    (tmp_path / "projet.json").write_text(json.dumps(projet), encoding="utf-8")
+    liens = LectureInstantane(tmp_path).liens()
+    assert (liens.projet_id, liens.org_id, liens.tableaux, liens.procedures) == (4, 2, [(7, "registre")], [])
+
+
+def test_procedures_de_l_org_depuis_un_instantane(tmp_path):
+    chemin = tmp_path / "procedures-org.json"
+    chemin.write_text(json.dumps({"procedures": [
+        {"id": 50, "slug": "veille", "title": "Veille", "version": 3, "body_md": {"_chunks": ["a", "b"]}}]}),
+        encoding="utf-8")
+    (procedure,) = LectureInstantane.procedures_org(chemin)
+    assert (procedure.ref, procedure.corps, procedure.version) == ("50", "ab", 3)
+    chemin.write_text(json.dumps({"procedures": [{"id": 51, "slug": "sans-corps"}]}), encoding="utf-8")
+    with pytest.raises(LectureIncomplete):
+        LectureInstantane.procedures_org(chemin)
+
+
+@pytest.mark.parametrize("verbe,chemin,corps", [
+    ("PUT", "/api/me/instructions/veille", {"body_md": "x"}),
+    ("DELETE", "/api/me/projects/4/files/5", None),
+    ("POST", "/api/me/projects/4/files/5/public", {}),
+    ("POST", "/api/me/projects", {"op": "update", "project_id": 4}),
+    ("GET", "/api/me/instructions/../admin", None),
+])
+def test_rest_refuse_toute_ecriture_des_nouvelles_routes(verbe, chemin, corps):
+    transport = _Transport()
+    with pytest.raises(PermissionError):
+        LectureRest("https://instance.test", 2, "jeton-de-test", ouvrir=transport)._appel(verbe, chemin, corps=corps)
+    assert transport.vues == []
+
+
+def test_partages_sortants_en_identifiants(tmp_path):
+    source = _instantane(tmp_path)
+    assert source.lire(4).partages_lus is False
+    (tmp_path / "ressources.json").write_text(json.dumps({
+        "project:4": {"grants": [{"principal_type": "user", "principal_id": "s1", "email": "x@y.test", "role": "viewer"},
+                                 {"principal_type": "group", "principal_id": "8", "expired": True}]},
+        "doc:1": {"grants": [{"principal_type": None, "principal_id": None, "pending": True, "email": "z@y.test"}]},
+    }), encoding="utf-8")
+    projet = json.loads((tmp_path / "projet.json").read_text(encoding="utf-8")) | {"mcp_access": "secret"}
+    (tmp_path / "projet.json").write_text(json.dumps(projet), encoding="utf-8")
+    docs = {"docs": [_DOCS["docs"][0] | {"public": True}]}
+    (tmp_path / "docs-travail.json").write_text(json.dumps(docs), encoding="utf-8")
+    lu = source.lire(4)
+    assert lu.partages_lus and lu.partages == [
+        {"objet": "projet", "objet_id": 4, "vers": "public", "cible": "secret"},
+        {"objet": "page", "objet_id": 1, "vers": "public", "cible": None},
+        {"objet": "page", "objet_id": 1, "vers": "invitation", "cible": None, "droit": None},
+        {"objet": "projet", "objet_id": 4, "vers": "personne", "cible": "s1", "droit": "viewer"},
+    ]
+    assert "@" not in json.dumps(lu.partages)

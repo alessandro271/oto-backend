@@ -14,6 +14,17 @@ l'identique pour les mêmes capacités) :
   n'appelle que des lectures (`_LECTURES`) : une route ou une opération hors de cette
   liste lève avant toute requête.
 
+Les partages sortants : le lien public du projet et de ses pages (dans leurs réponses), et
+les `grants` de `oto_resource op=get` (`POST /api/resources`) pour le projet, chaque page et
+chaque tableau lié. Dans un instantané, `ressources.json` les porte, par `"<type>:<id>"`
+(`project`, `doc`, `datastore_namespace`) ; sans lui, le rapport dit que les partages
+n'ont pas été lus, il ne les dit jamais absents.
+
+Les procédures de l'org (`procedures_org`) : dans un instantané, un fichier que l'appelant
+compose de `oto_procedure op=list` puis `op=get` (`{"procedures": [{id, slug, title,
+description, version, body_md}]}`) ; par la face REST, `GET /api/me/instructions` puis
+`GET /api/me/instructions/{slug}`.
+
 Une réponse incomplète lève (`LectureIncomplete`) : un tableau lié dont le schéma ou les
 lignes manquent n'est jamais converti vide en silence.
 """
@@ -27,7 +38,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from .modele import Fichier, Page, Procedure, Projet, Tableau
+from .modele import Fichier, Liens, Page, Procedure, Projet, Tableau
 
 
 class LectureIncomplete(Exception):
@@ -57,15 +68,74 @@ def _hote(url: Optional[str]) -> Optional[str]:
 
 # ── Réponses → modèle ─────────────────────────────────────────────────────────
 
+def _morts(projet: dict) -> set[tuple[str, str]]:
+    """Les liens morts que l'audit du projet signale : `(genre, cible)`."""
+    return {(str(m.get("target_type")), str(m.get("target_ref")))
+            for m in (projet.get("audit") or {}).get("dead_links") or []}
+
+
+def org_de(projet: dict) -> Optional[int]:
+    """L'org d'un projet : celle qui le possède, ou l'org de contexte d'un projet personnel."""
+    brute = projet.get("owner_id") if projet.get("owner_type") == "org" else projet.get("context_org_id")
+    return int(brute) if brute not in (None, "") else None
+
+
+def liens_depuis(projet: dict) -> Liens:
+    """Ce qu'un projet lie (tableaux vivants, procédures), sans rien lire d'autre."""
+    morts = _morts(projet)
+    tableaux = [(int(lien["datastore_id"]), str(lien.get("datastore") or lien["datastore_id"]))
+                for lien in projet.get("links") or []
+                if lien.get("target_type") == "tableau" and lien.get("datastore_id") is not None
+                and ("tableau", str(lien.get("target_ref"))) not in morts]
+    procedures = [str(lien.get("target_ref")) for lien in projet.get("links") or []
+                  if lien.get("target_type") == "procedure" and ("procedure", str(lien.get("target_ref"))) not in morts]
+    return Liens(projet_id=int(projet["id"]), org_id=org_de(projet), tableaux=tableaux, procedures=procedures)
+
+
+_OBJETS = {"project": "projet", "doc": "page", "datastore_namespace": "tableau"}
+_VERS = {"org": "org", "group": "equipe", "user": "personne"}
+
+
+def partages_depuis(projet: dict, docs: list[dict], ressources: dict[str, dict]) -> list[dict[str, Any]]:
+    """Les partages sortants du projet, de ses pages et de ses tableaux, en identifiants seuls
+    (ni nom ni adresse) ; un partage échu n'en est plus un."""
+    sortie: list[dict[str, Any]] = []
+    if projet.get("mcp_access") not in (None, "", "off"):
+        sortie.append({"objet": "projet", "objet_id": projet["id"], "vers": "public", "cible": projet["mcp_access"]})
+    sortie += [{"objet": "page", "objet_id": d["id"], "vers": "public", "cible": None}
+               for d in docs if d.get("public")]
+    for cle, reponse in sorted(ressources.items()):
+        genre, _, rid = cle.partition(":")
+        for g in reponse.get("grants") or []:
+            if g.get("expired"):
+                continue
+            vers = "invitation" if g.get("pending") else _VERS.get(g.get("principal_type"), str(g.get("principal_type")))
+            sortie.append({"objet": _OBJETS[genre], "objet_id": int(rid) if rid.isdigit() else rid, "vers": vers,
+                           "cible": g.get("principal_id"), "droit": g.get("permission") or g.get("role")})
+    return sortie
+
+
+def procedures_org_depuis(procedures: list[dict]) -> list[Procedure]:
+    """Les procédures de l'org, corps compris ; une procédure sans corps lève."""
+    sortie = []
+    for p in recoller(procedures):
+        if "body_md" not in p:
+            raise LectureIncomplete(f"procédure {p.get('id')} de l'org servie sans son corps")
+        sortie.append(Procedure(ref=str(p["id"]), slug=p["slug"], titre=p.get("title") or p["slug"],
+                                description=p.get("description"), version=p.get("version"),
+                                corps=p.get("body_md") or "", partage=False))
+    return sortie
+
 def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
-                  tableaux: dict[int, tuple[dict, list[dict]]]) -> Projet:
+                  tableaux: dict[int, tuple[dict, list[dict]]],
+                  ressources: Optional[dict[str, dict]] = None) -> Projet:
     """Le modèle d'un projet, depuis les réponses brutes de la source.
 
-    `tableaux` : pour chaque tableau lié et vivant, `(réponse du schéma, lignes)`.
+    `tableaux` : pour chaque tableau lié et vivant, `(réponse du schéma, lignes)` ;
+    `ressources` : les réponses de gouvernance (`None` : partages non lus).
     """
     projet = recoller(projet)
-    morts = {str(m.get("target_ref")) for m in (projet.get("audit") or {}).get("dead_links") or []
-             if m.get("target_type") == "tableau"}
+    morts = _morts(projet)
     liens_morts: list[str] = []
     sans_equivalent: list[str] = []
     slots: dict[str, tuple[str, int]] = {}
@@ -74,13 +144,16 @@ def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
     for lien in projet.get("links") or []:
         genre, cible = lien.get("target_type"), str(lien.get("target_ref"))
         if genre == "procedure":
-            partages[cible] = bool(lien.get("cross_project"))
+            if (genre, cible) in morts:
+                liens_morts.append(f"procedure:{cible}")
+            else:
+                partages[cible] = bool(lien.get("cross_project"))
             continue
         if genre != "tableau":
             sans_equivalent.append(f"{genre}:{cible}")
             continue
         ns = lien.get("datastore_id")
-        if cible in morts or ns is None:
+        if (genre, cible) in morts or ns is None:
             liens_morts.append(f"tableau:{cible}")
             continue
         if ns not in tableaux:
@@ -125,19 +198,19 @@ def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
         pages=pages,
         fichiers=[Fichier(id=f["id"], nom=f.get("filename") or str(f["id"]), mime=f.get("mime") or "",
                           taille=int(f.get("size_bytes") or 0), titre=f.get("title"),
-                          description=f.get("description"))
+                          description=f.get("description"), adresse=f.get("download_url"))
                   for f in recoller(fichiers)],
         tableaux=lus, procedures=procedures,
         liens_morts=liens_morts, liens_sans_equivalent=sans_equivalent, slots=slots,
+        org_id=org_de(projet),
+        partages=partages_depuis(projet, docs, ressources) if ressources is not None else [],
+        partages_lus=ressources is not None,
     )
 
 
 def _ns_des_tableaux(projet: dict) -> list[int]:
     """Les tableaux vivants qu'un projet lie : ceux dont la source donne le numéro."""
-    morts = {str(m.get("target_ref")) for m in (projet.get("audit") or {}).get("dead_links") or []}
-    return [lien["datastore_id"] for lien in projet.get("links") or []
-            if lien.get("target_type") == "tableau" and lien.get("datastore_id") is not None
-            and str(lien.get("target_ref")) not in morts]
+    return [ns for ns, _ in liens_depuis(projet).tableaux]
 
 
 # ── Instantané sur disque ─────────────────────────────────────────────────────
@@ -153,6 +226,22 @@ class LectureInstantane:
         if not chemin.is_file():
             raise LectureIncomplete(f"{nom} absent de l'instantané {self.dossier}")
         return json.loads(chemin.read_text(encoding="utf-8"))
+
+    def liens(self) -> Liens:
+        return liens_depuis(self._json("projet.json"))
+
+    @staticmethod
+    def procedures_org(chemin: Path) -> list[Procedure]:
+        if not Path(chemin).is_file():
+            raise LectureIncomplete(f"{chemin} absent")
+        return procedures_org_depuis(json.loads(Path(chemin).read_text(encoding="utf-8"))["procedures"])
+
+    def adresse_fichier(self, projet_id: int, fichier_id: int) -> Optional[str]:
+        """Le lien servi avec la liste : signé et temporaire, il a pu expirer depuis."""
+        for f in self._json("files.json")["files"]:
+            if f["id"] == fichier_id:
+                return f.get("download_url")
+        raise LectureIncomplete(f"fichier {fichier_id} absent de l'instantané du projet {projet_id}")
 
     def lire(self, projet_id: int) -> Projet:
         projet = self._json("projet.json")
@@ -171,7 +260,8 @@ class LectureInstantane:
                 raise LectureIncomplete(f"rows-{ns}.json absent de l'instantané")
             lignes = [ligne for page in pages for ligne in json.loads(page.read_text(encoding="utf-8"))["rows"]]
             tableaux[ns] = (self._json(f"schema-{ns}.json"), lignes)
-        return projet_depuis(projet, docs, self._json("files.json")["files"], tableaux)
+        ressources = self._json("ressources.json") if (self.dossier / "ressources.json").is_file() else None
+        return projet_depuis(projet, docs, self._json("files.json")["files"], tableaux, ressources)
 
 
 # ── Face REST, lecture seule ──────────────────────────────────────────────────
@@ -181,6 +271,10 @@ _LECTURES: tuple[tuple[str, re.Pattern[str], frozenset[str] | None], ...] = (
     ("POST", re.compile(r"^/api/me/projects$"), frozenset({"get"})),
     ("POST", re.compile(r"^/api/me/docs$"), frozenset({"list"})),
     ("GET", re.compile(r"^/api/me/projects/\d+/files$"), None),
+    ("GET", re.compile(r"^/api/me/projects/\d+/files/\d+$"), None),
+    ("GET", re.compile(r"^/api/me/instructions$"), None),
+    ("POST", re.compile(r"^/api/resources$"), frozenset({"get"})),
+    ("GET", re.compile(r"^/api/me/instructions/[a-z0-9_-]+$"), None),
     ("GET", re.compile(r"^/api/datastores/\d+/schema$"), None),
     ("GET", re.compile(r"^/api/datastores/\d+/rows$"), None),
 )
@@ -254,9 +348,28 @@ class LectureRest:
             if not page["rows"] or len(lignes) >= int(page["total"]):
                 return lignes
 
+    def liens(self, projet_id: int) -> Liens:
+        return liens_depuis(self._appel("POST", "/api/me/projects", corps={"op": "get", "project_id": projet_id}))
+
+    def procedures_org(self) -> list[Procedure]:
+        index = self._appel("GET", "/api/me/instructions")
+        if index.get("org_id") is None:
+            raise LectureIncomplete("aucune org active : la liste des procédures de l'org est vide par construction")
+        return procedures_org_depuis([self._appel("GET", f"/api/me/instructions/{p['slug']}")
+                                      for p in index.get("instructions") or []])
+
+    def adresse_fichier(self, projet_id: int, fichier_id: int) -> Optional[str]:
+        """Un lien signé frais, redemandé juste avant le téléchargement."""
+        return self._appel("GET", f"/api/me/projects/{projet_id}/files/{fichier_id}")["file"].get("download_url")
+
     def lire(self, projet_id: int) -> Projet:
         projet = self._appel("POST", "/api/me/projects", corps={
             "op": "get", "project_id": projet_id, "include": ["procedures"]})
         tableaux = {ns: (self._appel("GET", f"/api/datastores/{ns}/schema"), self._lignes(ns))
                     for ns in _ns_des_tableaux(projet)}
-        return projet_depuis(projet, self._docs(projet_id), self._fichiers(projet_id), tableaux)
+        docs = self._docs(projet_id)
+        cibles = [("project", projet_id), *(("doc", d["id"]) for d in docs),
+                  *(("datastore_namespace", ns) for ns in tableaux)]
+        ressources = {f"{genre}:{rid}": self._appel("POST", "/api/resources", corps={
+            "op": "get", "resource_type": genre, "resource_id": str(rid)}) for genre, rid in cibles}
+        return projet_depuis(projet, docs, self._fichiers(projet_id), tableaux, ressources)
