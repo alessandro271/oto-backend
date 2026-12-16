@@ -300,6 +300,8 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             raise lectures_garde.vers_mcp(e) from None
         # The DNS resolution quota of the org the TARGET resolves in (`quota_dns`), after
         # the axes and the run's org — off the loop: the home org is read from the base.
+        # The account (`sub`) is set here only outside an MCP call (recipes run from the
+        # server): under one, the account the call set is kept.
         cle_dns = await run_in_threadpool(quota_dns.cle_de, sub)
     except BaseException:
         for _reset, _tok in reversed(undo):
@@ -344,7 +346,7 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # Relayé (recette, fonction, cascade, agent intégré) ou l'appel direct d'une
         # personne : ce que lit une écriture réservée à une session humaine
         # (`session_humaine.hors_session`).
-        with session_humaine.relaye(direct), quota_dns.sous_la_cle(cle_dns):
+        with session_humaine.relaye(direct), quota_dns.sous_la_cle(cle_dns, compte=sub):
             result = await tool.run(args)
         # A SENSITIVE READ is logged — one row per patient served, committed — BEFORE
         # the target's own row is traced (`finally` below): a failed log refuses the read,

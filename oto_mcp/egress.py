@@ -343,18 +343,20 @@ DELAI_RESOLUTION_S = url_guard.DEFAULT_CONNECT_TIMEOUT
 def resolved_addresses(hote: str, port: int) -> set[str]:
     """Toutes les adresses vers lesquelles cet hôte résout, sans scope IPv6.
 
-    Bornée comme dans la lib, par SA résolution (`url_guard._resolve_within`) :
+    Bornée comme dans la lib, par SA résolution (`url_guard.resolve_bounded`, qui ne
+    juge pas les adresses : `decide` les juge ensuite) :
     `getaddrinfo` ne prend aucun délai, il tourne donc dans un fil à part, attendu
     `DELAI_RESOLUTION_S` au plus (`TimeoutError`, un `OSError`, au-delà) ; les fils de
-    résolution du processus sont plafonnés (en tout, par domaine enregistrable et par
-    clé d'org, `quota_dns`), et une résolution au-delà d'un plafond est refusée tout de
-    suite (`OSError`), sans fil. Un même (hôte, port) déjà en cours de résolution est
+    résolution du processus sont plafonnés (en tout, par domaine enregistrable, par
+    clé d'org et par compte, `quota_dns`), et une résolution au-delà d'un plafond est
+    refusée tout de suite (`OSError`), sans fil. Un même (hôte, port) déjà en cours de résolution est
     attendu, pas résolu une seconde fois.
 
     Fonction publique et séparée : c'est le point que les épreuves remplacent
     pour éprouver la garde sans dépendre du DNS de la machine qui les joue."""
     try:
-        return set(url_guard._resolve_within(hote, port, DELAI_RESOLUTION_S))
+        return {adresse for _famille, adresse in
+                url_guard.resolve_bounded(hote, port, DELAI_RESOLUTION_S)}
     except url_guard.PinRefused:
         # Un plafond de fils atteint : la destination n'a pas été jugée, la résolution
         # n'a pas eu lieu. Un `OSError`, comme un nom qui ne résout pas : chaque appelant
