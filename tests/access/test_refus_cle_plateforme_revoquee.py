@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 from mcp.types import ErrorData
 
-from oto_mcp import credentials_store, grants_chain, links, providers
+from oto_mcp import access, credentials_store, grants_chain, links, providers
 from oto_mcp.access import cle_revoquee, platform_grant
 from oto_mcp.mcp_errors import McpError
 
@@ -117,7 +117,7 @@ def test_sans_revocation_le_refus_generique_reste(cles):
 def test_une_revocation_illisible_laisse_le_refus_generique(monkeypatch, caplog):
     def _boom(*a, **k):
         raise RuntimeError("db hiccup")
-    monkeypatch.setattr(platform_grant, "revoked_scope", _boom)
+    monkeypatch.setattr(access, "revoked_scope", _boom)
     assert cle_revoquee.refuser_si_revoquee(_Refus, "x", 42, 42, "unipile") is None
     assert "unreadable for the refusal" in caplog.text
 
