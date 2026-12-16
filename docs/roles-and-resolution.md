@@ -345,7 +345,16 @@ sur l'autre scope. Côté chaîne, « révoqué » = des arêtes du scope, **auc
 sur l'ensemble des clés (`grants_chain.revoked_scopes`) : un `grant` archive l'arête
 qu'il remplace mais en pose une vivante du même scope, donc un remplacement n'est
 jamais lu comme une révocation, et seul un `grant` sur ce même scope lève le refus.
-La priorité `user:` > `org:` ne sert qu'à choisir le **quota** de l'arête gagnante. Une
+La priorité `user:` > `org:` ne sert qu'à choisir le **quota** de l'arête gagnante.
+**Le refus d'un appelant révoqué DIT la révocation** (`access/cle_revoquee.py`) : quand
+rien ne résout et qu'un scope de l'appelant est révoqué sur la clé plateforme
+(`platform_grant.revoked_scope`, lu sur l'org de la marche, chaîne d'abord puis
+`share_denied`), le refus porte `data.code = platform_key_revoked` et `data.scope`
+(`user` | `group` | `org`), dit que ce n'est PAS une déconnexion et qu'une clé à soi sert
+en attendant — et ne porte **aucune** page de connexion (`connect_link`). Le refus
+générique « No `<x>` key configured … To connect, open … » est celui d'un appelant qui
+n'a pas de clé ; servi à un appelant coupé par un blocage de crédit, il envoyait l'agent
+reconnecter un compte resté branché. Lecture fail-soft : illisible ⟹ refus générique. Une
 re-pose sous le même libellé est une **rotation** : `share_mode` et les clés d'accord de
 `meta` (`rate_limit`, `rate_limit_by`, `share_denied`) restent ; seule une clé NEUVE
 payante naît `closed`. **Une clé payante naît fermée et s'ouvre org par org** (décision du
