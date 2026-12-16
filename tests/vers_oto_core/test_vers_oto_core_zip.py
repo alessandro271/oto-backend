@@ -80,11 +80,12 @@ def test_cli_un_espace_d_une_repartition(tmp_path):
     b = _projet_instantane(tmp_path / "b", 2, "Beta", 2, [lien], [{"id": 9, "title": "Page", "body_md": "x"}])
     c = _projet_instantane(tmp_path / "c", 3, "Autre org", 106)
     procedures = tmp_path / "procedures-org.json"
-    procedures.write_text(json.dumps({"procedures": [{"id": 50, "slug": "veille", "title": "Veille",
-                                                      "body_md": "Corps."}]}), encoding="utf-8")
+    procedures.write_text(json.dumps({"procedures": [
+        {"id": 50, "slug": "veille", "title": "Veille", "body_md": "Corps."},
+        {"id": 60, "slug": "socle-equipe", "title": "Socle", "body_md": "Équipe."}]}), encoding="utf-8")
     repartition = tmp_path / "repartition.json"
-    repartition.write_text(json.dumps({"espaces": {"un": [1], "deux": [2, 3]}, "procedures_non_liees": "deux"}),
-                           encoding="utf-8")
+    repartition.write_text(json.dumps({"espaces": {"un": [1], "deux": [2, 3]}, "procedures_non_liees": "deux",
+                                       "procedures_par_id": {"deux": [60]}}), encoding="utf-8")
     sortie, rapport = tmp_path / "deux.zip", tmp_path / "deux.json"
     code = main(["--instantane", str(a), "--instantane", str(b), "--instantane", str(c), "--org", "2",
                  "--repartition", str(repartition), "--espace", "deux", "--procedures-org", str(procedures),
@@ -95,6 +96,7 @@ def test_cli_un_espace_d_une_repartition(tmp_path):
         assert "beta/tableaux.md" in noms and not any(n.endswith(".csv") for n in noms)
         assert "posé dans l'espace « un »" in archive.read("beta/tableaux.md").decode()
         assert "procedures/veille.md" in noms and not any(n.startswith("autre_org") for n in noms)
+        assert "procedures/socle_equipe.md" in noms
     lu = json.loads(rapport.read_text(encoding="utf-8"))
     assert lu["espace"] == "deux" and lu["projets"] == [2]
     assert {"motif": "projet_autre_org", "projet": 3, "org": 106} in lu["laisses"]
@@ -104,3 +106,17 @@ def test_cli_un_espace_d_une_repartition(tmp_path):
 def test_cli_repartition_sans_espace_refusee(tmp_path):
     with pytest.raises(SystemExit):
         main(["--instantane", str(tmp_path), "--repartition", str(tmp_path / "r.json"), "--sortie", "x.zip"])
+
+
+def test_cli_tableau_exclu_par_motif_jamais_lu(tmp_path):
+    lien = {"target_type": "tableau", "target_ref": "70", "datastore_id": 7, "datastore": "archive-x", "label": "X"}
+    a = _projet_instantane(tmp_path / "a", 1, "Alpha", 2, [lien])
+    for nom in ("rows-7.json", "schema-7.json"):
+        (a / nom).unlink()
+    repartition = tmp_path / "repartition.json"
+    repartition.write_text(json.dumps({"espaces": {"un": [1]}, "motifs_tableaux_exclus": ["archive-*"]}),
+                           encoding="utf-8")
+    rapport = tmp_path / "r.json"
+    assert main(["--instantane", str(a), "--repartition", str(repartition), "--espace", "un",
+                 "--sortie", str(tmp_path / "un.zip"), "--rapport", str(rapport)]) == 0
+    assert {"motif": "tableau_exclu", "projet": 1, "tableau": 7} in json.loads(rapport.read_text())["laisses"]

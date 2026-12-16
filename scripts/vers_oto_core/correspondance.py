@@ -540,6 +540,8 @@ def convertir(projets: list[Projet], rapport: Rapport, parametres: Optional[Para
             rapport.laisser("lien_sans_equivalent", projet=projet.id, cible=lien)
         for partage in projet.partages:
             rapport.partage_perdu(projet.id, partage)
+        for ns in projet.tableaux_exclus:
+            rapport.laisser("tableau_exclu", projet=projet.id, tableau=ns)
         if not projet.partages_lus:
             rapport.laisser("partages_non_lus", projet=projet.id)
     if plan.procedures_org:

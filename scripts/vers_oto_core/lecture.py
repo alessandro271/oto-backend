@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .modele import Fichier, Liens, Page, Procedure, Projet, Tableau
 
@@ -126,13 +126,21 @@ def procedures_org_depuis(procedures: list[dict]) -> list[Procedure]:
                                 corps=p.get("body_md") or "", partage=False))
     return sortie
 
+def _aucun_exclu(ns: int, nom: str) -> bool:
+    return False
+
+
+Exclu = Callable[[int, str], bool]
+
+
 def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
                   tableaux: dict[int, tuple[dict, list[dict]]],
-                  ressources: Optional[dict[str, dict]] = None) -> Projet:
+                  ressources: Optional[dict[str, dict]] = None, exclu: Exclu = _aucun_exclu) -> Projet:
     """Le modèle d'un projet, depuis les réponses brutes de la source.
 
-    `tableaux` : pour chaque tableau lié et vivant, `(réponse du schéma, lignes)` ;
-    `ressources` : les réponses de gouvernance (`None` : partages non lus).
+    `tableaux` : pour chaque tableau lié, vivant et non exclu, `(réponse du schéma, lignes)` ;
+    `ressources` : les réponses de gouvernance (`None` : partages non lus) ; `exclu(n, nom)` :
+    les tableaux qui ne s'importent pas, jamais lus, seulement nommés au modèle.
     """
     projet = recoller(projet)
     morts = _morts(projet)
@@ -140,6 +148,7 @@ def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
     sans_equivalent: list[str] = []
     slots: dict[str, tuple[str, int]] = {}
     lus: list[Tableau] = []
+    exclus: list[int] = []
     partages: dict[str, bool] = {}
     for lien in projet.get("links") or []:
         genre, cible = lien.get("target_type"), str(lien.get("target_ref"))
@@ -155,6 +164,9 @@ def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
         ns = lien.get("datastore_id")
         if (genre, cible) in morts or ns is None:
             liens_morts.append(f"tableau:{cible}")
+            continue
+        if exclu(int(ns), str(lien.get("datastore") or ns)):
+            exclus.append(int(ns))
             continue
         if ns not in tableaux:
             raise LectureIncomplete(f"tableau {ns} lié au projet {projet.get('id')} : schéma ou lignes absents de la source")
@@ -205,12 +217,13 @@ def projet_depuis(projet: dict, docs: list[dict], fichiers: list[dict],
         org_id=org_de(projet),
         partages=partages_depuis(projet, docs, ressources) if ressources is not None else [],
         partages_lus=ressources is not None,
+        tableaux_exclus=exclus,
     )
 
 
-def _ns_des_tableaux(projet: dict) -> list[int]:
-    """Les tableaux vivants qu'un projet lie : ceux dont la source donne le numéro."""
-    return [ns for ns, _ in liens_depuis(projet).tableaux]
+def _ns_des_tableaux(projet: dict, exclu: Exclu) -> list[int]:
+    """Les tableaux vivants et non exclus qu'un projet lie : ceux dont la source donne le numéro."""
+    return [ns for ns, nom in liens_depuis(projet).tableaux if not exclu(ns, nom)]
 
 
 # ── Instantané sur disque ─────────────────────────────────────────────────────
@@ -243,7 +256,17 @@ class LectureInstantane:
                 return f.get("download_url")
         raise LectureIncomplete(f"fichier {fichier_id} absent de l'instantané du projet {projet_id}")
 
-    def lire(self, projet_id: int) -> Projet:
+    @staticmethod
+    def procedure_par_id(procedure_id: int, chemin: Optional[Path]) -> Procedure:
+        """Une procédure nommée par son id (d'équipe, par exemple), dans le fichier des procédures."""
+        if chemin is None:
+            raise LectureIncomplete(f"procédure {procedure_id} demandée : --procedures-org manque")
+        for p in LectureInstantane.procedures_org(chemin):
+            if p.ref == str(procedure_id):
+                return p
+        raise LectureIncomplete(f"procédure {procedure_id} absente de {chemin}")
+
+    def lire(self, projet_id: int, exclu: Exclu = _aucun_exclu) -> Projet:
         projet = self._json("projet.json")
         if projet.get("id") != projet_id:
             raise LectureIncomplete(f"l'instantané porte le projet {projet.get('id')}, pas {projet_id}")
@@ -254,14 +277,14 @@ class LectureInstantane:
         for nom in noms_docs:
             docs.extend(self._json(nom)["docs"])
         tableaux: dict[int, tuple[dict, list[dict]]] = {}
-        for ns in _ns_des_tableaux(projet):
+        for ns in _ns_des_tableaux(projet, exclu):
             pages = sorted(self.dossier.glob(f"rows-{ns}.json")) + sorted(self.dossier.glob(f"rows-{ns}-*.json"))
             if not pages:
                 raise LectureIncomplete(f"rows-{ns}.json absent de l'instantané")
             lignes = [ligne for page in pages for ligne in json.loads(page.read_text(encoding="utf-8"))["rows"]]
             tableaux[ns] = (self._json(f"schema-{ns}.json"), lignes)
         ressources = self._json("ressources.json") if (self.dossier / "ressources.json").is_file() else None
-        return projet_depuis(projet, docs, self._json("files.json")["files"], tableaux, ressources)
+        return projet_depuis(projet, docs, self._json("files.json")["files"], tableaux, ressources, exclu)
 
 
 # ── Face REST, lecture seule ──────────────────────────────────────────────────
@@ -273,6 +296,7 @@ _LECTURES: tuple[tuple[str, re.Pattern[str], frozenset[str] | None], ...] = (
     ("GET", re.compile(r"^/api/me/projects/\d+/files$"), None),
     ("GET", re.compile(r"^/api/me/projects/\d+/files/\d+$"), None),
     ("GET", re.compile(r"^/api/me/instructions$"), None),
+    ("GET", re.compile(r"^/api/me/guides/\d+$"), None),
     ("POST", re.compile(r"^/api/resources$"), frozenset({"get"})),
     ("GET", re.compile(r"^/api/me/instructions/[a-z0-9_-]+$"), None),
     ("GET", re.compile(r"^/api/datastores/\d+/schema$"), None),
@@ -362,14 +386,19 @@ class LectureRest:
         """Un lien signé frais, redemandé juste avant le téléchargement."""
         return self._appel("GET", f"/api/me/projects/{projet_id}/files/{fichier_id}")["file"].get("download_url")
 
-    def lire(self, projet_id: int) -> Projet:
+    def procedure_par_id(self, procedure_id: int, chemin: Optional[Path] = None) -> Procedure:
+        """Une procédure nommée par son id stable (d'équipe, par exemple), corps compris."""
+        vue = self._appel("GET", f"/api/me/guides/{procedure_id}")
+        return procedures_org_depuis([{**vue, "id": vue.get("guide_id", procedure_id)}])[0]
+
+    def lire(self, projet_id: int, exclu: Exclu = _aucun_exclu) -> Projet:
         projet = self._appel("POST", "/api/me/projects", corps={
             "op": "get", "project_id": projet_id, "include": ["procedures"]})
         tableaux = {ns: (self._appel("GET", f"/api/datastores/{ns}/schema"), self._lignes(ns))
-                    for ns in _ns_des_tableaux(projet)}
+                    for ns in _ns_des_tableaux(projet, exclu)}
         docs = self._docs(projet_id)
         cibles = [("project", projet_id), *(("doc", d["id"]) for d in docs),
                   *(("datastore_namespace", ns) for ns in tableaux)]
         ressources = {f"{genre}:{rid}": self._appel("POST", "/api/resources", corps={
             "op": "get", "resource_type": genre, "resource_id": str(rid)}) for genre, rid in cibles}
-        return projet_depuis(projet, docs, self._fichiers(projet_id), tableaux, ressources)
+        return projet_depuis(projet, docs, self._fichiers(projet_id), tableaux, ressources, exclu)

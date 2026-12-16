@@ -88,3 +88,5 @@ class Projet:
     partages: list[dict[str, Any]] = field(default_factory=list)
     # Faux quand la source n'a pas servi les partages : le rapport le dit, sans rien conclure.
     partages_lus: bool = True
+    # Les tableaux liés que la répartition exclut : nommés, jamais lus.
+    tableaux_exclus: list[int] = field(default_factory=list)

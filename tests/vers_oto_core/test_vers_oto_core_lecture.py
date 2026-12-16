@@ -182,3 +182,21 @@ def test_partages_sortants_en_identifiants(tmp_path):
         {"objet": "projet", "objet_id": 4, "vers": "personne", "cible": "s1", "droit": "viewer"},
     ]
     assert "@" not in json.dumps(lu.partages)
+
+
+def test_un_tableau_exclu_n_est_jamais_lu(tmp_path):
+    source = _instantane(tmp_path, manque=("rows-7.json", "schema-7.json"))
+    projet = source.lire(4, lambda ns, nom: nom == "registre")
+    assert projet.tableaux == [] and projet.tableaux_exclus == [7] and projet.slots == {}
+
+
+def test_rest_lit_une_procedure_par_son_id():
+    class _Guide(_Transport):
+        def __call__(self, requete, timeout):
+            self.vues.append((requete.get_method(), urllib.parse.urlsplit(requete.full_url).path, None))
+            return io.BytesIO(json.dumps({"guide_id": 1246, "slug": "socle", "title": "Socle", "version": 2,
+                                          "body_md": "Corps."}).encode())
+    transport = _Guide()
+    procedure = LectureRest("https://instance.test", 2, "jeton-de-test", ouvrir=transport).procedure_par_id(1246)
+    assert (procedure.ref, procedure.corps) == ("1246", "Corps.")
+    assert transport.vues == [("GET", "/api/me/guides/1246", None)]

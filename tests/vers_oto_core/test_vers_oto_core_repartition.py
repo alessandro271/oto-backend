@@ -39,6 +39,7 @@ def test_charger_une_repartition(tmp_path):
     {"espaces": {"a": ["1"]}},
     {"espaces": {}},
     {"espaces": {"a": [1]}, "inconnue": True},
+    {"espaces": {"a": [1]}, "procedures_par_id": {"z": [3]}},
 ])
 def test_repartition_ambigue_refusee(tmp_path, contenu):
     with pytest.raises(RepartitionInvalide):

@@ -107,6 +107,11 @@ class _Sources:
     def adresse(self, projet_id: int, fichier_id: int):
         return self.de(projet_id).adresse_fichier(projet_id, fichier_id)
 
+    def procedure_par_id(self, procedure_id: int):
+        if self.args.api:
+            return self.rest(self.args.org).procedure_par_id(procedure_id)
+        return LectureInstantane.procedure_par_id(procedure_id, self.args.procedures_org)
+
     def procedures_org(self):
         if self.args.api:
             return self.rest(self.args.org).procedures_org()
@@ -134,11 +139,13 @@ def main(argv: list[str] | None = None) -> int:
                 rapport.laisser("projet_autre_org", projet=pid, org=liens[pid].org_id)
             repartition = repartition.sans(autres)
         hotes = rep.hotes(repartition, liens)
-        projets = [sources.de(pid).lire(pid) for pid in repartition.espaces[args.espace]]
+        projets = [sources.de(pid).lire(pid, repartition.tableau_exclu) for pid in repartition.espaces[args.espace]]
+        liees = {ref for l in liens.values() for ref in l.procedures}
         procedures_org = []
         if repartition.procedures_non_liees == args.espace or (args.procedures_org and not args.repartition):
-            liees = {ref for l in liens.values() for ref in l.procedures}
             procedures_org = [p for p in sources.procedures_org() if p.ref not in liees]
+        procedures_org += [sources.procedure_par_id(i) for i in repartition.procedures_par_id.get(args.espace, [])
+                           if str(i) not in liees and str(i) not in {p.ref for p in procedures_org}]
     except (LectureIncomplete, rep.RepartitionInvalide, OSError, json.JSONDecodeError, KeyError) as erreur:
         print(f"Rien n'a été converti : {erreur}", file=sys.stderr)
         return 2

@@ -13,7 +13,8 @@ Rien de ces listes n'est écrit dans le code : le fichier est fourni par l'appel
       "procedures_non_liees": "b",
       "tableaux_exclus": [470],
       "motifs_tableaux_exclus": ["archive-*"],
-      "hors_org_admis": {"40": 168}
+      "hors_org_admis": {"40": 168},
+      "procedures_par_id": {"b": [1246]}
     }
 
 - `espaces` : chaque projet converti, une seule fois ; un projet absent n'est pas converti ;
@@ -22,7 +23,11 @@ Rien de ces listes n'est écrit dans le code : le fichier est fourni par l'appel
 - `tableaux_exclus`, `motifs_tableaux_exclus` (motifs de nom, à la `fnmatch`) : les
   tableaux qui ne s'importent pas ;
 - `hors_org_admis` : un projet d'une autre org que celle de la conversion est exclu, sauf
-  s'il est nommé ici avec son org (c'est l'org sous laquelle il se lit).
+  s'il est nommé ici avec son org (c'est l'org sous laquelle il se lit) ;
+- `procedures_par_id` : des procédures hors de la liste de l'org (d'équipe, par exemple),
+  lues par leur id stable et posées avec les procédures non liées de l'espace nommé.
+
+Un tableau exclu n'est jamais lu : le rapport le nomme seulement.
 """
 from __future__ import annotations
 
@@ -46,6 +51,7 @@ class Repartition:
     tableaux_exclus: frozenset[int] = frozenset()
     motifs_tableaux_exclus: tuple[str, ...] = ()
     hors_org_admis: dict[int, int] = field(default_factory=dict)
+    procedures_par_id: dict[str, list[int]] = field(default_factory=dict)
 
     def ordre(self) -> list[int]:
         return [pid for projets in self.espaces.values() for pid in projets]
@@ -68,7 +74,8 @@ class Repartition:
             espaces={nom: [p for p in projets if p not in retires] for nom, projets in self.espaces.items()},
             procedures_non_liees=self.procedures_non_liees, tableaux_exclus=self.tableaux_exclus,
             motifs_tableaux_exclus=self.motifs_tableaux_exclus,
-            hors_org_admis={p: o for p, o in self.hors_org_admis.items() if p not in retires})
+            hors_org_admis={p: o for p, o in self.hors_org_admis.items() if p not in retires},
+            procedures_par_id=self.procedures_par_id)
 
 
 def une_seule(projets: list[int], nom: str = "") -> Repartition:
@@ -78,7 +85,8 @@ def une_seule(projets: list[int], nom: str = "") -> Repartition:
 
 def charger(chemin: Path) -> Repartition:
     brut = json.loads(Path(chemin).read_text(encoding="utf-8"))
-    connues = {"espaces", "procedures_non_liees", "tableaux_exclus", "motifs_tableaux_exclus", "hors_org_admis"}
+    connues = {"espaces", "procedures_non_liees", "tableaux_exclus", "motifs_tableaux_exclus", "hors_org_admis",
+               "procedures_par_id"}
     if set(brut) - connues:
         raise RepartitionInvalide(f"clés inconnues : {sorted(set(brut) - connues)}")
     espaces = brut.get("espaces")
@@ -100,8 +108,11 @@ def charger(chemin: Path) -> Repartition:
     admis = {int(k): int(v) for k, v in (brut.get("hors_org_admis") or {}).items()}
     if set(admis) - set(vus):
         raise RepartitionInvalide(f"`hors_org_admis` nomme des projets hors répartition : {sorted(set(admis) - set(vus))}")
+    par_id = brut.get("procedures_par_id") or {}
+    if set(par_id) - set(propres) or not all(isinstance(i, int) for ids in par_id.values() for i in ids):
+        raise RepartitionInvalide("`procedures_par_id` : des listes d'ids, sous des espaces de la répartition")
     return Repartition(
-        espaces=propres, procedures_non_liees=hote,
+        espaces=propres, procedures_non_liees=hote, procedures_par_id={k: list(v) for k, v in par_id.items()},
         tableaux_exclus=frozenset(int(n) for n in brut.get("tableaux_exclus") or []),
         motifs_tableaux_exclus=tuple(brut.get("motifs_tableaux_exclus") or []),
         hors_org_admis=admis,
