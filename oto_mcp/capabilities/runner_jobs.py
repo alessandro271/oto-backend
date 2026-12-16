@@ -1847,7 +1847,7 @@ def charge_et_modele(ctx: ResolvedCtx, inp: JobsInput) -> Optional[dict]:
 #: travail sont des gestes d'organisation : ils exigent une org, et un worker
 #: n'en a pas.
 _VERBES_DU_WORKER = frozenset({"claim", "bind_run", "extend", "complete", "reserve", "defer",
-                               "meter"})
+                               "meter", "forfait"})
 
 
 def _exige_flotte_servie(statut: Optional[str]) -> None:
