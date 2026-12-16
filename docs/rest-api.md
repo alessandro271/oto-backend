@@ -1154,9 +1154,8 @@ invalid_query`, qui nomme la clé** — avant tout handler : aucune colonne text
 PostgreSQL ne le porte, le pilote levait en pleine lecture (un 500 sur n'importe quel
 filtre). Garde : `tests/test_query_valeurs_illisibles.py`. **Même règle dans le chemin
 et dans le corps** : un paramètre de chemin qui porte un NUL (`/rows/%00/claim`) est
-refusé `400 invalid_path` par l'adaptateur, avant le tampon `deprecations` (qui lit la
-base avec l'adresse du chemin) ; une chaîne du corps JSON — clé ou valeur, à toute
-profondeur — qui porte `\u0000` ou une moitié de paire de substitution seule
+refusé `400 invalid_path` par l'adaptateur, avant tout handler ; une chaîne du corps
+JSON — clé ou valeur, à toute profondeur — qui porte `\u0000` ou une moitié de paire de substitution seule
 (`\ud800`, ne s'encode pas en UTF-8) est refusée `400 invalid_body` par
 `json_body.read_json_body`, qui nomme son chemin (`filters[0].value`). Sans elle, la
 réservation, la libération, le commentaire ou l'écriture d'une ligne tombaient en 500

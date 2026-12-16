@@ -227,7 +227,6 @@ def test_a_withheld_tool_dispatched_by_executer_cible_runs_under_en_cours(monkey
     monkeypatch.setattr(meta.outils_du_travail, "exiger", rien)
     monkeypatch.setattr(meta.activation_gate, "require_active", rien)
     monkeypatch.setattr(meta.access_level_gate, "require_covered", rien)
-    monkeypatch.setattr(meta.compat, "traduire", rien)
     monkeypatch.setattr(meta.budget, "ouvrir_appel", lambda *a, **k: None)
     monkeypatch.setattr(meta.access, "regler_appel", lambda *a, **k: None)
     monkeypatch.setattr(meta.access, "regler_echec", lambda *a, **k: None)

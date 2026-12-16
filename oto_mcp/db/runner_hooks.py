@@ -68,6 +68,11 @@ REFUSE_REQUIRES = "refused_requires"
 #: est consommée, rien n'est enfilé, aucun repli sur un autre modèle. L'agent repart
 #: quand le modèle est rallumé, ou quand il en déclare un autre (16/11/2026).
 REFUSE_MODEL_DISABLED = "refused_model_disabled"
+#: L'ESSAI d'une source pendant la fenêtre d'installation d'un agent dont le secret de
+#: signature n'est pas encore collé (`runner_hook`, 15/12/2026) : répondu 200, RIEN
+#: n'est enfilé. Ni acceptée (hors de `queued`/`delayed` : ni doublon, ni plafond) ni
+#: refusée (pas `refused_*`) — le propriétaire voit que la source est branchée.
+SETUP_PING = "setup_ping"
 
 #: Ce qu'on rend du corps reçu quand on RELIT une livraison — borné parce qu'une
 #: page de livraisons en sert jusqu'à 200, et qu'un corps entier × 200 n'est plus

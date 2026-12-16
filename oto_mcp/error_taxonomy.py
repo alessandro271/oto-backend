@@ -33,6 +33,12 @@ from pydantic import ValidationError
 # intentionally by the tools/capabilities, not backend bugs.
 _USER_INPUT_CODES = {INVALID_PARAMS, INVALID_REQUEST}
 
+#: The category of a call CANCELLED in flight (the bridge closing, a deadline). Never
+#: produced by `classify` and never served: a cancellation propagates, no agent reads a
+#: refusal. Written only as `error_kind` on the log row of an `oto_call` target
+#: (`tools/meta.executer_cible`), where NULL would read "failed, not classified".
+CANCELLED = "cancelled"
+
 
 def _chain(exc) -> Iterator[BaseException]:
     """The exception and its cause chain (`__cause__` then `__context__`), without cycles."""
@@ -120,12 +126,18 @@ def _is_user_input_error(exc) -> bool:
     return False
 
 
+def validation_error_in_chain(exc) -> Optional[ValidationError]:
+    """The pydantic `ValidationError` the chain carries, or None.
+
+    Read IN THE CHAIN, never by `isinstance` on the exception itself: FastMCP raises its
+    OWN `fastmcp.exceptions.ValidationError` for a function tool's rejected arguments —
+    not a pydantic subclass — raised `from` the pydantic one, which holds the details."""
+    return next((e for e in _chain(exc) if isinstance(e, ValidationError)), None)
+
+
 def _is_arg_validation_error(exc) -> bool:
     """True if the chain carries a pydantic `ValidationError` (args rejected)."""
-    for e in _chain(exc):
-        if isinstance(e, ValidationError):
-            return True
-    return False
+    return validation_error_in_chain(exc) is not None
 
 
 # Pydantic types of a SIGNATURE error (hand-written tool, validated by FastMCP 3),
@@ -140,7 +152,7 @@ def outil_de_signature(exc) -> Optional[str]:
 
     FastMCP 3 titles the error `call[data_write]`: the name is READ from the title. The title
     of a MODEL error names a class, never served as a tool name."""
-    err = next((e for e in _chain(exc) if isinstance(e, ValidationError)), None)
+    err = validation_error_in_chain(exc)
     if err is None:
         return None
     try:
@@ -157,7 +169,7 @@ def _op_deplacee(exc) -> Optional["outils_retires.Retrait"]:
     (`outils_retires.OPS_DEPLACEES`), or None. The signature refuses it as an unknown
     literal (`literal_error` on `op`); FastMCP 3 titles the error `call[<tool>]`, the
     function's name — that is the tool's canonical name, whatever a tenant prefix."""
-    err = next((e for e in _chain(exc) if isinstance(e, ValidationError)), None)
+    err = validation_error_in_chain(exc)
     if err is None:
         return None
     m = _TITRE_D_OUTIL.match(err.title or "")
@@ -190,7 +202,7 @@ def _arg_error_message(exc, parametres: Optional[list] = None) -> str:
 
     The pydantic `ValidationError` carries everything: `loc` = the key, `type` = the nature
     of the refusal (`extra_forbidden` = unknown key, `missing` = required key absent)."""
-    err = next((e for e in _chain(exc) if isinstance(e, ValidationError)), None)
+    err = validation_error_in_chain(exc)
     if err is None:
         return "Invalid arguments — check the tool's parameters."
     inconnus, manquants, autres = [], [], []
@@ -494,12 +506,23 @@ def _looks_like_timeout(exc) -> bool:
 
 def _panne_declaree(e, exc, msg: str) -> Optional[ErrorInfo]:
     """The category of a named refusal whose reference status (`data.status`, set by the
-    capability adapter) is a server-side one, else None. A 500 is our own fault
-    (`internal`); a 502, 503 or 504 reads as the status does (`_selon_statut`). Its
-    message stays the curated one."""
+    capability adapter) says the call was RIGHT, else None. A 500 is our own fault
+    (`internal`); a 502, 503 or 504 reads as the status does (`_selon_statut`); so does a
+    429 that says WHEN to retry (`data.retry_after_seconds`, `sandbox_busy`): the call
+    came too early — `rate_limited`, retryable, the delay in the hint. A 429 without a
+    delay (a daily cap) is not one to retry after a short pause: left to the next paths.
+    Its message stays the curated one."""
     data = getattr(e.error, "data", None)
     statut = data.get("status") if isinstance(data, dict) else None
-    if not isinstance(statut, int) or isinstance(statut, bool) or statut < 500:
+    if not isinstance(statut, int) or isinstance(statut, bool):
+        return None
+    if statut == 429:
+        delai = data.get("retry_after_seconds")
+        if not isinstance(delai, int) or isinstance(delai, bool) or delai <= 0:
+            return None
+        return ErrorInfo("rate_limited", True,
+                         msg or "Too many requests.", f"retry in {delai} s")
+    if statut < 500:
         return None
     if statut == 500:
         return ErrorInfo("internal", False, msg or "Internal server error.")
@@ -610,7 +633,8 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
             # A named refusal that declares a SERVER-SIDE reference status (a capability's
             # 502 `sandbox_failed`, 504 `recipe_timeout`: `data.status`) is a failure, not
             # a bad call: before this, it read `invalid_input` — "fix your call" on a call
-            # that was right. Its category is the status's; its curated message is kept.
+            # that was right. Same for a 429 that says when to retry (`sandbox_busy`).
+            # Its category is the status's; its curated message is kept.
             panne = _panne_declaree(e, exc, msg)
             if panne is not None:
                 return panne
@@ -663,7 +687,7 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
                 f"an outage of the `{con}` connector: it may not be installed in "
                 f"your toolbox, the tool may be hidden there or missing from the list frozen at "
                 f"session start, or the name no longer exists.",
-                f"call it immediately via oto_call(name='{name}', args={{…}}); "
+                f"call it immediately via oto_call(name='{name}', arguments={{…}}); "
                 f"or install the connector — oto_connector(op='select', name='{con}') "
                 f"— and open a new conversation to see it listed",
                 connector=con)

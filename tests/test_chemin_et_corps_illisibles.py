@@ -138,14 +138,9 @@ CAS = [
 ]
 
 
-@pytest.mark.parametrize("compat", ["0", "1"])
 @pytest.mark.parametrize("verbe, url, corps, attendu", CAS,
                          ids=[f"{c[0]} {c[1]} {c[2]!r}" for c in CAS])
-def test_la_route_servie_ne_rend_jamais_un_500(client, ligne, monkeypatch, compat,
-                                               verbe, url, corps, attendu):
-    # Le tampon « tableau par nom » allumé lit la base avec l'adresse du chemin :
-    # la garde doit passer avant lui, donc l'épreuve tourne avec et sans.
-    monkeypatch.setenv("OTO_MCP_COMPAT_TABLEAU_PAR_NOM", compat)
+def test_la_route_servie_ne_rend_jamais_un_500(client, ligne, verbe, url, corps, attendu):
     ns, rid = ligne
     url = url.replace("{ns}", str(ns)).replace("{rid}", rid)
     kw = {"headers": H} if corps is None else {"headers": JSON, "content": corps}

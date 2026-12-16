@@ -20,7 +20,9 @@ Chaque entrée porte trois choses, sans exception :
 - **un réglage d'instance éteint par défaut** (pour une forme déjà RETIRÉE du code
   métier) : éteint, le refus du code métier est servi tel quel ; allumé, l'ancienne
   forme est traduite et tracée. Une valeur de réglage illisible refuse le démarrage
-  (`verifier_reglages`) ;
+  (une vérification appelée par `server.main`, posée avec l'entrée ; aucune entrée à
+  réglage aujourd'hui, la dernière — le tableau désigné par son nom — est retirée,
+  #1296) ;
 - **une date de REVUE**, écrite ici : le jour où l'on va lire le compteur. Elle ne
   change RIEN au comportement servi — jamais une date couperet : un tampon allumé
   traduit tant qu'il est allumé.
@@ -62,7 +64,6 @@ from __future__ import annotations
 
 import calendar
 import datetime
-import os
 from typing import Any, NamedTuple, Optional
 from urllib.parse import quote
 
@@ -388,151 +389,9 @@ def valeur_canonique(champ: str, valeur: Any) -> tuple:
         f"comme `{nouvelle}` ; envoie désormais `{nouvelle}`.")
 
 
-# ── Tampon : un tableau désigné par son NOM (retiré du code le 08/11/2026) ─────
-#
-# Le code métier ne connaît que le NUMÉRO (`ns_id`) et `slot:<nom>` : un nom y est
-# refusé (`datastore.errors.TableauParNom`, `400 datastore_by_name`, #1786), et ce
-# refus reste la règle. Une instance dont des consommateurs désignent encore un
-# tableau par son nom ALLUME ce tampon (`OTO_MCP_COMPAT_TABLEAU_PAR_NOM`, éteint par
-# défaut) : le nom est alors traduit en numéro AU BORD, avec la résolution d'avant le
-# retrait (propriétaire, org active, partages — `db.resolve_datastore_ns`), puis le
-# code métier reçoit le numéro et applique toutes ses gardes.
-#
-# Les bords qui appellent `traduire_arguments` / `traduire_tableau` — quatre, une
-# seule traduction :
-#   - MCP, appel direct d'un outil : `middleware/compat.CompatMiddleware` ;
-#   - MCP, appel relayé (`oto_call`, recettes) : `tools/meta.executer_cible` ;
-#   - REST, toute capacité : `capabilities/_rest_adapter` (chemin `{datastore}` et
-#     champs déclarés du corps) ;
-#   - REST, jeton porté : `api/base._authenticate` (le tableau du chemin, jugé sur la
-#     portée par son numéro).
-#
-# **Compteur** : chaque désignation par nom laisse `args.ref_kind = 'name'` dans le
-# journal `tool_calls` (#1802), qu'elle soit traduite (`ok`) ou refusée
-# (`refused(datastore_by_name)` / `error`) ; `index_releve.MESURE_TABLEAU_PAR_NOM` les
-# compte par face, org, compte et jeton.
-# **Retrait** : quand ce compteur est à zéro chez toutes les instances qui ont allumé
-# le tampon. `REVUE_COMPAT_TABLEAU_PAR_NOM` est le jour où l'on va le lire — une date
-# de REVUE, sans aucun effet sur ce qui est servi (allumé, le tampon traduit, avant
-# comme après). Échéance suivie : #1296.
-ENV_COMPAT_TABLEAU_PAR_NOM = "OTO_MCP_COMPAT_TABLEAU_PAR_NOM"
-REVUE_COMPAT_TABLEAU_PAR_NOM = datetime.date(2026, 12, 14)
-
-#: Les surfaces où `datastore` NOMME un tableau à créer : jamais traduit.
-_NOMME_UN_TABLEAU_NEUF = frozenset({"data_create_datastore",
-                                    "me.datastore.create_datastore"})
-
-
-def compat_tableau_par_nom_allume() -> bool:
-    """Le réglage d'instance, tel qu'il est déclaré — lève sur une valeur illisible."""
-    from . import interrupteurs
-    return interrupteurs.oui_non(ENV_COMPAT_TABLEAU_PAR_NOM,
-                                 os.environ.get("OTO_MCP_COMPAT_TABLEAU_PAR_NOM"))
-
-
-def verifier_reglages() -> None:
-    """Au démarrage : un réglage de tampon illisible refuse de démarrer."""
-    compat_tableau_par_nom_allume()
-
-
-def _adresses_de_tableau(surface: Optional[str], args: dict) -> list:
-    """`(conteneur, clé)` de chaque adresse de tableau que `args` porte pour `surface`
-    (nom d'outil MCP, ou clé de capacité pour une route REST sans outil) — la seule
-    déclaration de l'endroit où un tableau se désigne dans des arguments."""
-    from .datastore.errors import est_un_nom_de_tableau
-    if not isinstance(args, dict):
-        return []
-    lieux: list = []
-    if surface not in _NOMME_UN_TABLEAU_NEUF and "datastore" in args:
-        lieux.append((args, "datastore"))
-    if (surface == "oto_project" and args.get("target_type") == "tableau"
-            and args.get("op") in ("link", "unlink")):
-        lieux.append((args, "target_ref"))
-    if surface == "oto_fleet" and args.get("op") == "create":
-        lieux.append((args, "namespace"))
-    if surface == "oto_apps" and isinstance(args.get("manifest"), dict):
-        tables = args["manifest"].get("tables")
-        for t in (tables.values() if isinstance(tables, dict) else ()):
-            if isinstance(t, dict):
-                lieux.append((t, "table"))
-    return [(c, k) for c, k in lieux
-            if isinstance(c.get(k), str) and est_un_nom_de_tableau(c[k])]
-
-
-def _portees_de_jeton(surface: Optional[str], args: dict) -> list:
-    """Les dictionnaires `{tableau: droit}` d'une portée de jeton émise par
-    `me.token.create` (la portée, et le plafond d'un émetteur) qui nomment un tableau
-    par son nom."""
-    from .datastore.errors import est_un_nom_de_tableau
-    if surface != "me.token.create" or not isinstance(args, dict):
-        return []
-    scopes = args.get("scopes")
-    portees = [scopes, (scopes or {}).get("issue") if isinstance(scopes, dict) else None]
-    return [p["namespaces"] for p in portees
-            if isinstance(p, dict) and isinstance(p.get("namespaces"), dict)
-            and any(est_un_nom_de_tableau(k) for k in p["namespaces"])]
-
-
-def a_traduire(surface: Optional[str], args: dict) -> bool:
-    """`args` porte-t-il un nom de tableau que le tampon traduirait ? Sans base : sert
-    au bord asynchrone à ne quitter la boucle que s'il y a quelque chose à faire."""
-    return bool(_adresses_de_tableau(surface, args) or _portees_de_jeton(surface, args))
-
-
-def traduire_tableau(adresse: str, sub: Optional[str]) -> Optional[str]:
-    """Le NUMÉRO (en texte) du tableau que le nom `adresse` désigne pour `sub`, dans
-    son org active — la résolution d'avant le retrait du nom. `None` si le nom ne
-    désigne aucun tableau visible : l'appelant le refuse comme INTROUVABLE.
-
-    Compte la désignation (`ref_kind = name`) et, sur la face MCP, dit à l'appelant le
-    numéro à passer. Ne juge rien d'autre : le code métier reçoit le numéro et applique
-    ses gardes (écriture, vue bornée, projet partagé)."""
-    from . import db, session_org
-    from .datastore.core import make_store
-    session_org.noter_forme_tableau(session_org.REF_NAME)
-    if not sub:
-        return None
-    org_ids, group_ids = make_store(sub)._active_scope()
-    ns = db.resolve_datastore_ns(adresse, sub=sub, org_ids=org_ids, group_ids=group_ids)
-    if not ns:
-        return None
-    ns_id = str(int(ns["id"]))
-    session_org.noter_avis(
-        f"⚠️ Table `{adresse}` was addressed by its NAME — accepted, deprecated: pass "
-        f"`datastore={ns_id}`. The NUMBER is the documented form; a table name is "
-        "refused wherever this compatibility is off (`datastore_by_name`).")
-    return ns_id
-
-
-class TableauIntrouvable(Exception):
-    """Un nom de tableau que le tampon n'a pas pu traduire : refusé comme introuvable."""
-
-    def __init__(self, adresse: str):
-        super().__init__(f"datastore `{adresse}` unknown")
-        self.adresse = adresse
-
-
-def traduire_arguments(surface: Optional[str], args: dict, sub: Optional[str]) -> None:
-    """Traduit EN PLACE chaque nom de tableau que `args` porte pour `surface`, si le
-    tampon est actif ; ne fait rien sinon (le code métier refuse le nom). Lit la base :
-    hors de la boucle. Lève `TableauIntrouvable` sur un nom qui ne désigne rien."""
-    from .datastore.errors import est_un_nom_de_tableau
-    if not a_traduire(surface, args) or not compat_tableau_par_nom_allume():
-        return
-    for conteneur, cle in _adresses_de_tableau(surface, args):
-        ns_id = traduire_tableau(conteneur[cle].strip(), sub)
-        if ns_id is None:
-            raise TableauIntrouvable(conteneur[cle])
-        conteneur[cle] = ns_id
-    for portee in _portees_de_jeton(surface, args):
-        traduite = {}
-        for nom, droit in portee.items():
-            ns_id = traduire_tableau(nom.strip(), sub) if est_un_nom_de_tableau(nom) else nom
-            if ns_id is None:
-                raise TableauIntrouvable(nom)
-            traduite[ns_id] = droit
-        portee.clear()
-        portee.update(traduite)
+# (Tampon « tableau désigné par son NOM » — la traduction d'un nom en numéro au bord,
+# allumée par instance : RETIRÉ le 15/12/2026, #1296. Un nom est refusé partout, sans
+# réglage (`datastore.errors.refus_tableau_par_nom`).)
 
 
 # (Clés de capacité et clés de réponse du lot #519 — `CAPACITES`, `CLES` et leur

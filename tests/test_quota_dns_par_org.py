@@ -128,7 +128,6 @@ def test_un_appel_relaye_resout_sous_l_org_de_la_cible(cles_vues, monkeypatch):
     monkeypatch.setattr(meta.activation_gate, "require_active", _aucun)
     monkeypatch.setattr(meta.access_level_gate, "require_covered", _aucun)
     monkeypatch.setattr(meta.lectures_garde, "avant", _aucun)
-    monkeypatch.setattr(meta.compat, "traduire", _aucun)
     monkeypatch.setattr(meta, "_trace_target_call", _aucun)
     monkeypatch.setattr(meta.connector_health, "suivre_appel", _aucun)
     monkeypatch.setattr(meta.access, "regler_appel", lambda *a, **k: None)
