@@ -276,7 +276,8 @@ def _sous_la_vraie_pile(monkeypatch, handler) -> tuple[dict, object]:
         return rendu
 
     rendu = asyncio.run(appeler())
-    (ligne,) = lignes
+    # Le client ouvre la session (`initialize`) : seule la ligne de l'appel compte.
+    (ligne,) = [r for r in lignes if r.get("tool") == "t_occupe"]
     return ligne, rendu
 
 

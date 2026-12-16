@@ -278,8 +278,9 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
         # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
         # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218). EN TÊTE, et
         # non « quelque part » : le texte de la `ToolError` de FastMCP commence par
-        # « Error calling tool … », et un message qui cite son code le perdait.
-        if code and not texte.startswith(f"{code}:"):
+        # « Error calling tool … », et un message qui cite son code le perdait. Un refus
+        # sans message (son texte EST le code) n'est pas doublé.
+        if code and texte != code and not texte.startswith(f"{code}:"):
             texte = f"{code}: {texte}"
         return texte[:MAX_ERROR_CHARS]
     return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
