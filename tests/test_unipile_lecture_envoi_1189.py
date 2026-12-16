@@ -177,6 +177,16 @@ def test_l_ecrivain_d_un_canal_envoie_et_refuse_avant_toute_cle(m, client, canal
 @pytest.mark.parametrize("op,args,appel", [
     ("publish_post", {"text": "t"}, ("create_post", ("t",), {})),
     ("comment_post", {"post_id": "p", "text": "t"}, ("comment_post", ("p", "t"), {})),
+    # Mentions (v2 : `@<id>` dans le texte, résolu par oto-core) et réponse à un
+    # commentaire : transmis seulement quand fournis.
+    ("publish_post", {"text": "Merci {{0}}", "mentions": ["jdupont"]},
+     ("create_post", ("Merci {{0}}",), {"mentions": ["jdupont"]})),
+    ("comment_post", {"post_id": "p", "text": "{{0}}", "mentions": ["ACoA1"]},
+     ("comment_post", ("p", "{{0}}"), {"mentions": ["ACoA1"]})),
+    ("comment_post", {"post_id": "p", "text": "t", "comment_id": "c9"},
+     ("comment_post", ("p", "t"), {"comment_id": "c9"})),
+    ("comment_post", {"post_id": "p", "text": "{{0}}", "mentions": ["x"], "comment_id": "c9"},
+     ("comment_post", ("p", "{{0}}"), {"mentions": ["x"], "comment_id": "c9"})),
     ("react_post", {"post_id": "p"}, ("react_post", ("p",), {"value": "LIKE"})),
     ("react_post", {"post_id": "p", "value": "PRAISE"},
      ("react_post", ("p",), {"value": "PRAISE"})),

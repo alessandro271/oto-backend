@@ -1940,6 +1940,8 @@ def register(mcp: FastMCP) -> None:
         stage: Optional[str] = None,
         list_id: Optional[str] = None,
         company_id: Optional[str] = None,
+        mentions: Optional[list[str]] = None,
+        comment_id: Optional[str] = None,
     ) -> dict:
         """⚠️ ACTS on LinkedIn from the person's own account — the other members see it,
         at once, with no draft: a message, a post, a comment, a reaction, an invitation,
@@ -1960,7 +1962,18 @@ def register(mcp: FastMCP) -> None:
 
         `op` — posts, published publicly in the person's name:
         - **"publish_post"**: publishes a post (`text`).
-        - **"comment_post"**: comments on a post (`post_id`, `text`).
+        - **"comment_post"**: comments on a post (`post_id`, `text`); with `comment_id`
+          (a comment's `id` from `linkedin_unipile_post`), replies to that comment.
+        - **Tagging people or company pages** (publish_post / comment_post): list them
+          in `mentions` and put `{{0}}`, `{{1}}`… in `text` where each one goes; each
+          becomes a real LinkedIn mention (clickable, the person is notified), shown
+          with their name. A member = profile address `https://www.linkedin.com/in/…`,
+          public identifier or provider id (`ACoA…`); a company page = its
+          `https://www.linkedin.com/company/…` address or numeric id. Example:
+          `text="Merci {{0}} et l'équipe {{1}} !"`, `mentions=["https://www.linkedin.com/in/jdupont/",
+          "https://www.linkedin.com/company/tulina/"]`. Writing "@Jean Dupont" in the
+          text tags no one: it stays plain text. A mention that cannot be resolved,
+          or a `{{i}}` without its entry, is refused and nothing is published.
         - **"react_post"**: reacts to a POST (`post_id`) — `value`: LIKE (default) |
           PRAISE | EMPATHY | INTEREST | APPRECIATION | ENTERTAINMENT.
           `post_id` = social_id (`urn:li:…`) from `linkedin_unipile_post` or
@@ -1998,7 +2011,8 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             op: see above (default "send").
-            text: send / publish_post / comment_post — the content.
+            text: send / publish_post / comment_post — the content; `{{i}}` marks
+                where `mentions[i]` goes.
             chat_id: thread id (send-in-a-thread, update, react_message v2).
             recipient_id: op="send" — recipient's provider id (new thread).
             message_id: op="react_message" — id of the targeted message.
@@ -2022,6 +2036,10 @@ def register(mcp: FastMCP) -> None:
             stage: op="update_member" — recruiter pipeline stage.
             list_id: op="update_member" — target Sales Navigator list (saveLead).
             company_id: op="invite_to_follow_page" — the page's numeric id.
+            mentions: publish_post / comment_post — members or company pages to tag,
+                placed by `{{i}}` in `text` (see above).
+            comment_id: op="comment_post" — reply to this comment instead of
+                commenting the post.
         """
         # Every refusal below comes BEFORE the client is built: an incomplete act never
         # reaches LinkedIn.
@@ -2051,11 +2069,17 @@ def register(mcp: FastMCP) -> None:
 
         if op == "publish_post":
             txt = _need(text, "text", op)
-            return unipile_client().create_post(txt)
+            # Extra kwargs only when given: compatible with an oto-core whose
+            # `create_post` / `comment_post` predate mentions and replies.
+            extra = {"mentions": mentions} if mentions else {}
+            return unipile_client().create_post(txt, **extra)
 
         if op == "comment_post":
             pid, txt = _need(post_id, "post_id", op), _need(text, "text", op)
-            return unipile_client().comment_post(pid, txt)
+            extra = {"mentions": mentions} if mentions else {}
+            if comment_id:
+                extra["comment_id"] = comment_id
+            return unipile_client().comment_post(pid, txt, **extra)
 
         if op == "react_post":
             pid = _need(post_id, "post_id", op)
