@@ -1643,6 +1643,8 @@ PAS_UN_LOT: dict[str, str] = {
     "linear_issue": "label_ids include fields",
     "linear_project": "team_ids include",
     "linear_webhook": "resource_types",
+    # who a post or comment tags, placed in its one text — one act, not a batch
+    "linkedin_unipile_act": "mentions",
     "luma_act": "recipient_groups",
     "luma_blasts": "recipient_groups",
     "luma_contacts": "tags",
