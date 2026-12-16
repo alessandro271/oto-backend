@@ -220,6 +220,37 @@ def _auteur(bot: bool, user: bool, author: Optional[str], partage: bool = False)
     return author == "me"
 
 
+def _lecteur(bot: bool, user: bool, author: Optional[str], partage: bool = False) -> Optional[bool]:
+    """`as_user` to use for a READ, or a refusal. Unlike a write, `author` omitted is
+    not ambiguous: `None` keeps the client's routing (channel → app, DM → person).
+
+    Named, it is held, as for a write: `author="me"` reads with the person's token —
+    the only way into a private channel or a DM the app is not a member of (Slack
+    answers `channel_not_found` to the app there, and no API lets the app join a
+    private channel). A named identity without its token is a refusal, never the
+    other identity. A shared connection's user token is the installer's (`_partage`):
+    it never reads as "me"."""
+    if author is None:
+        return None
+    if partage and author == "me":
+        raise _refus_entree(
+            "`author=\"me\"` impossible: this Slack workspace is connected for the "
+            "organisation or a team, and such a connection only reads as the app. "
+            "To read with your own access, connect your own Slack account on the "
+            "connector card (for you, not the organisation).")
+    if author == "me" and not user:
+        raise _refus_entree(
+            "`author=\"me\"` impossible: this workspace has no user token "
+            "(`xoxp-`). Only the app can read there (`author=\"app\"`, or omit "
+            "`author`), or set a user token on the connector card.")
+    if author == "app" and not bot:
+        raise _refus_entree(
+            "`author=\"app\"` impossible: this workspace has no bot token "
+            "(`xoxb-`). Only you can read there (`author=\"me\"`, or omit `author`), "
+            "or set the app's bot token on the connector card.")
+    return author == "me"
+
+
 def _noter_pour_les_reponses(channel: str, tss: list, texte: str, auteur: str,
                              thread_ts: Optional[str]) -> None:
     """A message posted during a HOSTED run is noted under that run's agent. Its own —
@@ -250,7 +281,7 @@ def _noter_pour_les_reponses(channel: str, tss: list, texte: str, auteur: str,
         logger.exception("slack: message %s in %s not noted for replies", tss[0], channel)
 
 
-def _refus(e, channel: Optional[str] = None) -> ValueError:
+def _refus(e, channel: Optional[str] = None, moi: bool = False) -> ValueError:
     """Translates a Slack rejection into an ACTIONABLE refusal — signals #510/#532/#549.
 
     A `Slack API error: not_in_channel` surfaced as is looks like an outage:
@@ -288,11 +319,20 @@ def _refus(e, channel: Optional[str] = None) -> ValueError:
             "PUBLIC, call `slack_join_channel` on it and call again. If it is PRIVATE, "
             "no Slack API lets you invite yourself: " + _GESTE_INVITATION + ".")
 
+    if code == "channel_not_found" and moi:
+        return ValueError(
+            "Slack cannot see " + cible + " with your own access (`author=\"me\"`): "
+            "either the ID is wrong, or it is a private channel or a DM you are not a "
+            "member of. Check the ID with `slack_list_channels(author=\"me\", "
+            "types=\"public_channel,private_channel\")`.")
+
     if code == "channel_not_found":
         return ValueError(
             "Slack cannot see " + cible + ": either the ID is wrong, or it is a private "
-            "channel the app is not in — Slack returns the same code in both cases. "
-            "Check the ID with `slack_list_channels`; if it is private, "
+            "channel or a DM the app is not in — Slack returns the same code in both "
+            "cases. If you are a member, call again with `author=\"me\"` (your own Slack "
+            "connection): it reads and writes with your access, no invitation needed. "
+            "Otherwise check the ID with `slack_list_channels`; if it is private, "
             + _GESTE_INVITATION + ".")
 
     if code == "permission_denied":
@@ -339,7 +379,7 @@ def register(mcp: FastMCP) -> None:
     connector_verify.register("slack", _verify)
 
     @contextmanager
-    def _traduit(channel: Optional[str] = None):
+    def _traduit(channel: Optional[str] = None, moi: bool = False):
         """Single seam for Slack calls: every upstream rejection comes out actionable.
         `except SlackError` is NARROW — a translation decision, not a safety net
         (the refusal stays loud, and its cause stays in the chain).
@@ -353,7 +393,13 @@ def register(mcp: FastMCP) -> None:
         try:
             yield
         except SlackError as e:
-            raise _refus(e, channel) from e
+            refus = _refus(e, channel, moi)
+            # The refusal carries Slack's status ITSELF: `error_taxonomy` answers with the
+            # message of the FIRST exception of the chain that carries one. Without it, that
+            # was the bare `Slack API error: channel_not_found` underneath, and the agent
+            # never read the way out written here (the category stays the same).
+            refus.status = getattr(e, "status", None)
+            raise refus from e
 
     def _jetons() -> tuple[Optional[str], Optional[str], bool, bool]:
         # Multi-field BYO (#25): bot token (xoxb-) and/or user token (xoxp-),
@@ -387,6 +433,15 @@ def register(mcp: FastMCP) -> None:
         return SlackClient(bot_token=bot, user_token=user,
                            default_as_user=bool(user)), is_platform
 
+    def _lecteur_choisi(author: Optional[str]) -> tuple[SlackClient, Optional[bool]]:
+        # READS that may name who reads (`_lecteur`): `None` = the client's routing,
+        # passed as is to each read (`as_user=None`), so nothing changes for a call
+        # without `author`.
+        bot, user, _, partage = _jetons()
+        as_user = _lecteur(bool(bot), bool(user), author, partage)
+        return SlackClient(bot_token=bot, user_token=user,
+                           default_as_user=bool(user)), as_user
+
     def _ecrivain(author: Optional[str]) -> tuple[SlackClient, bool, str]:
         # WRITES: the author is chosen (`_auteur`), then held for the whole call.
         bot, user, is_platform, partage = _jetons()
@@ -394,13 +449,17 @@ def register(mcp: FastMCP) -> None:
         client = SlackClient(bot_token=bot, user_token=user, default_as_user=as_user)
         return client, is_platform, "me" if as_user else "app"
 
-    def _ou(client: SlackClient, channel: str) -> dict:
+    def _ou(client: SlackClient, channel: str, qui: str) -> dict:
         """WHERE the message landed, in clear. An ID says neither its name nor who
         we are talking to: on 02/09, a reply meant for a client went to another
         person's channel. `shared_externally` says a third party reads. The message has GONE OUT when
-        we get here: a read failure is named, it cancels nothing."""
+        we get here: a read failure is named, it cancels nothing.
+
+        Read by the SAME identity that wrote (`qui`): left to the client's routing, the
+        lookup went to the app, which cannot see a private channel or a DM it is not
+        in — a message posted with `author="me"` came back `channel_not_found`."""
         try:
-            info = client.channel_info(channel).get("channel") or {}
+            info = client.channel_info(channel, as_user=(qui == "me")).get("channel") or {}
         except (SlackError, ValueError) as e:
             return {"id": channel, "unknown": getattr(e, "error", None) or str(e)}
         return {"id": channel, "name": info.get("name"),
@@ -462,7 +521,7 @@ def register(mcp: FastMCP) -> None:
         _noter_pour_les_reponses(result.get("channel") or channel,
                                  list(result.get("ts_all") or [result.get("ts")]),
                                  text, qui, thread_ts)
-        return {**result, "_author": qui, "_channel": _ou(client, channel)}
+        return {**result, "_author": qui, "_channel": _ou(client, channel, qui)}
 
     @mcp.tool()
     def slack_delete_message(channel: str, ts: str,
@@ -483,15 +542,20 @@ def register(mcp: FastMCP) -> None:
         return {**result, "_author": qui}
 
     @mcp.tool()
-    def slack_list_channels(types: str = "public_channel") -> dict:
+    def slack_list_channels(types: str = "public_channel",
+                            author: Optional[Auteur] = None) -> dict:
         """List Slack channels visible to you.
 
         Args:
             types: Comma-separated channel types — public_channel, private_channel, mpim, im.
+            author: Who reads — omit it for the usual routing (channels as the
+                app, DMs as you); `"me"` reads with YOUR access (user token): the
+                way into a private channel or a DM the app is not a member of,
+                without inviting it. `"app"` forces the app's token.
         """
-        client, is_platform = _client()
-        with _traduit():
-            result = {"channels": client.list_channels(types=types)}
+        client, as_user = _lecteur_choisi(author)
+        with _traduit(moi=bool(as_user)):
+            result = {"channels": client.list_channels(types=types, as_user=as_user)}
         return result
 
     @mcp.tool()
@@ -502,6 +566,7 @@ def register(mcp: FastMCP) -> None:
         oldest: Optional[str] = None,
         latest: Optional[str] = None,
         inclusive: bool = False,
+        author: Optional[Auteur] = None,
     ) -> dict:
         """Read a channel/DM history — TOP-LEVEL messages only.
 
@@ -516,11 +581,15 @@ def register(mcp: FastMCP) -> None:
                 instead of pulling a full page and filtering client-side.
             latest: Only messages before this ts — exclusive.
             inclusive: Also return the messages sitting exactly on oldest/latest.
+            author: Who reads — omit it for the usual routing (channels as the
+                app, DMs as you); `"me"` reads with YOUR access (user token): the
+                way into a private channel or a DM the app is not a member of,
+                without inviting it. `"app"` forces the app's token.
         """
-        client, is_platform = _client()
-        with _traduit(channel):
+        client, as_user = _lecteur_choisi(author)
+        with _traduit(channel, moi=bool(as_user)):
             result = client.history(channel, limit=limit, cursor=cursor, oldest=oldest,
-                                    latest=latest, inclusive=inclusive)
+                                    latest=latest, inclusive=inclusive, as_user=as_user)
         return result
 
     @mcp.tool()
@@ -532,6 +601,7 @@ def register(mcp: FastMCP) -> None:
         oldest: Optional[str] = None,
         latest: Optional[str] = None,
         inclusive: bool = False,
+        author: Optional[Auteur] = None,
     ) -> dict:
         """Read the REPLIES of a Slack thread — where decisions actually land.
 
@@ -556,13 +626,19 @@ def register(mcp: FastMCP) -> None:
             oldest: Only replies after this ts — exclusive.
             latest: Only replies before this ts — exclusive.
             inclusive: Also return replies sitting exactly on oldest/latest.
+            author: Who reads — omit it for the usual routing (channels as the
+                app, DMs as you); `"me"` reads with YOUR access (user token): the
+                way into a private channel or a DM the app is not a member of,
+                without inviting it. `"app"` forces the app's token.
         """
-        client, is_platform = _client()
+        client, as_user = _lecteur_choisi(author)
+        moi = bool(as_user)
 
         def _page(ts: str) -> tuple[list, dict]:
-            with _traduit(channel):
+            with _traduit(channel, moi):
                 data = client.replies(channel, ts, limit=limit, cursor=cursor,
-                                      oldest=oldest, latest=latest, inclusive=inclusive)
+                                      oldest=oldest, latest=latest, inclusive=inclusive,
+                                      as_user=as_user)
             msgs = data.get("messages") or []
             if msgs or not (oldest or latest or cursor):
                 return msgs, data
@@ -572,8 +648,8 @@ def register(mcp: FastMCP) -> None:
             # One look WITHOUT the window says what this ts is: a reply (the caller
             # reads its parent), or a parent with nothing in the window (zero reply,
             # not an error).
-            with _traduit(channel):
-                sonde = client.replies(channel, ts, limit=1)
+            with _traduit(channel, moi):
+                sonde = client.replies(channel, ts, limit=1, as_user=as_user)
             return (sonde.get("messages") or [])[:1], {}
 
         msgs, data = _page(thread_ts)

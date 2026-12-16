@@ -31,6 +31,17 @@ STATE_REFUSALS = ("max_tokens_exceeded",)
 
 #: Column types each question type may write to.
 _TYPES = {"choice": {"text", "enum"}, "score": {"number"}, "noul": {"number"}}
+#: One line per question type, listed when a question names an unknown one (#2434).
+_MEANINGS = {
+    "choice": "picks one of its criteria, written to a text or enum column",
+    "score": "places the row on an ordered list of levels, written to a number column",
+    "noul": "a yes/no as a 0-1 probability, written to a number column",
+}
+
+
+def valid_types() -> str:
+    """`choice` (…); `score` (…); `noul` (…) — the valid question types, explained."""
+    return "; ".join(f"`{t}` ({_MEANINGS[t]})" for t in _TYPES)
 
 
 class Refusal(ValueError):
@@ -86,7 +97,8 @@ def check_outputs(questions: Any, output: Any, model_column: Any, fields: dict,
             problems.append(f"`{col}` is not a column agents can write")
             continue
         if qtype not in _TYPES:
-            problems.append(f"question `{q}` has unknown type {qtype!r}")
+            problems.append(f"question `{q}` has unknown type {qtype!r}, valid types: "
+                            f"{valid_types()}")
             continue
         if f.get("type", "text") not in _TYPES[qtype]:
             problems.append(f"`{col}` is {f.get('type')!r}, a {qtype} needs "

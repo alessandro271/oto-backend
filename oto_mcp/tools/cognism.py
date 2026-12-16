@@ -71,7 +71,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal, Optional
 
 from fastmcp import FastMCP
-from ..mcp_errors import McpError
+from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, output_projection, session_org
@@ -518,7 +518,7 @@ def register(mcp: FastMCP) -> None:
         client, is_platform = _client(units=need)
         try:
             result = fn(client)
-        except McpError:
+        except ErreurAmont:
             raise
         except Exception as e:
             raise McpError(ErrorData(code=INVALID_PARAMS, message=_error_message(e)))

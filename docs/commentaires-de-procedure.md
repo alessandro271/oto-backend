@@ -72,5 +72,59 @@ Les pages de mémoire (docs) ont les mêmes commentaires, à l'identique :
 - **REST seule** : aucun outil agent (un agent lit et écrit la page par `oto_doc`).
   Sous un jeton de délégation, refusés comme ceux d'une procédure
   (`403 comments_outside_job`). Le lien public d'une page n'en sert aucun.
+- **Adresses** : `author_email` et `resolved_by_email` ne vont qu'aux lecteurs du
+  PROJET (`acces_a_la_page == PAR_LE_PROJET`) ; qui n'a reçu que la page partagée lit
+  les fils et leurs comptes (`author`, `resolved_by`), pas les adresses de l'équipe
+  (nulles sur la lecture, l'écho d'écriture et l'écho de résolution).
 
 Tests : `tests/test_commentaires_doc.py`.
+
+## Suggestions (26/11/2026)
+
+Une **suggestion** est un commentaire racine qui cite un passage (`quote`) et propose le
+texte qui le remplacerait (`suggestion` ; `""` = retirer le passage). Le mode
+« suggestion » d'un traitement de texte, porté par les fils existants : une équipe
+propose un changement sans écrire la procédure ou la page, et qui peut l'écrire décide.
+
+- **Colonnes** `suggestion`, `resolution` (`accepted` | `rejected`), `resolved_by`,
+  `resolved_at` sur `procedure_comments` et `doc_comments`
+  (`db/suggestions_commentaires.py`, révision `20261210_1600_suggestions`, posées aussi au
+  démarrage). NULL = un commentaire ordinaire.
+- **Poser** : `POST …/comments` avec `quote` + `suggestion` ; `body` devient un mot
+  facultatif. Refusé sans `quote`, avec `reply_to`, ou identique au passage. Qui lit
+  peut suggérer (même accès que commenter) ; l'outil agent `oto_procedure_comment`
+  l'accepte aussi.
+- **Résoudre** : `POST …/comments/{comment_id}/resolve` `{resolution}` (REST seule), une
+  seule fois (`409 suggestion_not_pending`). Droit : **écrire** le texte — pour une
+  procédure, la règle de `op=set` à son palier (la sienne ; l'équipe en membre ; l'org en
+  admin) ou la gouverner ; pour une page, écrire son projet. Sinon
+  `403 cannot_resolve_suggestion`. Le responsable (`owner_sub`) reste un nom, pas un droit.
+- **Résoudre n'écrit rien.** Le passage est une ancre du texte affiché, pas du markdown :
+  l'application remplace le passage dans son éditeur, enregistre la nouvelle version par
+  le chemin ordinaire (qui garde ses propres droits), PUIS marque la suggestion acceptée.
+  Aucune écriture ne lit, n'exige ni ne vérifie une suggestion en attente.
+- **Servi** : chaque commentaire porte `suggestion`, `resolution`, `resolved_by`(`_email`),
+  `resolved_at`, `can_resolve` ; la lecture porte `suggestions: true` (un serveur plus
+  ancien l'omet — et rangerait une suggestion comme un simple commentaire : l'application
+  n'offre « Suggérer » que si elle le lit) et `can_edit`.
+- **Texte tiers** : sur la face agent, `suggestion` est servi enclos (`texte_tiers.cloture`,
+  balise `suggested-text`) ; la face REST le rend tel quel.
+
+Tests : `tests/test_suggestions_commentaires.py`, `tests/test_migration_20261210_suggestions.py`.
+
+## Face agent : tout texte saisi part enclos
+
+Un commentaire est écrit par une personne, pas par l'agent qui le relit : une consigne
+glissée dedans est une donnée. Sur la face agent (`ctx.channel == "mcp"`, posé par
+l'adaptateur MCP au seuil), **tout** texte saisi part enclos par `texte_tiers` : le corps
+(`body`, balise `comment-text`), le passage cité (`quote` et `quote_prefix`, balise
+`quoted-text`) et la suggestion (`suggested-text`) — commentaires de procédure, de page,
+de ligne, de cellule et de colonne : fil, écho d'écriture, écho de résolution, et
+l'aperçu du dernier dans les comptes d'un tableau. La face REST les rend tels quels
+(l'écran les affiche). Le texte ne peut pas refermer son enclos (`neutraliser`).
+Écrit une fois : `texte_tiers.commentaire` / `texte_tiers.citation`. Les sorties sans
+outil agent aujourd'hui (pages, colonnes, comptes) passent par le même chemin : un outil
+ajouté demain n'a rien à y penser.
+
+Tests : `tests/test_commentaires_face_agent.py` (une sortie par test, plus un appel
+d'outil par l'adaptateur MCP réel).

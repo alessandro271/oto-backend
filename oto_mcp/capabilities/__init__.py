@@ -16,7 +16,7 @@ import oto_mcp.capabilities.orgs.reads  # noqa: F401 — org.list/get/admin.list
 import oto_mcp.capabilities.orgs.field_filters  # noqa: F401 — org.field_filters.{get,set} (ADR 0015)
 import oto_mcp.capabilities.orgs.email_settings  # noqa: F401 — org.email_settings.{get,set} (envoi per-org)
 import oto_mcp.capabilities.orgs.mfa  # noqa: F401 — org.mfa.{get,set} (MFA obligatoire par org, miroir Logto)
-import oto_mcp.capabilities.orgs.favoris  # noqa: F401 — org.favorites.{list,add,remove} (pages et tableaux épinglés pour l'org)
+import oto_mcp.capabilities.orgs.favoris  # noqa: F401 — org.favorites.{list,add,remove} (pages, tableaux et apps épinglés pour l'org)
 import oto_mcp.capabilities.orgs.model_subscriptions  # noqa: F401 — org.model_subscriptions.{get,set,set_mode} (plafond, pool d'org)
 import oto_mcp.capabilities.orgs.model_regions  # noqa: F401 — org.model_regions.{get,set} (modèles qui tournent en Chine)
 import oto_mcp.capabilities.orgs.apps_act_as  # noqa: F401 — org.apps_act_as.{get,set} (apps qui prêtent l'accès d'une personne)
@@ -182,6 +182,8 @@ from . import me_account  # noqa: F401 — me.{get,calls,activity_summary}
 from . import recent_changes  # noqa: F401 — me.recent_changes (dernières pages/procédures modifiées, oto#191)
 # Préférence de langue de l'UI dashboard (niveau USER, REST-only).
 from . import user_locale  # noqa: F401 — me.locale.set (PUT /api/me/locale)
+# Alertes de ses agents par courriel : les recevoir ou non (niveau USER, REST-only).
+from . import agent_alert_emails  # noqa: F401 — me.agent_alert_emails.{get,set}
 # Fiche profil « situation avec oto » (surface REST de oto_profile, édition dashboard).
 from . import profile  # noqa: F401 — me.profile.{get,set} (GET/PUT /api/me/profile)
 # Blocs d'instructions plateforme A/B (#50) — édition admin plateforme.

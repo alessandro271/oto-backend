@@ -7,7 +7,7 @@ Two ways to get a Slack credential, same tools behind both:
 Whichever the path, the two tokens:
 - **bot token** (`xoxb-`): read channels, post under the app's identity. This is the default token.
 - **user token** (`xoxp-`): post **in your name**, and search (`search:read` only exists as a user token). Optional.
-- either one is enough. With **both**, oto reads with the bot and makes you **choose who writes** on each send: `author="me"` (in your name) or `author="app"` (under the app's name) — with no choice, the send is refused rather than going out under the wrong name. The response says who wrote and in which channel, and whether that channel is shared externally.
+- either one is enough. With **both**, oto reads with the bot unless you name the reader (`author="me"` on `slack_read_history`, `slack_read_thread`, `slack_list_channels` reads with **your** access: a private channel or a DM you are in, without inviting the app), and makes you **choose who writes** on each send: `author="me"` (in your name) or `author="app"` (under the app's name) — with no choice, the send is refused rather than going out under the wrong name. The response says who wrote and in which channel, and whether that channel is shared externally.
 - ⚠️ **connected for the organisation or a team → always the app.** On such a connection the user token belongs to whoever installed it, so oto never uses it: every send, reaction and deletion goes out under the app's name (no `author` needed), `author="me"` is refused, and DMs are opened by the app. To write in your own name, connect your own Slack on the card (for you, not the organisation).
 - otherwise, an admin can grant you your org's platform key
 
@@ -71,6 +71,7 @@ settings:
 ⚠️ **a scope does not replace channel membership.** without membership, Slack answers `not_in_channel` — which wrongly looks like a token problem. two cases, and only one can be automated:
 - **public channel**: `slack_join_channel` gets the app in on its own (this is what the manifest's `channels:join` scope above is for)
 - **private channel**: no Slack API lets you invite yourself. a human who is already a member must type `/invite @Oto` in the channel — oto cannot do it for them, and says so instead of letting you believe it's an outage
+- **or skip the app**: with your user token set, `author="me"` reads and writes with your own membership — no invitation needed (Slack answers `channel_not_found` to the app on a private channel it is not in)
 
 Slack reference: [create an app from a manifest](https://api.slack.com/reference/manifests) · [install with oauth v2](https://api.slack.com/authentication/oauth-v2)
 

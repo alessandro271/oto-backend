@@ -353,8 +353,18 @@ oto-core v1.255.0 : le jeton part avec chaque requête, plus jamais posé sur la
 tous construits par `tools/_microsoft_graph.client_for`, la lecture de `/me` à la
 connexion comprise, sur `auth/microsoft.graph_session` ; `OneNoteClient`, dont le
 constructeur ne prend pas `session=`, la reçoit par affectation avant toute requête.
-Leur destination est fixée par la lib et publique : titulaire `egress.AUCUN`, aucune
-exception ne la sert. L'échange et le renouvellement du jeton Entra
+Le lien de stockage choisi par le fournisseur passe aussi par une session gardée : celle
+du client pour les enregistrements `aircall` et `allo` (la lib les télécharge sur
+l'adaptateur de la session du client), une session à part pour les pièces d'`inqom`
+(`download_document(session=)`, le jeton d'API n'y passe jamais).
+Leur destination est fixée par la lib ou choisie par le fournisseur, et publique :
+titulaire `egress.AUCUN`, aucune exception ne la sert.
+Depuis oto-core v1.272.0, la lib n'emploie une session fournie que si son adaptateur
+porte le marqueur `guarded_transport = True` (`oto.tools.common.url_guard.require_guarded`,
+sinon `PinRefused`) ; `AdaptateurEpingle` le porte. Sans session fournie, la lib passe par
+son propre transport épinglé (`pinned_session`), qui ne joint qu'une adresse publique
+mais ne connaît ni l'instance elle-même ni nos exceptions nommées.
+L'échange et le renouvellement du jeton Entra
 (`oto.tools.microsoft.auth`, `requests.post` au niveau module) restent hors session. Politique : celle de l'ORIGINE du credential,
 la même pour leur `check_url` précoce et leur session (ci-dessous). Les sessions
 gardées reprennent le magasin de certificats de l'environnement (`REQUESTS_CA_BUNDLE`,

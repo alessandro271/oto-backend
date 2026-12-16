@@ -134,6 +134,24 @@ def test_decrit_inscribes_a_consent_as_a_service_of_the_google_account(monkeypat
         _decrit("google_drive", help="h", href="https://drive.example.test", key_help="k", google_service="drive")
 
 
+def test_a_consent_holds_no_setting(monkeypatch):
+    """A consent has no record in the vault to hold a setting: a description that declares one is refused at mount
+    (so at import), and `settings_help` is refused at import."""
+    from oto_mcp.providers._model import _decrit
+    d = description_essai()
+    d["connector"]["settings"] = [{"name": "region", "label": "Region", "type": "choice", "choices": ["eu"]}]
+    assert "connector.settings with a consent (oauth2_user): no record in the vault holds a setting" in \
+        descriptions.refus_de_montage(d)
+    monkeypatch.setattr(descriptions, "charger", lambda nom: d)
+    with pytest.raises(descriptions.DescriptionNonServie, match="connector.settings with a consent"):
+        _decrit("essai", help="h", href="https://example.test", google_service="drive",
+                settings_help={"region": "the region"})
+    monkeypatch.setattr(descriptions, "charger", lambda nom: description_drive())
+    with pytest.raises(ValueError, match="no record to hold a setting"):
+        _decrit("google_drive", help="h", href="https://drive.example.test", google_service="drive",
+                settings_help={"region": "the region"})
+
+
 def test_a_key_connector_borrows_no_card(monkeypatch):
     from oto_mcp.providers._model import _decrit
     monkeypatch.setattr(descriptions, "charger", lambda nom: essai.description())
@@ -146,7 +164,7 @@ def test_a_key_connector_borrows_no_card(monkeypatch):
 def test_the_connectors_of_the_registry_that_borrow_a_card():
     """The consents inscribed, each on the card it borrows (`tests/test_decrits_carte_drive.py`)."""
     assert {c.name: c.google_service for c in providers.REGISTRY.values() if c.google_service} == {
-        "google_docs": "drive", "google_drive": "drive"}
+        "google_docs": "drive", "google_drive": "drive", "google_slides": "drive"}
 
 
 # --- what the reader refuses at mount -----------------------------------------------------------------------------

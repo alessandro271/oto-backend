@@ -37,7 +37,7 @@ POST_SPLIT = ("bigquery", "google_ads", "search_console")
 SERVICES = SPLIT + POST_SPLIT
 # Les connecteurs DÉCRITS qui empruntent la carte d'un service (`google_service`) : ils
 # empruntent le compte, mais ne sont pas une carte — aucun scope, aucun consentement à eux.
-EMPRUNTEURS = ("google_docs", "google_drive")
+EMPRUNTEURS = ("google_docs", "google_drive", "google_slides")
 EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 
 def _lu(state):

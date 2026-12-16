@@ -35,6 +35,9 @@ travail lancé).
 **Ce que le serveur ne peut pas garantir** : que le lecteur a voulu ce geste. Le clic est
 jugé par l'hôte (`docs/apps.md`, « Contrat de l'écran hôte ») ; le serveur garantit
 seulement que l'app seule n'obtient pas de jeton, et qu'un jeton ne sert qu'au geste résumé.
+Quand la version servie a été écrite par un autre que son auteur (`accord_exige`), il
+EXIGE en plus `confirmed: true`, que seul l'hôte pose après sa propre confirmation
+(`exiger_confirmation`, 403 `confirmation_required`, avant de brûler le jeton).
 
 **Les runs** : le statut et les dates des runs d'un agent DÉCLARÉ, que l'auteur et le
 lecteur voient tous deux (les mêmes que l'écran de l'agent montre au lecteur) ; l'erreur
@@ -53,7 +56,9 @@ touche : le geste reste jugé par la règle ci-dessous, aux droits du lecteur.
 l'org de l'appel.
 
 **La règle : droits d'une app = droits de son AUTEUR ∩ droits de son LECTEUR.**
-L'auteur (`apps.updated_by`, le dernier à avoir écrit l'app) choisit ce qu'elle
+L'auteur (`apps.updated_by` : le dernier à avoir écrit l'app EN atteignant tout ce
+qu'elle déclare — un éditeur sans ses tableaux écrit sans le devenir, `apps.py::
+_auteur_garde`) choisit ce qu'elle
 touche ; le lecteur l'ouvre avec ses propres droits. Sans la règle, quelqu'un qui peut
 éditer l'app sans lire un tableau le déclarerait et le ferait lire par la session d'un
 collègue. Chaque appel juge donc, sur le tableau DÉCLARÉ au manifeste :
@@ -83,28 +88,48 @@ stocké est déjà normalisé (`apps_manifeste.forme`) et ses tableaux sont des 
 
 **Session interactive seule** (`allow_api_token=False`) : aucun jeton `oto_`,
 délégation d'agent hébergé comprise — un agent n'est jamais le lecteur d'une app.
+
+**Le journal des lectures** (`app_reads`, `docs/apps.md` § Journal des lectures) : chaque
+lecture SERVIE — seule ou d'un lot — est notée pendant l'appel, en mémoire (`_LUES`), puis
+écrite APRÈS lui, hors de son emprunt au pool, en une requête (`_call_journalise`) : le
+chemin de lecture reste lecture seule et à un emprunt. Une écriture du journal qui
+échoue est journalisée (Sentry) ; la lecture est servie quand même.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import logging
 import secrets
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterator, Literal, Optional
 
 import psycopg
 from pydantic import BaseModel, Field
 
-from .. import client_trace, config, db, geste, ownership, roles, session_org
+from .. import client_trace, config, db, geste, images_connues, ownership, roles, session_org
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .apps_manifeste import DATES, lisible, org_de_l_app, tableau_de_l_org
+from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, lisible, org_de_l_app,
+                             tableau_de_l_org)
 from .registry import CAPABILITIES
+
+logger = logging.getLogger(__name__)
 
 APP_RTYPE = "app"
 MAX_ROWS = 200
+# Le total d'un `read_rows` d'app est BORNÉ (`page_rows(total_max=…)`) : une app pagine
+# en boucle, et chaque page recomptait le jeu entier — avec `q`, chaque ligne trouvée
+# coûte (19-22 s mesurés pour 1 243 lignes, `db.datastore_count_rows`). La borne glisse
+# avec la page (`offset + limit + 1`) : un lecteur séquentiel (`offset >= total`) ne
+# s'arrête jamais avant la fin. Sans `q`, elle reste au-dessus de ce que les modèles
+# d'app lisent en une fois depuis la 1re page (10 pages de 200) : `rows.length >= total`
+# n'y dit jamais « tout lu » à tort. Au-delà, `total_capped: true` le DIT.
+TOTAL_MAX_APP = 5000
+TOTAL_MAX_APP_RECHERCHE = 1000
 # Ce qu'une ligne porte toujours, en plus des champs déclarés : de quoi la désigner
 # et la dater.
 _META = frozenset({"_id", "_revision", "_created_at", "_updated_at"})
@@ -191,9 +216,20 @@ class AppCallInput(BaseModel):
     consent: Optional[str] = Field(
         default=None, description="write_cell, add_row, start_agent: the token "
         "`POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
+    # Posé par l'HÔTE seul, après avoir affiché `summary` dans son chrome et reçu la
+    # confirmation du lecteur — jamais recopié du message de l'app. Exigé quand le
+    # consentement a rendu `confirm: true` (`accord_exige`) ; hors de l'empreinte.
+    confirmed: bool = Field(
+        default=False, description="write_cell, add_row, start_agent: set by the HOST "
+        "only, after it showed the consent's `summary` in its own chrome and the viewer "
+        "confirmed there — never copied from the app's message. Required when the "
+        "consent answered `confirm: true`.")
     draft: bool = Field(
         default=False, description="The app's DRAFT is open, not its published version "
         "(its editors only): judged against the draft's manifest and its author.")
+    as_role: Optional[str] = Field(
+        default=None, description="See the app as one of the roles its manifest declares "
+        "(its editors only, to try what that role sees and does).")
     # Libres à l'entrée : une lecture mal formée est refusée DANS sa réponse, jamais en
     # refusant tout le lot (`_lecture_du_lot`).
     reads: Optional[list[dict]] = Field(
@@ -209,6 +245,8 @@ class AppBatchResult(BaseModel):
     ok: bool
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # Vrai quand `total` est la borne et pas le compte exact (`TOTAL_MAX_APP`).
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     status: Optional[int] = None
     code: Optional[str] = None
@@ -244,6 +282,9 @@ class AppFile(BaseModel):
 class AppCallOut(BaseModel):
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # read_rows : vrai quand `total` est la borne et pas le compte exact
+    # (`TOTAL_MAX_APP`) — il y a alors PLUS de lignes que `total`.
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     row: Optional[dict] = None
     # write_cell / add_row : vrai quand l'écriture est passée par l'accès que l'app PRÊTE
@@ -284,6 +325,34 @@ class AppConsentOut(BaseModel):
     # Le nombre de gestes que ce jeton couvre : toujours `GESTES_PAR_ACCORD` (1).
     gestures: int = GESTES_PAR_ACCORD
     summary: AppGestureSummary
+    # La version servie a été écrite par une autre personne que son auteur
+    # (`accord_exige`) : le clic dans l'app ne vaut PAS accord, l'hôte affiche
+    # `summary` dans son chrome et attend la confirmation du lecteur, puis appelle avec
+    # `confirmed: true` — sans lui, le serveur refuse le geste (`exiger_confirmation`).
+    confirm: bool = False
+
+
+def accord_exige(app: dict) -> bool:
+    """La version servie (ou l'aperçu du brouillon) a-t-elle été écrite par une autre
+    personne que son AUTEUR, celui dont les droits la bornent ? Un éditeur sans les
+    tableaux l'écrit sans en devenir l'auteur (`apps.py::_auteur_garde`) : son code tourne
+    chez des lecteurs qui ont ce qu'il n'a pas. Alors chaque geste (écriture vers un
+    tableau, entrée d'agent, dépôt) demande l'accord explicite du lecteur, avec ce qui
+    part affiché — jamais le seul clic dans l'app."""
+    return bool(app.get("edited_by")) and app["edited_by"] != app["updated_by"]
+
+
+def exiger_confirmation(app: dict, confirmed: bool) -> None:
+    """Le serveur EXIGE l'accord explicite quand `accord_exige` : sans `confirmed`, le
+    geste est refusé AVANT de brûler le jeton (refus par défaut). Jugé sur l'app telle
+    qu'elle est au moment de l'appel : une app réécrite par un autre entre l'émission du
+    jeton et son usage l'exige aussi, même si le consentement disait `confirm: false`."""
+    if accord_exige(app) and not confirmed:
+        raise AuthzDenied(
+            403, "confirmation_required",
+            "This app's live version was written by someone other than its author: "
+            "the host must show the consent's `summary` in its own chrome and, once the "
+            "viewer confirms there, send the gesture again with `confirmed: true`.")
 
 
 def _refus(status: int, code: str, msg: str) -> AuthzDenied:
@@ -299,7 +368,7 @@ def peut_cliquer(sub: str, app_id: int) -> bool:
 
 
 def _app_pour(ctx: ResolvedCtx, app_id: int, draft: bool = False,
-              geste_: bool = False) -> dict:
+              geste_: bool = False, as_role: Optional[str] = None) -> dict:
     from .. import org_suspension
 
     app = db.apps.get_for_call(int(app_id))
@@ -311,7 +380,7 @@ def _app_pour(ctx: ResolvedCtx, app_id: int, draft: bool = False,
     if draft:
         # L'APERÇU du brouillon (`docs/apps.md` § Brouillon et publication) : ses seuls
         # éditeurs l'ouvrent, et il se juge comme une app à part entière — SON
-        # manifeste, SON auteur (le dernier à l'avoir écrit) ∩ le lecteur. Un lecteur
+        # manifeste, SON auteur (`draft_by`, `apps.py::_auteur_garde`) ∩ le lecteur. Un lecteur
         # reçoit le même refus qu'il y ait un brouillon ou non.
         if not ownership.can_access(ctx.sub, APP_RTYPE, str(app["id"]), "write"):
             raise _refus(403, "draft_editors_only", "Only the app's editors open its draft.")
@@ -321,7 +390,7 @@ def _app_pour(ctx: ResolvedCtx, app_id: int, draft: bool = False,
         # Un aperçu de brouillon ne PRÊTE jamais (`_preteur`) : son manifeste n'est pas
         # celui qu'une personne a prêté.
         app = {**app, "manifest": brouillon["manifest"], "updated_by": brouillon["by"],
-               "_brouillon": True}
+               "edited_by": brouillon["edited_by"], "_brouillon": True}
     # Après le brouillon : un lecteur qui le demande reçoit le refus du brouillon, qu'il
     # en existe un ou non — jamais un indice.
     if geste_ and not peut_cliquer(ctx.sub, int(app["id"])):
@@ -330,15 +399,78 @@ def _app_pour(ctx: ResolvedCtx, app_id: int, draft: bool = False,
     if not app.get("updated_by"):
         raise _refus(403, "app_author_unknown",
                      "Nobody is known to have written this app, so it can't act for anyone.")
-    return app
+    return _au_role(ctx.sub, app, as_role)
+
+
+def _au_role(sub: str, app: dict, as_role: Optional[str]) -> dict:
+    """L'app vue par son lecteur : son manifeste RESSERRÉ au rôle qu'il tient
+    (`apps_roles.py`). Toute action lit `app["manifest"]` après ce point — le rôle
+    borne donc lectures, lot, agrégats, gestes, consentement, fichiers et runs sans
+    qu'aucune n'ait à le savoir. `as_role` : un éditeur essaie un rôle."""
+    from . import apps_roles
+
+    manifest = app.get("manifest") or {}
+    if as_role is not None:
+        if not ownership.can_access(sub, APP_RTYPE, str(app["id"]), "write"):
+            raise _refus(403, "as_role_editors_only",
+                         "Only the app's editors can see it as another role.")
+        if as_role not in (manifest.get("roles") or {}):
+            raise _refus(400, "unknown_role", f"This app declares no role “{as_role}”.")
+        # L'éditeur qui ESSAIE un rôle n'a pas de partage retenu : `$email` se résout
+        # sur SA propre adresse vérifiée, `$share` ne trouve rien (aucune ligne), et
+        # l'app ne lui ouvre aucun tableau.
+        choix = {"editeur": False, "role": as_role, "portees": [], "partages": []}
+    else:
+        choix = apps_roles.choix_du_lecteur(sub, app)
+    role = choix["role"]
+    # Le PÉRIMÈTRE DE LIGNES (`docs/apps.md` § Périmètre de lignes), résolu ICI une fois
+    # comme le rôle : `_lire`, `_geste` (donc le consentement) et `_droit_du_run` ne
+    # lisent que `app["row_scope"]`. Qui modifie l'app (hors `as_role`) n'en a aucun.
+    lignes = ({} if choix["editeur"] else apps_roles.lignes_du_lecteur(
+        manifest, role, choix["portees"], lambda: _email_verifie(sub)))
+    return {**app, "manifest": apps_roles.resserrer(manifest, role), "app_role": role,
+            "row_scope": lignes, "partages_retenus": choix["partages"]}
+
+
+def _email_verifie(sub: str) -> Optional[str]:
+    """L'adresse du lecteur que `$email` compare : celle de l'annuaire, et seulement
+    quand le jeton de CETTE requête la dit vérifiée (`email_verified`). Sans le claim
+    (jeton API, « voir en tant que », run d'agent) : None — aucune ligne."""
+    from ..api.base import email_verifie_de
+
+    if email_verifie_de(sub) is not True:
+        return None
+    e = (db.emails_by_subs([sub]) or {}).get(sub)
+    return e.strip() if isinstance(e, str) and "@" in e else None
+
+
+def _perimetre(app: dict, ns: str):
+    """Le périmètre de lignes du lecteur sur ce tableau : `(clauses, champs)` — None
+    s'il n'en a aucun ; `champs` = `{champ: valeur à poser}`, None quand le périmètre
+    ne se résout pas (aucune ligne, aucun geste)."""
+    from . import apps_roles
+
+    lignes = app.get("row_scope")
+    if lignes is None:
+        # Une app qui n'est pas passée par `_au_role` : aucun chemin servi n'en produit.
+        raise _refus(500, "row_scope_unresolved", "This app call wasn't judged for its viewer.")
+    if str(ns) not in lignes:
+        return None
+    p = lignes[str(ns)]
+    champs = None if p is apps_roles.RIEN else {c: spec["pose"] for c, spec in p.items()}
+    return apps_roles.clauses(p), champs
 
 
 def _table(app: dict, alias: Optional[str], viewer: str,
            want: str = "read") -> tuple[str, dict, Optional[str]]:
     """Le tableau DÉCLARÉ sous `alias`, et sous QUI il se lit ou s'écrit : `None` = le
-    lecteur, avec ses propres droits ; sinon la personne dont l'app PRÊTE l'accès
-    (`_preteur`), quand le lecteur n'en a pas. Ni l'un ni l'autre : refus nommé, qui dit
-    pourquoi l'app ne prête pas."""
+    lecteur, avec ses propres droits ou l'accès que CETTE app lui ouvre (`app_table_access`,
+    servi par la portée de l'appel, `_par_l_app`) ; sinon la personne dont l'app PRÊTE
+    l'accès (`_preteur`), quand le lecteur n'a ni l'un ni l'autre. Aucun : refus nommé,
+    qui dit pourquoi l'app ne prête pas. Dans tous les cas, le rôle et le périmètre de
+    lignes du lecteur bornent ce qui se lit et s'écrit (`_au_role`, `_perimetre`)."""
+    from ..datastore import par_l_app
+
     t = (app["manifest"].get("tables") or {}).get(alias or "")
     if not isinstance(t, dict) or not str(t.get("table") or "").isdigit():
         raise _refus(400, "undeclared_table", f"This app doesn't declare a table named “{alias}”.")
@@ -349,7 +481,10 @@ def _table(app: dict, alias: Optional[str], viewer: str,
     if not ownership.can_access(app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
         raise _refus(403, "app_author_lost_access",
                      f"This app's author can no longer {want} table {ns}: the app can't either.")
-    if ownership.can_access(viewer, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+    if _le_lecteur_peut(viewer, ns, want):
+        return ns, t, None
+    par_app = par_l_app.droit(viewer, ns)
+    if par_app == "write" or (par_app == "read" and want == "read"):
         return ns, t, None
     preteur, raison = _preteur(app, ns, t, want)
     if preteur is None:
@@ -358,6 +493,28 @@ def _table(app: dict, alias: Optional[str], viewer: str,
                      f"lend access to it: {raison}. Ask the app's owner to share the table "
                      "with you, or to lend their access to this app.")
     return ns, t, preteur
+
+
+def _le_lecteur_peut(viewer: str, ns: str, want: str) -> bool:
+    """Le lecteur peut-il `want` ce tableau AVEC SES PROPRES DROITS — jugé comme le store
+    le jugera ensuite (`_sous` lui garde son contexte et son org de consultation), ni
+    plus large ni plus étroit :
+
+    - **écrire** : le store exige `ownership.can_access(…, "write")` (`DatastorePg.
+      _trouver` avec `write=True`) — le même juge qu'ici ;
+    - **lire** : le store ne juge pas par `can_access` mais par sa RÉSOLUTION dans l'org
+      consultée (`_active_scope` → `db.resolve_datastore_ns`). Elle sert aussi un
+      tableau reçu en partage par une équipe que l'admin de l'org voit sans en être
+      membre (toutes les équipes de l'org), ou par l'org que consulte un superadmin.
+      `can_access` ne suit pas cette escalade pour un PARTAGE (`_best_grant` : les
+      appartenances réelles seules) : un lecteur que le store servait recevait
+      `app_author_not_lending`. À son refus, le store tranche donc la lecture."""
+    if ownership.can_access(viewer, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+        return True
+    if want != "read":
+        return False
+    from ..datastore.core import make_store
+    return make_store(viewer).peut_lire(ns)
 
 
 def prets_permis(org_id: Optional[int]) -> bool:
@@ -502,6 +659,9 @@ def _empreinte(inp: AppCallInput) -> str:
     corps = {k: getattr(inp, k) for k in ("action", "table", "agent", "row_id", "field",
                                            "value", "expected_revision", "values", "input",
                                            "files", "file")}
+    if inp.as_role is not None:
+        # Un jeton émis sous un rôle essayé ne se brûle que sous ce rôle.
+        corps["as_role"] = inp.as_role
     if inp.draft:
         # Un jeton émis pour l'aperçu du brouillon ne se brûle pas sur l'app publiée
         # (ni l'inverse) : leurs manifestes et leurs auteurs diffèrent. Absente quand
@@ -531,6 +691,107 @@ def _resume(app: dict, action: str, target: dict, content: dict, text: str) -> d
             "target": target, "content": content, "text": text}
 
 
+def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
+                       field: Optional[str], preteur: Optional[str]) -> None:
+    """`write_cell` sur un tableau au périmètre de lignes : la ligne visée doit en être,
+    lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
+    `_id`), jamais comparée ici — couches et types se lisent comme à la lecture. Sinon
+    le refus d'une ligne qui n'existe pas (404 `row_not_found`) : rien ne dit qu'elle
+    existe chez un autre. Jugé AVANT l'écriture, donc avant le 409 de révision qui
+    citerait la révision du voisin. La révision attendue tient le reste : une ligne
+    sortie du périmètre entre ce contrôle et l'écriture a changé de révision. Cherchée
+    sous les droits mêmes de l'écriture (`_sous`) : ceux du lecteur, ou ceux que l'app
+    prête — le périmètre, lui, reste celui du lecteur."""
+    from .datastore import rows as R
+
+    p = _perimetre(app, ns)
+    if p is None:
+        return
+    clauses, champs = p
+    if champs is not None and field in champs:
+        raise _refus(403, "row_scope_field",
+                     f"“{field}” places a row in your scope: it can't be changed here.")
+    with _sous(ctx, app, preteur) as qui:
+        trouve = R._list_rows(qui, R.ListRowsInput(
+            datastore=ns, limit=1, fields=["_id"],
+            filters=json.dumps(clauses + [{"field": "_id", "op": "eq", "value": str(row_id)}])))
+    if not trouve.get("rows"):
+        raise AuthzDenied(404, "row_not_found")
+
+
+def _cle_du_tableau(ns: str) -> Optional[str]:
+    """La clé métier DÉCLARÉE du tableau, lue sur son schéma VIVANT (elle peut être posée
+    ou changée après l'écriture du manifeste) — jamais par les droits du lecteur : c'est
+    le serveur qui juge."""
+    ligne = db.get_datastore_by_id(int(ns))
+    k = ((ligne or {}).get("schema") or {}).get("key")
+    return k if isinstance(k, str) and k else None
+
+
+def _cle_hors_perimetre(app: dict, ns: str, champs: set) -> None:
+    """Un lecteur au PÉRIMÈTRE DE LIGNES ne choisit pas la clé métier du tableau : elle est
+    unique sur TOUT le tableau, et le refus d'une clé déjà portée (« existe déjà ») lui
+    dirait qu'une ligne hors de son périmètre la porte. Refusé sans regarder les données
+    — le refus est le même que la clé soit libre ou non. Sauf si son périmètre IMPOSE
+    cette colonne (sa valeur, pas son choix). Ajouter sans la clé reste permis : la
+    ligne naît sans clé, non rapprochable."""
+    p = _perimetre(app, ns)
+    if p is None:
+        return
+    cle = _cle_du_tableau(ns)
+    if cle is None or cle not in champs:
+        return
+    if p[1] is not None and cle in p[1]:
+        return
+    raise _refus(403, "row_scope_key",
+                 f"“{cle}” is this table's unique key: it can't be chosen from your "
+                 "scope. Leave it out.")
+
+
+def _ligne_en_place_lisible(ctx: ResolvedCtx, app: dict, alias: Optional[str],
+                            details: Any) -> bool:
+    """La ligne que nomme le 409 `business_key_exists` d'un ajout, ce lecteur la
+    lirait-il par CETTE app — jugé comme `_lire` le jugerait : le tableau déclaré en
+    lecture pour lui (`_table`, sous ses droits, l'accès par l'app ou le prêt), la
+    colonne clé parmi les champs que son rôle lui ouvre (`lisible`), la ligne dans son
+    périmètre (mêmes clauses + `_id`, comme `_dans_le_perimetre`). Tout doute — refus
+    nommé, détails sans ligne — rend False : le refus reste neutre."""
+    from .datastore import rows as R
+
+    d = details if isinstance(details, dict) else {}
+    row_id, cle = d.get("id"), d.get("key")
+    if not row_id or not isinstance(cle, str) or not cle:
+        return False
+    try:
+        ns, t, preteur = _table(app, alias, ctx.sub)
+        if not lisible(t, cle):
+            return False
+        p = _perimetre(app, ns)
+        clauses = [] if p is None else p[0]
+        with _sous(ctx, app, preteur) as qui:
+            trouve = R._list_rows(qui, R.ListRowsInput(
+                datastore=ns, limit=1, fields=["_id"],
+                filters=json.dumps(clauses + [{"field": "_id", "op": "eq",
+                                               "value": str(row_id)}])))
+    except AuthzDenied:
+        return False
+    return bool(trouve.get("rows"))
+
+
+def _ajout_neutre(ctx: ResolvedCtx, app: dict, alias: Optional[str],
+                  e: AuthzDenied) -> AuthzDenied:
+    """Le 409 `business_key_exists` d'un ajout NOMME la ligne en place (`id`, `details`).
+    Servi tel quel à qui la lit par l'app (l'auteur, un lecteur sans rôle ni périmètre
+    qui la borne) : il ne livre rien qu'il ne voie déjà, et son app peut désigner la
+    ligne pour la modifier. Servi à qui ne la lirait pas — son rôle, son périmètre ou
+    ses champs la lui cachent —, il livrerait l'identifiant d'une ligne qu'il ne voit
+    pas : ramené à un 409 `row_conflict`, sans rien de la ligne."""
+    if e.code != "business_key_exists" or _ligne_en_place_lisible(ctx, app, alias, e.details):
+        return e
+    return AuthzDenied(409, "row_conflict",
+                       "This row can't be added: it collides with an existing row.")
+
+
 def _comme(preteur: Optional[str]) -> str:
     """Sous quels droits un geste écrit, tel que le résumé de l'hôte le dit."""
     return ("with the access this app lends (recorded as your change)" if preteur
@@ -549,7 +810,15 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         allowed = (t.get("set") or {}).get(inp.field or "")
         if not allowed:
             raise _refus(403, "undeclared_write", f"This app may not change “{inp.field}”.")
-        if inp.value not in allowed:
+        if allowed == TEXTE_LIBRE:
+            # Texte libre : toute chaîne, bornée ; le vide efface. Le format déclaré
+            # du champ (email, url…) reste jugé par l'écriture elle-même.
+            if not isinstance(inp.value, str):
+                raise _refus(400, "value_required", f"Give a text for {inp.field}.")
+            if len(inp.value) > MAX_TEXTE_LIBRE:
+                raise _refus(400, "value_too_long",
+                             f"{inp.field} takes at most {MAX_TEXTE_LIBRE} characters.")
+        elif inp.value not in allowed:
             raise _refus(403, "undeclared_value",
                          f"“{inp.value}” isn't a value this app may set {inp.field} to.")
         if not inp.row_id or not inp.expected_revision:
@@ -557,6 +826,8 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             # ce qu'un autre a changé depuis.
             raise _refus(400, "revision_required",
                          "An app's write names the row's `_revision` as it was shown.")
+        _cle_hors_perimetre(app, ns, {inp.field} if inp.field else set())
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, inp.field, preteur)
 
         def faire(_consent_id: int) -> dict:
             with _sous(ctx, app, preteur) as qui:
@@ -577,15 +848,33 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         cols = t.get("add") or []
         if not cols:
             raise _refus(403, "undeclared_write", "This app may not add rows to this table.")
-        extra = sorted(k for k in values if k not in cols)
+        p = _perimetre(app, ns)
+        imposes = {} if p is None else p[1]
+        if imposes is None:
+            raise _refus(403, "row_scope_unresolved",
+                         "Your rows in this table can't be told apart (no value set on "
+                         "your share, or no verified email): you can't add one.")
+        # Les champs du périmètre ne se choisissent pas : la valeur du lecteur les
+        # REMPLACE, déclarés ou non dans `add` — sa ligne naît dans son périmètre.
+        extra = sorted(k for k in values if k not in cols and k not in imposes)
         if extra:
             raise _refus(403, "undeclared_write", f"This app may not fill: {', '.join(extra)}.")
         if not values:
             raise _refus(400, "empty_row", "The new row is empty.")
+        _cle_hors_perimetre(app, ns, set(values))
+        values = {**values, **imposes}
 
         def faire(_consent_id: int) -> dict:
+            refus = None
             with _sous(ctx, app, preteur) as qui:
-                row = R._append_row(qui, R.AppendRowInput(datastore=ns, row=values))
+                try:
+                    row = R._append_row(qui, R.AppendRowInput(datastore=ns, row=values))
+                except AuthzDenied as e:
+                    refus = e
+            if refus is not None:
+                # Jugé HORS du contexte de l'écriture : la ligne en place se cherche sous
+                # les droits de LECTURE du lecteur, qui peuvent différer (prêt, accès par l'app).
+                raise _ajout_neutre(ctx, app, inp.table, refus) from None
             return {"row": _projeter(t, row), "through_app": preteur is not None}
         return faire, _resume(
             app, inp.action, {"table": inp.table, "table_id": ns}, {"row": values},
@@ -744,7 +1033,8 @@ def _remis_a_l_agent(app: dict, fichiers: list[dict], handoff: Optional[str]) ->
 
 
 def deposer(ctx: ResolvedCtx, app_id: int, consent: Optional[str], name: str,
-            declared_type: Optional[str], data: bytes, draft: bool = False) -> dict:
+            declared_type: Optional[str], data: bytes, draft: bool = False,
+            confirmed: bool = False) -> dict:
     """Le dépôt d'un fichier dans une app (`POST /api/me/apps/{app_id}/files`) : tout le
     jugement est ICI, la route n'adapte que le multipart. L'annonce (nom, taille, type
     déclaré) est ce que le consentement a signé ; les octets reçus doivent y répondre,
@@ -759,6 +1049,7 @@ def deposer(ctx: ResolvedCtx, app_id: int, consent: Optional[str], name: str,
         raise _refus(403, "consent_required",
                      "This gesture needs the viewer's consent: ask "
                      "`POST /api/me/apps/{app_id}/consent` with action upload_file first.")
+    exiger_confirmation(app, confirmed)
     g = geste.courant()
     if db.apps.consent_burn(int(app["id"]), ctx.sub, "upload_file", _empreinte(inp),
                             _hash_jeton(consent), g.geste_id if g else None) is None:
@@ -894,14 +1185,15 @@ def _consent(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
         raise AuthzDenied(400, "consent_not_needed", f"`{inp.action}` doesn't take a consent.")
     if inp.reads is not None:
         raise AuthzDenied(400, "invalid_batch", "A consent is for one gesture: no `reads`.")
-    app = _app_pour(ctx, inp.app_id, inp.draft, geste_=True)
-    _, resume = _geste(ctx, app, inp)
+    app = _app_pour(ctx, inp.app_id, inp.draft, geste_=True, as_role=inp.as_role)
+    with _par_l_app(ctx.sub, app):
+        _, resume = _geste(ctx, app, inp)
     jeton = secrets.token_urlsafe(32)
     ttl = CONSENT_TTL_UPLOAD if inp.action == "upload_file" else CONSENT_TTL
     db.apps.consent_issue(int(app["id"]), ctx.sub, inp.action, _empreinte(inp),
                           _hash_jeton(jeton), ttl)
     return {"consent": jeton, "expires_in": ttl, "gestures": GESTES_PAR_ACCORD,
-            "summary": resume}
+            "summary": resume, "confirm": accord_exige(app)}
 
 
 # Les lectures de tableau d'une app ouverte : UN emprunt au pool pour tout l'appel
@@ -916,15 +1208,92 @@ def _consent(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
 _LECTURES_D_UN_EMPRUNT = frozenset({"read_rows", "read_aggregate"})
 
 
+# Les lectures SERVIES de l'appel en cours, notées par `_noter_lu` et écrites au journal
+# par `_call_journalise` une fois l'appel rendu. None hors de lui : rien n'est noté.
+_LUES: ContextVar[Optional[list]] = ContextVar("lectures_d_app", default=None)
+
+
+def _noter_lu(app: dict, alias: Optional[str], action: str, out: dict, portee) -> None:
+    lues = _LUES.get()
+    if lues is None:
+        return
+    t = (app["manifest"].get("tables") or {}).get(alias) or {}
+    ns = str(t.get("table") or "")
+    if not ns.isdigit():
+        return
+    lues.append((int(ns), "app" if ns in portee.servis else "own",
+                 action == "read_rows", len(out.get("rows") or ())))
+
+
+def _call_journalise(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
+    """Le handler de la route : l'appel (`_call`), PUIS le journal de ce qu'il a servi —
+    hors de son emprunt au pool, qui reste en lecture seule. Un appel refusé n'a rien
+    servi (une lecture seule refusée lève ; les refus d'un lot ne sont pas notés)."""
+    lues: list = []
+    jeton = _LUES.set(lues)
+    try:
+        out = _call(ctx, inp)
+    finally:
+        _LUES.reset(jeton)
+    if lues:
+        _journaliser(int(inp.app_id), ctx.sub, lues)
+    return out
+
+
+def _journaliser(app_id: int, sub: str, lues: list) -> None:
+    """Somme par `(tableau, accès)` — deux lectures d'un même tableau dans un lot font
+    UNE ligne de la requête — et l'écrit. Jamais un refus de la lecture déjà servie."""
+    sommes: dict[tuple, list] = {}
+    for ns, acces, lignes_lues, n in lues:
+        c = sommes.setdefault((ns, acces), [0, 0, 0])
+        c[0 if lignes_lues else 1] += 1
+        c[2] += n
+    try:
+        db.apps.note_reads(app_id, sub, [(ns, acc, *c) for (ns, acc), c in sommes.items()])
+    except Exception:
+        logger.error("journal des lectures d'app : écriture en échec (app %s), la lecture "
+                     "est servie sans être notée", app_id, exc_info=True)
+
+
+def _noter_run(sub: str, ns: str) -> None:
+    """Un RUN lancé depuis une app vient d'ouvrir ce tableau par l'accès de l'app
+    (`par_l_app.servi`, hors portée d'appel) : une ouverture de plus au journal, sous
+    l'app et le lanceur (`access = 'run'`, sans compte de lignes — le run lit par les
+    outils de tableau). Jamais dans une portée de connexion partagée : une lecture
+    groupée (`reuse_connection`) reste lecture seule, une transaction d'écriture ne
+    s'alourdit pas du journal — l'ouverture n'est alors pas notée, et le dit."""
+    from .. import verrou_org
+
+    v = verrou_org.travail_de_la_requete()
+    if v is None or v.job_id is None or v.sub != sub:
+        return
+    if db.connexion_partagee():
+        logger.warning("journal des lectures d'app : ouverture du tableau %s par un run "
+                       "non notée (connexion partagée)", ns)
+        return
+    try:
+        app_id = db.apps.app_of_run(int(v.job_id), sub)
+        if app_id is not None:
+            db.apps.note_reads(int(app_id), sub, [(int(ns), "run", 1, 0, 0)])
+    except Exception:
+        logger.error("journal des lectures d'app : ouverture par un run non notée "
+                     "(tableau %s)", ns, exc_info=True)
+
+
 def _call(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
-    if inp.action == "batch":
-        return _lot(ctx, inp)
-    if inp.reads is not None:
-        raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
-    if inp.action in _LECTURES_D_UN_EMPRUNT:
-        with db.reuse_connection():
-            return _appel(ctx, inp)
-    return _appel(ctx, inp)
+    """L'appel d'une app ouverte, tout entier sous `images_connues.geste_d_app` : ce que
+    la page écrit (`add_row`, `write_cell`) n'apprend aucune adresse d'image — sinon elle
+    écrirait une ligne puis afficherait l'image qu'elle y a composée
+    (`oto_mcp/images_connues.py`)."""
+    with images_connues.geste_d_app():
+        if inp.action == "batch":
+            return _lot(ctx, inp)
+        if inp.reads is not None:
+            raise AuthzDenied(400, "invalid_batch", "`reads` goes with `action: \"batch\"` only.")
+        if inp.action in _LECTURES_D_UN_EMPRUNT:
+            with db.reuse_connection():
+                return _appel(ctx, inp)
+        return _appel(ctx, inp)
 
 
 def _lot(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
@@ -938,7 +1307,7 @@ def _lot(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
               if getattr(inp, k) is not None]
     if inp.options or autres:
         raise AuthzDenied(400, "invalid_batch",
-                     "A batch carries only `reads` (and `draft`): each read names its own "
+                     "A batch carries only `reads` (and `draft`, `as_role`): each read names its own "
                      f"table and options (not {', '.join(autres or ['options'])}).")
     if not reads:
         raise AuthzDenied(400, "invalid_batch", "A batch needs `reads`, a non-empty list.")
@@ -954,25 +1323,27 @@ def _lot(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
         raise AuthzDenied(400, "invalid_batch", "Two reads of a batch share an `id`.")
     _debiter(len(reads) - 1)
     with db.reuse_connection():
-        app = _app_pour(ctx, inp.app_id, inp.draft)
+        app = _app_pour(ctx, inp.app_id, inp.draft, as_role=inp.as_role)
         results = []
-        for r in reads:
-            try:
-                lu = _lecture_du_lot(inp, r)
-                out = _lire(ctx, app, lu.action, lu.table, lu.options or {})
-                results.append({"id": r["id"], "ok": True, **out})
-            except AuthzDenied as d:
-                results.append({"id": r["id"], "ok": False, "status": d.status,
-                                "code": d.code, "detail": d.message or None,
-                                **({"details": d.details} if d.details else {})})
-            except psycopg.errors.QueryCanceled:
-                # La borne `statement_timeout` du pool a coupé CETTE lecture : l'emprunt
-                # est en autocommit (`reuse_connection`), donc seule elle échoue, et
-                # les suivantes restent servies sur la même connexion.
-                results.append({"id": r["id"], "ok": False, "status": 503,
-                                "code": READ_TIMEOUT,
-                                "detail": "This read took too long and was stopped: "
-                                          "narrow it (filter, limit) or retry it alone."})
+        with _par_l_app(ctx.sub, app) as portee:
+            for r in reads:
+                try:
+                    lu = _lecture_du_lot(inp, r)
+                    out = _lire(ctx, app, lu.action, lu.table, lu.options or {})
+                    _noter_lu(app, lu.table, lu.action, out, portee)
+                    results.append({"id": r["id"], "ok": True, **out})
+                except AuthzDenied as d:
+                    results.append({"id": r["id"], "ok": False, "status": d.status,
+                                    "code": d.code, "detail": d.message or None,
+                                    **({"details": d.details} if d.details else {})})
+                except psycopg.errors.QueryCanceled:
+                    # La borne `statement_timeout` du pool a coupé CETTE lecture : l'emprunt
+                    # est en autocommit (`reuse_connection`), donc seule elle échoue, et
+                    # les suivantes restent servies sur la même connexion.
+                    results.append({"id": r["id"], "ok": False, "status": 503,
+                                    "code": READ_TIMEOUT,
+                                    "detail": "This read took too long and was stopped: "
+                                              "narrow it (filter, limit) or retry it alone."})
     return {"results": results}
 
 
@@ -1019,7 +1390,118 @@ def _debiter(n: int) -> None:
 
 
 def _appel(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
-    app = _app_pour(ctx, inp.app_id, inp.draft, geste_=inp.action in GESTES)
+    app = _app_pour(ctx, inp.app_id, inp.draft, geste_=inp.action in GESTES,
+                    as_role=inp.as_role)
+    with _par_l_app(ctx.sub, app) as portee:
+        out = _appel_de(ctx, inp, app)
+        if inp.action in _LECTURES_D_UN_EMPRUNT:
+            _noter_lu(app, inp.table, inp.action, out, portee)
+        if (inp.action in GESTES and isinstance(out, dict) and inp.table
+                and str(((app["manifest"].get("tables") or {}).get(inp.table) or {})
+                        .get("table")) in portee.servis):
+            # Écrit par l'accès de l'app : le lecteur n'atteint pas ce tableau par ses
+            # routes — l'hôte ne propose pas de défaire par elles.
+            out = {**out, "through_app": True}
+        return out
+
+
+def _ouvre_par_l_app(sub: str, app: dict) -> bool:
+    """L'app peut-elle ouvrir un tableau à `sub` : il en tient un partage RETENU
+    (`apps_roles.choix_du_lecteur`, celui qui donne son rôle et son périmètre) et il ne
+    la modifie pas. Un éditeur n'est borné ni par un rôle ni par un périmètre : l'app
+    ne lui ouvre rien, il lit par ses propres partages (`docs/apps.md` § Accès par
+    l'app)."""
+    return bool(app.get("partages_retenus")) and not ownership.can_access(
+        sub, APP_RTYPE, str(app["id"]), "write")
+
+
+def _par_l_app(sub: str, app: dict):
+    """La portée de l'accès PAR L'APP (`datastore/par_l_app.py`) pour cet appel : les
+    seuls tableaux du manifeste resserré au rôle du lecteur, au droit que tient par
+    CETTE app (`app_table_access`, tant qu'il est un partage vivant de l'app) l'un des
+    partages RETENUS pour son rôle et son périmètre (`_ouvre_par_l_app`) — en écriture
+    seulement si l'app y écrit (`set` ou `add`). Lu une fois par tableau et par appel."""
+    from ..datastore import par_l_app
+
+    tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()
+              if isinstance(t, dict)}
+    vus: dict[str, Optional[str]] = {}
+    ouvre: list[bool] = []
+
+    def droit(ns: str) -> Optional[str]:
+        # Paresseux : un appel que le lecteur sert seul ne lit rien de plus.
+        if ns not in tables:
+            return None
+        if not ouvre:
+            ouvre.append(_ouvre_par_l_app(sub, app))
+        if not ouvre[0]:
+            return None
+        if ns not in vus:
+            d = db.apps.through_app_access(int(app["id"]), int(ns),
+                                           app["partages_retenus"])
+            # Le manifeste et ses rôles sont la SEULE frontière d'un lecteur par l'app :
+            # elle ne vaut que tant que leur auteur (le dernier à les avoir écrits,
+            # `updated_by`, ou `draft_by` pour l'aperçu) peut PARTAGER ce tableau. Un
+            # éditeur qui ne le peut pas et réécrit l'app (un champ de plus, un rôle
+            # élargi) en devient l'auteur : l'accès par l'app s'éteint, il ne s'élargit pas.
+            if d is not None and not ownership.can_govern(
+                    app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, ns):
+                d = None
+            t = tables[ns]
+            if d == "write" and not (t.get("set") or t.get("add")):
+                d = "read"
+            vus[ns] = d
+        return vus[ns]
+
+    return par_l_app.portee(par_l_app.Portee(sub, droit))
+
+
+def _droit_du_run(sub: str, ns: str) -> Optional[str]:
+    """L'accès par l'app d'un RUN : l'agent qu'un lecteur a lancé DEPUIS une app
+    (consentement `start_agent` brûlé sur ce travail, `app_consents.job_id`) lit, le
+    temps de son run, ce que ce lecteur lit par CETTE app — jugé à chaque fois comme
+    l'appel le jugerait (partage vivant de l'app, rôle, auteur qui peut partager le
+    tableau). Trois bornes de plus, parce que l'agent lit par les outils de tableau,
+    qui ne projettent ni ne filtrent : LECTURE seule (une écriture d'agent ne passerait
+    pas par `set` / `add`), seulement d'un tableau que le rôle ouvre ENTIER (sans liste
+    de champs) — sinon l'agent verrait des champs que son lanceur ne voit pas —, et
+    JAMAIS d'un tableau où le lanceur a un périmètre de lignes (il verrait les lignes
+    des autres). Comme l'appel aussi (`_app_pour`, `_table`) : l'org de l'app n'est pas
+    suspendue, et le tableau vit toujours dans cette org (un tableau transféré ailleurs
+    ne se lit plus par elle)."""
+    from .. import org_suspension, verrou_org
+
+    v = verrou_org.travail_de_la_requete()
+    if v is None or v.job_id is None or v.sub != sub:
+        return None
+    app_id = db.apps.app_of_run(int(v.job_id), sub)
+    if app_id is None:
+        return None
+    app = db.apps.get_for_call(int(app_id))
+    if (app is None or app.get("archived_at") is not None or not app.get("updated_by")
+            or not ownership.can_access(sub, APP_RTYPE, str(app_id), "read")):
+        return None
+    org = org_de_l_app(app)
+    if org_suspension.etat(org) is not None or not tableau_de_l_org(str(ns), org):
+        return None
+    app = _au_role(sub, app, None)
+    if not _ouvre_par_l_app(sub, app):
+        return None
+    t = next((t for t in (app["manifest"].get("tables") or {}).values()
+              if isinstance(t, dict) and str(t.get("table")) == str(ns)), None)
+    if t is None or t.get("fields") is not None:
+        return None
+    if str(ns) in app["row_scope"]:
+        # Un tableau au périmètre de lignes ne s'hérite PAS : l'agent lit par les outils
+        # de tableau, qui ne posent pas ce filtre — il verrait les lignes du voisin.
+        return None
+    if not ownership.can_govern(app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, str(ns)):
+        return None
+    d = db.apps.through_app_access(int(app_id), int(ns), app["partages_retenus"])
+    return "read" if d else None
+
+
+def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
     o = inp.options or {}
 
     if inp.action == "upload_file":
@@ -1033,6 +1515,8 @@ def _appel(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
             raise _refus(403, "consent_required",
                          "This gesture needs the viewer's consent: ask "
                          "`POST /api/me/apps/{app_id}/consent` with the same body.")
+        # Avant de brûler : refusé, le jeton reste, l'hôte le renvoie après l'accord.
+        exiger_confirmation(app, inp.confirmed)
         g = geste.courant()
         consent_id = db.apps.consent_burn(int(app["id"]), ctx.sub, inp.action,
                                           _empreinte(inp), _hash_jeton(inp.consent),
@@ -1100,6 +1584,13 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
     from .datastore import rows as R
 
     ns, t, preteur = _table(app, alias, ctx.sub)
+    # Le périmètre de lignes du lecteur part dans `filters` — la forme riche, en ET avec
+    # le `filter` de l'app (`_filter_clauses`) et avec la recherche `q` (`_ds_where`) :
+    # aucun argument de l'app ne le remplace, ni ne l'élargit. Il se résout sur le
+    # LECTEUR (`_au_role`), et vaut aussi quand l'app lit avec les droits qu'elle prête
+    # (`_sous`) : le prêt change qui lit, jamais quelles lignes.
+    p = _perimetre(app, ns)
+    portee = json.dumps(p[0]) if p is not None else None
 
     if action == "read_rows":
         order_by = o.get("order_by")
@@ -1115,17 +1606,23 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         # jetée ensuite par `_projeter`. Les métadonnées que l'hôte relit (`_revision`
         # pour écrire contre la version montrée, les dates) sont demandées avec.
         champs = t.get("fields")
+        limit = min(max(_entier(o, "limit", 50), 1), MAX_ROWS)
+        offset = max(_entier(o, "offset", 0), 0)
+        q = q if isinstance(q, str) and q else None
+        borne = TOTAL_MAX_APP_RECHERCHE if q else TOTAL_MAX_APP
         entree = R.ListRowsInput(
-            datastore=ns, limit=min(max(_entier(o, "limit", 50), 1), MAX_ROWS),
+            datastore=ns, limit=limit,
             fields=(None if champs is None
                     else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
-            offset=max(_entier(o, "offset", 0), 0), order_by=order_by,
+            offset=offset, order_by=order_by,
             order_dir="asc" if o.get("order_dir") == "asc" else "desc",
-            q=q if isinstance(q, str) and q else None, filter=_filtre(t, o.get("filter")))
+            q=q, filter=_filtre(t, o.get("filter")),
+            filters=portee, total_max=max(borne, offset + limit + 1))
         with _sous(ctx, app, preteur) as qui:
             page = R._list_rows(qui, entree)
         return {"rows": [_projeter(t, r) for r in page.get("rows") or []],
-                "total": page.get("total")}
+                "total": page.get("total"),
+                "total_capped": bool(page.get("total_capped"))}
 
     # read_aggregate
     group_by = o.get("group_by")
@@ -1145,7 +1642,7 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         propres.append({"op": m["op"], **({"field": m["field"]} if m.get("field") else {}),
                         "label": m.get("label") if isinstance(m.get("label"), str) else f"m{i}"})
     entree = R.AggregateInput(datastore=ns, group_by=group_by, metrics=json.dumps(propres),
-                              filter=_filtre(t, o.get("filter")))
+                              filter=_filtre(t, o.get("filter")), filters=portee)
     with _sous(ctx, app, preteur) as qui:
         out = R._aggregate(qui, entree)
     return {"groups": out.get("groups") or []}
@@ -1153,7 +1650,7 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
 
 CAPABILITIES += [
     Capability(
-        key="me.app.call", handler=_call, Input=AppCallInput, Output=AppCallOut,
+        key="me.app.call", handler=_call_journalise, Input=AppCallInput, Output=AppCallOut,
         authz=ORG_MEMBER,
         description=(
             "What an open app asks, relayed by the front on behalf of its viewer: read "
@@ -1166,7 +1663,8 @@ CAPABILITIES += [
             "op=act_as`: tables declared with a field list, never agents), on "
             "tables and agents of the app's organization. Writing and "
             "starting need the Use role (or Edit/Manage) and `consent`, from "
-            "`POST /api/me/apps/{app_id}/consent`. "
+            "`POST /api/me/apps/{app_id}/consent` — plus `confirmed: true`, set by the "
+            "host after the viewer confirmed, when that consent answered `confirm: true`. "
             "Interactive sessions only (no API token)."
         ),
         mcp=None,
@@ -1188,6 +1686,11 @@ CAPABILITIES += [
                           "un geste (write_cell, add_row, start_agent) par qui ne tient "
                           "que View (`viewer`) : il faut Use (`contributor`), Edit ou "
                           "Manage"),
+            DeclaredError(403, "confirmation_required",
+                          "un geste sur une app dont la version servie a été écrite par "
+                          "un autre que son auteur, sans `confirmed: true` : l'hôte "
+                          "affiche le résumé, puis renvoie le geste après l'accord du "
+                          "lecteur (le jeton n'est pas brûlé)"),
             DeclaredError(429, "rate_limited",
                           "batch : les lectures du lot dépassent ce qui reste du débit par "
                           "jeton de la route (240/min), chaque lecture comptant un appel"),
@@ -1204,7 +1707,10 @@ CAPABILITIES += [
             "those arguments only — and `summary`, built by the server: the action, its "
             "target and the content it writes. The host MUST show the summary in its "
             "own chrome and use the token only after the viewer confirms there; a click "
-            "in the app approves nothing. Needs the Use role (or Edit/Manage): View "
+            "in the app approves nothing. When `confirm` is true (the live version was "
+            "written by someone other than its author), the call or upload is refused "
+            "unless the host sends `confirmed: true` after that confirmation. Needs the "
+            "Use role (or Edit/Manage): View "
             "only reads. Interactive sessions only (no API token), "
             "from an origin this instance declares — never `null`, never a frame."
         ),
@@ -1227,3 +1733,11 @@ CAPABILITIES += [
         ),
     ),
 ]
+
+
+def _enregistrer() -> None:
+    from ..datastore import par_l_app
+    par_l_app.enregistrer_run(_droit_du_run, _noter_run)
+
+
+_enregistrer()

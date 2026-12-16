@@ -102,6 +102,31 @@ def get_run_head(run_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def run_connu(run_id: str) -> bool:
+    """Ce `run_id` désigne-t-il un run ? L'index (`runs`), le FAIT d'ouverture au journal
+    (`tool_calls.tool = 'run_start'`), OU une ligne qu'il TIENT (`claimed_run`).
+
+    L'index est posé best-effort par `run_start` MCP (`tools/guide_run._persist_open`) :
+    un run ouvert dont l'index a raté reste un run, et c'est le fait qui le dit (« le run
+    est ses faits, pas sa ligne d'index »). La face REST pose les deux
+    (`capabilities/run_thread._ouvrir`). Le BAIL aussi est un fait : `data_claim_next`
+    exige un `_run_id`, pas un run ouvert, et `run_finish` est le chemin de libération
+    de ce qu'il tient (#317, #613) — refuser sa clôture laisserait la ligne réservée
+    jusqu'à l'échéance. Trois prédicats indexés (clé de `runs`, `idx_tool_calls_run`,
+    `idx_datastore_rows_claimed_run`)."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM runs WHERE run_id = %s "
+            "UNION ALL "
+            "SELECT 1 FROM tool_calls WHERE run_id = %s AND tool = 'run_start' "
+            "UNION ALL "
+            "SELECT 1 FROM datastore_rows WHERE claimed_run = %s "
+            "LIMIT 1",
+            (run_id, run_id, run_id),
+        ).fetchone()
+    return row is not None
+
+
 def prune_run_messages(keep_days: int = 30) -> int:
     """Purge les tours plus vieux que `keep_days`. Le run et son journal restent
     entiers — un run hébergé dont le fil est purgé se reprend par le journal,

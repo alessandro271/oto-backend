@@ -10,6 +10,7 @@ generate a key pair in Leexi (Settings → Company Settings → API Keys → *ad
 ## usage — what was said on the phone, and what was retained from it
 
 - "what did we talk about with this customer?" → `leexi_calls(op="search", customer_email_address=["…"])` then `op="get"` on the returned uuid: `get` is what returns the **transcript** and the topics, `search` only has the metadata
+- "read the whole transcript of this long call" → `leexi_calls(op="transcript", call_uuid="…")`, then again with `start=<next_start>` until `next_start` is null: `op="get"` serves the transcript in one result, which past ~30 minutes of call is more than an agent can read at once. Each page holds whole paragraphs (speaker and timestamps kept) under `max_chars` (default 25000, max 35000); a paragraph longer than that is cut across pages and resumed with `offset=<next_offset>`. Never treat an unread page as having no content
 - "the minutes of this meeting" → `leexi_notes(op="list", call_uuid="…")` — notes are the outputs of Leexi prompts, and that is where the summary lives, rather than in the raw transcript
 - "this week's calls" → `leexi_calls(op="search", date_filter="performed_at", date_from="…", date_to="…")`
 - "this salesperson's calls" → `leexi_calls(op="search", owner_uuid=["…"])`, the uuid coming from `leexi_users(op="list")`

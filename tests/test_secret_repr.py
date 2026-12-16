@@ -14,7 +14,7 @@ import pytest
 
 from oto_mcp.access import secret_repr
 
-SECRET = "sk_live_TRESSECRET"
+SECRET = "sk_live_" + "TRESSECRET"
 
 
 @dataclass

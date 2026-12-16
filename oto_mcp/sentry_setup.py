@@ -44,10 +44,19 @@ from typing import Optional
 import sentry_sdk
 from fastmcp.server.middleware import Middleware
 from sentry_sdk.integrations.logging import ignore_logger
-from sentry_sdk.integrations.mcp import MCPIntegration
+from sentry_sdk.integrations import DidNotEnable
 from starlette.concurrency import run_in_threadpool
 
 from .auth.hooks import current_client_id_from_token, current_user_sub_from_token
+
+# `MCPIntegration` du SDK se coupe (oto-backend#869, `init_sentry`). Sous mcp 2.x, le
+# module lève `DidNotEnable` à l'import (il cherche `request_ctx`, retiré par le SDK MCP) :
+# l'intégration ne peut alors pas s'activer d'elle-même, et il n'y a rien à couper.
+try:
+    from sentry_sdk.integrations.mcp import MCPIntegration
+    INTEGRATIONS_COUPEES = [MCPIntegration()]
+except DidNotEnable:
+    INTEGRATIONS_COUPEES = []
 # Classifieurs partagés (D2, #124) : source unique de la taxonomie d'exceptions,
 # consommée aussi par `ErrorEnvelopeMiddleware`. Ré-exportés ici (les tests et le
 # reste du module les référencent via `sentry_setup`).
@@ -169,6 +178,7 @@ def _before_send(event, hint):
     if exc_info and (_is_expected_error(exc_info[1]) or _is_client_disconnect(exc_info[1])):
         return None
     _redact_sensitive_query(event)
+    _redact_secret_path(event)
     _redact_hook_request(event)
     _redact_urls_in_messages(event)
     _taire_lecture_sensible(event)
@@ -238,8 +248,31 @@ def _redact_urls_in_messages(event) -> None:
 
 def _before_send_transaction(event, hint):
     _redact_sensitive_query(event)
+    _redact_secret_path(event)
     _redact_hook_request(event)
     return event
+
+
+def _redact_secret_path(event) -> None:
+    """Le segment d'un paramètre de route SECRET masqué dans l'adresse de la requête —
+    `/api/files/<jeton>`, `/api/upload/<jeton>`… —, comme au journal d'accès
+    (`journal_secrets.chemin_pour_journal_acces`, dérivé de la table servie).
+    `send_default_pii=False` ne couvre pas le chemin, et un lien de fichier de
+    l'instance s'ouvre jusqu'à son échéance avec ce seul segment."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    from .journal_secrets import chemin_pour_journal_acces
+    req = (event or {}).get("request") if isinstance(event, dict) else None
+    if not isinstance(req, dict):
+        return
+    url = str(req.get("url") or "")
+    if not url:
+        return
+    parts = urlsplit(url)
+    chemin = chemin_pour_journal_acces(parts.path)
+    if chemin != parts.path:
+        req["url"] = urlunsplit((parts.scheme, parts.netloc, chemin, parts.query,
+                                 parts.fragment))
 
 
 #: La route du webhook Logto (`api/logto_webhook.PATH`, figée par un test) : son corps
@@ -351,7 +384,7 @@ def init_sentry() -> bool:
         # triplet d'événements par erreur (mesuré : 528/528/528, 293/293/293).
         # Coupée ici : zéro perte d'information, le middleware reste le SEUL
         # capteur, celui qui étiquette.
-        disabled_integrations=[MCPIntegration()],
+        disabled_integrations=INTEGRATIONS_COUPEES,
     )
     # oto-backend#869 — la 2ᵉ copie du triplet : la LoggingIntegration du SDK relaie
     # `logger.exception(f"Error calling tool {name!r}")` de fastmcp

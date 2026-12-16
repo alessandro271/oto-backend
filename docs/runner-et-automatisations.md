@@ -87,7 +87,7 @@ le lire.)*
 Le backend porte l'ÉTAT du runner d'agents hébergé ; la BOUCLE vit dans le repo
 public **`otomata-tech/oto-runner`** (worker = client pur MCP+REST, ordonnanceur
 de flotte `fleet.py` — AUCUN kind serveur, la file reste uniforme ; déployé
-`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « otomata-0 »
+`/opt/oto-runner` sur **`oto-platform`** (⚠️ cette carte a dit « l'ancienne box »
 jusqu'au 01/09/2026 : c'est faux et constaté sur la machine), gaté par le cran
 `OTO_RUNNER_ARMED`). Quatre tables + leurs capacités :
 - **fil des runs** `run_messages` — capacité `runs.thread` (MCP `oto_run_thread`
@@ -618,7 +618,13 @@ que la sienne nomme :
   l'ensemble — ni par une copie d'équipe d'un slug cité, ni par un corps d'équipe qui
   cite. Écrire à l'org ou dans la copie du porteur, c'est déjà avoir la main sur l'agent ;
 - le refus d'un slug hors de l'ensemble nomme les slugs lisibles, pour que l'agent se
-  reprenne ; `op=list` rend l'ensemble, chacun à son palier. Écritures, bibliothèque,
+  reprenne, et dit POURQUOI celui-ci n'y est pas (`_pourquoi_pas`, chemin de refus
+  seulement) : cité dans un corps mais pas une procédure (un guide, une copie d'équipe,
+  une faute) ; existant mais nommé par aucun CORPS lu (une description ne compte pas,
+  lier un projet n'accorde rien) ; cité mais au-delà de la borne ; ou inexistant. Quatre
+  causes se lisaient pareil dans « ni la procédure du travail ni une qu'elle nomme »
+  (09/12/2026), chacune avec un geste différent ; `op=list` rend l'ensemble, chacun à
+  son palier. Écritures, bibliothèque,
   lecture par id : toujours refusées.
 
 Un agent posé sur une ÉTAPE ne lit pas l'orchestrateur qui la nomme (la fermeture
@@ -1024,6 +1030,38 @@ une ligne de déclaration, sans servir forcément la même famille. `runner_arme
 workers de PLATEFORME déclarent leur famille : une org servie par un worker au
 jeton d'org se verra refuser tout modèle explicite (aucune en production aujourd'hui).
 
+⚠️ **La famille `self_hosted` : le GPU de l'instance, réservé aux orgs qu'il sert**
+(28/11/2026). Un serveur Chat Completions que l'opérateur fait tourner lui-même (llama.cpp,
+vLLM) sert un modèle ouvert — `thinkingmachines/inkling-2-mini:self-hosted`. Son worker est un
+worker OpenAI ordinaire (`OTO_RUNNER_PROVIDER=openai`, `OTO_RUNNER_OPENAI_BASE` = le serveur,
+`OTO_RUNNER_OPENAI_API_KEY` = sa clé) qui nomme sa famille par `OTO_RUNNER_OPENAI_DEPOT=self_hosted`
+(l'hôte n'étant dans aucune table, il n'en nommerait aucune) et nomme les orgs qu'il sert
+par `OTO_RUNNER_ORGS`. **Aucun connecteur, aucun dépôt** : la réservation le remet sur la clé
+d'environnement du worker, sans mesure ni refacturation (l'instance paie sa machine à
+l'heure). **Famille PRIVÉE** (`runner_models.FAMILLES_PRIVEES`) :
+
+- `catalogue` ne la liste que dans une org où elle est servie ; partout ailleurs elle
+  n'apparaît pas, et `model_not_served` refuse qui la nommerait. Les refus qui énumèrent
+  les modèles (`invalid_model`, `model_required`, `unknown_model`) ne listent que
+  `runner_models.IDS_PUBLICS` : jamais l'id privé ;
+- un claim de la famille sans `org_ids` est refusé (`400 private_family_without_org_ids`),
+  et sa présence ne se note qu'avec sa portée `@org:` : sans la liste des orgs, toutes
+  verraient le modèle servi.
+
+**Ce que le serveur doit faire.** Il sert le modèle sous l'id du catalogue : le runner
+l'envoie tel quel en `model` (llama.cpp en mono-modèle l'ignore ; vLLM le refuse s'il
+diffère de `--served-model-name`). L'effort `none` (sans lui, le modèle raisonne longuement
+au niveau 0,9 par défaut) n'est vérifié qu'au rendu du gabarit de llama.cpp, pas sur vLLM.
+
+**Quand quelque chose s'arrête.**
+- **Le serveur GPU s'arrête, le worker reste vivant** : la famille reste servie, le
+  travail est réservé et échoue chez le fournisseur, comme une panne d'hôte.
+- **Le worker s'arrête** : la famille n'est plus servie, et le modèle disparaît du
+  catalogue des orgs qu'il servait (`catalogue`). Leurs agents restent posés sur un modèle
+  que l'écran ne liste plus ; leurs travaux attendent dans la file, puis périment. Une
+  nouvelle pose sur ce modèle est refusée (`model_not_served`).
+- Rien ne rallume le serveur ni le worker à la demande.
+
 ⚠️ **Le modèle proposé par défaut se DÉRIVE de ce qui est servi** (12/09/2026) :
 `default` marque le premier modèle servi dans l'ordre du catalogue — l'ordre de
 `MODELES` est la préférence. **Aucun** modèle n'est marqué quand aucune famille
@@ -1065,7 +1103,7 @@ plafond de jetons), exactement comme `max_steps`. Atteinte, une limite conclut
 (écrit NULL). Charge du travail : `max_tokens`, `max_seconds` — présents seulement quand
 ils sont déclarés.
 
-### L'effort et le plafond de complétion appartiennent au MODÈLE (14/09/2026)
+### Le modèle porte son effort par défaut et son plafond de complétion (14/09/2026)
 
 Le catalogue porte, par modèle, l'effort de réflexion (`effort`) et le plafond de
 complétion d'un tour (`max_output_tokens`). `runner_models.charge()` n'envoie avec le
@@ -1098,6 +1136,42 @@ fournisseur.
 ⚠️ **Un `continue` relit l'effort et le plafond du `start`**, jamais le catalogue
 courant (`db.modele_du_run`). Les deux voyagent ensemble : relire l'effort sans le
 plafond faisait lever toute reprise d'un run qui raisonne (relevé en revue).
+
+### L'agent peut DÉCLARER son effort (29/11/2026)
+
+Le catalogue garde l'effort PAR DÉFAUT de chaque modèle ; un déclencheur (`oto_trigger`
+create/update) ou une flotte (`oto_fleet` create, figé comme le modèle) peut en déclarer un
+autre — le geste qu'un client fait depuis SON assistant, par les outils MCP, sans écran.
+`runner_models.charge(model, effort)` le fait l'emporter sur le catalogue **s'il est admis
+pour ce modèle** (`efforts_admis`) :
+
+| Famille / modèle | Efforts qu'un agent peut déclarer |
+|---|---|
+| `anthropic` (Claude 5 / 5.5) | `low` `medium` `high` `xhigh` `max` |
+| `claude-haiku-4-5` | aucun (il refuse tout effort) |
+| `openrouter` | `none` `minimal` `low` `medium` `high` `xhigh` `max` |
+| `mistral-medium-2604`, `mistral-small-2603` | `none` `high` |
+| `mistral-large-2512`, abonnements `sub:*` | aucun |
+
+- **Refusé à l'écriture** (`400 invalid_effort`) en nommant les valeurs admises ; `""` sur
+  `update` revient au catalogue. Il se juge contre le modèle que l'agent UTILISERA : celui
+  que pose la retouche, sinon celui qu'il porte (lu seulement quand un effort est posé) —
+  `effort=none` sur un agent Claude est refusé là où il se corrige, pas écarté sans bruit à
+  chaque run. Refus déclaré dans le contrat d'`oto_trigger` et d'`oto_fleet`.
+- **Changer de modèle juge aussi l'effort porté** : une retouche qui pose `model` sans
+  `effort` est refusée (`invalid_effort`) si l'agent porte un effort que le nouveau modèle
+  n'admet pas ; le refus propose `effort=""` ou les valeurs admises, dans la même retouche.
+- **Jamais refusé au travail** : un effort que le modèle de l'agent n'admet plus (le
+  catalogue a changé depuis) ne part pas, le catalogue reprend — plutôt qu'un 400 chez le
+  fournisseur — et le journal le dit (`runner_models.charge`, niveau `WARNING`).
+- **Le plafond de complétion reste celui du catalogue** : l'effort de l'agent ne l'ajoute
+  ni ne le retire (tous les modèles hors `anthropic` qui admettent un effort déclarent
+  déjà le leur).
+- **Le repli d'un abonnement sur une clé** (`db.claim_fallback_job`) repose l'effort du modèle d'ARRIVÉE,
+  celui du catalogue : l'effort déclaré ne voyage pas d'un modèle à l'autre.
+- **Stockage** : `runner_triggers.effort` et `runner_fleets.effort` (`TEXT`, NULL = le
+  catalogue), posées par la révision `20261209_0735_effort_agents` et par le démarrage sous
+  garde de catalogue (même DDL, ordre indifférent).
 
 ### La génération Claude 5.5 passe devant, et les agents la rejoignent (11/11/2026)
 
@@ -1241,9 +1315,10 @@ le connecteur déclare `platform` dans ses `auth_modes` et une clé **fermée**
 (`platform_key_open=False`) — le grant de l'org est le droit, et le retirer coupe
 l'org à la réservation suivante, ses agents compris.
 
-- **L'ordre à la remise** : repli d'abonnement (jamais sur notre clé) → clé de l'org →
-  clé partagée → refus « clés d'org seules » → garde `runner.org_key_required` → le
-  comportement d'avant. La résolution est la cascade ordinaire, au nom du demandeur et
+- **L'ordre à la remise** : repli d'abonnement (sur la clé de l'org, jamais sur notre
+  clé ; ou, payeur `cle_plateforme` stampé, sur la clé partagée refacturée, sinon
+  défait — `docs/repli-cle-plateforme.md`) → clé de l'org → clé partagée → refus « clés
+  d'org seules » → garde `runner.org_key_required` → le comportement d'avant. La résolution est la cascade ordinaire, au nom du demandeur et
   dans l'org du travail (`_cle_exigee.cle_partagee`), et seuls les rangs `tenant` et
   `platform` y comptent.
 - **Refacturée, ou pas** (20/10/2026) : seule la clé de la plateforme ou du tenant
@@ -1659,10 +1734,11 @@ préréglage de webhook.
 - **Ajouter une source** qui suit un schéma existant = une entrée dans
   `PREREGLAGES` + son banc (le vecteur publié par la source quand elle en a un).
   `test_l_API_de_pose_sert_EXACTEMENT_le_registre` garde la pose et le registre
-  alignés. Une source qui signe le corps brut dans UN en-tête, sans préfixe, est un
-  préréglage `hmac_body` de plus (paramètres, pas de code). Un **nouveau schéma**
-  (horodatage signé avec le corps à la Stripe/Slack, préfixe `sha256=` à la GitHub,
-  poignée de main de vérification) reste du code — une fois par schéma, pas par source.
+  alignés. Depuis le 15/12/2026, une source qui SIGNE en HMAC — préfixe, horodatage
+  signé, paires `t=…,v1=…` compris — n'est plus du code du tout : c'est le schéma
+  `hmac` (section suivante), un préréglage de données ou les paramètres de l'agent.
+  Reste du code : une **poignée de main** qui exige une réponse calculée (le
+  `url_verification` de Slack, le CRC de certaines plateformes) — une fois par forme.
 - ⚠️ **Base partagée, fenêtre de déploiement** : l'ancien code ne connaît pas
   `lemlist` ni `none` (ni, au renommage du 20/10, `body_secret`). Il les traite en **fermé** — son porteur filtre `bearer`, sa
   signature filtre `standard_webhooks` : 404, rien n'enfile. Une ligne posée
@@ -1673,6 +1749,93 @@ préréglage de webhook.
   (`oto_trigger op=get`), son `rotate_address` la renouvelle par un outil. ⚠️ **Ne
   poser aucun `none` avant que la prod porte ce lot**, et renouveler l'adresse
   (`hook_auth=none` redemandé) de tout agent posé pendant la fenêtre.
+
+#### Toute source, sans code : la porte DÉCRITE par des paramètres (15/12/2026)
+
+Le registre des préréglages passait déjà par une donnée par source, mais chaque forme
+de signature nouvelle (préfixe `sha256=`, horodatage signé, `t=…,v1=…`) restait du
+code. Une source se branche désormais **sans une ligne de code** : la porte d'un agent
+est décrite par des PARAMÈTRES, posés par son propriétaire (ou un admin) sur la même
+capacité REST `runner.trigger.hook_auth`, et rangés — non secrets — dans
+`runner_triggers.hook_auth_config` (`{params, setup_until}`, JSONB ; révision
+`20261215_1500_hook_auth_config` + démarrage). Trois modes neufs :
+
+| `hook_auth` | la preuve | le secret |
+|---|---|---|
+| `hmac` (+ `github`, `stripe`, `slack_signature`, `shopify`) | un HMAC décrit par `signature_hmac.ParametresHmac` | celui que la SOURCE affiche, collé (`signing_secret`), chiffré comme `standard_webhooks` |
+| `static_header` | NOTRE `otoh_` dans un en-tête que l'agent nomme (`{"header": "x-api-key"}`, défaut `x-webhook-token`) | frappé par nous, haché, rendu une fois (comme `bearer`) |
+| `query_token` | NOTRE `otoh_` dans `?token=` | idem — **la plus faible** : plafond exigé |
+
+- **`hmac`, le schéma générique** (`oto_mcp/signature_hmac.py`, module pur) :
+  `header`, `algorithm` (`sha256` | `sha1` | `sha512`), `encoding` (`hex` | `base64`),
+  `prefix` (`sha256=`, `v0=`, `v1,`), `header_format` (`plain` : signatures séparées
+  par des espaces ; `key_value` : paires `t=…,v1=…` avec `signature_key` /
+  `timestamp_key`), `signed` dans une liste FERMÉE (`body`, `timestamp.body`,
+  `v0:timestamp:body`, `id.timestamp.body` — pas de langage de gabarit sur des octets
+  hostiles), `timestamp_header` + `timestamp_ms` + `tolerance_s` (300 s par défaut,
+  ≤ 3600), `id_header` (déduplication), `secret_format` (`raw` : les octets UTF-8 du
+  secret, `whsec_` compris pour Stripe ; `whsec_base64` : Standard Webhooks). Une
+  description incohérente est refusée à la pose en disant quoi corriger
+  (`invalid_hook_auth_params`) ; une clé inconnue aussi.
+- **Un fournisseur = une donnée** : `signature_hmac.PRESETS`, chacun avec le lien de sa
+  documentation, et un banc contre un vecteur venu d'AILLEURS (les exemples publiés de
+  GitHub et de Slack ; `openssl` pour Stripe et Shopify) —
+  `tests/test_webhook_hmac_generique.py`. `standard_webhooks` garde son code historique
+  ; les mêmes paramètres le décrivent (`signature_hmac.STANDARD_WEBHOOKS`) et rendent le
+  même verdict sur le même vecteur.
+- **Mêmes gardes que les autres signatures** (`runner_hook._par_hmac`) : l'agent est lu
+  par son id ET un préréglage `hmac` (`trigger_hmac`, garde SQL) ; vérifiée sur les
+  octets reçus, avant le parse ; temps constant, toutes les signatures comparées ; un
+  calcul leurre quand rien ne correspond ; le même 404 pour une signature fausse ;
+  `hook_stale_timestamp` seulement pour une signature VALIDE. Un horodatage déclaré
+  est EXIGÉ.
+- **Rejouable ⇒ plafond** : sans horodatage signé (`github`, `shopify`, un `hmac` qui
+  n'en déclare pas), une livraison capturée garde une signature valide ; `id_header`
+  déduplique mais ne signe rien. `max_per_day` est alors exigé à la pose et ne se
+  retire pas (`runner_hook.exige_un_plafond`, qui lit les paramètres de l'agent), comme
+  pour `minari`. `query_token` aussi : une URL se journalise chez la source et chez
+  tout proxy — le journal d'accès d'uvicorn masque la valeur de `token` par son nom et
+  Sentry ne reçoit pas la query de `/api/hooks/*`, mais ⚠️ le **reverse proxy** garde
+  l'URL entière.
+- **Horodaté sans en-tête d'identifiant ⇒ identifiant lu dans le corps** : `stripe` et
+  `slack_signature` ne posent aucun identifiant de livraison en en-tête ; la
+  déduplication lit celui du corps SIGNÉ, après la preuve (`id` pour Stripe,
+  `event_id` pour Slack : `runner_hook._CHEMINS_ID_HMAC`, porté par `Prereglage.
+  chemin_id` comme pour `minari`). Une livraison déjà acceptée, reçue de nouveau dans
+  la fenêtre d'horodatage, ne refait donc pas de déroulé.
+- **`static_header` / `query_token` portent NOTRE porteur** (`Prereglage.
+  porte_le_porteur`) : haché, comparé dans le WHERE (`trigger_par_secret(…, mode)`),
+  `rotate_secret` marche, l'écran du porteur les sert (`_secret_par_lien.GENRES`). Le
+  bon jeton dans un AUTRE en-tête que celui que l'agent a nommé n'ouvre pas ; le même
+  jeton en `Authorization` non plus (c'est la porte `bearer`). Aucun secret collé
+  (`not_signature_mode`).
+- **La fenêtre d'INSTALLATION** (`setup_window_minutes`, 1–60). Beaucoup de sources
+  envoient un ESSAI dès la création du webhook — AVANT de montrer leur secret — et
+  désactivent le webhook si l'essai est refusé. Pour un préréglage dont le secret vient
+  de la source (`standard_webhooks`, `hmac` et ses préréglages, `minari` :
+  `Prereglage.secret_de_la_source`), la pose admet alors le mode SANS secret et ouvre
+  une fenêtre courte ; elle émet une adresse privée si l'agent n'en a pas. Pendant la
+  fenêtre, et seulement **par l'adresse privée** et **tant qu'aucun secret n'est
+  collé** (quatre gardes dans le WHERE de `trigger_en_installation`, horloge de la
+  base), une livraison qui ne prouve rien d'autre reçoit **200 `setup: true`** et
+  **RIEN n'est enfilé** — jamais un run sur une livraison non vérifiée. Elle est
+  journalisée `setup_ping` : ni acceptée (pas de doublon, pas de plafond consommé) ni
+  refusée. Coller le secret ferme la fenêtre (le WHERE l'ignore, et la pose l'efface) ;
+  OUVRIR une fenêtre efface le secret déjà posé (il la fermerait, ou serait celui d'un
+  autre préréglage).
+  Parcours type : créer l'agent ; poser `hook_auth=standard_webhooks
+  setup_window_minutes=15` ; créer le webhook chez la source avec l'adresse servie
+  (son essai reçoit 200) ; coller le `whsec_…` qu'elle affiche.
+- ⚠️ **Base partagée** : l'ancien code ne connaît aucun des modes neufs ; sa garde SQL
+  filtre par nom, il les traite donc en FERMÉ (404). Et il ignore la colonne.
+- ⚠️ Le corps reste jugé JSON **avant** la preuve (`invalid_json`) : un essai de
+  source en formulaire reçoit 400. Une poignée de main (Slack `url_verification`)
+  n'est pas servie : la signature passe, mais la réponse calculée n'est pas rendue.
+- **Pas de face MCP pour poser la porte** : le mode, les paramètres et la fenêtre
+  passent par la même capacité REST que le secret, qu'une personne règle sur l'écran
+  de l'agent. `oto_trigger` en sert l'ÉTAT (`hook_auth`, `hook_auth_params`,
+  `signing_secret_set`, `setup_window_until`) pour qu'un agent dise à la personne ce
+  qui manque.
 
 #### Brancher une source : le serveur inscrit le webhook lui-même (20/10/2026)
 
@@ -2834,10 +2997,28 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   usage (`limit_utilisation`) dépasse le seuil de CETTE org. La pause est portée par la
   personne : le seuil de 80 % d'une org la met en attente partout, mais une autre org
   qui tolère 95 % a encore de la marge sur ce forfait — elle ne paie pas le repli. Une
-  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Jamais**
-  `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne remplace
-  pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est une
-  absence, et l'org doit la voir.
+  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Par défaut,
+  jamais** `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne
+  remplace pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est
+  une absence, et l'org doit la voir.
+- **Ou, si l'instance le permet et que l'org l'a choisi, AUSSI un abonnement
+  déconnecté (22/11/2026).** Le réglage d'org `repli_quand` (org_admin, qui et quand),
+  sous le même interrupteur d'instance que le repli sur la clé de plateforme
+  (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, décision du 15/12/2026) : éteint, il n'est ni servi
+  ni lu, et le repli est la règle ci-dessus à l'identique. Allumé : `plafond` (le défaut —
+  la règle ci-dessus) ou `plafond_ou_deconnexion`, qui élargit le SEUL déclencheur, ni la
+  porte (`repli_api`) ni le payeur ni les bornes : l'abonnement du demandeur ouvert dans
+  l'org, `needs_login` ou `disconnected` (sandbox posé, depuis dix minutes au moins,
+  `DECONNEXION_TENUE_S`) ; en pool, chaque prêteur vivant en pause pour l'org OU
+  déconnecté (un pool mélangé se replie) ; sans mode réglé, le pool d'un demandeur qui
+  n'a pas d'abonnement ouvert ici. Restent en attente : un pool sans prêteur, un
+  demandeur sans abonnement hors de ce cas, un prêteur servable, `repli_api` fermé, une
+  org sans payeur, et un modèle ÉTEINT par l'org (`orgs.disabled_models`, celui du
+  travail ou celui d'arrivée, `_modeles_allumes`). Une déconnexion se stampe
+  (`_plateforme.repli.cause = deconnexion`, `reason = signed_out`). Reconnecté,
+  l'abonnement reprend les travaux suivants ; un travail déjà replié finit sur son
+  payeur. `PUT /api/orgs/{id}/model-subscriptions/{family}/fallback-when`. Révision
+  `20261215_1449_repli_quand`. Détail : `docs/repli-cle-plateforme.md` §Quand se replier.
 - **Qui paie : l'org, sur SA clé déposée, ou personne.** `_cle_ok_pour_repli` exige la
   clé de l'org au coffre — pas le barreau tenant, pas la clé de plateforme, pas la clé
   d'environnement du worker. ⚠️ **Ne pas lire `runner.org_key_required` ici** : ce réglage
@@ -2846,6 +3027,22 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   la première version, corrigé avant mise en service). Le réglage répond à « qui peut
   tourner ? », cette fonction à « qui PAIE ? ». Sans clé d'org : le travail **attend**,
   comme avant — jamais un échec dur.
+- **Ou, sans clé d'org, la clé de PLATEFORME — si l'org l'a dit (19/11/2026).** Une
+  seconde manière, explicite, de dire « je paie » : le réglage d'org
+  `repli_cle_plateforme` (qui, quand), posé par un org_admin, sur une instance qui le
+  permet (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, fermé par défaut). Il choisit le payeur, pas
+  le repli : `repli_api` reste la porte. Une org qui a sa clé paie toujours sur elle. La
+  clé de plateforme est la clé PARTAGÉE accordée à l'org, refacturée tour par tour à ses
+  crédits (`meter_usage`), jamais la clé d'environnement du worker ; sans accord, sans
+  prix du modèle replié au barème, ou pour une org qui règle les crédits de chaque
+  personne, le travail attend. Un repli sur la clé de plateforme s'écrit
+  `_plateforme.repli.payeur = cle_plateforme` (sans ce champ, un repli est payé par la
+  clé de l'org), et la remise sert ce payeur ou défait le repli — jamais rien
+  d'autre. Réglé par `GET|PUT /api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback`,
+  routes montées seulement sur une instance qui le permet (ailleurs, rien de neuf n'est
+  servi). Révision
+  `20261212_1500_repli_plateforme`. Détail, bornes et preuve de facturation :
+  `docs/repli-cle-plateforme.md`.
 - **L'org le CHOISIT** : colonne `org_model_subscription_modes.repli_api`. Sans
   réglage de l'org, c'est le **défaut de l'instance** : `OTO_REPLI_API_PAR_DEFAUT`
   (décision du 08/10/2026), fermé si l'instance ne déclare rien — les clés d'org
@@ -2864,8 +3061,10 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   personnel, le pool de l'org en pool —, comme le chemin abonnement (`_deja_en_vol`).
   Même modèle, même palier : Opus reste Opus.
 - **Le repli se STAMPE, jamais silencieusement** : `payload._plateforme.repli` porte
-  l'avant, l'après, le mode et l'échéance qui l'a déclenché, visible partout où la charge
-  l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au relevé.
+  l'avant, l'après, le mode, sa raison (`reason`, et `cause` pour une déconnexion) et
+  l'échéance qui l'a déclenché (`reset_at`, nulle pour une déconnexion), visible partout
+  où la charge l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au
+  relevé.
 - **Le travail rerouté est un travail `anthropic` ORDINAIRE** : la charge du modèle
   d'arrivée (`runner_models.charge` — `model`, `model_family`, et son `effort` :
   `claude-haiku-4-5` répond 400 sans `effort=none`) est réécrite DANS l'écriture de la
@@ -3119,6 +3318,16 @@ escalade.* La lentille `agents_en_echec` rendait la panne lisible ; rien ne l'an
   règle d'accès des agents `capabilities/_acces_agent.niveaux` : les siens, ceux qu'on
   lui partage). Chaque courriel est composé pour son destinataire ; sans rien à lui
   montrer, rien ne lui part.
+- **Couper ces courriels** : une personne peut ne plus recevoir les alertes de ses agents
+  par courriel — l'agent bloqué ET la clé en panne (`alertes-credential`). Préférence de
+  la PERSONNE, toutes ses orgs : table `agent_alert_email_optouts`, posée et levée dans
+  ses réglages (`GET|PUT /api/me/agent-alert-emails`, capacité `me.agent_alert_emails`),
+  ou posée sans session par le lien signé du pied de chaque alerte (`/o/a/<token>`,
+  `typ` à lui). Écartée par `alerte_agents_bloques.sans_refus`, ouvert sur erreur (une
+  lecture ratée écrit à tout le monde). ⚠️ Si TOUS les destinataires d'une org ont
+  coupé, l'épisode est quand même marqué — sinon il partirait, périmé, le jour où l'un
+  d'eux réactive — et le courriel d'équipe part, qui compte les refus. Ni Slack ni le
+  courriel d'équipe ne s'en trouvent changés.
 - **La marque** reste par agent : posée dès qu'UN courriel client est parti (rejouer pour
   celui qu'un envoi a raté renverrait le message à tous les autres). Aucun courriel
   client parti : rien n'est marqué, l'épisode est rejoué au passage suivant, et l'équipe
@@ -3938,4 +4147,4 @@ Module : `capabilities/_declencheur_recette.py`.
 - **Base partagée avec l'ancien code.** La ligne garde `procedure = ''`, `tools = []`,
   `model = NULL` (servie `procedure: null`) : l'ancien tick et l'ancien webhook la lisent
   sans modèle et sautent l'occurrence (`refused_no_model`) — jamais un run de modèle.
-  Colonne `runner_triggers.recipe` (révision `20261209_1007_triggers_recette` + démarrage).
+  Colonne `runner_triggers.recipe` (révision `20261216_1105_triggers_recette` + démarrage).

@@ -2,8 +2,8 @@
 (DDL: `schema/usage.py::APIFY_RUNS`).
 
 A run outlives the call that started it, and only a read of the FINISHED run traces its
-cost. This table records the run at launch, so a run nobody reads back is still found:
-`apify_releve.py` settles it under the org that launched it.
+cost. This table records the run at launch, so that a read from another org bills
+nobody (`tools/apify._hors_du_lanceur`), and the launcher's read closes the record.
 
 NOT flattened into `db.__init__` (`noter`, `lire` and `marquer` are too common for that
 surface) — callers write `db.apify_runs.<fn>`.
@@ -15,11 +15,6 @@ from __future__ import annotations
 from typing import Optional
 
 from ._conn import _connect
-
-#: How long a settled run stays in the table: it serves the monthly comparison, the
-#: journal keeps the billed line.
-RETENTION_JOURS = 120
-
 
 def noter(apify_run_id: str, *, org_id: Optional[int], sub: Optional[str], outil: str,
           actor_id: str, run_id: Optional[str], plafond_usd: Optional[float]) -> None:
@@ -47,35 +42,3 @@ def marquer(apify_run_id: str, *, statut: str, cout_usd: Optional[float]) -> Non
             "UPDATE apify_runs SET releve_le = NOW(), statut = %s, cout_usd = %s "
             "WHERE apify_run_id = %s AND releve_le IS NULL",
             (statut, cout_usd, apify_run_id))
-
-
-def a_relever(limite: int = 500) -> list[dict]:
-    """The runs without a final cost, oldest first."""
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM apify_runs WHERE releve_le IS NULL "
-            "ORDER BY lance_le LIMIT %s", (limite,)).fetchall()
-    return [dict(r) for r in rows]
-
-
-def bilan_depuis(depuis: str) -> dict:
-    """What the table knows since `depuis`: `releve_usd`, the settled total; `en_attente`,
-    the runs without a cost yet; `premier`, the first run the table holds at all (None
-    while empty) — a comparison that starts before it would count what it never saw."""
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(cout_usd), 0) AS releve_usd, "
-            "       COUNT(*) FILTER (WHERE releve_le IS NULL) AS en_attente "
-            "FROM apify_runs WHERE lance_le >= %s::timestamptz", (depuis,)).fetchone()
-        premier = conn.execute("SELECT MIN(lance_le) AS premier FROM apify_runs").fetchone()
-    return {"releve_usd": float(row["releve_usd"]), "en_attente": int(row["en_attente"]),
-            "premier": premier["premier"]}
-
-
-def purger(jours: int = RETENTION_JOURS) -> int:
-    """Drop the SETTLED runs older than `jours`. A run without a cost is never dropped."""
-    with _connect() as conn:
-        cur = conn.execute(
-            "DELETE FROM apify_runs WHERE releve_le IS NOT NULL "
-            "AND lance_le < NOW() - make_interval(days => %s)", (jours,))
-    return cur.rowcount

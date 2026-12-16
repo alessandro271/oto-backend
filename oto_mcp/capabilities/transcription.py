@@ -84,10 +84,10 @@ def deposer(sub: str, pid: int, lire: Callable[[], file_source.ResolvedFile], *,
     if not fichier.data:
         raise AuthzDenied(400, "empty_file", "Le fichier audio est vide.")
 
-    from ..mcp_errors import McpError
+    from ..mcp_errors import ErreurAmont
     try:
         rc = access.resolve_credential("transcription", want="auto", sub=sub)
-    except McpError as e:
+    except ErreurAmont as e:
         # Un blocage de dépense (la clé de plateforme est refacturée) : son refus tel
         # quel, code et statut — pas une clé « indisponible ».
         if (bloque := _refus_de_depense.relaye(e)) is not None:

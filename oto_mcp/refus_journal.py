@@ -33,7 +33,7 @@ from mcp.types import INVALID_PARAMS, INVALID_REQUEST
 
 from .error_taxonomy import _USER_INPUT_CODES, _chain, _is_user_input_error
 from .journal_erreurs import type_de
-from .mcp_errors import McpError
+from .mcp_errors import ErreurAmont
 
 #: Le journal où fastmcp écrit « Error calling tool » (`server/server.py`).
 JOURNAL_FASTMCP = "fastmcp.server.server"
@@ -42,12 +42,12 @@ JOURNAL_FASTMCP = "fastmcp.server.server"
 _NOMS_DES_CODES = {INVALID_PARAMS: "INVALID_PARAMS", INVALID_REQUEST: "INVALID_REQUEST"}
 
 
-def _refus_et_cause(exc: BaseException) -> tuple[Optional[McpError], Optional[BaseException]]:
+def _refus_et_cause(exc: BaseException) -> tuple[Optional[ErreurAmont], Optional[BaseException]]:
     """Le refus de la chaîne, et l'exception qu'il enveloppe (`__cause__`, sinon
     `__context__`) s'il y en a une."""
     chaine = list(_chain(exc))
     for i, e in enumerate(chaine):
-        if isinstance(e, McpError) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
+        if isinstance(e, ErreurAmont) and getattr(e.error, "code", None) in _USER_INPUT_CODES:
             return e, (chaine[i + 1] if i + 1 < len(chaine) else None)
     return None, None
 
@@ -72,8 +72,36 @@ class RefusSurUneLigne(logging.Filter):
         return True
 
 
+#: La ligne que fastmcp écrit sur des arguments d'outil invalides (`server/server.py`) :
+#: le nom de l'outil, puis le détail de validation, qui recopie la valeur reçue.
+ARGUMENTS_INVALIDES = "Invalid arguments for tool %r: %s"
+
+
+def _emplacements(detail) -> str:
+    """D'un détail de validation pydantic (`errors()`), l'emplacement et le type de
+    chaque erreur ; jamais la valeur reçue ni le message."""
+    if not isinstance(detail, (list, tuple)):
+        return "détail retiré"
+    return "; ".join(
+        f"{'.'.join(str(p) for p in (e.get('loc') or ()))}: {e.get('type')}"
+        for e in detail if isinstance(e, dict)) or "détail retiré"
+
+
+class ArgumentsSansValeur(logging.Filter):
+    """La ligne « arguments invalides » de fastmcp ne garde, pour chaque erreur de
+    validation, que son emplacement et son type."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.msg != ARGUMENTS_INVALIDES or not isinstance(record.args, tuple) \
+                or len(record.args) != 2:
+            return True
+        record.args = (record.args[0], _emplacements(record.args[1]))
+        return True
+
+
 def installer() -> None:
-    """Pose le filtre sur le journal de fastmcp — une fois, même rappelé."""
+    """Pose les filtres sur le journal de fastmcp — une fois, même rappelé."""
     journal = logging.getLogger(JOURNAL_FASTMCP)
-    if not any(isinstance(f, RefusSurUneLigne) for f in journal.filters):
-        journal.addFilter(RefusSurUneLigne())
+    for filtre in (RefusSurUneLigne, ArgumentsSansValeur):
+        if not any(isinstance(f, filtre) for f in journal.filters):
+            journal.addFilter(filtre())

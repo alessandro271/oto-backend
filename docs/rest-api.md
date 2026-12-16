@@ -603,10 +603,10 @@ que `GET /api/orgs/{id}/recipes` : `docs/recettes.md` §Les recettes de la plate
 
 ## Favoris d'une org — `/api/orgs/{id}/favorites`
 
-Des pages (`kind=doc`) et des tableaux (`kind=table`) épinglés dans une org, pour la barre
-latérale du tableau de bord (`capabilities/orgs/favoris.py`, `org.favorites.{list,add,
-remove}`, REST seule, membre de l'org). Deux portées : `org`, partagée avec tous les
-membres, et `me`, le favori personnel de l'appelant dans cette org.
+Des pages (`kind=doc`), des tableaux (`kind=table`) et des apps (`kind=app`) épinglés dans
+une org, pour la barre latérale du tableau de bord (`capabilities/orgs/favoris.py`,
+`org.favorites.{list,add,remove}`, REST seule, membre de l'org). Deux portées : `org`,
+partagée avec tous les membres, et `me`, le favori personnel de l'appelant dans cette org.
 
 - `GET` rend les favoris `org` de l'org et les favoris `me` de l'APPELANT — jamais ceux
   d'un autre membre ;
@@ -618,16 +618,23 @@ membres, et `me`, le favori personnel de l'appelant dans cette org.
   `favorite_not_yours` s'il la lit et que le favori existe, 200 sans effet sinon.
 
 Les trois rendent `{"favorites": [{kind, id, title, scope, project_id, added_by,
-added_at}]}`, dans l'ordre de pose ; un objet favori dans les deux portées y figure deux
-fois. ⚠️ **Un favori n'accorde rien** : chacun ne voit que ce qu'il lit déjà (la page par
-`docs.common.acces_a_la_page`, le tableau par `ownership.can_access`). Épingler exige de
-lire la cible ; pour `org`, elle doit AUSSI être de l'org (elle y vit,
-`ownership.org_ou_vit`, ou elle est partagée à l'org ou à une de ses équipes) — sinon 404
-`favorite_target_unknown`, la même réponse pour un id absent. Une cible lisible par son
-seul auteur (objet personnel que rien ne partage, ni lui ni, pour une page, son projet)
-est refusée en `org` : 409 `favorite_target_private` ; elle s'épingle en `me`. `kind` ou
-`scope` inconnu : 400 `invalid_favorite_kind` / `invalid_favorite_scope`. Supprimer une
-page ou un tableau retire ses favoris dans la même transaction ; quitter l'org retire ses favoris personnels
+added_at}], "kinds": ["doc", "table", "app"]}`, dans l'ordre de pose ; un objet favori dans
+les deux portées y figure deux fois. `kinds` = les genres que ce serveur accepte : le front
+n'épingle une app qu'une fois `app` nommé (un serveur d'avant la refuse en 400
+`invalid_favorite_kind`). `project_id` = le projet de la page, `null` pour un tableau ou une
+app. ⚠️ **Un favori n'accorde rien** : chacun ne voit que ce qu'il lit déjà (la page par
+`docs.common.acces_a_la_page`, le tableau et l'app par `ownership.can_access`, la porte de
+`oto_apps`). Épingler exige de lire la cible ; pour `org`, elle doit AUSSI être de l'org
+(elle y vit, `ownership.org_ou_vit`, ou elle est partagée à l'org ou à une de ses équipes)
+— sinon 404 `favorite_target_unknown`, la même réponse pour un id absent. Une cible lisible
+par son seul auteur (objet personnel que rien ne partage, ni lui ni, pour une page, son
+projet ; le projet où une app est rangée ne compte pas) est refusée en `org` : 409
+`favorite_target_private` ; elle s'épingle en `me`. `kind` ou `scope` inconnu : 400
+`invalid_favorite_kind` / `invalid_favorite_scope`. Une page archivée (ou dont le projet
+l'est) et une app archivée sortent de la liste sans perdre leur favori. Supprimer une page
+ou un tableau retire ses favoris dans la même transaction ; une app n'a pas de suppression,
+et un favori dont la cible a disparu (l'effacement d'une org emporte ses apps) est retiré à
+la lecture ; quitter l'org retire ses favoris personnels
 (`org_store.remove_org_member`), la disparition du compte aussi (FK) ; une fusion de
 comptes garde un seul favori personnel par objet, à la date la plus ancienne.
 
@@ -1147,9 +1154,8 @@ invalid_query`, qui nomme la clé** — avant tout handler : aucune colonne text
 PostgreSQL ne le porte, le pilote levait en pleine lecture (un 500 sur n'importe quel
 filtre). Garde : `tests/test_query_valeurs_illisibles.py`. **Même règle dans le chemin
 et dans le corps** : un paramètre de chemin qui porte un NUL (`/rows/%00/claim`) est
-refusé `400 invalid_path` par l'adaptateur, avant le tampon `deprecations` (qui lit la
-base avec l'adresse du chemin) ; une chaîne du corps JSON — clé ou valeur, à toute
-profondeur — qui porte `\u0000` ou une moitié de paire de substitution seule
+refusé `400 invalid_path` par l'adaptateur, avant tout handler ; une chaîne du corps
+JSON — clé ou valeur, à toute profondeur — qui porte `\u0000` ou une moitié de paire de substitution seule
 (`\ud800`, ne s'encode pas en UTF-8) est refusée `400 invalid_body` par
 `json_body.read_json_body`, qui nomme son chemin (`filters[0].value`). Sans elle, la
 réservation, la libération, le commentaire ou l'écriture d'une ligne tombaient en 500
@@ -1189,7 +1195,11 @@ PATCH /api/me/runs/{run_id} {outcome, note?}       → {outcome, rows_released}
   son palier (`guide_scope` : `user`, `org` ou `group`), résolus comme la lecture par nom
   — ma copie perso en service d'abord, puis l'org, l'équipe active en complément
   (`tools/guide_run.empreinte_de_procedure`, #1156). Clore rend les lignes que le run tenait encore (`rows_released`, `0` écrit), et
-  seul le propriétaire clôt.
+  seul le propriétaire clôt. Un `run_id` jamais ouvert est refusé `404 run_not_found` ; la
+  face MCP (`run_finish`) le refuse aussi (`run_not_found`), au vu de
+  la pile de session, de l'index, du fait `run_start` ou d'une ligne qu'il tient (`db.run_connu`) — elle répondait
+  `ok` à toute chaîne et posait l'issue sur le travail hébergé. Une base illisible laisse
+  passer la clôture.
 - **L'issue** vaut `done` · `partial` · `failed` · `blocked` (`run_status.OUTCOMES`, même
   règle que `run_finish` : `run_status.refus_de_cloture`). `partial` = terminé proprement
   mais pas tout fait : la `note` est alors exigée et dit ce qui est fait et ce qui reste

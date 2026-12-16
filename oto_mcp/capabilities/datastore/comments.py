@@ -43,6 +43,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
 from ... import db, ownership
+from ...texte_tiers import commentaire
 from ...datastore import acces_agent as aga
 from ...datastore import identite
 from ...datastore.core import DatastoreNotFound, make_store
@@ -271,7 +272,10 @@ def _masquees(ns_id: int) -> frozenset:
     return frozenset(aga.masquees(ns.get("schema")))
 
 
-def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict) -> dict:
+def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict,
+           canal: Optional[str]) -> dict:
+    """Un commentaire tel qu'il part : son corps, saisi par une personne, enclos sur la
+    face agent (`texte_tiers.commentaire`)."""
     auteur = c["auteur_sub"]
     a_moi = auteur is not None and auteur == sub
     return {
@@ -279,7 +283,7 @@ def _servi(c: dict, sub: Optional[str], gouverne: bool, emails: dict) -> dict:
         "column": c.get("column_key"),
         "author": auteur,
         "author_email": emails.get(auteur),
-        "body": c["body"],
+        "body": commentaire(c["body"], canal=canal),
         "at": c["created_at"],
         "mine": a_moi,
         "can_delete": a_moi or gouverne,
@@ -303,7 +307,7 @@ def _row_comments(ctx: ResolvedCtx, inp: RowCommentsInput) -> dict:
     return {
         **identite.de_releve(store.dernier_tableau, ns),
         "row_id": row_id,
-        "comments": [_servi(c, ctx.sub, gouverne, emails) for c in page],
+        "comments": [_servi(c, ctx.sub, gouverne, emails, ctx.channel) for c in page],
         "next_before_id": suite,
     }
 
@@ -325,7 +329,8 @@ def _comment_counts(ctx: ResolvedCtx, inp: CommentCountsInput) -> dict:
         "counts": {l["row_id"]: int(l["n"]) for l in lignes},
         "total": sum(int(l["n"]) for l in lignes),
         "latest": {l["row_id"]: {
-            "id": l["id"], "body": l["apercu"], "body_truncated": l["tronque"],
+            "id": l["id"], "body": commentaire(l["apercu"], canal=ctx.channel),
+            "body_truncated": l["tronque"],
             "author": l["auteur_sub"],
             "author_email": emails.get(l["auteur_sub"]), "at": l["created_at"],
         } for l in lignes},
@@ -344,7 +349,7 @@ def _row_comment(ctx: ResolvedCtx, inp: RowCommentInput) -> dict:
                                   (db.datastore_get_row(ns_id, row_id) or {}).get("data") or {})
     c = db.datastore_commentaires.ajouter(ns_id, row_id, auteur_sub=ctx.sub, body=inp.body,
                                           colonne=colonne)
-    return _servi(c, ctx.sub, gouverne, db.emails_by_subs([ctx.sub]))
+    return _servi(c, ctx.sub, gouverne, db.emails_by_subs([ctx.sub]), ctx.channel)
 
 
 def _column_comments(ctx: ResolvedCtx, inp: ColumnCommentsInput) -> dict:
@@ -358,7 +363,7 @@ def _column_comments(ctx: ResolvedCtx, inp: ColumnCommentsInput) -> dict:
     return {
         **identite.de_releve(store.dernier_tableau, ns),
         "column": inp.column,
-        "comments": [_servi(c, ctx.sub, gouverne, emails) for c in page],
+        "comments": [_servi(c, ctx.sub, gouverne, emails, ctx.channel) for c in page],
         "next_before_id": suite,
     }
 
@@ -368,7 +373,7 @@ def _column_comment(ctx: ResolvedCtx, inp: ColumnCommentInput) -> dict:
     colonne = _colonne_connue(ns_id, inp.column)
     c = db.datastore_commentaires.ajouter(ns_id, None, auteur_sub=ctx.sub, body=inp.body,
                                           colonne=colonne)
-    return _servi(c, ctx.sub, gouverne, db.emails_by_subs([ctx.sub]))
+    return _servi(c, ctx.sub, gouverne, db.emails_by_subs([ctx.sub]), ctx.channel)
 
 
 def _delete_column_comment(ctx: ResolvedCtx, inp: DeleteColumnCommentInput) -> dict:

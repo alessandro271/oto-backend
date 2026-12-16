@@ -74,10 +74,16 @@ REFUSE_MODEL_DISABLED = "refused_model_disabled"
 #: n'est enfilé ; re-épingler (`oto_trigger op=update recipe=…`) la fait repartir.
 REFUSE_RECIPE_UNAVAILABLE = "refused_recipe_unavailable"
 
+#: L'ESSAI d'une source pendant la fenêtre d'installation d'un agent dont le secret de
+#: signature n'est pas encore collé (`runner_hook`, 15/12/2026) : répondu 200, RIEN
+#: n'est enfilé. Ni acceptée (hors de `queued`/`delayed` : ni doublon, ni plafond) ni
+#: refusée (pas `refused_*`) — le propriétaire voit que la source est branchée.
+SETUP_PING = "setup_ping"
+
 #: Le MOTIF d'un refus, pour le propriétaire (revue #2018, 29/11/2026) : la source qui
 #: tient l'adresse ne reçoit que le code ; la page de l'agent lit la cause ici. NULL pour
 #: toute livraison d'avant et pour toute issue qui n'en écrit pas. Posée par la révision
-#: `20261209_1007_triggers_recette` ET par le démarrage (même DDL, sous garde de catalogue).
+#: `20261216_1105_triggers_recette` ET par le démarrage (même DDL, sous garde de catalogue).
 COLONNE_MOTIF = "reason"
 DDL_COLONNE_MOTIF = (f"ALTER TABLE runner_hook_deliveries ADD COLUMN IF NOT EXISTS "
                      f"{COLONNE_MOTIF} TEXT")

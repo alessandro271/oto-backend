@@ -19,20 +19,31 @@ import asyncio
 import inspect
 
 from fastmcp import FastMCP
-from fastmcp.utilities.docstring_parsing import _PARSERS
+from fastmcp.utilities.docstring_parsing import _PARSERS, _SECTION_ADMONITIONS
 from griffe import Docstring, DocstringSectionKind
+
+
+def _structure(s) -> bool:
+    """Ce qui, pour `parse_docstring` (fastmcp 4), fait d'un docstring un docstring
+    découpé : des paramètres, une section typée (`Returns:`, `Raises:`…), ou un titre
+    Google que griffe laisse en admonition (`Note:`, `Example:`…)."""
+    if s.kind == DocstringSectionKind.admonition:
+        return s.value.kind in _SECTION_ADMONITIONS
+    return s.kind != DocstringSectionKind.text
 
 
 def _dropped_sections(fn) -> list[str]:
     """Les sections que `parse_docstring` jetterait pour `fn` — même cascade de
-    parsers que le code servi : le parser retenu est le premier qui extrait des
-    paramètres ; seules la 1re section `text` et les `parameters` survivent."""
+    parsers que le code servi : le parser retenu est le premier qui voit une
+    structure (`_structure`), avec ou sans paramètres — fastmcp 4 découpe aussi un
+    `Returns:` sans `Args:` ; seules la 1re section `text` et les `parameters`
+    survivent."""
     doc = inspect.getdoc(fn)
     if not doc:
         return []
     for parser in _PARSERS:
         sections = Docstring(doc, lineno=1, parser=parser).parse()
-        if not any(s.kind == DocstringSectionKind.parameters for s in sections):
+        if not any(_structure(s) for s in sections):
             continue
         dropped, seen_text = [], False
         for s in sections:
@@ -43,7 +54,7 @@ def _dropped_sections(fn) -> list[str]:
                 continue
             dropped.append(s.kind.value)
         return dropped
-    return []      # aucun parser ne voit de paramètres → docstring servi entier
+    return []      # aucun parser ne voit de structure → docstring servi entier
 
 
 def _mounted_tools():
@@ -68,7 +79,7 @@ def test_aucun_tool_monte_ne_perd_de_prose():
 
 
 def test_le_detecteur_mord():
-    """Preuve de morsure : les trois formes que le test prétend attraper."""
+    """Preuve de morsure : les quatre formes que le test prétend attraper."""
     def apres_args():
         """Résumé.
 
@@ -86,6 +97,12 @@ def test_le_detecteur_mord():
         Returns:
             {une: forme}
         """
+    def returns_sans_args():
+        """Résumé.
+
+        Returns:
+            {une: forme}
+        """
     def conforme():
         """Résumé, avec un Returns — `{une: forme}` en prose.
 
@@ -94,4 +111,5 @@ def test_le_detecteur_mord():
         """
     assert _dropped_sections(apres_args) == ["text"]
     assert _dropped_sections(section_returns) == ["returns"]
+    assert _dropped_sections(returns_sans_args) == ["returns"]
     assert _dropped_sections(conforme) == []

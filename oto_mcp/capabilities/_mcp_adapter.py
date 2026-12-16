@@ -2,8 +2,8 @@
 
 Boucle sur le registre et monte un tool FastMCP par capacité ayant un binding
 `mcp`. Chaque tool applique, avant le handler : validation `Input` → autz →
-handler. L'`AuthzDenied` neutre est traduit en `McpError`. Le schéma du tool
-est aplati (params plats) via `apply_flat_signature`.
+handler. L'`AuthzDenied` neutre est traduit en `McpError` (`RefusDeCapacite`). Le
+schéma du tool est aplati (params plats) via `apply_flat_signature`.
 
 ⚠️ **Ce qui est SYNC part en threadpool, et c'est le point du montage.** FastMCP
 route un `@mcp.tool` sync en threadpool tout seul — mais le tool qu'on monte ici est
@@ -27,7 +27,7 @@ from typing import Optional
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
 from starlette.concurrency import run_in_threadpool
-from ..mcp_errors import McpError
+from ..mcp_errors import RefusDeCapacite
 from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import session_org
@@ -65,12 +65,6 @@ def _org_param_reserved(cap: Capability) -> bool:
     Le test sur `_org` ne reste que pour échouer FORT (paramètre dupliqué au boot) si une
     cap venait un jour à s'approprier le nom réservé."""
     return cap.mcp is not None and "_org" not in cap.Input.model_fields
-
-
-def reserved_org_tool_names(capabilities: list[Capability]) -> frozenset:
-    """Noms des tools MCP où `_org=` est injecté comme axe-contexte → pilote
-    `CallContextMiddleware` (pose la ContextVar `_CALL_ORG` autour de toute la chaîne)."""
-    return frozenset(cap.mcp for cap in capabilities if _org_param_reserved(cap))
 
 
 def _make_tool(cap: Capability):
@@ -127,12 +121,18 @@ def _make_tool(cap: Capability):
             # de token, contexte FastMCP) sont lues normalement depuis le thread.
             ctx, result = await execute(cap.handler, _amont)
         except AuthzDenied as d:
+            # TOUT refus nommé porte, en données, son code et son statut de référence :
+            # le journal d'appels garde le code (`calllog.erreur_journalisable`), la
+            # taxonomie lit le statut (`error_taxonomy.classify` : un 502 ou un 504 est
+            # une panne, pas un appel à corriger). Avant, seul un refus à `retry_after`
+            # les portait, et le reste se lisait `invalid_input` sans code (#2218).
+            donnees = {"code": d.code, "status": d.status}
             # Un refus qui passe (`retry_after`) dit aussi QUAND réessayer, en données :
             # l'équivalent MCP de l'en-tête `Retry-After` de la face REST.
-            donnees = ({"code": d.code, "retry_after_seconds": d.retry_after}
-                       if d.retry_after is not None else None)
-            raise McpError(ErrorData(code=INVALID_PARAMS, message=d.message or d.code,
-                                     data=donnees))
+            if d.retry_after is not None:
+                donnees["retry_after_seconds"] = d.retry_after
+            raise RefusDeCapacite(ErrorData(code=INVALID_PARAMS,
+                                            message=d.message or d.code, data=donnees))
         if isinstance(result, NotModified):
             # MCP n'a pas de code d'état : « rien n'a changé » doit être une DONNÉE,
             # sinon une réponse vide se lit comme un résultat vide. On rend le `rev`

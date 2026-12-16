@@ -25,6 +25,7 @@ from croniter import croniter
 from . import db, org_suspension, procedure_retiree, runner_models
 from .capabilities import (_abonnement, _declencheur_recette, _instruction, _limites_du_run,
                            _modele, _projet_de_l_agent)
+from .journal_erreurs import type_de
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ def cibles_du_relais(t: dict) -> list[dict]:
         return db.runner_links.depuis_l_agent(t["org_id"], t["id"], db.runner_links.DEMARRE)
     except Exception as e:  # noqa: BLE001 — une consigne manquée ne lance rien
         log.warning("déclencheur %s : liens de relais illisibles (%s) — part sans eux",
-                    t.get("id"), e)
+                    t.get("id"), type_de(e))
         return []
 
 
@@ -196,7 +197,7 @@ def charge_du_declencheur(t: dict, echeance, origine: str = "planifié",
         "trigger_id": t["id"],
         # Le modèle DÉCLARÉ et sa famille — la famille route le travail vers un
         # worker qui la sert (`claim_next_job`). Sans modèle, on n'arrive pas ici.
-        **runner_models.charge(t.get("model")),
+        **runner_models.charge(t.get("model"), t.get("effort")),
     }
 
 
@@ -208,7 +209,7 @@ def _tick() -> int:
             prochaine = next_due(t["cron"], t["tz"])
         except Exception as e:  # noqa: BLE001 — un cron devenu invalide (édité à la
             # main ?) ne doit pas bloquer les AUTRES déclencheurs du tour
-            log.warning("déclencheur %s : cron inévaluable (%s)", t["id"], e)
+            log.warning("déclencheur %s : cron inévaluable (%s)", t["id"], type_de(e))
             continue
         # Le CAS d'abord : si un tick concurrent (l'autre environnement, même base)
         # a déjà consommé cette échéance, on passe sans enfiler.
@@ -225,7 +226,7 @@ def _tick() -> int:
                 _occurrence_sautee(t)
                 continue
         except Exception as e:  # noqa: BLE001 — la réservation garde de toute façon
-            log.warning("déclencheur %s : état de suspension illisible (%s)", t["id"], e)
+            log.warning("déclencheur %s : état de suspension illisible (%s)", t["id"], type_de(e))
         # Un AGENT-RECETTE (sans modèle ni procédure) : sa propre branche, qui revérifie
         # la recette épinglée avant d'enfiler (`_declencheur_recette`).
         if _declencheur_recette.est_recette(t):
@@ -240,7 +241,7 @@ def _tick() -> int:
                 _occurrence_sautee(t, db.REFUSE_PROCEDURE_ARCHIVED)
                 continue
         except Exception as e:  # noqa: BLE001 — voir ci-dessus
-            log.warning("déclencheur %s : état de la procédure illisible (%s)", t["id"], e)
+            log.warning("déclencheur %s : état de la procédure illisible (%s)", t["id"], type_de(e))
         # Agent SANS MODÈLE (21/10/2026) : son travail n'aurait aucune famille, donc
         # aucun worker ne le servirait — la réservation l'arrêterait (`_SANS_MODELE`).
         # On n'enfile pas : l'échéance est consommée, la livraison refusée et motivée
@@ -256,7 +257,7 @@ def _tick() -> int:
         try:
             eteint = _modele.modele_eteint(t["org_id"], t.get("model"))
         except Exception as e:  # noqa: BLE001 — la réservation garde de toute façon
-            log.warning("déclencheur %s : modèles éteints illisibles (%s)", t["id"], e)
+            log.warning("déclencheur %s : modèles éteints illisibles (%s)", t["id"], type_de(e))
             eteint = False
         if eteint:
             _occurrence_sautee(t, db.REFUSE_MODEL_DISABLED)
@@ -267,7 +268,7 @@ def _tick() -> int:
         try:
             exige = exigence_manquee(t)
         except Exception as e:  # noqa: BLE001 — voir ci-dessus
-            log.warning("déclencheur %s : exigences illisibles (%s)", t["id"], e)
+            log.warning("déclencheur %s : exigences illisibles (%s)", t["id"], type_de(e))
             exige = None
         if exige is not None:
             _occurrence_sautee(t, db.REFUSE_REQUIRES, exige=exige)
@@ -305,7 +306,7 @@ def _tick() -> int:
                 db.runner_arme(t["org_id"]), modele=t.get("model"))
         except Exception as e:  # noqa: BLE001 — un diagnostic manqué garde le texte générique
             log.warning("déclencheur %s : diagnostic de péremption illisible (%s) — "
-                        "texte générique conservé", t["id"], e)
+                        "texte générique conservé", t["id"], type_de(e))
         try:
             perimes = db.perimer_travaux_du_declencheur(t["id"], t["org_id"], **raison_kw)
         except Exception as e:  # noqa: BLE001 — voir ci-dessous
@@ -315,7 +316,7 @@ def _tick() -> int:
             # qu'on risque en la ratant est ce qu'on avait déjà — un travail de
             # trop en attente.
             log.warning("déclencheur %s : péremption impossible (%s) — l'enfilage "
-                        "continue", t["id"], e)
+                        "continue", t["id"], type_de(e))
             perimes = 0
         if perimes:
             # Le journal dit la MÊME cause que la raison écrite sur le travail : un
@@ -347,7 +348,7 @@ def _enfiler_une_recette(t: dict) -> bool:
     try:
         exige = exigence_manquee(t)
     except Exception as e:  # noqa: BLE001 — même règle que pour un agent : l'occurrence part
-        log.warning("déclencheur %s : exigences illisibles (%s)", t["id"], e)
+        log.warning("déclencheur %s : exigences illisibles (%s)", t["id"], type_de(e))
         exige = None
     if exige is not None:
         _occurrence_sautee(t, db.REFUSE_REQUIRES, exige=exige)
@@ -356,7 +357,7 @@ def _enfiler_une_recette(t: dict) -> bool:
         perimes = db.perimer_travaux_du_declencheur(t["id"], t["org_id"])
     except Exception as e:  # noqa: BLE001 — l'hygiène ne bloque jamais le service
         log.warning("déclencheur %s : péremption impossible (%s) — l'enfilage "
-                    "continue", t["id"], e)
+                    "continue", t["id"], type_de(e))
         perimes = 0
     if perimes:
         log.warning("déclencheur %s (org %s) : %d occurrence(s) de recette périmée(s) — "
@@ -389,7 +390,7 @@ async def run_runner_tick_loop(interval: int = _POLL_INTERVAL_S) -> None:
             log.info("tick runner arrêté")
             raise
         except Exception as e:  # noqa: BLE001 — un tick raté ne tue pas la boucle
-            log.warning("tick runner échoué : %s", e)
+            log.warning("tick runner échoué : %s", type_de(e))
         await asyncio.sleep(interval)
 
 

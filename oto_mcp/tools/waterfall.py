@@ -187,7 +187,10 @@ def register(mcp: FastMCP) -> None:
         industry / NAF, size, revenue, founding date, LinkedIn), trying sources in turn
         and stopping at the FIRST that identifies it (native waterfall).
 
-        Steps (default order): fr (the French registry, free — by SIREN, else by name for a
+        Steps (default order): pipecorn (domain or name — Pipecorn's company record:
+        industry, headcount and its growth, headquarters, LinkedIn page; billed only when
+        found; the first PAID record, the free and own-key steps still run ahead of a
+        shared key) → fr (the French registry, free — by SIREN, else by name for a
         French company) → lemlist (domain — lemlist's company database: headcount, size
         band, industry, headquarters, LinkedIn page; no credits, one call of the key's
         search quota) → aiark (domain or name) → apollo (domain) →
@@ -197,7 +200,11 @@ def register(mcp: FastMCP) -> None:
         own website, else a LinkedIn company search by name, kept only if its website is
         the domain). A search result counts only if
         its domain matches, or its name contains the name asked: a namesake never stops
-        the cascade. `employees_band` is the INSEE size band code, not a headcount.
+        the cascade. `employees_band` is a size BAND, never a headcount: the INSEE code
+        from the registry (`fr`), else the range the company DECLARES on its LinkedIn
+        page (lemlist, Pipecorn), often years old; `employees` is the headcount the
+        provider counts (LinkedIn members for lemlist). Both come from the same
+        source and may disagree (273 employees, band `51-200`): trust `employees`.
 
         {_ORDER_DOC}
 
@@ -280,7 +287,10 @@ def register(mcp: FastMCP) -> None:
         give roles — trying sources in turn and stopping at the FIRST that returns at
         least one matching person (native waterfall).
 
-        Steps (default order): apollo (domain — a free search; last names come back
+        Steps (default order): pipecorn (the company's LinkedIn page — Pipecorn's people
+        database: full names, current titles, LinkedIn URLs; no credits; `roles` are its
+        title filter; asynchronous, read for you, the cascade goes on if it is still
+        running) → apollo (domain — a free search; last names come back
         MASKED, reveal one by its `apollo_id` with `apollo_match_person`, a paid match:
         masked names alone do NOT stop the cascade, they are its fallback) → lemlist
         (domain or LinkedIn page — lemlist's people database: full names, current titles,

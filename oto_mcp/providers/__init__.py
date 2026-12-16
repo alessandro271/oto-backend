@@ -206,6 +206,7 @@ _DECLARATIONS: tuple[str, ...] = (
     # `google_service="drive"`, 2026-12-05): no scope of their own.
     "google_docs",
     "google_drive",
+    "google_slides",
     # --- open-data / no credential ------------------------------------------
     # Unrelated public sources → distinct connectors (formerly `fr_open`, which
     # merged them: an incoherent "open data" bag, activating one activated the other).
@@ -755,7 +756,7 @@ def public_catalog() -> list[dict]:
             ],
             "href": c.href,
             "publisher": c.publisher_name,   # publisher (curated) — catalog
-            "logo_url": c.logo_url_for(),     # publisher logo (oto-media), None if absent
+            "logo_url": c.logo_url_for(),     # publisher logo (seau média), None if absent
             "availability": c.availability,
             "auth_modes": sorted(c.auth_modes),
             "personal_session": c.personal_session,

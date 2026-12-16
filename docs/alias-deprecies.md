@@ -85,8 +85,8 @@ règle :
 
 | Entrée | Réglage d'instance | Trace (`tool_calls.args`) | Revue |
 | --- | --- | --- | --- |
-| Tableau désigné par son NOM (§ ci-dessous) | `OTO_MCP_COMPAT_TABLEAU_PAR_NOM` | `ref_kind = 'name'` | 14/12/2026 (#1296) |
 | Renommages de vocabulaire (outils, chemins REST en 308, valeurs) | — (toujours servis) | `deprecated_name`, `deprecated_value`, ligne de chaque 308 | `REVUE*` |
+| Rattachement Unipile d'un compte neuf sans preuve, refusé `proof_required` (#1948, `compat-surfaces-servies.md`) | — (jamais : l'ancienne conduite est la faille) | — | — |
 
 Les renommages qui suivent sont antérieurs à cette règle. Depuis la décision du
 23/11/2026, ils ne servent plus de date de retrait non plus : §La règle du retrait
@@ -253,21 +253,18 @@ Les vitrines anonymes `/api/guide-library[/{slug}]` (marché) et `/api/guides/li
 qui n'y menaient plus que vers un 404 (otomata-tech/oto#84). La face authentifiée
 `/api/me/guide-library` reste.
 
-### Une adresse : le NOM d'un tableau (lot 0 du retrait, 29/09/2026) — RETIRÉ du métier, TAMPON par instance
+### Une adresse : le NOM d'un tableau (lot 0 du retrait, 29/09/2026) — RETIRÉ, tampon compris
 
 ⚠️ **Retiré du code métier** : un nom de tableau y est refusé, sans repli, sur toutes les
 faces (`400 datastore_by_name`, `datastore/errors.TableauParNom`, #1786). C'est ce qui est
 servi par défaut.
 
-**Tampon depuis le 23/11/2026** : une instance dont des consommateurs désignent encore un
-tableau par son nom allume `OTO_MCP_COMPAT_TABLEAU_PAR_NOM`. Le nom est alors traduit en
-numéro au bord (MCP, REST, portée d'un jeton), avec la résolution d'avant le retrait, et
-chaque désignation laisse `args.ref_kind = 'name'` au journal. Un nom qui ne désigne rien
-reste refusé comme introuvable. La réponse MCP le signale comme accepté et déprécié, avec
-le numéro à passer. La description des outils ne documente que le numéro. Revue le
-14/12/2026 (#1296) : l'entrée part quand le compteur est à zéro chez toutes les instances
-qui l'ont allumée. Détails, lieux couverts et requête :
-`docs/compat-surfaces-servies.md` §Les entrées. Ce qui suit est l'histoire.
+**Tampon du 23/11 au 15/12/2026, RETIRÉ** (#1296) : une instance pouvait allumer un
+réglage qui traduisait le nom en numéro au bord. À la revue, le journal ne comptait sur
+14 jours qu'un appel par nom, refusé, et aucun appel traduit. Le réglage, la traduction
+et ses bords sont retirés : un nom est refusé partout, et le refus dit de passer le
+numéro que rend `data_list_datastores`. `docs/compat-surfaces-servies.md` §Les entrées.
+Ce qui suit est l'histoire.
 
 **Sa propre date : un nom de tableau est refusé à partir du 08/11/2026**
 (`deprecations.RETRAIT_NOM_DE_TABLEAU` = `RETRAIT_DATASTORE`, décision d'Alexis : un seul
@@ -468,6 +465,20 @@ son `data_write(via=…)` se lisent sous le nom d'aujourd'hui, par la même tabl
 le moteur) : l'appel compte l'alias dans le journal et l'avis tombe une fois en tête de
 la réponse qui joue la recette. ⚠️ Jusqu'au 18/11/2026, le pont cherchait l'ancien nom
 dans le catalogue et rendait `unknown_tool` — le même appel passait par `oto_call`.
+
+### Les outils de la plateforme sous le préfixe du tenant primaire (21/11/2026)
+
+**Sans date de retrait.** Sur une instance dont le tenant primaire déclare un
+`tool_prefix` (`docs/tenants.md`), ses comptes reçoivent les outils de la plateforme sous
+`<préfixe>_x`, et l'ancien nom `oto_x` reste listé et appelable à côté. Il part quand les
+consommateurs ont suivi (règle du 25/09/2026), rien de daté ; l'usage se compte au
+journal `tool_calls` (`args.deprecated_name`). Le mécanisme n'est pas
+`deprecations.TOOLS`, qui porte une table fixe et une date : le doublon dépend du préfixe
+de l'instance (`tool_alias.sert_aussi_l_ancien_nom`, `middleware/alias`).
+
+| Surface | Ancien nom | Nouveau nom | Forme |
+| --- | --- | --- | --- |
+| Outil MCP | `oto_x` (tout outil de la plateforme) | `<préfixe>_x` | les deux listés et appelables, comptes du tenant primaire seulement ; l'ancien est listé ALLÉGÉ — sa description est l'avis seul « ⚠️ Ancien nom, utiliser `<préfixe>_x` (même outil, mêmes arguments). », son schéma d'entrée un objet ouvert (le schéma réel valide l'appel côté serveur) — et chaque réponse porte l'avis en tête ; `data_*`, `run_*`, `feedback`, connecteurs inchangés ; stockage en canonique |
 
 ### Champs de réponse de la facturation du cœur (oto-backend#1104, 30/11/2026)
 

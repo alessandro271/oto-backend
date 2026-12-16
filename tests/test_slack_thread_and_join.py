@@ -96,7 +96,7 @@ def test_le_fil_rend_les_CORPS_des_reponses(slack):
         "On arrête Snitcher, trop cher", "+1, on bascule sur l'ICP interne"]
     client.replies.assert_called_once_with(
         "C0BM0BM1BT9", "1787812434.744429", limit=50, cursor=None,
-        oldest=None, latest=None, inclusive=False)
+        oldest=None, latest=None, inclusive=False, as_user=None)
 
 
 def test_le_parent_est_rendu_a_part_et_JAMAIS_compte_comme_une_reponse(slack):
@@ -133,7 +133,7 @@ def _slack_fidele(fenetre_vide_la_reponse: bool):
     ce seul message — ou RIEN quand une fenêtre `oldest` ≥ son ts l'exclut (la forme
     non sondée, que le correctif doit couvrir aussi). Sur le parent : le fil."""
     def replies(channel, ts, limit=50, cursor=None, oldest=None, latest=None,
-                inclusive=False):
+                inclusive=False, as_user=None):
         if ts == REPONSE_TS:
             if fenetre_vide_la_reponse and oldest and oldest >= REPONSE_TS and not inclusive:
                 return {"ok": True, "messages": []}
@@ -211,7 +211,7 @@ def test_ronde_sans_nouveaute_depuis_la_DERNIERE_reponse(slack, slack_vide_sous_
     derniere = FIL["messages"][2]
 
     def replies(channel, ts, limit=50, cursor=None, oldest=None, latest=None,
-                inclusive=False):
+                inclusive=False, as_user=None):
         if ts == DERNIERE_TS:
             if slack_vide_sous_fenetre and oldest:
                 return {"ok": True, "messages": []}
@@ -238,7 +238,7 @@ def test_un_vrai_parent_sans_reponse_dans_la_fenetre_rend_zero_reponse(slack):
     m, client = slack
 
     def replies(channel, ts, limit=50, cursor=None, oldest=None, latest=None,
-                inclusive=False):
+                inclusive=False, as_user=None):
         return ({"ok": True, "messages": []} if oldest
                 else {"ok": True, "messages": [FIL["messages"][0]]})
     client.replies.side_effect = replies
@@ -278,7 +278,8 @@ def test_la_fenetre_et_la_pagination_du_fil_sont_transmises(slack):
         channel="C1", thread_ts="1.1", limit=10, cursor="cur",
         oldest="2.2", latest="3.3", inclusive=True)
     client.replies.assert_called_once_with(
-        "C1", "1.1", limit=10, cursor="cur", oldest="2.2", latest="3.3", inclusive=True)
+        "C1", "1.1", limit=10, cursor="cur", oldest="2.2", latest="3.3", inclusive=True,
+        as_user=None)
     assert out["has_more"] is False
 
 
@@ -303,7 +304,8 @@ def test_read_history_expose_la_fenetre_oldest_latest(slack):
     _fn(m, "slack_read_history")(channel="C1", limit=30, oldest="1786.0",
                                  latest="1787.0", inclusive=True)
     client.history.assert_called_once_with(
-        "C1", limit=30, cursor=None, oldest="1786.0", latest="1787.0", inclusive=True)
+        "C1", limit=30, cursor=None, oldest="1786.0", latest="1787.0", inclusive=True,
+        as_user=None)
 
 
 # --- #549 : rejoindre ce qui est joignable, refuser le reste ------------------

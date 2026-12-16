@@ -589,6 +589,15 @@ def test_rows_overwrite_rejudges_decided_rows(rows_env):
     (dict(output={"fit": "q_seg", "seg": "q_fit"}), "needs"),
     (dict(model_column="q_fit"), "model_column"),
     (dict(state_fields=["company", "ghost"]), "ghost"),
+    # #2434: an unknown type lists the valid ones, with what each writes.
+    (dict(questions={"fit": {"type": "probability", "instructions": "x",
+                             "criteria": {"true": "a", "false": "b"}}},
+          output={"fit": "q_fit"}),
+     "unknown type 'probability', valid types: `choice` ("),
+    (dict(questions={"fit": {"type": "bool", "instructions": "x",
+                             "criteria": {"true": "a", "false": "b"}}},
+          output={"fit": "q_fit"}),
+     "`noul` (a yes/no as a 0-1 probability, written to a number column)"),
 ])
 def test_rows_bad_calls_are_refused_before_any_upstream_call(rows_env, kw, needle):
     fn, client, store, releve = rows_env

@@ -100,7 +100,9 @@ def test_une_enveloppe_et_un_vrai_schema_sont_gardes():
     def fiche() -> Fiche:
         return Fiche(id=1, nom="x")
 
-    assert un_seul_canal.retirer_les_schemas_vides(m) == frozenset({"liste_nue", "fiche"})
+    # FastMCP 4 n'enveloppe plus un `list` NU (aucun schéma déduit) : seul le vrai schéma
+    # reste. Un `list[dict]` garde son enveloppe, comme avant.
+    assert un_seul_canal.retirer_les_schemas_vides(m) == frozenset({"fiche"})
 
 
 def test_ce_qui_est_vide_au_sens_de_la_regle():

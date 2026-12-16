@@ -137,6 +137,10 @@ def test_migrate_sub_sub_bearing_columns_are_triaged():
         # Le COMPTE DE SERVICE d'une org (clés d'org, #1188) n'est pas une identité Logto :
         # aucune bascule de tenant ni fusion de comptes ne le vise, il n'a rien à suivre.
         ("org_service_accounts", "sub"),
+        # Le vecteur de la fiche profil (`profile_embeddings`, index élargi du 12/12/2026)
+        # pend à `user_account_profile(sub)` par une FK ON UPDATE/DELETE CASCADE : le
+        # repointage de la fiche (étape 1 bis) l'emporte, le DELETE du canonique aussi.
+        ("profile_embeddings", "sub"),
         # L'ENTITÉ du coffre entre dans l'AAD : jamais d'UPDATE nu (la ligne serait
         # indéchiffrable). Elle SUIT pourtant la personne depuis #439 — rechiffrée,
         # pas repointée : `credentials_store.rekey_personal_credentials`, appelé par
@@ -500,6 +504,9 @@ def test_toute_colonne_jsonb_est_triee_pour_la_fusion():
         # La recette d'un agent-recette : slug, version épinglée, params, numéro de
         # tableau — aucun principal (le propriétaire est la colonne `sub`).
         ("runner_triggers", "recipe"),
+        # La configuration NON secrète de la porte d'un webhook : paramètres de
+        # signature, nom d'en-tête, fin de la fenêtre d'installation — aucun sub.
+        ("runner_triggers", "hook_auth_config"),
         ("tenants", "brand"), ("tenants", "hosts"),
         ("tenants", "link_paths"), ("tenants", "logto_mgmt"),
         ("transcription_jobs", "result"), ("transcription_jobs", "transcript"),
@@ -538,7 +545,12 @@ def test_toute_colonne_jsonb_est_triee_pour_la_fusion():
         ("org_erasures", "snapshot"),
     }
     # L'application de Custom API : son adresse, son mode, ses actions — aucune personne.
-    applications = {("api_apps", "connection"), ("api_apps", "definition")}
+    applications = {("api_apps", "connection"), ("api_apps", "definition"),
+                    # Le périmètre de lignes d'un partage d'app : numéro de tableau →
+                    # {champ: valeur posée par son gérant} — une valeur MÉTIER (un code
+                    # partenaire, une adresse de contact), jamais un sub ; la ligne suit
+                    # déjà la fusion par `principal_id`.
+                    ("resource_grants", "app_scope")}
     allow = sans_personne | journaux | applications
 
     manquantes = jsonb - set(_JSONB_SUB_COLUMNS) - allow

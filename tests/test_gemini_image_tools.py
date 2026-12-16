@@ -6,8 +6,13 @@ What this file locks:
   modality by modality, at the same rates — never the bound: an answer without the
   breakdown is refused on the shared key, its cost said unknown on the customer's own;
 - on the shared key: never served without a grant; the grant's quota is checked for the
-  BOUND before anything is sent; a model without a price is refused before the client is
-  built; the call notes its actual cost as `units` and `quantity`;
+  BOUND before anything is sent; a model without a price, or the unmeasured 8K, is refused
+  before the client is built; the call notes its actual cost as `units` and `quantity`;
+- a read timeout (sent, no answer) answers `gemini_timeout` without images and notes the
+  BOUND, like a served call — never raised, the quota counting successes only; a connect
+  timeout (nothing sent) raises and notes nothing;
+- an answer above `MAX_OUTPUT_IMAGE_BYTES` answers `gemini_answer_too_large`, stores
+  nothing, and notes what Google counted;
 - on the customer's own key: the cost is noted as `quantity`, never `units`;
 - `max_usd` below the bound refuses before anything is sent;
 - a free-tier key's 429 says to enable billing, not "retry later";
@@ -184,6 +189,104 @@ def test_on_the_customers_own_key_an_unreadable_usage_serves_and_says_unknown(
     assert out["cost"]["usd"] is None and releve["quantity"] == 0 and len(depot) == 1
 
 
+_NB3 = "gemini-nano-banana-3"
+
+
+def test_nano_banana_3_is_priced_like_2_1_and_adds_8k():
+    assert G.PRICES[_NB3]["input_per_m"] == G.PRICES[_NB]["input_per_m"]
+    assert G.PRICES[_NB3]["output_per_m"] == G.PRICES[_NB]["output_per_m"]
+    # Google's published 8K image: 11,340 tokens, $0.3402.
+    assert G.PRICES[_NB3]["image_tokens"]["8K"] * 30.0 / 1e6 == pytest.approx(0.3402)
+    assert G.bound_usd(_NB3, "1K", "", 0) == G.bound_usd(_NB, "1K", "", 0)
+
+
+def test_nano_banana_3_is_served_on_the_shared_key_up_to_4k(client, cle, releve, depot):
+    _creer(model=_NB3, image_size="4K")
+    assert cle["units"] == [G.microdollars(G.bound_usd(_NB3, "4K", "an apple", 0))]
+    client.create_image.assert_called_once_with("an apple", _NB3, images=[], aspect_ratio=None,
+                                                image_size="4K")
+
+
+def test_8k_is_refused_on_the_shared_key_before_google(client, cle, releve, depot):
+    """8K is priced from Google's table, never measured on a real call: the shared key
+    does not serve it."""
+    with pytest.raises(McpError, match="8K requires your own Gemini key") as e:
+        _creer(model=_NB3, image_size="8K")
+    assert G.SIZE_NOT_ON_SHARED_KEY in str(e.value)
+    assert client.built == [] and "quantity" not in releve and "units" not in releve
+    assert depot == []
+
+
+def test_8k_is_served_on_the_customers_own_key(client, cle, releve, depot):
+    cle["mode"] = "byo_user"
+    out = _creer(model=_NB3, image_size="8K")
+    client.create_image.assert_called_once_with("an apple", _NB3, images=[], aspect_ratio=None,
+                                                image_size="8K")
+    assert len(out["images"]) == 1 and releve["quantity"] > 0 and "units" not in releve
+
+
+# --- billed without an image served: a read timeout, an oversized answer ------------------
+
+def _read_timeout():
+    import requests
+    return requests.exceptions.ReadTimeout("Read timed out. (read timeout=180)")
+
+
+def _body_read_timeout():
+    """What `requests` raises when the BODY stalls: urllib3's ReadTimeoutError wrapped
+    in a ConnectionError (`Response.iter_content`)."""
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+    return requests.exceptions.ConnectionError(
+        ReadTimeoutError(None, "/v1beta", "Read timed out."))
+
+
+@pytest.mark.parametrize("err", [_read_timeout, _body_read_timeout])
+def test_a_read_timeout_on_the_shared_key_answers_an_error_and_notes_the_bound(
+        client, cle, releve, depot, err):
+    client.create_image.side_effect = err()
+    out = _creer(image_size="4K")
+    bound = G.bound_usd(_NB, "4K", "an apple", 0)
+    assert out["error"] == G.UPSTREAM_TIMEOUT and G.UPSTREAM_TIMEOUT in out["message"]
+    assert "may have billed" in out["message"] and out["images"] == []
+    assert out["cost"]["usd"] == bound
+    assert releve["units"] == releve["quantity"] == G.microdollars(bound)
+    assert depot == []
+
+
+def test_a_read_timeout_on_the_customers_own_key_notes_the_bound_as_quantity(
+        client, cle, releve, depot):
+    cle["mode"] = "byo_user"
+    client.create_image.side_effect = _read_timeout()
+    out = _creer(model=_NB3, image_size="8K")
+    assert out["error"] == G.UPSTREAM_TIMEOUT
+    assert releve["quantity"] == G.microdollars(G.bound_usd(_NB3, "8K", "an apple", 0))
+    assert "units" not in releve and depot == []
+
+
+def test_a_connect_timeout_sent_nothing_raises_and_notes_nothing(client, cle, releve, depot):
+    import requests
+    client.create_image.side_effect = requests.exceptions.ConnectTimeout("connect timeout")
+    with pytest.raises(requests.exceptions.ConnectTimeout):
+        _creer()
+    assert "quantity" not in releve and "units" not in releve and depot == []
+
+
+def test_the_output_cap_is_above_any_8k_image():
+    """The largest 8K frame, about 68 M pixels, as raw 8-bit RGB: no PNG of it is larger
+    than a fraction of a percent above."""
+    assert G.MAX_OUTPUT_IMAGE_BYTES > 68_000_000 * 3 * 1.01
+
+
+def test_an_answer_above_the_cap_stores_nothing_and_notes_what_google_counted(
+        client, cle, releve, depot, monkeypatch):
+    monkeypatch.setattr(G, "MAX_OUTPUT_IMAGE_BYTES", 4)
+    out = _creer()
+    assert out["error"] == G.ANSWER_TOO_LARGE and out["images"] == [] and depot == []
+    spent = G.microdollars(G.cost_of(_NB, _USAGE)["usd"])
+    assert releve["units"] == releve["quantity"] == spent
+
+
 def test_estimate_is_free_and_calls_nobody(client, releve):
     out = _tool("gemini_image")(op="estimate", image_size="4K", image_count=1)
     assert out["usd"] == G.bound_usd(_NB, "4K", "", 1) and out["priced"]
@@ -231,7 +334,8 @@ def test_max_usd_below_the_bound_refuses_before_anything(client, cle, releve):
 
 
 @pytest.mark.parametrize("kw", [{"image_size": "4k"}, {"aspect_ratio": "7:3"},
-                                {"images": [{"kind": "url", "url": "https://x.test"}] * 15}])
+                                {"images": [{"kind": "url", "url": "https://x.test"}] * 15},
+                                {"image_size": "8K"}])
 def test_a_bad_shape_is_refused_before_anything(client, cle, kw):
     with pytest.raises(McpError):
         _creer(**kw)

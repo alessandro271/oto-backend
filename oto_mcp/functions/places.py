@@ -178,6 +178,13 @@ def verifier_configuration() -> None:
     plafond()
     reserve()
     attente_max_s()
+    # La ferme de recettes, si elle est déclarée : adresse, secret, certificats TLS,
+    # attente — illisibles ou absents, refus ICI plutôt qu'à chaque exécution.
+    from . import distant
+    try:
+        distant.verifier_configuration()
+    except ValueError as e:
+        raise ReglageInvalide(str(e)) from None
 
 
 #: L'ordre de la file : une personne dans une org, `(sub, org_id)`. La PART, elle, se

@@ -43,6 +43,8 @@ async def app_files_upload(request: Request, *, verifier: JWTVerifier) -> JSONRe
     consent = form.get("consent")
     # L'aperçu du brouillon (ses éditeurs seuls) : jugé par `deposer`, comme l'appel.
     draft = str(form.get("draft") or "").lower() in ("1", "true")
+    # Posé par l'hôte seul, après sa propre confirmation (`apps_appel.exiger_confirmation`).
+    confirmed = str(form.get("confirmed") or "").lower() in ("1", "true")
 
     def _deposer():
         # Tout ce qui lit la base tourne ICI, hors de la boucle (le serveur est
@@ -54,7 +56,7 @@ async def app_files_upload(request: Request, *, verifier: JWTVerifier) -> JSONRe
             return apps_appel.deposer(ctx, app_id, str(consent) if consent else None,
                                       getattr(upload, "filename", None) or "file",
                                       getattr(upload, "content_type", None), data,
-                                      draft=draft)
+                                      draft=draft, confirmed=confirmed)
 
     try:
         out = await run_in_threadpool(_deposer)
@@ -73,13 +75,18 @@ app_files_upload.contrat = ContratDeRoute(
         "seul l'écran hôte obtient, après avoir affiché ce résumé et reçu la confirmation "
         "du lecteur ; ce qui arrive doit y répondre. Seul le lecteur qui l'a déposé lit le fichier, et les "
         "runs qu'il lance (`start_agent` avec `files`). `draft` (facultatif, `true`) : "
-        "l'aperçu du brouillon de l'app, ses éditeurs seuls, comme l'appel. Session "
+        "l'aperçu du brouillon de l'app, ses éditeurs seuls, comme l'appel. "
+        "`confirmed` (`true`) : posé par l'hôte seul, après l'accord du lecteur dans son "
+        "chrome, exigé quand le consentement a rendu `confirm: true`. Session "
         "interactive seule."),
     Output=apps_appel.AppCallOut,
     errors=(
         DeclaredError(400, "invalid_multipart", "le corps n'est pas un multipart lisible"),
         DeclaredError(400, "missing_file", "aucune partie `file`, ou un fichier vide"),
         DeclaredError(403, "consent_required", "dépôt sans `consent`"),
+        DeclaredError(403, "confirmation_required",
+                      "version servie écrite par un autre que son auteur, dépôt sans "
+                      "`confirmed=true` : l'hôte le pose après l'accord du lecteur"),
         DeclaredError(403, "consent_invalid",
                       "jeton brûlé, expiré, d'un autre lecteur ou pour un autre fichier"),
         DeclaredError(403, "files_not_allowed", "l'app ne déclare pas `files: true`"),
@@ -96,5 +103,6 @@ app_files_upload.contrat = ContratDeRoute(
     corps={"POST": {"multipart/form-data": {
         "type": "object", "required": ["file", "consent"],
         "properties": {"file": {"type": "string", "format": "binary"},
-                       "consent": {"type": "string"}}}}},
+                       "consent": {"type": "string"},
+                       "confirmed": {"type": "boolean"}}}}},
 )

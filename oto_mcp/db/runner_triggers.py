@@ -29,7 +29,7 @@ DDL_COLONNE_OUTILS_PLATEFORME = (
     "JSONB NOT NULL DEFAULT '[]'::jsonb")
 # La RECETTE que joue un agent sans modèle (`capabilities/_declencheur_recette`) :
 # `{slug, version, params, datastore}`, la version épinglée. NULL = un agent à modèle.
-# Posée par la révision `20261209_1007_triggers_recette` ET par le démarrage, sous garde
+# Posée par la révision `20261216_1105_triggers_recette` ET par le démarrage, sous garde
 # de catalogue — même DDL. L'ancien code l'ignore : il lit la ligne sans modèle et saute
 # l'occurrence (`refused_no_model`).
 COLONNE_RECETTE = "recipe"
@@ -43,6 +43,20 @@ DDL_COLONNE_RECETTE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
 COLONNE_HOOK_SOURCES = "hook_sources"
 DDL_COLONNE_HOOK_SOURCES = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                             f"{COLONNE_HOOK_SOURCES} JSONB")
+# La configuration NON SECRÈTE de la porte d'un webhook (docs/runner-et-automatisations.md
+# §Toute source) : `{"params": {...}, "setup_until": "<iso>"}` — les paramètres de
+# signature d'un agent `hmac`, l'en-tête d'un agent `static_header`, la fin de la
+# fenêtre d'installation. Posée par la révision `20261215_1500_hook_auth_config` ET par
+# le démarrage, sous garde de catalogue — même DDL. NULL = rien (l'état de tout agent
+# d'avant). ⚠️ Jamais un secret : la colonne se sert.
+COLONNE_HOOK_AUTH_CONFIG = "hook_auth_config"
+DDL_COLONNE_HOOK_AUTH_CONFIG = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
+                                f"{COLONNE_HOOK_AUTH_CONFIG} JSONB")
+# L'effort de raisonnement que l'agent DÉCLARE (`runner_models.efforts_admis`), qui
+# l'emporte sur celui du catalogue : posée par la révision `20261209_0735_effort_agents`
+# ET par le démarrage, sous garde de catalogue — même DDL. NULL = celui du catalogue.
+COLONNE_EFFORT = "effort"
+DDL_COLONNE_EFFORT = f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 # La date du dernier CHANGEMENT d'un agent — allumé, éteint, horaire, réglage, adresse,
 # propriétaire (docs/runner-et-automatisations.md §Dater un changement) : posée par la
 # révision `20261023_1033_trigger_updated_at` ET par le démarrage, sous garde de
@@ -147,10 +161,10 @@ _COLS = ("id, org_id, sub, label, folder, "
          "NULLIF(procedure, '') AS procedure, project_id, tools, recipe, "
          "outils_plateforme AS platform_tools, "
          "input, max_steps, "
-         "max_tokens, max_run_seconds, model, kind, payload_mode, payload_fields, max_per_hour, fraicheur_s, "
+         "max_tokens, max_run_seconds, model, effort, kind, payload_mode, payload_fields, max_per_hour, fraicheur_s, "
          "cron, tz, enabled, next_due, last_enqueued_at, created_at, updated_at, hook_auth, "
          "(hook_signing_secret_enc IS NOT NULL) AS signing_secret_set, "
-         "max_per_day, hook_slug, hook_sources, updated_by, "
+         "max_per_day, hook_slug, hook_sources, hook_auth_config, updated_by, "
          # Le prêt VIVANT, pas la colonne : un prêt caduc (modèle changé) se sert
          # `false`, comme aucun prêt.
          "(forfait_prete_model IS NOT NULL AND forfait_prete_model = model) "
@@ -177,6 +191,7 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
                    max_tokens: Optional[int] = None,
                    max_run_seconds: Optional[int] = None,
                    model: Optional[str] = None,
+                   effort: Optional[str] = None,
                    kind: str = "schedule",
                    payload_mode: str = "ignore",
                    payload_fields: Optional[dict] = None,
@@ -196,16 +211,16 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
             f"""
             INSERT INTO runner_triggers
                    (org_id, sub, label, procedure, project_id, tools, input,
-                    max_steps, max_tokens, max_run_seconds, model, kind, payload_mode,
+                    max_steps, max_tokens, max_run_seconds, model, effort, kind, payload_mode,
                     payload_fields, max_per_hour, fraicheur_s, cron, tz, next_due,
                     max_per_day, enabled, recipe)
-            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s,
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s,
                     %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
             RETURNING {_COLS}
             """,
             (org_id, sub, label, procedure, project_id,
              json.dumps(list(tools), ensure_ascii=False), input, max_steps,
-             max_tokens, max_run_seconds, model, kind, payload_mode,
+             max_tokens, max_run_seconds, model, effort, kind, payload_mode,
              json.dumps(payload_fields, ensure_ascii=False) if payload_fields else None,
              max_per_hour, fraicheur_s, cron, tz, next_due, max_per_day, enabled,
              json.dumps(recipe, ensure_ascii=False) if recipe else None),
@@ -650,7 +665,8 @@ def update_trigger(trigger_id: int, org_id: int, champs: dict[str, Any], *,
                  # capacité (`capabilities/_outils_plateforme`), jamais par cette
                  # écriture.
                  "outils_plateforme",
-                 "max_tokens", "max_run_seconds", "model", "cron", "tz", "enabled", "next_due",
+                 "max_tokens", "max_run_seconds", "model", "effort", "cron", "tz", "enabled",
+                 "next_due",
                  # Le webhook. ⚠️ `kind` n'y est PAS : un déclencheur ne change pas
                  # de coup d'envoi en cours de route — ce serait un autre agent, et
                  # la bascule laisserait derrière elle soit un cron orphelin, soit
@@ -827,6 +843,57 @@ def trigger_signe(trigger_id: int,
     return dict(row) if row else None
 
 
+def trigger_hmac(trigger_id: int, modes: tuple[str, ...]) -> Optional[dict]:
+    """Le webhook d'un id dont le préréglage est du schéma `hmac` (`modes`, tenu par
+    `runner_hook.PREREGLAGES_HMAC`), avec son secret CHIFFRÉ — pour la route seule.
+
+    Même nature que `trigger_signe` : trouvé par son SEUL id, parce que l'en-tête à
+    lire et la façon de vérifier dépendent des paramètres de L'AGENT. Rien n'en sort
+    vers l'appelant : la route rend le même 404 pour « inconnu », « autre mode » et
+    « signature fausse ».
+    """
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT {_COLS}, hook_signing_secret_enc FROM runner_triggers "
+            f"WHERE id = %s AND kind = 'webhook' AND hook_auth = ANY(%s)",
+            (trigger_id, list(modes)),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def trigger_en_installation(trigger_id: int, modes: tuple[str, ...]) -> Optional[dict]:
+    """Le webhook d'un id EN FENÊTRE D'INSTALLATION : son préréglage attend un secret
+    que la SOURCE fabrique (`modes`), ce secret n'est PAS encore collé, la fenêtre
+    posée par son propriétaire court encore, et il a une adresse PRIVÉE.
+
+    ⚠️ Les quatre gardes sont dans le `WHERE` : un secret posé ferme la fenêtre (même
+    si `setup_until` court encore), un id numérique ne l'ouvre jamais (il se
+    parcourt), et l'horloge est celle de la base. La route ne répond alors qu'un
+    accusé de réception : RIEN n'est enfilé (`runner_hook._ping_d_installation`).
+    """
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT {_COLS} FROM runner_triggers "
+            f"WHERE id = %s AND kind = 'webhook' AND hook_auth = ANY(%s) "
+            f"AND hook_signing_secret_enc IS NULL AND hook_slug IS NOT NULL "
+            f"AND (hook_auth_config->>'setup_until')::timestamptz > NOW()",
+            (trigger_id, list(modes)),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def poser_config_de_hook(trigger_id: int, org_id: int, config: Optional[dict]) -> bool:
+    """Remplace la configuration NON SECRÈTE de la porte (`hook_auth_config`) ; `None`
+    ou `{}` la retire. Aucun secret ne passe par ici."""
+    with _connect() as conn:
+        cur = conn.execute(
+            f"UPDATE runner_triggers SET hook_auth_config = %s::jsonb, "
+            f"{_DATE_DU_CHANGEMENT} "
+            "WHERE id = %s AND org_id = %s AND kind = 'webhook'",
+            (json.dumps(config) if config else None, trigger_id, org_id))
+        return bool(cur.rowcount)
+
+
 def trigger_sans_preuve(trigger_id: int) -> Optional[dict]:
     """Le webhook d'un id qui a CHOISI de n'exiger aucune preuve (`hook_auth =
     'none'`), et seulement s'il a une adresse PRIVÉE.
@@ -976,6 +1043,9 @@ def brancher_la_source(trigger_id: int, org_id: int, *, hook_auth: str,
         cur = conn.execute(
             "UPDATE runner_triggers SET hook_slug = %s, hook_auth = %s, "
             "hook_secret_hash = %s, hook_signing_secret_enc = %s, "
+            # Une source branchée par le serveur ne lit ni paramètres ni fenêtre
+            # d'installation : ceux d'un mode précédent ne doivent pas survivre.
+            "hook_auth_config = NULL, "
             f"hook_sources = %s::jsonb, {_DATE_DU_CHANGEMENT} "
             f"WHERE id = %s AND org_id = %s AND kind = 'webhook' AND {_SOURCES_INCHANGEES}",
             (hook_slug, hook_auth, secret_hash, signing_secret_enc, json.dumps(sources),

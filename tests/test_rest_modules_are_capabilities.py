@@ -87,6 +87,10 @@ _KNOWN: dict[str, str] = {
     # reveal qu'oto a commandé. Corps libre (la forme d'Apollo, pas la nôtre) et
     # aucun JWT : l'autorisation est le jeton du chemin, propre à une commande.
     "/api/receivers/apollo/phones/{token}": NATURE,
+    # Le RECEVEUR des imports de sociétés Pipecorn (08/12/2026) : Pipecorn EXIGE une
+    # `webhook_url` et y POSTe l'import ; oto le relit par `GET /lists/{id}`. La route
+    # accuse réception et ne garde rien — l'autorisation n'a rien à protéger.
+    "/api/receivers/pipecorn/accounts/{token}": NATURE,
     # --- Lien de DÉSINSCRIPTION d'une relance : un NAVIGATEUR suit un lien depuis un
     # webmail, sans en-tête d'auth, et reçoit une page HTML. Même nature qu'un
     # callback — et exiger une session la demanderait à celui-là même qui ne veut plus
@@ -99,6 +103,9 @@ _KNOWN: dict[str, str] = {
     # Désinscription du résumé des LECTEURS d'une procédure partagée — même régime que
     # les deux lignes au-dessus, route, `typ` de jeton et table distincts.
     "/o/r/{token}": NATURE,
+    # Désinscription des ALERTES D'AGENTS par courriel — même régime, route, `typ` de
+    # jeton et table distincts (le réglage lui-même est une capacité, `me.agent_alert_emails`).
+    "/o/a/{token}": NATURE,
     # --- APIs consommées par un PROGRAMME externe (oto-core / oto-cli), chemins
     # gelés par contrat : `SireneStock` HTTP client, repli CLI des accords quand le
     # transport MCP est indisponible. Un tool MCP existe en parallèle, mais c'est un
@@ -219,6 +226,12 @@ _KNOWN: dict[str, str] = {
     # à qui l'agent l'a donné), sans en-tête d'auth, et reçoit une redirection 302 vers
     # le CDN de WTTJ — pas du JSON. Le jeton signé `typ="wttj_resume"` EST l'autorisation.
     "/api/wttj/resume/{token}": NATURE,
+    # Les liens de fichiers SIGNÉS servis par l'instance (`OTO_MCP_FILES_BASE_URL`) : un
+    # agent, un navigateur ou un fournisseur de modèle les suit sans en-tête d'auth, le
+    # jeton (`typ="file_get"` / `"file_part"`) EST l'autorisation, et la réponse est le
+    # fichier lui-même relayé en flux (ou le `PUT` brut d'une partie) — pas du JSON.
+    "/api/files/{token}": NATURE,
+    "/api/files/part/{token}": NATURE,
     # Icône de marque servie au NAVIGATEUR (l'endpoint MCP n'a pas de page racine) :
     # du SVG, pas du JSON, pas d'autz à tenir. Ce n'est pas une opération d'API.
     "/favicon.svg": NATURE,

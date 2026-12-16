@@ -95,7 +95,7 @@ def test_a_patient_without_an_id_is_refused_by_the_guard():
     from oto_mcp.lectures_sensibles import garde
 
     appel = garde.Appel(marque=_marque(), sub="sub-1", courriel=None, token_kind="oauth",
-                        org_id=ORG, args={"op": "get"})
+                        org_id=ORG, args={"op": "get"}, voie=garde.VOIE_MCP)
     with pytest.raises(garde.RefusLectureSensible) as e:
         garde.lignes(appel, {"patient": {"last_name": "x"}}, "uid-1")
     assert e.value.code == garde.PATIENT_INCONNU

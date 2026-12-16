@@ -669,7 +669,7 @@ def register(mcp: FastMCP) -> None:
                                period_start: Optional[str] = None,
                                period_end: Optional[str] = None,
                                only_outstanding: bool = False,
-                               per_page: int = 100) -> list:
+                               per_page: int = 100) -> list[object]:
         """Bank transactions. ⚠️ Without a lever, the WHOLE history comes back
         (hundreds of transactions → exceeds the token limit): reduce
         the volume at the source with the optional filters.
@@ -755,7 +755,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def pennylane_trial_balance(start_date: str, end_date: str,
-                                auxiliary: bool = False) -> list:
+                                auxiliary: bool = False) -> list[object]:
         """Trial balance over a period.
 
         For a balance or a general ledger by supplier or by customer (matching

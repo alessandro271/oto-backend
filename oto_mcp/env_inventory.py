@@ -301,6 +301,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "(poste de dev, tests) : rien n'engage un tiers. Une valeur hors des "
              "deux lève `EnvironnementAmbigu`.",
              ("oto_mcp/config.py:108",)),
+    Variable("OTO_TOOL_PREFIX", Classe.REGLAGE, None,
+             "Repli du préfixe d'outils du tenant primaire (`tenants.tool_prefix` de "
+             "sa ligne, qui fait foi) : lu seulement si la base est illisible quand le "
+             "registre d'émetteurs se construit (boot, rechargement à chaud). Même "
+             "forme que la colonne (`[a-z][a-z0-9]{1,23}`, sans `_`). Absente ou vide "
+             "avec une base illisible ⟹ `PrefixeOutilsIndetermine` : le boot s'arrête, "
+             "un rechargement garde le registre d'avant — jamais `oto_*` par défaut. "
+             "Posée et différente de la ligne ⟹ la ligne gagne, l'écart est alerté. "
+             "Une instance dont le primaire déclare un préfixe la pose à cette valeur.",
+             ("oto_mcp/tenancy.py:577",)),
     Variable("OTO_FUNCTIONS_SANDBOX_DIR", Classe.REGLAGE, "",
              "Répertoire du bac à sable des fonctions (ADR 0073), posé par "
              "`scripts/installer_bac_a_sable.py`. Absente : `<arbre>/.bac-a-sable`, que le "
@@ -345,6 +355,82 @@ _REGLAGES: tuple[Variable, ...] = (
              "le plafond au total). Défaut 0 = refus immédiat (le comportement servi), "
              "l'attente s'allume instance par instance. Pas un nombre ≥ 0 : refus de démarrer.",
              ("oto_mcp/functions/places.py:159",)),
+    Variable("OTO_FUNCTIONS_FERME", Classe.REGLAGE, "",
+             "`hôte:port` de la FERME de recettes (`functions/distant.py`, agent "
+             "`ferme_recettes/agent.py`) : seul le processus du bac à sable part sur cette "
+             "box privée, le serveur garde le pont et les gardes des appels d'outils. Vide = "
+             "le bac à sable tourne ici (le défaut). Posée, elle exige le secret et les trois "
+             "fichiers TLS (lien en TLS mutuel), sinon refus de démarrer. Ferme pleine : 429 "
+             "`sandbox_busy` avec `Retry-After` ; injoignable, secret ou certificat refusé, "
+             "empreinte durablement différente : 503 `sandbox_unavailable`.",
+             ("oto_mcp/functions/distant.py:104",)),
+    Variable("OTO_FUNCTIONS_FERME_SECRET", Classe.REGLAGE, "",
+             "Le secret partagé avec l'agent de la ferme de recettes "
+             "(`FERME_RECETTES_SECRET` chez lui), au moins 32 caractères, présenté à chaque "
+             "exécution (dans le lien TLS) et comparé en temps constant. Exigé quand "
+             "`OTO_FUNCTIONS_FERME` est posée : sinon refus de démarrer.",
+             ("oto_mcp/functions/distant.py:119",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CA", Classe.REGLAGE, "",
+             "Chemin de l'autorité (PEM) qui signe le certificat de la ferme de recettes : "
+             "le serveur n'accepte que lui, au nom de l'hôte de `OTO_FUNCTIONS_FERME`. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:154",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_CERT", Classe.REGLAGE, "",
+             "Chemin du certificat CLIENT (PEM) que le serveur présente à la ferme de "
+             "recettes (TLS mutuel). Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:155",)),
+    Variable("OTO_FUNCTIONS_FERME_TLS_KEY", Classe.REGLAGE, "",
+             "Chemin de la clé privée (PEM) du certificat client vers la ferme de recettes. "
+             "Exigé quand la ferme est posée.",
+             ("oto_mcp/functions/distant.py:156",)),
+    Variable("OTO_FUNCTIONS_FERME_ATTENTE_S", Classe.REGLAGE, "20",
+             "Secondes qu'une exécution attend une place SUR la ferme de recettes (l'agent "
+             "n'attend pas plus) ; comptées, avec la connexion, dans la borne de dernier "
+             "recours des recettes-code et dans l'échéance de leur place. Pas un nombre ≥ 0 : "
+             "refus de démarrer.",
+             ("oto_mcp/functions/distant.py:129",)),
+    # L'AGENT de la ferme de recettes (`ferme_recettes/agent.py`, sur sa propre box) :
+    # ses réglages vivent dans l'EnvironmentFile de son unité, jamais sur le serveur.
+    Variable("FERME_RECETTES_HOTE", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes (sa box, pas le serveur) : l'adresse PRIVÉE "
+             "d'écoute, jamais toutes les interfaces. Exigée : absente, l'agent refuse de "
+             "démarrer.",
+             ("ferme_recettes/agent.py:83",)),
+    Variable("FERME_RECETTES_PORT", Classe.REGLAGE, "8790",
+             "Agent de la ferme de recettes : le port d'écoute (TLS).",
+             ("ferme_recettes/agent.py:95",)),
+    Variable("FERME_RECETTES_SECRET", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : le secret partagé avec le serveur "
+             "(`OTO_FUNCTIONS_FERME_SECRET`), 32 caractères au moins, comparé en temps "
+             "constant. Exigé : absent ou court, l'agent refuse de démarrer.",
+             ("ferme_recettes/agent.py:79",)),
+    Variable("FERME_RECETTES_TLS_CERT", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : son certificat (PEM), au nom (ou à l'IP) que "
+             "le serveur déclare dans `OTO_FUNCTIONS_FERME`. Exigé (TLS mutuel).",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_KEY", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : la clé privée (PEM) de son certificat. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_TLS_CA", Classe.REGLAGE, "",
+             "Agent de la ferme de recettes : l'autorité (PEM) dont un client doit présenter "
+             "un certificat signé — sans lui, la poignée de main échoue. Exigée.",
+             ("ferme_recettes/agent.py:88",)),
+    Variable("FERME_RECETTES_PLACES", Classe.REGLAGE, "2",
+             "Agent de la ferme de recettes : processus du bac à sable simultanés sur la box "
+             "(environ 200 Mo mesurés chacun, 1 Go au plus).",
+             ("ferme_recettes/agent.py:97",)),
+    Variable("FERME_RECETTES_ATTENTE_S", Classe.REGLAGE, "20",
+             "Agent de la ferme de recettes : attente d'une place avant le refus `busy` "
+             "(bornée aussi par ce que le serveur annonce attendre).",
+             ("ferme_recettes/agent.py:98",)),
+    Variable("FERME_RECETTES_DUREE_MAX_S", Classe.REGLAGE, "900",
+             "Agent de la ferme de recettes : durée maximale d'un processus (sa location de "
+             "place) ; au-delà, il est tué.",
+             ("ferme_recettes/agent.py:99",)),
+    Variable("FERME_RECETTES_CONNEXIONS", Classe.REGLAGE, "32",
+             "Agent de la ferme de recettes : connexions ouvertes à la fois (en attente "
+             "comprises) ; au-delà, fermées aussitôt.",
+             ("ferme_recettes/agent.py:103",)),
     Variable("OTO_ABONNEMENT_OUVERT_A_TOUS", Classe.REGLAGE, "",
              "Agents sur l'abonnement Claude de la personne : ouverts à TOUT compte "
              "de l'instance (`1`, `true`, `yes`, `on`). Absente, vide ou un non = "
@@ -381,6 +467,17 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = ces travaux attendent la réinitialisation ; "
              "l'org peut toujours l'ouvrir ou le couper. Toute autre valeur lève.",
              ("oto_mcp/db/org_subscription_pool.py:75",)),
+    Variable("OTO_REPLI_CLE_PLATEFORME_PERMIS", Classe.REGLAGE, "",
+             "Permet qu'un travail d'abonnement Claude épuisé, d'une org SANS clé déposée "
+             "qui l'a choisi (`repli_cle_plateforme`, réglé par un org_admin), rejoue sur "
+             "la clé PARTAGÉE de la plateforme accordée à l'org, chaque appel refacturé à "
+             "ses crédits (`1`, `true`, `yes`, `on`) ; et qu'une org choisisse de se "
+             "replier AUSSI quand l'abonnement est déconnecté depuis dix minutes "
+             "(`repli_quand`). Absente, vide ou un non = rien de neuf n'est servi (ses "
+             "routes `…/platform-key-fallback` et `…/fallback-when` ne sont pas montées, "
+             "lu au démarrage) et un réglage déjà posé est ignoré. À ne déclarer que sur "
+             "une instance qui facture sa clé partagée. Toute autre valeur lève.",
+             ("oto_mcp/db/org_subscription_pool.py:196",)),
     Variable("OTO_CONNECTEURS_ACTIFS_PAR_DEFAUT", Classe.REGLAGE, "",
              "Ouvre à la plateforme, à chaque boot, tout connecteur du registre qui n'y "
              "a encore AUCUNE ligne (`1`, `true`, `yes`, `on`) — arriéré compris : au "
@@ -436,6 +533,12 @@ _REGLAGES: tuple[Variable, ...] = (
              "`report` la journalise et la laisse passer, `off` le coupe. Une valeur "
              "inconnue vaut `enforce`.",
              ("oto_mcp/verrou_org.py:142",)),
+    Variable("OTO_MCP_PROTOCOLE_2026", Classe.REGLAGE, "",
+             "Ère MCP 2026-07-28 (`server/discover`, extensions Tasks et Skills), réglage "
+             "d'instance : non posé ou `off` = fermée, `server/discover` et toute requête de "
+             "cette ère répondent -32601 et un client récent se connecte par le handshake ; "
+             "`on` l'ouvre. Illisible : refus de démarrer.",
+             ("oto_mcp/middleware/protocole_moderne.py:28",)),
     Variable("OTO_ADMIN_MFA", Classe.REGLAGE, "",
              "Garde des rôles PLATEFORME (`garde_admin.py`, CASA 3.3.1), réglage "
              "d'instance : non posé = `off` (le tronc inchangé). `enforce` lit `member` "
@@ -545,6 +648,12 @@ _REGLAGES: tuple[Variable, ...] = (
              "journalise. Absente ou 0 : aucun plancher. Illisible ou négative : LÈVE "
              "au boot.",
              ("oto_mcp/access/credits_modes.py:137",)),
+    Variable("OTO_MCP_APOLLO_PHONE_REVEALS_PER_ORG_DAILY", Classe.REGLAGE, None,
+             "Plafond quotidien (UTC) des révélations de téléphone Apollo qu'une org "
+             "commande sur la clé PLATEFORME (défaut 100 dans le code, 0 = aucune). "
+             "Compté sur les commandes elles-mêmes : le droit `platform_unmetered` ne le "
+             "lève pas. Illisible ou négative : LÈVE au boot.",
+             ("oto_mcp/tools/apollo.py:107",)),
     Variable("OTO_CREDITS_HOLD_MAX_S", Classe.REGLAGE, None,
              "Durée maximale d'une réservation sans échéance connue (travail "
              "asynchrone sans `within_s`, tranche de fond `jev_rows`, appel synchrone "
@@ -605,7 +714,7 @@ _REGLAGES: tuple[Variable, ...] = (
              "clé n'en a aucun. Une valeur illisible lève au premier envoi.",
              ("oto_mcp/tools/email.py:78",)),
     Variable("OTO_JOURNAL_RETENTION_DAYS", Classe.REGLAGE, "30",
-             "Rétention EN LIGNE (jours) du journal d'appels : au-delà, chaque mois clos "
+             "Rétention EN LIGNE (jours) du journal d'appels : au-delà, chaque jour clos "
              "est archivé sur S3 puis supprimé (`deploy/archive_tool_calls.py`).",
              ("oto_mcp/maintenance.py:98",)),
     Variable("OTO_JOURNAL_REVISIONS_RETENTION_DAYS", Classe.REGLAGE, "90",
@@ -876,12 +985,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "anonyme des projets publiés, séparés par des virgules.",
              ("oto_mcp/auth/anon.py:59",)),
     # -- interrupteurs booléens (défaut neutre = comportement historique) -----
-    Variable("OTO_MCP_COMPAT_TABLEAU_PAR_NOM", Classe.REGLAGE, "0",
-             "Tampon de compatibilité (`deprecations`) : allumé, un tableau désigné "
-             "par son NOM est traduit en numéro au bord (MCP, REST) et tracé "
-             "(`args.ref_kind = 'name'`) ; éteint, il est refusé (`datastore_by_name`). "
-             "Valeur illisible = refus de démarrer. Retrait au compteur zéro.",
-             ("oto_mcp/deprecations.py:477",)),
     Variable("OTO_HANG_WATCH_ENABLED", Classe.REGLAGE, "1",
              "Surveillance des callbacks lents de l'event loop.",
              ("oto_mcp/hang_watch.py:68", "oto_mcp/hang_watch.py:85")),
@@ -908,7 +1011,12 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/boucles_de_fond.py:157",)),
     Variable("OTO_FILES_EXPIRY_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : retrait des fichiers de projet échus.",
-             ("oto_mcp/boucles_de_fond.py:197",)),
+             ("oto_mcp/boucles_de_fond.py:202",)),
+    Variable("OTO_IMAGES_CONNUES_ENABLED", Classe.REGLAGE, "0",
+             "Images connues des apps : apprentissage des adresses à l'écriture et boucle "
+             "de copie dans le stockage média (tout le lot éteint tant que l'instance ne "
+             "pose pas `1`).",
+             ("oto_mcp/boucles_de_fond.py:220", "oto_mcp/images_connues.py:136")),
     Variable("OTO_RANK_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : backfill de classement.",
              ("oto_mcp/boucles_de_fond.py:161",)),
@@ -1033,6 +1141,18 @@ _REGLAGES: tuple[Variable, ...] = (
              "Jours entre le premier constat de la perte du droit `unipile` et la "
              "suppression du compte chez unipile. Entier ≥ 1, sinon le travail lève.",
              ("oto_mcp/unipile_fin_de_droit.py:70",)),
+    Variable("OTO_UNIPILE_ORPHELINS", Classe.REGLAGE, "",
+             "Ouvre le travail `unipile-orphelins` (#2211) : suppression chez unipile "
+             "des comptes de la clé plateforme qu'aucune ligne `unipile_accounts` ne "
+             "rattache, créés depuis plus d'1 h (plus la marge d'horloge) et après "
+             "`OTO_UNIPILE_ORPHELINS_DEPUIS`. Absente : le travail journalise ce qu'il "
+             "supprimerait, ne supprime rien.", ("oto_mcp/maintenance.py:743",)),
+    Variable("OTO_UNIPILE_ORPHELINS_DEPUIS", Classe.REGLAGE, None,
+             "Borne de mise en service du travail `unipile-orphelins`, en ISO 8601 "
+             "(`AAAA-MM-JJ` ou `AAAA-MM-JJThh:mm:ss`, UTC si sans fuseau) : un compte "
+             "créé chez unipile avant elle n'est jamais touché. Sans défaut : absente "
+             "ou illisible, le travail lève dès qu'une clé plateforme unipile existe, "
+             "à blanc compris.", ("oto_mcp/maintenance.py:751",)),
     # -- secrets / URLs optionnels (absence = dégradation propre) -------------
     Variable("BLS_API_KEY", Classe.REGLAGE, None,
              "Clé d'enregistrement BLS de l'exploitant — lève le quota de l'API publique "
@@ -1096,6 +1216,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Base publique alternative d'un objet S3 — absente, dérivée de "
              "`OTO_MCP_S3_ENDPOINT` (virtual-hosted Scaleway).",
              ("oto_mcp/media_store.py:87",)),
+    Variable("OTO_MCP_FILES_BASE_URL", Classe.REGLAGE, None,
+             "Base des liens de fichiers SIGNÉS (téléchargements, exports, pièces "
+             "jointes, fichiers d'app et de transit, parties d'un gros dépôt) servis "
+             "par l'instance elle-même — `<base>/api/files/<jeton>`, relayés en flux au "
+             "stockage — au lieu de l'hôte régional du stockage objet, partagé par tous "
+             "ses clients : un bac à sable à liste de sortie n'ouvre alors que le domaine "
+             "de l'instance. Son DNS doit pointer sur ce service (ce peut être "
+             "`OTO_MCP_PUBLIC_URL` elle-même). Absente ou vide, chaque lien reste l'URL "
+             "présignée du stockage, comme avant.",
+             ("oto_mcp/config.py:61",)),
     Variable("OTO_SENTRY_DSN", Classe.REGLAGE, "",
              "DSN Sentry — vide, Sentry est no-op.", ("oto_mcp/sentry_setup.py:90",)),
     Variable("OTO_SENTRY_ENV", Classe.REGLAGE, "",

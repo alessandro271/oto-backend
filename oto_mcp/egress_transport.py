@@ -165,6 +165,12 @@ def _classes_de_pool(politique: Politique) -> dict:
 class AdaptateurEpingle(HTTPAdapter):
     """L'adaptateur `requests` qui monte les connexions épinglées d'une politique."""
 
+    #: Le marqueur par lequel la lib de connecteurs reconnaît un adaptateur qui garde ses connexions
+    #: (`oto.tools.common.url_guard.require_guarded`, depuis oto-core v1.272.0) : une session fournie par le
+    #: consommateur n'y est admise que si son adaptateur le porte, sinon `PinRefused`. Ce transport-ci le porte :
+    #: chaque connexion est jugée par la garde d'egress, sur l'adresse jointe.
+    guarded_transport = True
+
     def __init__(self, politique: Politique, **kw):
         self._politique = politique
         self._pools = _classes_de_pool(politique)

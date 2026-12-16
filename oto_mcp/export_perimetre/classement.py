@@ -156,6 +156,11 @@ CLASSEMENT: dict[str, Table] = {
     "app_revisions": indirecte(_APPS),
     "app_consents": indirecte(_APPS, "le journal des gestes d'app part avec son app",
                               comptes=("sub",)),
+    "app_table_access": indirecte(_APPS, "l'accès par l'app part avec son app, si son "
+                                  "principal est du périmètre", comptes=("granted_by",),
+                                  destinataire=ParEntite("principal_type", "principal_id")),
+    "app_reads": indirecte(_APPS, "le journal des lectures d'app part avec son app",
+                           comptes=("sub",)),
     "doc_links": indirecte(Via("docs", ("from_doc",))),
     "doc_change_requests": indirecte(_DOCS),
     "doc_comments": indirecte(_DOCS),
@@ -163,7 +168,9 @@ CLASSEMENT: dict[str, Table] = {
     "doc_chunk_embeddings": indirecte(_DOCS),
     "aux_embeddings": indirecte(
         Ou((Via("projects", ("ref",), fk=False, quand=("kind", "brief")),
-            Via("nodes", ("ref",), fk=False, quand=("kind", "node")))),
+            Via("nodes", ("ref",), fk=False, quand=("kind", "node")),
+            Via("org_instructions", ("ref",), fk=False, quand=("kind", "procedure")),
+            Via("project_files", ("ref",), fk=False, quand=("kind", "file")))),
         "les lignes `kind='guide'` portent un id de l'ancienne table `guides`, retirée : "
         "inattribuables, elles ne partent pas"),
     "user_datastores": possedee(ParEntite()),
@@ -171,6 +178,7 @@ CLASSEMENT: dict[str, Table] = {
     "datastore_row_revisions": indirecte(_TABLEAUX),
     "datastore_row_comments": indirecte(_TABLEAUX),
     "datastore_cell_sources": indirecte(_TABLEAUX),
+    "profile_embeddings": indirecte(Via("user_account_profile", ("sub",), ("sub",))),
     "datastore_row_embeddings": indirecte(
         Via("datastore_rows", ("ns_id", "row_id"), ("ns_id", "row_id"))),
     "nodes": possedee(ParEntite(), "les nœuds `platform`/`tenant` (guides semés au "
@@ -239,6 +247,13 @@ CLASSEMENT: dict[str, Table] = {
                        "(ADR 0070 §6)",
                        destinataire=ParEntite("grantee_kind", "grantee_id")),
     "grant_counters": indirecte(Via("grants", ("grant_id",))),
+    "images_connues": instance("registre des images connues des apps et de leurs copies "
+                               "média, partagé par les orgs qui les ont apprises : il se "
+                               "réapprend sur la cible (`oto-mcp maintenance "
+                               "images-connues-reprise` pour les HTML d'app enregistrés)"),
+    "images_connues_orgs": exclue(ParOrg(), "rattachement d'une image connue à une org "
+                                  "qui l'a apprise : état de l'instance, réappris sur la "
+                                  "cible avec le registre"),
     "connector_schemas": instance("cache des schémas d'outils, reconstruit par l'instance"),
     "apollo_phone_reveals": exclue(_ORG_OU_COMPTE,
                                    "commandes de reveal Apollo de trente jours, adressées "
@@ -371,6 +386,7 @@ CLASSEMENT: dict[str, Table] = {
     "process_share_readers": indirecte(Via("process_shares", ("share_id",)),
                                        "un lecteur part avec le lien qu'il a lu"),
     "process_readers_digest_optouts": possedee(ParSub()),
+    "agent_alert_email_optouts": possedee(ParSub()),
     "scheduled_emails": possedee(Ou((ParOrg(), ParSubSansOrg("created_by")))),
     # ── commerce, légal, relances : les nôtres ─────────────────────────────────
     "org_subscriptions": exclue(ParOrg(), _COMMERCE),

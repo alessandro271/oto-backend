@@ -47,7 +47,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, egress, egress_transport
 from ..connectors import verify as connector_verify
-from . import github_index
+from . import github_binary, github_index
 from .lecture import ACTE
 
 #: The ops of each tool that return a LIST, and the body keys their default view
@@ -440,6 +440,9 @@ def register(mcp: FastMCP) -> None:
         sha: Optional[str] = None,
         branch: Optional[str] = None,
         source_url: Optional[str] = None,
+        content_base64: Optional[str] = None,
+        require_square: bool = False,
+        max_bytes: Optional[int] = None,
     ) -> Any:
         """GitHub — read and write repository files.
 
@@ -464,8 +467,11 @@ def register(mcp: FastMCP) -> None:
         `content`**: `content` is TEXT only. With `source_url` (https, public
         host, ≤ 5 MB), the server downloads the file itself and commits its
         bytes unchanged — e.g. an image tool's output URL committed as
-        `public/articles/<slug>/hero.png`. Exactly one of `content` /
-        `source_url`; the result adds `source` (`bytes`, `content_type` seen).
+        `public/articles/<slug>/hero.png`. Bytes already in hand →
+        `content_base64`. Exactly one of `content` / `source_url` /
+        `content_base64`; the result adds `source` (`bytes`, `content_type`
+        seen). `require_square=true` (a logo) commits only a square png, jpeg
+        or webp, its extension matching, and adds its `type`, `width`, `height`.
 
         Args:
             op: read | list | readme | write | delete.
@@ -476,6 +482,12 @@ def register(mcp: FastMCP) -> None:
             content: op='write' — the TEXT content to write (text only).
             source_url: op='write' — https URL of a file (image, PDF…) that the
                 server downloads and commits as is; instead of `content`.
+            content_base64: op='write' — a binary file's bytes in base64 (≤ 5 MB
+                decoded), committed as is; instead of `content`.
+            require_square: op='write' with `source_url`/`content_base64` — refuse
+                unless the file is a square png, jpeg or webp image.
+            max_bytes: op='write' with `source_url`/`content_base64` — a lower size
+                cap (default and ceiling 5 MB).
             message: op='write'/'delete' — the commit message.
             sha: op='write' (update) / 'delete' — the existing blob's sha.
             branch: op='write'/'delete' — the target branch.
@@ -494,18 +506,35 @@ def register(mcp: FastMCP) -> None:
         if op == "write":
             _need(path, "path", op)
             _need(message, "message", op)
-            if (content is None) == (source_url is None):
-                raise _bad("op='write': exactly one of `content` (text) or "
-                           "`source_url` (https URL of a binary file, e.g. an "
-                           "image) is required.")
-            if source_url is None:
+            given = [n for n, v in (("content", content), ("source_url", source_url),
+                                    ("content_base64", content_base64)) if v is not None]
+            if len(given) != 1:
+                raise _bad("op='write': exactly one of `content` (text), `source_url` "
+                           "(https URL of a binary file, e.g. an image) or "
+                           "`content_base64` (its bytes) is required; got "
+                           f"{given or 'none'}.")
+            if content is not None:
                 return _run(lambda: c.create_or_update_file(
                     o, r, path, message, content, sha=sha, branch=branch))
-            data, mime = _fetch_source_url(source_url)
+            try:
+                limite = github_binary.cap(max_bytes, SOURCE_URL_MAX_BYTES)
+                if source_url is not None:
+                    data, mime = _fetch_source_url(source_url)
+                    # Not the URL itself: often a presigned link (journal_secrets masks it).
+                    source = {"bytes": len(data), "content_type": mime}
+                else:
+                    data = github_binary.decode(content_base64, limite)
+                    source = {"bytes": len(data)}
+                if len(data) > limite:
+                    raise github_binary.BinaryRefused(
+                        f"the file is {len(data)} bytes, over the cap of {limite} "
+                        f"(`max_bytes`, at most {SOURCE_URL_MAX_BYTES}).")
+                if require_square:
+                    source.update(github_binary.square_image(path, data))
+            except github_binary.BinaryRefused as e:
+                raise _bad(f"op='write': {e}")
             res = _run(lambda: c.create_or_update_file(
                 o, r, path, message, data, sha=sha, branch=branch))
-            # Not the URL itself: often a presigned link (journal_secrets masks it).
-            source = {"bytes": len(data), "content_type": mime}
             return ({**res, "source": source} if isinstance(res, dict)
                     else {"result": res, "source": source})
         if op == "delete":

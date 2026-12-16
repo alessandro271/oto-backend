@@ -67,6 +67,9 @@ async def fire(request: Request) -> JSONResponse:
       202 le travail est enfilé (`delayed_seconds` s'il a été lissé) — 200 pour un
           préréglage qui compte tout autre statut comme un échec (`linear`,
           `Prereglage.statut_accepte`)
+      200 `setup: true` — l'ESSAI d'une source pendant la fenêtre d'installation de
+          l'agent (adresse privée, secret de signature pas encore collé) : RIEN
+          n'est enfilé
       202 `duplicate: true` — cette livraison (même `webhook-id` signé, ou même
           identifiant de livraison du préréglage) a déjà été acceptée : aucun
           second travail
@@ -127,6 +130,11 @@ async def fire(request: Request) -> JSONResponse:
     signatures_corps = runner_hook.signatures_du_corps(request.headers, brut)
     if signatures_corps:
         en_plus["signatures_corps"] = signatures_corps
+    # Les preuves que l'AGENT décrit (schéma `hmac`, `static_header`, `query_token`,
+    # fenêtre d'installation) : l'en-tête à lire n'est connu qu'une fois l'agent lu.
+    en_plus["requete"] = runner_hook.RequeteRecue(
+        request.headers, brut,
+        request.query_params.get(runner_hook.CLE_JETON_DE_REQUETE))
 
     try:
         rendu = await run_in_threadpool(

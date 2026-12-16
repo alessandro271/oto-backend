@@ -32,6 +32,9 @@ unité de vidange (`BG_DRAIN`, `BG_DRAIN_UNIT`), mode du lanceur (`BG_LANCEUR`),
 des ports, arbres, amont et couleur qu'elle recevait déjà. **Aucune n'a de défaut** : une
 variable oubliée refuse le chargement en la nommant, et un pointeur de couleur absent est
 une panne nommée, plus une invitation à supposer « bleu ».
+Une seule variable est facultative et propre à notre box : `BG_PYTHON`, l'interpréteur de nos
+couleurs (`deploiement.md` § Le Python des couleurs) ; une cible ne la pose pas, son Python
+suit sa déclaration (§ Changer de Python).
 
 Le contrôle du trafic public après le reload de Caddy **attend, borné**, tant qu'aucune
 réponse HTTP ne revient (code 000) : au premier déploiement sur un nom d'hôte neuf, Caddy
@@ -905,7 +908,7 @@ contrôles se font par noms ou par code retour. Sur la box, en root. `<r>` = `pr
     l'`ExecStart` par
     `ExecStart=/opt/<arbre>-%i/.venv/bin/python /opt/<arbre>-%i/deploy/lanceur_secrets.py`
     (`<arbre>` = `oto-mcp` ou `oto-mcp-canari`). Reporter le même changement dans le miroir de
-    `/data/infra/scripts/oto-backend-bluegreen/`.
+    la doc d'infra (privée).
 12. **Copies de `/opt/deploy/`** depuis le tag (`/root/lanceur-essai/deploy/`) : la bibliothèque
     `oto-mcp-bluegreen.sh`, le wrapper du rôle, `oto-mcp-drain.sh`. Le wrapper du dépôt déclare
     `BG_LANCEUR=versionne` : il se pose tel quel. Contrôle : `grep -v '^#' <fichier> | sha256sum`

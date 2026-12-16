@@ -26,7 +26,8 @@ from typing import Literal, Optional, Union
 
 from fastmcp import FastMCP
 
-from .. import session_org
+from .. import error_taxonomy, session_org
+from ..connectors import health as connector_health
 from ..datastore import par_reference as pr
 from ..datastore.identite import AdresseJson as Adresse
 from ..auth import hubspot as hubspot_auth
@@ -197,7 +198,10 @@ def register(mcp: FastMCP) -> None:
                 left untouched, not listed), list_only (left untouched, but added to
                 `list_id`) or update (its properties overwritten with the row
                 values). Left untouched, its row gets status `exists`.
-            id_column: where the HubSpot id is written back.
+            id_column: where the HubSpot id is written back. It and
+                `status_column` are declared (type text) when the table lacks
+                them, before anything is sent; dry_run lists them
+                (`would_create_columns`) or refuses as the real call would.
             status_column: where created | updated | exists | failed is written
                 back; the code of a failure goes in its `comment` layer.
             batch_size: rows per call with `filter` (1-50).
@@ -222,6 +226,8 @@ def register(mcp: FastMCP) -> None:
             raise pr.refus("push_rows_unknown_columns",
                            f"columns missing from the table: {', '.join(inconnues)}. "
                            "Nothing was sent.", columns=inconnues)
+        declarees = pr.colonnes_de_retour(
+            lot, {id_column: "text", status_column: "text"}, dry_run=dry_run)
 
         recu = pr.Recu()
         # First pass, no call: what goes out, what is set aside, and why.
@@ -252,9 +258,20 @@ def register(mcp: FastMCP) -> None:
                                traitees=traitees, object_type=object_type,
                                match_property=prop_cle,
                                written_back={"id_column": id_column,
-                                             "status_column": status_column})
+                                             "status_column": status_column},
+                               **pr.colonnes_annoncees(declarees, dry_run=True))
 
+        # The list's client FIRST: a personal connection is refused before anything is
+        # written, and `bearer()` (records) sets the call's default owner last. The two
+        # may be different rows (lists go through the team's or org's connection): each
+        # is put back on the call's trace before the requests it serves, so that the
+        # journal and the health tracking name the row that answered.
+        lc, ligne_liste = None, {}
+        if a_pousser and list_id:
+            lc = HubSpotClient(api_key=hubspot_auth.bearer_for_lists())
+            ligne_liste = hubspot_auth.served_row()
         c = _client() if a_pousser else None
+        ligne_fiches = hubspot_auth.served_row()
         # `pousses` = what joins the list; `ecrits` = what was created or modified
         # in HubSpot (the billed quantity). An existing record left intact (`list_only`)
         # is in the first, never in the second.
@@ -263,7 +280,9 @@ def register(mcp: FastMCP) -> None:
         proprietes_inconnues: list[str] = []
         try:
             if c is not None and list_id:
-                fiche = c.get_list(list_id) or {}
+                hubspot_auth.serve_row(ligne_liste)
+                fiche = lc.get_list(list_id) or {}
+                hubspot_auth.serve_row(ligne_fiches)
                 if (fiche.get("list") or fiche).get("processingType") == "DYNAMIC":
                     raise pr.refus("hubspot_list_dynamic",
                                    f"list {list_id} is DYNAMIC: its members are "
@@ -303,7 +322,7 @@ def register(mcp: FastMCP) -> None:
                     id_column: cible, f"{id_column}.comment": f"hubspot {object_type}",
                     status_column: EXISTE})
                 if ecrit:
-                    recu.echec(rid, f"writeback_{ecrit}")
+                    recu.echec(rid, pr.code_de_retour(ecrit))
                 continue
             try:
                 if cible is None:
@@ -348,7 +367,7 @@ def register(mcp: FastMCP) -> None:
                 ecrit = pr.ecrire(lot, rid, {status_column: ECHEC,
                                              f"{status_column}.comment": code})
                 if ecrit:
-                    recu.echec(rid, f"writeback_{ecrit}")
+                    recu.echec(rid, pr.code_de_retour(ecrit))
                 continue
             recu.compter(etat)
             pousses.append(cible)
@@ -357,15 +376,23 @@ def register(mcp: FastMCP) -> None:
                 status_column: etat})
             if ecrit:
                 # The record EXISTS in HubSpot: this code says the row does not know it.
-                recu.echec(rid, f"writeback_{ecrit}")
+                recu.echec(rid, pr.code_de_retour(ecrit))
 
         if list_id and pousses:
+            hubspot_auth.serve_row(ligne_liste)
             try:
                 for i in range(0, len(pousses), _PAGE):
-                    c.add_list_memberships(list_id, pousses[i:i + _PAGE])
+                    lc.add_list_memberships(list_id, pousses[i:i + _PAGE])
                 recu.compter("added_to_list", len(pousses))
             except UpstreamHTTPError as e:
                 recu.arret = recu.arret or f"hubspot_list_http_{getattr(e, 'status_code', None)}"
+                # The call still answers (records were written): the list's row is
+                # marked if HubSpot refused its key, and never gets the success that
+                # would lift a mark — the trace goes back to the records' row.
+                if error_taxonomy.credential_rejected_in_chain(e):
+                    connector_health.marquer_rejet_a_l_appel(
+                        ligne_liste.get("credential_row"), str(e))
+                hubspot_auth.serve_row(ligne_fiches)
 
         # The BILLED line counts the records written, as N calls to
         # hubspot_object would have (`tool_calls.quantity`).
@@ -375,6 +402,7 @@ def register(mcp: FastMCP) -> None:
                            match_property=prop_cle, on_existing=on_existing,
                            written_back={"id_column": id_column,
                                          "status_column": status_column},
+                           **pr.colonnes_annoncees(declarees, dry_run=dry_run),
                            **_avis_existants(recu.comptes.get(EXISTE, 0), on_existing),
                            **({"unknown_properties": proprietes_inconnues}
                               if proprietes_inconnues else {}))

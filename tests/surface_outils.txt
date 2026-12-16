@@ -62,7 +62,7 @@ apify_google_maps_reviews	-	fee36a0c267517f4
 apify_indeed_jobs	-	177b1f4f3d23339f
 apify_linkedin_companies	-	63e4ad1fcba55465
 apify_linkedin_company_employees	-	443c3f8a43b31522
-apify_linkedin_jobs	-	94c7bb811ccd0603
+apify_linkedin_jobs	-	1879a63200ca8493
 apify_linkedin_posts	-	024039769eed544f
 apify_linkedin_profiles	-	b162c7b418dd264a
 apify_run	-	eb6afb1b3878b666
@@ -72,7 +72,7 @@ apify_store_search	-	004753210a0c87e8
 apify_website_contacts	-	9e71eecdb2beadea
 apify_website_crawl	-	f9f005f7f1242536
 apify_welcome_to_the_jungle_jobs	-	97acb577bda1ffc6
-apollo_act	send_email	eec04b0567b0dd19
+apollo_act	create_task send_email	8fe10cc8df26ccb8
 apollo_bulk_enrich_organizations	-	6d0cc5b001c7fa68
 apollo_bulk_match	-	8aa2e56316a5e889
 apollo_contact	create_field fields get search update	0beccfca7c94d18e
@@ -89,6 +89,7 @@ apollo_search_organizations	-	e819263103d0c487
 apollo_search_people	-	9958eeab79276065
 apollo_sequence	activate archive create deactivate search update	200f3ed9ea504337
 apollo_sequence_contacts	activity add update_status	19a42cdccb62048f
+apollo_tasks	-	7ec0d0ca62b785c8
 ashby_add_note	-	40fc439d99594934
 ashby_application	-	c82a3f8650effd5e
 ashby_applications	-	0ac4a327a1205a34
@@ -304,11 +305,11 @@ ga4_metadata	-	54cf7b5b88bb5d4d
 ga4_properties	-	9b08acf0180a7c4c
 ga4_realtime	-	9a9f1fe817ed560a
 ga4_report	-	04e2f4c1400e66d4
-gemini_image	estimate list_models	ca73694214b9f8e0
-gemini_image_act	create_image	cb1912ec6f665ff4
+gemini_image	estimate list_models	43a1ef96a18929cd
+gemini_image_act	create_image	63d8d4bf52429f13
 github_act	create_branch	bad269b2d63e7a1e
 github_actions	artifact artifacts cancel delete_artifact delete_run dispatch download job jobs logs rerun rerun_failed run runs workflow workflows	b5ab722d87762b7b
-github_files	delete list read readme write	cd7b0a75e42d9f42
+github_files	delete list read readme write	fb6fd717f6990624
 github_issues	add_labels assign comment comments create create_label create_milestone delete_comment get labels lock milestones remove_label search set_labels unassign unlock update update_comment	b820796df3f88eb3
 github_orgs	add_collaborator add_team_member collaborators get is_collaborator is_member me members membership my_orgs permission rate_limit remove_collaborator remove_member remove_team_member set_membership team team_members team_repos teams	d80a2b7ef730c2a6
 github_pulls	commits create files get merge merged remove_reviewers request_review review review_comment review_comments reviewers reviews search submit_review update update_branch	859355bc42715359
@@ -354,12 +355,12 @@ hithorizons_company	-	36fc9a5218e00cb1
 hithorizons_search_company	-	530beeeaa3916bf0
 hithorizons_search_unstructured	-	0f6e4340c8bcc0b0
 hithorizons_suggestions	-	4ac99ee53791b6e7
-hubspot_list	add_members clear_members copy_from create delete get members record_lists remove_members restore search update	705967c3471303e0
+hubspot_list	add_members clear_members copy_from create delete get members record_lists remove_members restore search update	df0037b6edf56562
 hubspot_object	add_note associations create delete get list merge search update	aac03b9e12999cfb
 hubspot_owners	-	99334726611ccf58
 hubspot_pipeline	get list	040ec5ffc0b3e249
 hubspot_property	create delete get groups list update	ab96d7bc74dbf04f
-hubspot_push_rows	-	c28e63b876b09c11
+hubspot_push_rows	-	f42d369b1b1ba1b6
 hubspot_visits	companies contacts event_types page_views	2171f4f72120422a
 hunter_domain_search	-	401adcea8eb89398
 hunter_email_finder	-	af18718078a5820e
@@ -384,7 +385,7 @@ jefacture	get_connection get_document get_me get_payment list_account_movements 
 jev_ask	-	c051bf039fc3d813
 jev_items	-	b4c8d1d2059845ae
 jev_job	-	0b2ad743803f99ad
-jev_rows	-	4ea4e999940cddb4
+jev_rows	-	104be190556e7c9f
 juris_decision	get search	aaec6b927fdfd112
 kaspr_enrich_linkedin	-	cfef95090b3f92b2
 klaviyo_account	-	54fce8a8be063e5f
@@ -397,13 +398,14 @@ klaviyo_metrics	get list	1688eb6b74aaa8e9
 klaviyo_profiles	get list upsert	36830019a7799090
 klaviyo_reports	campaigns flows metric	c80811cf07de87d6
 klaviyo_segments	get list members	4f0b31b7ebd0d826
-leexi_calls	create get presign search	d79a963460f0380f
+leexi_calls	create get presign search transcript	49238f89358fff24
 leexi_meetings	create delete get launch_bot list	95ef33dccb79e98d
 leexi_notes	delete get list update	39cecba23622cbd7
 leexi_teams	create delete get list update	ac4733fa900884fc
 leexi_users	create deactivate get list update	05c116a9c187cad3
 lemlist_act	create_persona delete_persona send_email send_linkedin send_whatsapp	1e5f55d5e8d7f4fc
 lemlist_add_lead_variables	-	c031defa598058a0
+lemlist_call	get statuses	a530395b32fb74f3
 lemlist_campaign	batch_stats create duplicate export_email export_leads export_start export_status pause reports statutes update	1c2c7b36f1dd8adc
 lemlist_campaign_auto_review	-	9b13aa770fb0e63d
 lemlist_campaign_start	-	0fcf76c93412d4a7
@@ -426,7 +428,7 @@ lemlist_launch_lead	-	b19e3816a4b3f9fa
 lemlist_lead	delete get import_crm interested list not_interested pause resume unsubscribe update upload_audio vars_delete vars_update	001a5346d251b8f7
 lemlist_list_campaigns	-	760775c6ee4684ff
 lemlist_mailbox	connect disconnect lemwarm lemwarm_pause lemwarm_start lemwarm_update test	d3abed1ef259892e
-lemlist_push_rows	-	9c0e25390b020090
+lemlist_push_rows	-	bfba67f8992ae338
 lemlist_schedule	associate create delete for_campaign get list update	403939940042c245
 lemlist_sequence	ab_create ab_delete ab_get ab_update ab_winner add_step delete_step get update_step	b9708663a1ac2982
 lemlist_status	-	99334726611ccf58
@@ -472,16 +474,16 @@ linear_webhook	create delete list update	abe54b7271848af6
 linkedin_ads	account_roles analytics get_account get_campaign get_campaign_group get_creative list_accounts list_campaign_groups list_campaigns list_creatives	84958572ff197e4f
 linkedin_aiark_credits	-	99334726611ccf58
 linkedin_aiark_person	export mobile reverse	9adfa3fdba15ff01
-linkedin_aiark_search	companies people	c74775d2b65b1130
+linkedin_aiark_search	companies people	ce8e6e18fa2c61f4
 linkedin_unipile	attendees contacts list read	c8bc5859a80c9c16
 linkedin_unipile_account	contracts inmail_balance limits select status	709d30bcaab7a0a1
-linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite publish_post react_message react_post send update update_member	186b84892a2e2589
+linkedin_unipile_act	accept_invitation cancel_invitation comment_post decline_invitation endorse invite invite_to_follow_page publish_post react_message react_post send update update_member	8973c56ffe21e101
 linkedin_unipile_facets	-	388aab50d10d9796
 linkedin_unipile_job	applicant applicants posting postings projects	919926efcfcfd869
 linkedin_unipile_network	invitations relations	78a95706ef3b4b7e
 linkedin_unipile_post	engagement feed get	4a21db3253d5ee98
 linkedin_unipile_profile	comments company followers following me person posts reactions	f759312ad5549a26
-linkedin_unipile_search	-	3658f6efd3bad889
+linkedin_unipile_search	-	2b6c56481bc8fe16
 loi_article	get search versions	c22cc3ac38fb8bc6
 loi_codes	-	99334726611ccf58
 lucca_absence	get list	01204a69d42aff32
@@ -521,7 +523,7 @@ meta_ads_objects	-	ac3977d94b06d9d6
 microsoft_accounts	-	99334726611ccf58
 microsoft_admin_consent	-	38ff5cfde03a7348
 minari_analytics	lists objections overview users	af22c98ad892237d
-minari_call	get list recording transcript	2d3301e60135980b
+minari_call	get list recording transcript	ec56244316c9d560
 minari_contact	add remove	0b0eafd40d79fcc4
 minari_custom_field	create delete list	240f96e662fca9a1
 minari_list	create delete get list	c90c42082e3c3638
@@ -625,7 +627,7 @@ oto_admin_tenant	admin_add admin_remove admins disable enable get key_clear keys
 oto_admin_unipile_seat	list release	c3f70025b607665d
 oto_admin_user	get list set_role	fe90c33537874b74
 oto_admin_vault_health	-	fd3168d48576c83d
-oto_apps	act_as archive create delete_draft file get list patch publish put_file read_file restore revision revisions set_drafts unarchive unfile update validate	ea485c41b1212bf6
+oto_apps	act_as archive create delete_draft file get grant_through_app list patch publish put_file read_file reads restore revision revisions revoke_through_app roles set_drafts set_role set_scope source unarchive unfile update validate	60428f1eb2194d99
 oto_call	-	6b4ca33383bb0eba
 oto_clear_group	-	fd3168d48576c83d
 oto_clear_org	-	fd3168d48576c83d
@@ -640,7 +642,7 @@ oto_disable_tool	-	1149380513abd0af
 oto_doc	archive backlinks bulk_create create delete get list move outline patch revert revisions search set_owner set_public shared_with_me unarchive update verify	dc60ba427302c3d7
 oto_doc_app	-	380bde4997dd0aa4
 oto_enable_tool	-	1149380513abd0af
-oto_fleet	ack_stop beat create get launch list state stop take update	b2bd85379bb31135
+oto_fleet	ack_stop beat create get launch list state stop take update	e7e9a17f0ba8f886
 oto_function	create get list propose publish refuse run test versions	e5de6de16514ec0e
 oto_group	add_member create get invite list list_invites remove_member set_instruction	b28094b32d45870b
 oto_guide	delete list patch read restore revisions write	ffa0ef883e25bb71
@@ -657,7 +659,7 @@ oto_org	accept_invite archive create invite list_invites list_loans reject_invit
 oto_org_monitoring	adoption agents_en_echec call calls connectors export gaps run runs signals summary tool_quality	52f8af9af69f2165
 oto_org_settings	get preview set	510ab71e277d8b1b
 oto_procedure	archive create delete describe fork get library_get library_list list publish rename set share_get share_publish share_readers share_set share_unpublish unarchive unpublish	95e5d9b6e91cef3a
-oto_procedure_comment	-	147f9e0286ed060e
+oto_procedure_comment	-	bc4df4a4f8c5ef0f
 oto_procedure_comments	-	f9d839e28803009d
 oto_profile	get update	bcb6908e4296dc31
 oto_project	activity archive copy create get handoff inventory link lint list list_templates publish_mcp rank_link runs unarchive unlink unpublish_mcp update	b3d696cca2f91c04
@@ -670,7 +672,7 @@ oto_scheduled_emails	cancel list	8667993dedb8c784
 oto_search	-	bc9ec7089f5b4e82
 oto_shell	-	1e4aa9b504342353
 oto_tool_schema	-	b12939b40013387f
-oto_trigger	clear_queue connect_source create default_sharing delete deliveries disconnect_source get give graph lend link links list rerun rotate_address rotate_secret run_now share shares take_over unlend unlink unshare update	280f53f7f5706cc6
+oto_trigger	clear_queue connect_source create default_sharing delete deliveries disconnect_source get give graph lend link links list rerun rotate_address rotate_secret run_now share shares take_over unlend unlink unshare update	0815a84092cbe8f2
 oto_upload_url	create update	8cdfaff1c00fc590
 oto_use_group	-	e83286e86451c199
 oto_use_org	-	5c64f85f3092fc23
@@ -730,7 +732,7 @@ phantombuster_get_agent	-	ef021fb0626cc983
 phantombuster_get_container	-	d900635d07049ed7
 phantombuster_launch_agent	-	7efac513cae85503
 phantombuster_list_containers	-	19046b8b7a940da8
-pipecorn	account company credits enrich jobs person result stack	f7fe5da3f457dd6e
+pipecorn	account companies companies_preview companies_result company credits enrich jobs people people_preview people_result person result stack	1a40299d6a8d9792
 pipedrive_lead	create list	6b2132020484ef40
 pipedrive_note	create list	6c24afb0f03b5eef
 pipedrive_record	create delete fields get list update	4eddcb29af15677e
@@ -768,7 +770,7 @@ planity_list_services	-	d84ff1eea272b8d5
 planity_list_stock_movements	-	32a158c19928aa59
 planity_list_suppliers	-	a4cf9461954745b6
 planity_search_customers	-	b19a96697678ba54
-posthog_flag	experiment experiments get list	eb050e5e9eecda41
+posthog_flag	experiment experiments get list	0895070e2e1f7969
 posthog_group	find list types	f376526cadf5fda7
 posthog_insight	dashboard dashboards get list run	f78f791300feafb5
 posthog_person	activity cohort_persons cohorts get list	be06e2a83925871c
@@ -868,6 +870,7 @@ signwell_bulk_send	create csv_template documents get list validate_csv	2d07b6263
 signwell_document	completed_pdf create delete get nom151_certificate update_authentication update_recipients	81c47ff49795271c
 signwell_template	create create_document delete get update	0905621e1541729e
 signwell_webhook	create delete list	b84e655370bb5c39
+silae_act	add_bonus add_hours add_variable_element set_entries_confirmed	053fa94d49db887d
 silae_declaration	dsn_content dsn_list states	0293a13aac4033fb
 silae_dossier	collective_agreements current_period establishments list numbers organisms	d2ac0c499750ff0b
 silae_employee	from_internal_id get jobs list	c2a7b90f913ffa3e
@@ -888,11 +891,11 @@ slack_delete_message	-	f3d8f5e295c6fc07
 slack_download_file	-	3c3a5da24d84f3ad
 slack_find_user_by_email	-	e554a85546f6e8cd
 slack_join_channel	-	72d6ebe96ed7ed97
-slack_list_channels	-	052f6eff30556b87
+slack_list_channels	-	b01c3e232f96a1fb
 slack_open_dm	-	b61f549022ade21c
 slack_post_message	-	119726ce0826ce42
-slack_read_history	-	cedd83c9468b2b5a
-slack_read_thread	-	d77990df53c80330
+slack_read_history	-	83ca19fdadb377e3
+slack_read_thread	-	007eda335505205f
 snitcher_contact	list reveal_email	8f181b8dcce6c61b
 snitcher_custom_field	clear create delete get list set set_many update values	22cb706b7c5708e8
 snitcher_organisation	get list search tag untag	1d174e1619d9504a
@@ -916,6 +919,7 @@ stripe_invoice	add_item create_draft get lines list list_items totals update	213
 stripe_payment	get_charge get_dispute get_intent get_refund list_charges list_disputes list_intents list_refunds	7a6dc88ad9142aeb
 stripe_search	-	a832e40dda551956
 stripe_subscription	get items list	e8e05fcf6d7888b0
+supabase_act	delete_rows insert_rows update_rows upsert_rows	f29a95e5744c9a8e
 supabase_auth_config	-	0f0b083c48bd852c
 supabase_list_projects	-	99334726611ccf58
 supabase_query_logs	-	ffc72ddf35c71191
@@ -941,8 +945,9 @@ teamtailor_job_applications	-	0c55a73ff968ddb5
 teamtailor_jobs	-	f5a72026d86bda3f
 telegram	list read	1abb142cbe0c642e
 telegram_act	send	096861208f2f5bad
-theirstack_companies_search	-	b882228d1be27996
-theirstack_jobs_search	-	3e8bf6751dc7666c
+theirstack_catalog	-	6c741817f32fecf4
+theirstack_companies_search	-	c4f39ab1ebc03770
+theirstack_jobs_search	-	8c21a1a157779e12
 threecx_act	call create delete update	24004b1a5732f938
 threecx_call	export list	ff8ef086f94f79af
 threecx_config	catalog function read schema	8d90efdbf521e2b6
@@ -992,7 +997,7 @@ waterfall_phone_act	update_rows	ba100856d041de4b
 waterfall_tech	-	ce3d78573e5122c2
 waterfall_tech_act	update_rows	d90536386a041e6e
 web_image	-	4095dc190e35842e
-web_read	-	9e2d3f2be32caac2
+web_read	-	56b88f7cc7461f43
 webflow_cms	collection collections create delete item items site update	510a38cfa8c2c12b
 webflow_forms	get list	94455f109146cf02
 webflow_pages	content get list update	60133063f2412e63

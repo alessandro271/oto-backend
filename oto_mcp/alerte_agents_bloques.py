@@ -48,6 +48,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Iterable, NamedTuple, Optional
+from .journal_erreurs import type_de
 
 log = logging.getLogger("oto_mcp.alerte_agents_bloques")
 
@@ -120,6 +121,53 @@ def destinataire_admin(org_id: int) -> Optional[tuple[str, str]]:
     un admin CLIENT d'abord, un opérateur seulement s'il n'y a personne d'autre."""
     tous = destinataires(org_id)
     return (tous[0].sub, tous[0].adresse) if tous else None
+
+
+def sans_refus(dest: list[dict]) -> tuple[list[dict], int]:
+    """Les lignes de `dest` (`destinataires_de_l_alerte`, ou toute liste de dicts qui
+    portent `sub`) SANS les personnes qui ont refusé ces courriels
+    (`db/refus_alertes_agents.py`), et combien ont été écartées. Une ligne sans `sub`
+    (l'équipe de la plateforme) reste toujours. Ouvert sur erreur : une lecture ratée
+    garde tout le monde, et le dit — prévenir quelqu'un qui avait refusé vaut mieux que
+    taire une panne."""
+    from .db import refus_alertes_agents
+    try:
+        refus = refus_alertes_agents.refusants(d.get("sub") for d in dest)
+    except Exception:  # noqa: BLE001
+        log.warning("alertes d'agents : refus illisibles — personne n'est écarté",
+                    exc_info=True)
+        return list(dest), 0
+    gardes = [d for d in dest if not d.get("sub") or d["sub"] not in refus]
+    return gardes, len(dest) - len(gardes)
+
+
+def desinscription(sub: Optional[str], en: bool,
+                   org_id: Optional[int] = None) -> Optional[tuple]:
+    """Le lien « ne plus recevoir ces alertes » du pied (`email_brand.page`), ou None —
+    jamais pour l'équipe (`sub` None). Son hôte suit la règle unique
+    (`outreach_optout.base_du_refus`) : l'instance pour une org à nous, l'hôte du tenant
+    qui porte l'org `org_id` sinon ; un tenant sans hôte déclaré, pas de lien (jamais
+    notre domaine sous la marque d'un partenaire). Sans secret d'instance ou sans adresse
+    `https`, pas de lien non plus, et l'alerte part quand même : un pied ne bloque jamais
+    une panne à dire."""
+    if not sub:
+        return None
+    from . import outreach_optout
+    servi, base = outreach_optout.base_du_refus(org_id)
+    if not servi:
+        log.info("alertes d'agents : le tenant de l'org %s ne déclare aucun hôte — "
+                 "envoyé sans lien de désinscription", org_id)
+        return None
+    try:
+        url = outreach_optout.lien_alertes(sub, base)
+    except Exception:  # noqa: BLE001
+        log.warning("alertes d'agents : lien de désinscription impossible — envoyé sans",
+                    exc_info=True)
+        return None
+    if not url.startswith("https://"):
+        return None
+    return (url, "stop agent alert emails" if en
+            else "ne plus recevoir ces alertes par email")
 
 
 def agents_visibles(sub: str, org_id: int, agents: list[dict]) -> list[dict]:
@@ -337,7 +385,9 @@ def _quand(depuis: str, p: dict, en: bool) -> str:
 
 
 def _courriel_par_probleme(m, to: str, blocs: list[dict], *, locale: Optional[str],
-                           en: bool, qualite: str, entete: Optional[str] = None) -> bool:
+                           en: bool, qualite: str, entete: Optional[str] = None,
+                           sub: Optional[str] = None,
+                           org_id: Optional[int] = None) -> bool:
     """Le courriel sous le réglage des alertes : un titre, puis un bloc par problème — le
     texte, le geste, la table des détails, le bouton. Tout texte est échappé : il vient
     du médecin, d'un opérateur, ou d'un fournisseur."""
@@ -395,7 +445,8 @@ def _courriel_par_probleme(m, to: str, blocs: list[dict], *, locale: Optional[st
     corps.append(f'<p style="margin:24px 0 0;{discret}">{esc(p["fin"][qualite])}</p>')
     return _envoyer(m, to, sujet, _charte.page(
         m, "".join(corps), preheader=blocs[0]["headline"] if blocs else sujet,
-        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale,
+        desinscription=desinscription(sub, en, org_id)))
 
 
 def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
@@ -426,7 +477,7 @@ def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
     if par_probleme and org_id is not None:
         blocs = problemes(int(org_id), agents, "en" if en else "fr", marque=m.nom, sub=sub)
         return _courriel_par_probleme(m, to, blocs, locale=locale, en=en, qualite=qualite,
-                                      entete=entete)
+                                      entete=entete, sub=sub, org_id=org_id)
     esc = _email._esc
     items = []
     abonnements: list[str] = []
@@ -487,7 +538,8 @@ def _courriel(to: str, agents: list[dict], *, brand: Optional[str],
         subject = f"[équipe] {subject}"
     return _envoyer(m, to, subject, _charte.page(
         m, corps, preheader=subject,
-        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale,
+        desinscription=desinscription(sub, en, org_id)))
 
 
 def _soignes_par_nous(trigger_ids: list) -> set[int]:
@@ -576,6 +628,7 @@ def balayer(maintenant: Optional[datetime] = None) -> dict:
         vus.add(tid)
         par_org.setdefault(int(a["org_id"]), []).append(a)
     envoyes, lettres, marques, ecartees, sans_destinataire = 0, 0, 0, 0, 0
+    refuses = 0
     equipe_partis, equipe_rates = 0, 0
     for org_id, agents in sorted(par_org.items()):
         if not org_a_nous(org_id, qui="alerte agents bloqués"):
@@ -593,6 +646,11 @@ def balayer(maintenant: Optional[datetime] = None) -> dict:
             # On ne marque PAS : le jour où l'org gagne un admin joignable, l'épisode part.
             sans_destinataire += 1
             continue
+        # Les personnes qui ont refusé ces courriels (`sans_refus`) ne reçoivent rien.
+        # Si TOUS ont refusé, l'épisode est marqué comme annoncé (sinon il partirait le
+        # jour où l'un d'eux les réactive, périmé) et l'équipe reçoit le sien.
+        clients, ecartes = sans_refus(clients)
+        refuses += ecartes
         _base, marque = org_store.org_front(org_id)
         partis = 0
         for d in clients:
@@ -603,7 +661,7 @@ def balayer(maintenant: Optional[datetime] = None) -> dict:
                          locale=fiche.get("locale"), org_id=org_id, sub=d["sub"],
                          par_probleme=par_probleme, qualite=d["qualite"]):
                 partis += 1
-        if not partis:
+        if not partis and clients:
             log.warning("alerte agents bloqués : aucun courriel parti pour l'org %s — "
                         "rejoué au passage suivant", org_id)
             continue
@@ -624,7 +682,7 @@ def balayer(maintenant: Optional[datetime] = None) -> dict:
         if not equipe:
             alertes_equipe.signaler_sans_equipe("alerte agents bloqués", org_id)
             continue
-        entete = alertes_equipe.entete(org_id, partis)
+        entete = alertes_equipe.entete(org_id, partis, ecartes)
         for d in dest:
             if d["qualite"] != "equipe":
                 continue
@@ -638,7 +696,8 @@ def balayer(maintenant: Optional[datetime] = None) -> dict:
                             "l'org %s (non rejoué)", org_id)
     return {"orgs": len(par_org), "envoyes": envoyes, "lettres": lettres,
             "marques": marques, "equipe": equipe_partis, "equipe_rates": equipe_rates,
-            "tenant_tiers_ecartes": ecartees, "sans_destinataire": sans_destinataire}
+            "tenant_tiers_ecartes": ecartees, "sans_destinataire": sans_destinataire,
+            "refus": refuses}
 
 
 async def run_alerte_agents_loop(interval: int = INTERVALLE_S) -> None:
@@ -657,5 +716,5 @@ async def run_alerte_agents_loop(interval: int = INTERVALLE_S) -> None:
             if bilan.get("envoyes"):
                 log.info("alerte agents bloqués : %s", bilan)
         except Exception as e:  # noqa: BLE001 — un passage raté ne tue pas la boucle
-            log.warning("alerte agents bloqués : passage en échec : %s", e)
+            log.warning("alerte agents bloqués : passage en échec : %s", type_de(e))
         await asyncio.sleep(interval)

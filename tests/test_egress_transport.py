@@ -409,15 +409,32 @@ def test_la_sonde_d_un_connecteur_a_hote_libre_refuse_un_rebinding(
 
 
 def test_le_client_3cx_porte_une_session_gardee(monkeypatch):
-    """La session donnée à la construction porte les appels d'API ET le jeton."""
+    """La session donnée à la construction porte les appels d'API ET le jeton ; la lib
+    l'admet parce que son adaptateur porte le marqueur `guarded_transport`, et la
+    session est fermée à la fin du bloc `with`."""
     from oto_mcp.tools import threecx
     monkeypatch.setattr(egress, "resolved_addresses", _Resolveur([PUBLIQUE]))
     monkeypatch.setattr(threecx.access, "resolve_credential_fields", lambda name: {
         "base_url": "https://pbx.exemple.test", "auth_mode": "api_client",
         "client_id": "c", "client_secret": "s"})
-    client = threecx.client()
-    assert _monte(client.session)
-    assert client._token_session is client.session
+    fermees = []
+    monkeypatch.setattr(requests.Session, "close",
+                        lambda self: fermees.append(self))
+    with threecx.client() as client:
+        assert _monte(client.session)
+        assert client._token_session is client.session
+        assert fermees == []
+    assert fermees == [client.session]
+
+
+def test_la_lib_reconnait_une_session_gardee_et_refuse_une_session_nue():
+    """`AdaptateurEpingle` porte `guarded_transport` : la lib de connecteurs admet une
+    session gardée et refuse une session nue (`PinRefused`), avant tout envoi."""
+    from oto.tools.common.url_guard import PinRefused, require_guarded
+    url = "https://pbx.exemple.test/xapi/v1"
+    require_guarded(_agent(), url)
+    with pytest.raises(PinRefused):
+        require_guarded(requests.Session(), url)
 
 
 def test_le_jeton_3cx_de_la_sonde_sort_par_la_session_gardee(monkeypatch, aucune_socket):

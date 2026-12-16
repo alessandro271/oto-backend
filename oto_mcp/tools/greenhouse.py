@@ -243,7 +243,7 @@ def register(mcp: FastMCP) -> None:
         raise _bad("op must be 'list' or 'get'")
 
     @mcp.tool()
-    def greenhouse_users(per_page: int = 50, page: int = 1) -> list:
+    def greenhouse_users(per_page: int = 50, page: int = 1) -> list[object]:
         """List Greenhouse users (recruiters) — get an id for `on_behalf_of`.
 
         Paginated (`per_page` default 50, capped at 500 upstream). This is the
