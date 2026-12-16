@@ -287,11 +287,14 @@ class CallContextMiddleware(Middleware):
             # résolutions. Hors boucle : l'org maison se lit en base. AVANT le relevé du
             # budget : une lecture qui lève ne laisse aucun relevé ouvert sans règlement.
             cle_dns = await run_in_threadpool(quota_dns.cle_de_l_appel)
+            # Le compte du jeton, pour le quota par compte : posé ICI, une fois pour tout
+            # l'appel ; les blocs imbriqués (capacité, `oto_call`) en héritent.
+            compte_dns = await run_in_threadpool(current_user_sub_from_token)
             # Le budget d'unités : un outil du périmètre reçoit son relevé (identifiant,
             # arguments) avant de partir, la résolution de la clé plateforme y réserve.
             budget.ouvrir_appel(name, args)
             try:
-                with quota_dns.sous_la_cle(cle_dns):
+                with quota_dns.sous_la_cle(cle_dns, compte=compte_dns):
                     result = await call_next(context)
             except Exception as e:
                 # L'échec se règle aussi (budget seulement) : un refus net libère, le

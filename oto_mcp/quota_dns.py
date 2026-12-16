@@ -10,12 +10,20 @@ dépôt résout par la même garde (`egress.resolved_addresses`) : il suit les m
 **La clé** (`cle`) : l'org de l'exécution (`str(org_id)`) ; à défaut le compte (`sub:<sub>`) ; à défaut un service
 de fond nommé (`service:<nom>`) ; à défaut `anonyme`. La lib ne la journalise jamais.
 
+**Le compte** (depuis oto-core v1.276.0) : une personne agit dans plusieurs orgs, chacune avec son quota ; la lib borne
+aussi les résolutions d'un même compte, toutes orgs confondues (`url_guard.MAX_RESOLUTIONS_PER_ACCOUNT`), sous une
+seconde clé, le `sub` de la personne (`resolution_scope(cle, account=sub)`). Il est posé UNE fois, par le plus haut
+bloc qui connaît le sub (`sous_la_cle(valeur, compte=sub)`, `portee(org, sub)`) : sous un compte déjà en place, un bloc
+imbriqué en hérite, même s'il nomme un autre sub — c'est la personne qui a ouvert l'exécution qui paie. Sans sub
+(services de fond, appels système, MCP anonyme), aucun compte n'est posé.
+
 **Limite acceptée** : sur le MCP anonyme d'un projet, la clé est l'org propriétaire du projet. Si un outil exposé
 résout un hôte choisi par l'appelant, un appelant anonyme peut occuper les 16 places de cette org
 (`url_guard.MAX_RESOLUTIONS_PER_SCOPE`) ; seule cette org en est touchée, les autres gardent les leurs.
 
 **Où elle est posée** — autour de chaque exécution qui peut atteindre un connecteur :
-- un appel d'outil MCP (`middleware.call_context.CallContextMiddleware`), l'org que l'appel a résolue ;
+- un appel d'outil MCP (`middleware.call_context.CallContextMiddleware`), l'org que l'appel a résolue, et le compte
+  du jeton : le plus haut bloc qui connaît le sub, dont tous les autres héritent pendant l'appel ;
 - un appel relayé (`tools.meta.executer_cible` : `oto_call`, recettes, fonctions, cascades, agent intégré), l'org
   que la cible résout ;
 - une capacité, en MCP comme en REST (`capabilities._execution.execute`), l'org de son contexte résolu ;
@@ -68,8 +76,14 @@ def cle_de_l_appel() -> str:
 
 
 @contextlib.contextmanager
-def sous_la_cle(valeur: str) -> Iterator[None]:
-    """Pose `valeur` pour les résolutions du bloc et rend la précédente en sortie."""
+def sous_la_cle(valeur: str, *, compte: Optional[str] = None) -> Iterator[None]:
+    """Pose `valeur` pour les résolutions du bloc et rend la précédente en sortie. `compte` (le sub de la personne)
+    n'est posé que si aucun compte n'est déjà en place : le compte se pose une fois, au plus haut bloc, et les blocs
+    imbriqués en héritent ; sans `compte`, le compte en place reste, aucun compris."""
+    if compte and url_guard.RESOLUTION_ACCOUNT.get() is None:
+        with url_guard.resolution_scope(valeur, account=compte):
+            yield
+        return
     with url_guard.resolution_scope(valeur):
         yield
 
@@ -77,12 +91,12 @@ def sous_la_cle(valeur: str) -> Iterator[None]:
 @contextlib.contextmanager
 def portee(org_id: Optional[int], sub: Optional[str] = None, *,
            service: Optional[str] = None) -> Iterator[None]:
-    """La clé de `org_id` (à défaut `sub`, puis `service`) pour les résolutions du bloc. Sans org, sous une clé déjà
-    posée, la clé posée reste : une capacité dont le contexte ne porte pas d'org ne défait pas l'org de l'appel."""
-    if org_id is None and url_guard.RESOLUTION_SCOPE.get() is not None:
-        yield
-        return
-    with sous_la_cle(cle(org_id, sub, service=service)):
+    """La clé de `org_id` (à défaut `sub`, puis `service`) pour les résolutions du bloc, et le compte `sub` s'il
+    n'y en a pas déjà un (`sous_la_cle`). Sans org, sous une clé déjà posée, la clé posée reste : une capacité dont le
+    contexte ne porte pas d'org ne défait pas l'org de l'appel."""
+    en_place = url_guard.RESOLUTION_SCOPE.get()
+    valeur = en_place if org_id is None and en_place is not None else cle(org_id, sub, service=service)
+    with sous_la_cle(valeur, compte=sub):
         yield
 
 
