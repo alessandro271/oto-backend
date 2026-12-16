@@ -1966,8 +1966,8 @@ def register(mcp: FastMCP) -> None:
           (a comment's `id` from `linkedin_unipile_post`), replies to that comment.
         - **Tagging people or company pages** (publish_post / comment_post): list them
           in `mentions` and put `{{0}}`, `{{1}}`… in `text` where each one goes; each
-          becomes a real LinkedIn mention (clickable, the person is notified), shown
-          with their name. A member = profile address `https://www.linkedin.com/in/…`,
+          is sent as a LinkedIn mention (a link to the person or page, which LinkedIn
+          notifies). A member = profile address `https://www.linkedin.com/in/…`,
           public identifier or provider id (`ACoA…`); a company page = its
           `https://www.linkedin.com/company/…` address or numeric id. Example:
           `text="Merci {{0}} et l'équipe {{1}} !"`, `mentions=["https://www.linkedin.com/in/jdupont/",
@@ -2066,6 +2066,12 @@ def register(mcp: FastMCP) -> None:
             if chat_id is not None:
                 return client.react_message(mid, rea, chat_id=chat_id)
             return client.react_message(mid, rea)
+
+        if op in ("publish_post", "comment_post") and not mentions and text \
+                and re.search(r"\{\{\s*\d+\s*\}\}", text):
+            # A `{{i}}` with no `mentions` would publish as is, braces included.
+            raise _bad(f"op='{op}': `text` has a {{{{i}}}} placeholder but no "
+                       "`mentions` — list who each one tags, or remove it")
 
         if op == "publish_post":
             txt = _need(text, "text", op)

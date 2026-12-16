@@ -215,6 +215,8 @@ def test_l_acteur_linkedin_porte_chaque_geste(m, client, op, args, appel):
 @pytest.mark.parametrize("op,args,manque", [
     ("publish_post", {}, "text"),
     ("comment_post", {"text": "t"}, "post_id"),
+    ("publish_post", {"text": "Merci {{0}}"}, "mentions"),
+    ("comment_post", {"post_id": "p", "text": "Bravo {{ 1 }}", "mentions": []}, "mentions"),
     ("accept_invitation", {}, "invitation_id"),
     ("endorse", {"identifier": "x"}, "skill_endorsement_id"),
     ("update_member", {"identifier": "x", "api": "recruiter"}, "action"),
