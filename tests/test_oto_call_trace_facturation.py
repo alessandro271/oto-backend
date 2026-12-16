@@ -354,26 +354,80 @@ def test_un_refus_d_entree_de_la_cible_porte_invalid_input(monkeypatch, banc):
     assert ligne["error_kind"] == calllog.error_kind(refus) == "invalid_input"
 
 
+def _cible_fastmcp(monkeypatch, fn):
+    """Une VRAIE cible FastMCP (`FunctionTool`) : la validation de ses arguments est
+    celle que sert la production, et l'erreur qu'elle lève est celle de FastMCP."""
+    from fastmcp.tools import FunctionTool
+
+    async def _resolve(ctx, name):
+        return FunctionTool.from_function(fn, name=name)
+
+    monkeypatch.setattr(meta, "_resolve_tool", _resolve)
+
+
 def test_des_arguments_rejetes_par_le_schema_portent_invalid_input(monkeypatch, banc):
-    """L'autre refus d'entrée : la validation pydantic de la cible, que `oto_call`
-    relève en `INVALID_PARAMS` pour l'agent — la ligne de la cible garde sa catégorie."""
-    import pydantic
+    """L'autre refus d'entrée : le schéma de la cible refuse ses arguments. FastMCP lève
+    alors SA `ValidationError`, qui n'hérite pas de celle de pydantic : `oto_call` la
+    relève en `INVALID_PARAMS` (la faute de l'appelant), avec le message d'un appel
+    direct, qui nomme la clé et le schéma à lire — la ligne de la cible garde sa
+    catégorie. Avant, le refus tombait dans « échec de la cible »."""
+    from mcp.types import INVALID_PARAMS
     from oto_mcp.mcp_errors import McpError
 
-    class _Schema(pydantic.BaseModel):
-        url: str
+    def serper_scrape(url: str) -> dict:
+        return {"url": url}
 
-    async def run(args):
-        _Schema.model_validate(args)
-        return {"content": []}
+    _cible_fastmcp(monkeypatch, serper_scrape)
+    with pytest.raises(McpError) as e:
+        _appeler({}, name="serper_scrape", arguments={"ulr": "https://x"}, _org=178)
 
-    _cible(monkeypatch, run)
-    with pytest.raises(McpError):
-        _appeler({}, name="serper_scrape", arguments={}, _org=178)
-
+    assert e.value.error.code == INVALID_PARAMS
+    message = e.value.error.message
+    assert message.startswith("Invalid arguments for `serper_scrape` — ")
+    assert "ulr" in message and "url=" in message, "la clé fautive et la bonne, nommées"
+    assert 'oto_tool_schema(name="serper_scrape")' in message
+    assert e.value.error.data["code"] == "invalid_input"
+    assert {d["type"] for d in e.value.error.data["errors"]} >= {"missing_argument"}
     (ligne,) = banc
     assert (ligne["ok"], ligne["error"]) == (False, "invalid_arguments")
     assert ligne["error_kind"] == "invalid_input"
+
+
+def test_une_erreur_pydantic_du_corps_de_la_cible_reste_un_echec_de_cible(
+        monkeypatch, banc):
+    """Un modèle pydantic qui refuse ce que la cible a reçu de l'amont, DANS son corps,
+    n'est pas la faute de l'appelant : FastMCP le marque (`_ToolBodyError`) et il reste
+    un échec relayé, jamais un « Invalid arguments »."""
+    import pydantic
+
+    class _Reponse(pydantic.BaseModel):
+        total: int
+
+    def serper_scrape(url: str) -> dict:
+        _Reponse.model_validate({"total": "beaucoup"})
+        return {}
+
+    _cible_fastmcp(monkeypatch, serper_scrape)
+    out = _appeler({}, name="serper_scrape", arguments={"url": "https://x"}, _org=178)
+
+    assert out["ok"] is False
+    (ligne,) = banc
+    assert ligne["ok"] is False and ligne["error"] != "invalid_arguments"
+
+
+def test_une_cible_annulee_porte_la_categorie_cancelled(monkeypatch, banc):
+    """Annulée en vol (le pont qui ferme, un délai) : la ligne de la cible dit
+    `cancelled`, pas une catégorie vide."""
+    async def run(args):
+        raise asyncio.CancelledError
+
+    _cible(monkeypatch, run)
+    with pytest.raises(asyncio.CancelledError):
+        _appeler({}, name="serper_scrape", arguments={}, _org=178)
+
+    (ligne,) = banc
+    assert (ligne["ok"], ligne["error"], ligne["error_kind"]) == (
+        False, "cancelled", "cancelled")
 
 
 def test_une_erreur_amont_de_la_cible_porte_sa_categorie(monkeypatch, banc):

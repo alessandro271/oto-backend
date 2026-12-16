@@ -276,8 +276,10 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     if not sensible:
         texte = str(e)
         # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
-        # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218).
-        if code and code not in texte:
+        # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218). EN TÊTE, et
+        # non « quelque part » : le texte de la `ToolError` de FastMCP commence par
+        # « Error calling tool … », et un message qui cite son code le perdait.
+        if code and not texte.startswith(f"{code}:"):
             texte = f"{code}: {texte}"
         return texte[:MAX_ERROR_CHARS]
     return f"{_nature_tue(tool, arguments)}: {code or type(e).__name__} (message withheld)"
@@ -290,6 +292,10 @@ _CODE_NOMME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 def _code_nomme(e: BaseException, *, sensible: bool) -> Optional[str]:
     """Le code d'un refus nommé (`data.code` d'une erreur MCP), s'il a la forme d'un
     jeton (`_CODE_NOMME`), sinon None.
+
+    Le code se lit sous `data.code` ou sous `data.oto.code`, la forme du contrat
+    d'erreur que posent aussi des refus levés avant l'outil
+    (`connectors/activation_gate`).
 
     Hors appel sensible : la première erreur MCP de la chaîne qui en porte un (celle
     qu'enveloppe le `ToolError` de FastMCP comprise) — le message est gardé de toute
@@ -305,12 +311,22 @@ def _code_nomme(e: BaseException, *, sensible: bool) -> Optional[str]:
         if sensible and not (isinstance(x, RefusDeCapacite)
                              or (rang == 0 and isinstance(x, McpError))):
             continue
-        data = getattr(getattr(x, "error", None), "data", None)
-        code = data.get("code") if isinstance(data, dict) else None
+        code = _code_des_donnees(getattr(getattr(x, "error", None), "data", None))
         if code is None:
             continue
         return code if isinstance(code, str) and _CODE_NOMME.fullmatch(code) else None
     return None
+
+
+def _code_des_donnees(data: Any) -> Any:
+    """Le code porté par les données d'une erreur MCP : `data.code`, sinon
+    `data.oto.code`. Rendu tel quel — sa forme est jugée par l'appelant."""
+    if not isinstance(data, dict):
+        return None
+    code = data.get("code")
+    if code is None and isinstance(data.get("oto"), dict):
+        code = data["oto"].get("code")
+    return code
 
 
 def _nature_tue(tool: Optional[str], arguments: Any = None) -> str:

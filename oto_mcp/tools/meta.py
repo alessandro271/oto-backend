@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from fastmcp import Context, FastMCP
+# FastMCP's refusal of a function tool's arguments — NOT a pydantic subclass.
+from fastmcp.exceptions import ValidationError as ArgumentsRefuses
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 from pydantic import ValidationError
@@ -164,6 +166,31 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
         await asyncio.to_thread(db.insert_tool_call, row)
     except Exception:
         logger.warning("tracing oto_call → %s failed (non-blocking)", name, exc_info=True)
+
+
+def _refus_d_arguments(exc: BaseException, tool, demande: str) -> str:
+    """The text of a target's arguments refused by its schema: the one a DIRECT call
+    serves (`error_taxonomy.classify`, which names the faulty key and the schema to
+    read), headed by the name the caller asked for. Only this text reaches the agent:
+    the error envelope rewrites `data`, and the wire keeps the message
+    (`ErreurEnResultatMiddleware`) — an `input_schema` pointed to there would be lost."""
+    proprietes = list(((getattr(tool, "parameters", None) or {}).get("properties") or {}))
+    message = error_taxonomy.classify(exc, proprietes).message
+    tete = "Invalid arguments"
+    if message.startswith(tete):
+        message = f"{tete} for `{demande}`{message[len(tete):]}"
+    return message
+
+
+def _categorie_d_echec(echec: Optional[BaseException]) -> Optional[str]:
+    """The `error_kind` of a target's row: the taxonomy's category for an `Exception`
+    (`calllog.error_kind`, as for a direct call), `cancelled` for a call cancelled in
+    flight, None for a success."""
+    if isinstance(echec, asyncio.CancelledError):
+        return error_taxonomy.CANCELLED
+    if isinstance(echec, Exception):
+        return calllog.error_kind(echec)
+    return None
 
 
 async def _resolve_tool(ctx: Context, name: str):
@@ -323,13 +350,20 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             await lectures_garde.apres(sensible, result, cible_uid)
         except lectures_garde.RefusLectureSensible as e:
             ok, err, echec, refus_journal = False, e.code, e, e
-    except ValidationError as e:
+    except (ValidationError, ArgumentsRefuses) as e:
+        # The target's SCHEMA refused the arguments: the caller's fault, raised as such.
+        # FastMCP raises its OWN `ValidationError` for a function tool's arguments, not a
+        # pydantic subclass: caught alone, the pydantic one let every schema refusal fall
+        # below as a target failure. A pydantic error from the target's BODY is tagged
+        # by FastMCP (`_ToolBodyError`) and stays a target failure.
         ok, err, echec = False, "invalid_arguments", e
+        validation = error_taxonomy.validation_error_in_chain(e)
         raise McpError(ErrorData(
             code=INVALID_PARAMS,
-            message=f"Invalid arguments for `{demande}` — see `input_schema`.",
-            data={"input_schema": getattr(tool, "parameters", None),
-                  "errors": e.errors()}))
+            message=_refus_d_arguments(e, tool, demande),
+            data={"code": "invalid_input",
+                  "input_schema": getattr(tool, "parameters", None),
+                  "errors": validation.errors() if validation is not None else []}))
     # noqa: SILENT — the called tool's failure is returned in ok/err to the requester
     except Exception as e:  # noqa: BLE001 — the target's error IS a result
         # Two audiences, two messages. The LOG keeps the raw one, truncated — same
@@ -399,11 +433,9 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
                                      int((time.monotonic() - started) * 1000),
                                      trace=target_trace, org_id=target_org,
                                      run_id=target_run, call_uid=cible_uid,
-                                     # Same rule as the middleware: an `Exception` is
-                                     # classified, a cancellation is not.
-                                     error_kind=(calllog.error_kind(echec)
-                                                 if isinstance(echec, Exception)
-                                                 else None))
+                                     # An `Exception` is classified as the middleware
+                                     # does; a cancellation is NAMED, not left NULL.
+                                     error_kind=_categorie_d_echec(echec))
         finally:
             # Last: everything above (settlement, log) also ran under `en_cours`.
             taire.close()
