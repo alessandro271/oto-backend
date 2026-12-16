@@ -35,6 +35,7 @@ from typing import Optional
 
 from starlette.concurrency import run_in_threadpool
 
+from . import quota_dns
 from .db import images_connues as reg
 from .journal_erreurs import type_de
 
@@ -133,8 +134,11 @@ def _tour() -> tuple[int, int]:
     lot = reg.reserver(_LOT)
     if not lot:
         return 0, 0
-    with ThreadPoolExecutor(max_workers=_PARALLELE) as pool:
-        etats = list(pool.map(_traiter, lot))
+    # Un service sans org : ses résolutions DNS tiennent dans le quota d'une seule clé
+    # (`quota_dns`), posée ici et recopiée dans chaque fil du lot.
+    with quota_dns.portee(None, service="images_connues"), \
+            ThreadPoolExecutor(max_workers=_PARALLELE) as pool:
+        etats = list(pool.map(quota_dns.dans_le_contexte(_traiter), lot))
     return len(lot), sum(1 for e in etats if e == reg.COPIEE)
 
 

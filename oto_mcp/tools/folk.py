@@ -100,7 +100,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from oto.tools.common.errors import UpstreamHTTPError
 
-from .. import access
+from .. import access, quota_dns
 
 
 def _bad(msg: str) -> McpError:
@@ -698,7 +698,8 @@ def _bulk_run(items: list, fn) -> list[tuple[int, bool, object]]:
         return []
     results: list[Optional[tuple[int, bool, object]]] = [None] * len(items)
     pool = ThreadPoolExecutor(max_workers=min(_BULK_CONCURRENCY, len(items)))
-    futures = {pool.submit(fn, item): i for i, item in enumerate(items)}
+    lance = quota_dns.dans_le_contexte(fn)
+    futures = {pool.submit(lance, item): i for i, item in enumerate(items)}
     try:
         for future in as_completed(futures):
             i = futures[future]

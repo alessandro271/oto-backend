@@ -45,6 +45,7 @@ from typing import Literal, Optional
 
 from fastmcp import FastMCP
 from .lecture import LECTURE
+from .. import quota_dns
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
@@ -261,7 +262,7 @@ def register(mcp: FastMCP) -> None:
             # 60 nodes would mean a minute of waiting — the tool would be correct, and
             # unusable. Same remedy as `profil_entreprise` in `oto.tools.fod.compact`.
             with ThreadPoolExecutor(max_workers=8) as pool:
-                lues = list(zip(suivants, pool.map(_fiche, suivants)))
+                lues = list(zip(suivants, pool.map(quota_dns.dans_le_contexte(_fiche), suivants)))
             for cible, f in lues:
                 if f is None:
                     non_resolus.append(cible)   # e.g. foreign company, outside the RNE

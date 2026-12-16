@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import credentials_store, db, email
+from . import credentials_store, db, email, quota_dns
 from .db import verrou_de_boucle
 from .journal_erreurs import type_de
 
@@ -137,10 +137,12 @@ def _send_one(row: dict) -> None:
 
 def _process_due_batch() -> int:
     """Réclame et envoie les emails dus. SYNC (DB + httpx) — appelé via to_thread.
-    Retourne le nombre d'emails traités."""
+    Retourne le nombre d'emails traités. Chaque envoi part sous le quota DNS de l'org de
+    sa ligne (`quota_dns`)."""
     rows = db.claim_due_scheduled_emails()
     for row in rows:
-        _send_one(row)
+        with quota_dns.portee(row.get("org_id"), service="scheduler"):
+            _send_one(row)
     return len(rows)
 
 

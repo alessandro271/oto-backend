@@ -14,7 +14,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import McpError
 from mcp.types import INVALID_PARAMS, ErrorData
 
-from .. import access, output_projection, session_org
+from .. import access, output_projection, quota_dns, session_org
 from .lecture import LECTURE
 # Outside `tools/`: this module serves NO tool, it carries the reading of the
 # people register. `tools/<m>.py` is reserved for modules mounted from
@@ -351,7 +351,7 @@ def register(mcp: FastMCP) -> None:
 
         # 4 in flight, like the `fr_get` batch — but spread out (see above).
         with ThreadPoolExecutor(max_workers=4) as pool:
-            fiches = list(pool.map(_one, cleaned))
+            fiches = list(pool.map(quota_dns.dans_le_contexte(_one), cleaned))
         # An upstream failure is NOT a record. `count` used to be the number of rows
         # returned, failures included: a response of 50 where 21 had failed was
         # read as "50 records, none not found", and the 21 companies
@@ -469,8 +469,9 @@ def register(mcp: FastMCP) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_items = pool.submit(inpi.list_exercises, siren)
-            f_dpc = pool.submit(bodacc.search_by_siren, siren, "dpc", _DPC_NOTICES_MAX)
+            f_items = pool.submit(quota_dns.dans_le_contexte(inpi.list_exercises), siren)
+            f_dpc = pool.submit(quota_dns.dans_le_contexte(bodacc.search_by_siren), siren, "dpc",
+                                _DPC_NOTICES_MAX)
         items = f_items.result()
         out = {"siren": siren, "items": items, "total": len(items)}
         try:

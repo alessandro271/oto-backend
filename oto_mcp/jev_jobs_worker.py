@@ -98,7 +98,7 @@ def _facturer(job: dict, trace: dict, geste_id: str, debut: float,
 def _tranche(job: dict) -> str:
     """One slice of `job`, under its caller. Returns the job's status afterwards.
     Never raises: every outcome is written on the job."""
-    from . import access, geste, session_org
+    from . import access, geste, quota_dns, session_org
     from .access import credits as budget
     from .auth import hooks as auth_hooks
     from .db import jev_jobs as db_jev
@@ -136,10 +136,12 @@ def _tranche(job: dict) -> str:
                 if job.get("run_id"):
                     axes.append((session_org.reset_call_run,
                                  session_org.set_call_run(job["run_id"])))
-                plan = jev.preparer(job["adresse"], dry_run=False, **job["params"])
-                out, panne = jev.qualifier(plan, cursor=cursor, limite=jr.MAX_ROWS,
-                                           fenetre_s=TRANCHE_S, relever=jev.releve,
-                                           passer_les_echecs=True)
+                # Sous le quota DNS de l'org du job (`quota_dns`).
+                with quota_dns.portee(job.get("org_id"), job["sub"]):
+                    plan = jev.preparer(job["adresse"], dry_run=False, **job["params"])
+                    out, panne = jev.qualifier(plan, cursor=cursor, limite=jr.MAX_ROWS,
+                                               fenetre_s=TRANCHE_S, relever=jev.releve,
+                                               passer_les_echecs=True)
                 # The slice's settlement (L8), under its axes: this worker sets the
                 # call record, so it is the edge that settles it — the success, or the
                 # upstream refusal that stopped the batch.
