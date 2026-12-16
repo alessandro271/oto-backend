@@ -1558,6 +1558,9 @@ def register(mcp: FastMCP) -> None:
     def _bad(msg: str) -> McpError:
         return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
 
+    # One image per comment, at most 5 MB (oto-core judges it again on the bytes).
+    _COMMENT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
     def _need(value, name: str, op: str):
         """Mandatory argument for THIS op — actionable error, never a fallback."""
         if value is None:
@@ -1915,10 +1918,21 @@ def register(mcp: FastMCP) -> None:
         raise _bad("op must be 'list', 'read', 'attendees' or 'contacts' — sending, "
                    "reacting and changing a thread is `linkedin_unipile_act`.")
 
+    def _comment_image_bytes(image) -> bytes:
+        """The bytes of the image of a comment: an https URL or a file reference,
+        fetched through `file_source` (public hosts only, no redirect, size bounded
+        while reading). Type and size are judged again by oto-core on the bytes."""
+        from .. import file_source
+        source = {"kind": "url", "url": image} if isinstance(image, str) else image
+        try:
+            return file_source.resolve(source, max_bytes=_COMMENT_IMAGE_MAX_BYTES).data
+        except file_source.FileSourceError as e:
+            raise _bad(f"op='comment_post': `image` unreadable — {e}") from None
+
     @mcp.tool(name="linkedin_unipile_act", annotations=ACTE)
     def linkedin_unipile_act(
         op: Literal["send", "update", "react_message", "publish_post", "comment_post",
-                    "react_post", "invite", "accept_invitation", "decline_invitation",
+                    "react_post", "repost_post", "invite", "accept_invitation", "decline_invitation",
                     "cancel_invitation", "invite_to_follow_page", "endorse",
                     "update_member"] = "send",
         text: Optional[str] = None,
@@ -1942,6 +1956,7 @@ def register(mcp: FastMCP) -> None:
         company_id: Optional[str] = None,
         mentions: Optional[list[str]] = None,
         comment_id: Optional[str] = None,
+        image: Optional[str | dict] = None,
     ) -> dict:
         """⚠️ ACTS on LinkedIn from the person's own account — the other members see it,
         at once, with no draft: a message, a post, a comment, a reaction, an invitation,
@@ -1962,9 +1977,14 @@ def register(mcp: FastMCP) -> None:
 
         `op` — posts, published publicly in the person's name:
         - **"publish_post"**: publishes a post (`text`).
+        - **"repost_post"**: reshares a post (`post_id`) — `text` empty or omitted = a
+          plain repost; with `text`, a repost with your comment above it.
         - **"comment_post"**: comments on a post (`post_id`, `text`); with `comment_id`
-          (a comment's `id` from `linkedin_unipile_post`), replies to that comment.
-        - **Tagging people or company pages** (publish_post / comment_post): list them
+          (a comment's `id` from `linkedin_unipile_post(op="engagement")`), replies to
+          that comment. `image` = ONE image shown in the comment: an https URL (or a
+          file reference `{kind, …}` as other tools take), JPEG, PNG or GIF, ≤5 MB.
+          There is no link-preview field: a URL written in `text` is left to LinkedIn.
+        - **Tagging people or company pages** (publish_post / repost_post / comment_post): list them
           in `mentions` and put `{{0}}`, `{{1}}`… in `text` where each one goes; each
           is sent as a LinkedIn mention (a link to the person or page, which LinkedIn
           notifies). A member = profile address `https://www.linkedin.com/in/…`,
@@ -1974,10 +1994,15 @@ def register(mcp: FastMCP) -> None:
           "https://www.linkedin.com/company/tulina/"]`. Writing "@Jean Dupont" in the
           text tags no one: it stays plain text. A mention that cannot be resolved,
           or a `{{i}}` without its entry, is refused and nothing is published.
-        - **"react_post"**: reacts to a POST (`post_id`) — `value`: LIKE (default) |
-          PRAISE | EMPATHY | INTEREST | APPRECIATION | ENTERTAINMENT.
-          `post_id` = social_id (`urn:li:…`) from `linkedin_unipile_post` or
-          `linkedin_unipile_profile(op="posts")`.
+        - **"react_post"**: reacts to a POST (`post_id`) — `value`: linkedin_like
+          (default) | linkedin_celebrate | linkedin_support | linkedin_love |
+          linkedin_insightful | linkedin_funny (LinkedIn's names LIKE, PRAISE,
+          APPRECIATION, EMPATHY, INTEREST, ENTERTAINMENT are accepted too).
+        - `post_id` (comment_post / react_post / repost_post): the post's `id` as
+          `linkedin_unipile_post(op="get")` or `linkedin_unipile_profile(op="posts")`
+          return it, or its URN (`urn:li:activity:…`), or its address
+          (`https://www.linkedin.com/feed/update/urn:li:activity:…/`,
+          `…/posts/…-activity-…`): a URN or an address is read once to get the id.
 
         `op` — invitations:
         - **"invite"**: sends a connection request. `provider_id` = the `provider_id` of
@@ -2020,8 +2045,9 @@ def register(mcp: FastMCP) -> None:
             action: op="update" — the thread action; op="update_member" — the premium
                 action.
             value: op="update" — value of the thread action; op="react_post" — the
-                reaction type (default LIKE).
-            post_id: comment_post / react_post — the post's social_id.
+                reaction type (default linkedin_like).
+            post_id: comment_post / react_post / repost_post — the post (id, URN or
+                address).
             message: op="invite" — accompanying note (≤300 characters).
             provider_id: op="invite" / "invite_to_follow_page" — the member's
                 LinkedIn provider id.
@@ -2040,6 +2066,7 @@ def register(mcp: FastMCP) -> None:
                 placed by `{{i}}` in `text` (see above).
             comment_id: op="comment_post" — reply to this comment instead of
                 commenting the post.
+            image: op="comment_post" — one image (https URL or file reference).
         """
         # Every refusal below comes BEFORE the client is built: an incomplete act never
         # reaches LinkedIn.
@@ -2067,7 +2094,7 @@ def register(mcp: FastMCP) -> None:
                 return client.react_message(mid, rea, chat_id=chat_id)
             return client.react_message(mid, rea)
 
-        if op in ("publish_post", "comment_post") and not mentions and text \
+        if op in ("publish_post", "comment_post", "repost_post") and not mentions and text \
                 and re.search(r"\{\{\s*\d+\s*\}\}", text):
             # A `{{i}}` with no `mentions` would publish as is, braces included.
             raise _bad(f"op='{op}': `text` has a {{{{i}}}} placeholder but no "
@@ -2080,11 +2107,18 @@ def register(mcp: FastMCP) -> None:
             extra = {"mentions": mentions} if mentions else {}
             return unipile_client().create_post(txt, **extra)
 
+        if op == "repost_post":
+            pid = _need(post_id, "post_id", op)
+            extra = {"mentions": mentions} if mentions else {}
+            return unipile_client().create_post(text or "", quoted_post_id=pid, **extra)
+
         if op == "comment_post":
             pid, txt = _need(post_id, "post_id", op), _need(text, "text", op)
             extra = {"mentions": mentions} if mentions else {}
             if comment_id:
                 extra["comment_id"] = comment_id
+            if image is not None:
+                extra["image"] = _comment_image_bytes(image)
             return unipile_client().comment_post(pid, txt, **extra)
 
         if op == "react_post":
@@ -2149,7 +2183,7 @@ def register(mcp: FastMCP) -> None:
                 hiring_project_id=hiring_project_id, stage=stage, list_id=list_id)
 
         raise _bad("op must be 'send', 'update', 'react_message', 'publish_post', "
-                   "'comment_post', 'react_post', 'invite', 'accept_invitation', "
+                   "'comment_post', 'react_post', 'repost_post', 'invite', 'accept_invitation', "
                    "'decline_invitation', 'cancel_invitation', "
                    "'invite_to_follow_page', 'endorse' or 'update_member'")
 

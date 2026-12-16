@@ -187,6 +187,11 @@ def test_l_ecrivain_d_un_canal_envoie_et_refuse_avant_toute_cle(m, client, canal
      ("comment_post", ("p", "t"), {"comment_id": "c9"})),
     ("comment_post", {"post_id": "p", "text": "{{0}}", "mentions": ["x"], "comment_id": "c9"},
      ("comment_post", ("p", "{{0}}"), {"mentions": ["x"], "comment_id": "c9"})),
+    # Repost : simple (texte vide) ou commenté, mentions comprises.
+    ("repost_post", {"post_id": "urn:li:activity:1"},
+     ("create_post", ("",), {"quoted_post_id": "urn:li:activity:1"})),
+    ("repost_post", {"post_id": "p", "text": "Bien vu {{0}}", "mentions": ["jdupont"]},
+     ("create_post", ("Bien vu {{0}}",), {"quoted_post_id": "p", "mentions": ["jdupont"]})),
     ("react_post", {"post_id": "p"}, ("react_post", ("p",), {"value": "LIKE"})),
     ("react_post", {"post_id": "p", "value": "PRAISE"},
      ("react_post", ("p",), {"value": "PRAISE"})),
@@ -216,6 +221,8 @@ def test_l_acteur_linkedin_porte_chaque_geste(m, client, op, args, appel):
     ("publish_post", {}, "text"),
     ("comment_post", {"text": "t"}, "post_id"),
     ("publish_post", {"text": "Merci {{0}}"}, "mentions"),
+    ("repost_post", {"text": "x"}, "post_id"),
+    ("repost_post", {"post_id": "p", "text": "Merci {{0}}"}, "mentions"),
     ("comment_post", {"post_id": "p", "text": "Bravo {{ 1 }}", "mentions": []}, "mentions"),
     ("accept_invitation", {}, "invitation_id"),
     ("endorse", {"identifier": "x"}, "skill_endorsement_id"),
@@ -225,4 +232,36 @@ def test_l_acteur_linkedin_refuse_avant_toute_cle(m, client, op, args, manque):
     with pytest.raises(Exception) as e:
         asyncio.run(m.call_tool("linkedin_unipile_act", {"op": op, **args}))
     assert manque in error_taxonomy.classify(e.value).message
+    assert client.appels == []
+
+
+def test_l_image_d_un_commentaire_se_lit_par_file_source(m, client, monkeypatch):
+    """Une URL d'image se lit par `file_source` (hôte public, sans redirection, taille
+    bornée en lisant) ; les octets partent au client, qui juge type et taille."""
+    from oto_mcp import file_source
+    vus = []
+
+    def resolve(source, *, max_bytes, **kw):
+        vus.append((source, max_bytes))
+        return file_source.ResolvedFile(data=b"GIF89a..", filename="x.gif", mime="image/gif")
+    monkeypatch.setattr(file_source, "resolve", resolve)
+    client.comment_post.return_value = {"ok": True}
+    asyncio.run(m.call_tool("linkedin_unipile_act", {
+        "op": "comment_post", "post_id": "p", "text": "t",
+        "image": "https://example.com/x.gif"}))
+    assert vus == [({"kind": "url", "url": "https://example.com/x.gif"}, 5 * 1024 * 1024)]
+    client.comment_post.assert_called_once_with("p", "t", image=b"GIF89a..")
+
+
+def test_une_image_illisible_est_refusee_avant_toute_cle(m, client, monkeypatch):
+    from oto_mcp import file_source
+
+    def resolve(source, **kw):
+        raise file_source.FileSourceError("trop gros")
+    monkeypatch.setattr(file_source, "resolve", resolve)
+    with pytest.raises(Exception) as e:
+        asyncio.run(m.call_tool("linkedin_unipile_act", {
+            "op": "comment_post", "post_id": "p", "text": "t",
+            "image": "https://example.com/x.png"}))
+    assert "image" in error_taxonomy.classify(e.value).message
     assert client.appels == []
