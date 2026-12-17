@@ -90,6 +90,11 @@ def offre(prep: Optional[Preparation], resultat) -> Optional[tuple[str, dict]]:
     if prep is None:
         return None
     if prep.target == "data_create_datastore":
+        # ONE table: its `ns_id` at the top of the reply. A BATCH reply
+        # (`datastores=…`) has none there — each table sits in `results` — and gets no
+        # Undo: deleting a hundred tables in one click is not an undo. A table created
+        # with `project_id` keeps its Undo; the link then points at nothing — a dead
+        # link, as for any linked table deleted later.
         ns = (resultat or {}).get("ns_id") if isinstance(resultat, dict) else None
         return ("table", {"ns_id": int(ns)}) if isinstance(ns, int) else None
     if prep.target == "data_patch_schema":

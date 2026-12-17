@@ -15,10 +15,11 @@ Ces bancs tiennent la promesse **au niveau du store**, que les deux faces partag
 C'est ce qui interdit qu'une face reparte seule : la capacité REST n'assemble plus les
 champs de son côté, elle rend ce que le store a rendu. Un seul vocabulaire.
 
-⚠️ Le dernier banc CHAÎNE le remède : un avertissement qui nomme un geste que sa propre
-face refuse ne vaut pas mieux que le silence. Sur la face agent, `owner` n'existe pas —
-le message doit donc nommer `oto_resource`, et ce banc vérifie que ce geste-là existe
-vraiment, avec ces paramètres-là.
+⚠️ Les bancs du remède le CHAÎNENT : un avertissement qui nomme un geste que sa propre
+face refuse ne vaut pas mieux que le silence. La face agent a reçu `owner` et
+`project_id` (un tableau d'org rangé dans un projet coûtait trois appels) : le message
+nomme d'abord ce geste-là — et le banc vérifie que le tool servi porte bien ces
+paramètres —, puis `oto_resource` pour le tableau déjà créé, geste qui existe lui aussi.
 """
 from __future__ import annotations
 
@@ -88,15 +89,35 @@ def test_un_owner_demande_explicitement_n_avertit_pas(store, org_demandee):
     assert "avertissement" not in out
 
 
-def test_le_remede_de_la_face_agent_ne_nomme_pas_un_parametre_qu_elle_n_a_pas(
+def test_le_remede_de_la_face_agent_nomme_d_abord_owner_a_la_creation(
         store, org_demandee, face_agent):
-    """`owner` est un paramètre de la ROUTE REST. Le tool MCP ne l'a pas.
+    """Le geste qui évite le problème — `owner` (et `project_id`) à la création — passe
+    en premier ; le transfert ne reste que pour CE tableau, déjà créé.
 
-    Le prescrire à un agent, c'est lui faire dépenser un appel pour un refus — le
-    défaut même que ce lot répare, retourné."""
+    Jusqu'ici ce banc exigeait l'inverse (« `owner:` absent ») : le tool n'avait pas le
+    paramètre, et le prescrire faisait dépenser un appel pour un refus. Le paramètre
+    existe désormais — le banc suivant le vérifie sur le schéma SERVI."""
     message = store.create_datastore("vivier")["avertissement"]
-    assert "owner:" not in message
+    assert 'owner={"type": "org", "id": 35}' in message
+    assert "project_id" in message
+    assert message.index("owner=") < message.index("oto_resource")
     assert "oto_resource" in message and "new_owner_org" in message
+
+
+def test_le_remede_owner_nomme_des_parametres_que_le_tool_SERVI_porte():
+    """Chaîner la destination : `owner` et `project_id`, nommés par le remède, sont des
+    paramètres du tool monté — sinon la phrase prescrirait un appel refusé."""
+    import asyncio
+
+    from fastmcp import FastMCP
+
+    from oto_mcp.tools import datastore as surface
+
+    mcp = FastMCP("sonde")
+    surface.register(mcp)
+    props = asyncio.run(mcp.get_tool("data_create_datastore")).parameters["properties"]
+    assert {"owner", "project_id", "datastores"} <= set(props)
+    assert {"org", "group"} <= set(props["owner"]["anyOf"][0]["properties"]["type"]["enum"])
 
 
 def test_le_remede_prescrit_a_l_agent_existe_vraiment(store, org_demandee, face_agent):

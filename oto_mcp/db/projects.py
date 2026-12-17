@@ -737,6 +737,44 @@ def refs_dans_la_portee(project_id: int, target_type: str, refs: list) -> set[in
         return _ids_dans_la_portee(conn, proprio, target_type, ids)
 
 
+def portee_admet_un_tableau_neuf(project_id: int, owner_type: str, owner_id: str, *,
+                                 context_org_id: Optional[int]) -> bool:
+    """Un tableau qui N'EXISTE PAS ENCORE, possédé par `(owner_type, owner_id)` et créé
+    sous l'org `context_org_id`, tomberait-il dans la portée des liens du projet ?
+
+    La règle de `_portee_sql('tableau')`, jugée AVANT la création
+    (`data_create_datastore(project_id=…)`) : un lot qui découvrirait au premier lien que
+    le projet ne peut pas désigner ses tableaux les aurait déjà tous créés. Les deux
+    branches que le SQL a en plus — bibliothèque plateforme, partage vivant — ne
+    concernent pas un tableau neuf : personne ne le possède pour la plateforme, personne
+    ne l'a encore partagé. ⚠️ Toute branche ajoutée au SQL doit l'être ici ; le lien
+    réel la rejoue de toute façon, ce prédicat ne fait que refuser plus tôt."""
+    with _connect() as conn:
+        proprio = conn.execute(_PROPRIOS_SQL, ([int(project_id)],)).fetchone()
+        if proprio is None:
+            return False
+        paires, orgs = _paires_et_orgs_du_projet(proprio)
+        if f"{owner_type}:{owner_id}" in paires:
+            return True
+        if owner_type == "org":
+            return str(owner_id).isdigit() and int(owner_id) in orgs
+        if owner_type == "group":
+            g = conn.execute("SELECT org_id FROM org_groups WHERE id::text = %s",
+                             (str(owner_id),)).fetchone()
+            return g is not None and g["org_id"] is not None and int(g["org_id"]) in orgs
+        if owner_type == "user":
+            return context_org_id is not None and int(context_org_id) in orgs
+        return False
+
+
+def orgs_du_projet(project_id: int) -> list[int]:
+    """Les orgs où un projet se range (`_paires_et_orgs_du_projet`) — celle qu'un refus
+    de portée nomme. Vide : projet introuvable, ou personnel sans org de contexte."""
+    with _connect() as conn:
+        proprio = conn.execute(_PROPRIOS_SQL, ([int(project_id)],)).fetchone()
+    return _paires_et_orgs_du_projet(proprio)[1] if proprio else []
+
+
 def _recettes_de_la_portee(conn, proprio: Optional[dict], slugs: list) -> dict[str, dict]:
     """`{slug: {title, org_id}}` des recettes que les liens `recette` du projet peuvent désigner :
     celles possédées par une ORG de la portée du propriétaire (`_portee_du_projet` — l'org

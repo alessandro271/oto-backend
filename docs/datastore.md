@@ -4055,3 +4055,60 @@ ni l'un ni l'autre. Chaque commentaire servi porte `column` (`null` = la ligne).
   colonne masquée (`"none"`) sont exclus en SQL (la pagination reste juste) ; sur
   `data_row_comment`, une colonne masquée est refusée `400 unknown_column`.
 - Révision `20261207_1200_doc_cell_comments` (le démarrage pose les mêmes ordres).
+
+## Créer au nom d'un propriétaire, dans un projet, en lot (17/12/2026)
+
+`data_create_datastore` prend désormais `owner`, `project_id` et `datastores` (un lot).
+Avant, un tableau d'org rangé dans un projet coûtait **trois appels** à un agent : créer
+(le tableau naît personnel, ADR 0068), `oto_resource op=transfer` vers l'org, puis
+`oto_project op=link` — trois cents appels pour un lot d'une centaine de tableaux. Et
+le transfert est réservé à une SESSION (`capabilities/_session_exigee.py`) :
+sous un jeton `oto_` ou un jeton de délégation, ce chemin ne pouvait pas aboutir du tout.
+
+- **`owner`** (`{type: "org"|"group", id: N}`) : la forme de `POST /api/datastores`, jugée
+  par LA garde de la route, extraite pour les deux faces
+  (`capabilities/datastore/common.proprietaire_demande`) — mêmes codes (`not_org_member`,
+  `not_group_member`, `invalid_owner_id`, `invalid_owner_type`). **Aucune garde de
+  session** : la route REST ouvre `owner` à un jeton `oto_` non porté, la face agent
+  fait de même ; un jeton de délégation y est borné à l'org de son travail
+  (`verrou_org`, via `roles`). Ce n'est pas un contournement du transfert : créer un
+  objet neuf chez l'org n'est pas céder un objet existant. Une naissance chez l'org ou
+  l'équipe par un agent est observée (ADR 0068 §4, `_portee.observer`), comme
+  `oto_project op=create owner_type=org`. Le propriétaire reste EXPLICITE : ni `_org=` ni
+  `project_id` ne le posent.
+- **`project_id`** : jugé AVANT la première création (`creation.projet_cible`) — projet
+  connu (`unknown_project`), visible dans l'org de l'appel (`wrong_org_context`), écrit
+  par l'appelant (`forbidden`), et capable de désigner un tableau de ce propriétaire :
+  la portée de `db/projects._portee_sql` (org du projet, équipe de cette org, personnel
+  créé dans cette org), rejouée pour un tableau qui n'existe pas encore
+  (`db/projects.portee_admet_un_tableau_neuf`) — sinon 400 `owner_not_in_project_org`.
+  Puis chaque lien passe par le VRAI `oto_project op=link` (`projects._project`) : ses
+  gardes, son fil d'activité et le provisionnement de slot restent les siens.
+- **Le lot** (`datastores`, ≤ `MAX_LOT_DE_CREATION` = 200, `datastore/registre.py`) :
+  validé EN ENTIER d'abord (taille → `batch_too_large`, forme de chaque élément, doublon
+  dans la liste → `duplicate_in_batch`), puis un résultat par tableau ; un nom déjà pris
+  en base ou un schéma refusé n'arrête pas les autres. Reçu : `{results: [{datastore, ok,
+  ns_id?, owner_type, owner_id, link_status, code?, error?}], created, linked, failed,
+  project_id?, avertissement?, aborted?}`. `link_status` ∈ `linked` | `not_requested` |
+  `failed` (créé, lien refusé) | `skipped` (pas créé). `ok` = tout ce qui était demandé
+  pour ce tableau a eu lieu ; **un `ok: false` qui porte un `ns_id` est un tableau CRÉÉ
+  et non rangé** — il reste, son `error` donne le `oto_project op=link` qui le range. Une
+  panne imprévue arrête le lot et le reçu le dit (`aborted`, suivants `not_attempted`).
+  L'avertissement de portée d'un lot personnel sous une org demandée est dit une fois.
+- **Un tableau seul** (`datastore=`) rend la réponse d'avant, octet pour octet sans les
+  paramètres neufs — l'annulation du copilote lit son `ns_id` au premier niveau ;
+  `project_id` y AJOUTE `project_id`, `link_status` et, sur refus, `link_error`. Une
+  réponse de lot n'offre pas d'annulation (`copilot/annulation.offre`).
+- **Mesure** (PostgreSQL 16 local, schéma de 8 colonnes avec clé métier, tool monté,
+  poste au repos) : 110 tableaux créés sans propriétaire ni projet 0,9 s (13 requêtes SQL
+  par tableau) ; 110 tableaux d'org créés ET rangés 1,35 s (34 requêtes par tableau,
+  ~12 ms) ; 200 tableaux d'org rangés 3,0 s (~15 ms : chaque lien relit la liste des
+  liens du projet, qui grandit). Poste chargé : 4 à 5 s pour les mêmes lots.
+  ⚠️ **Non mesuré sur la base managée** : 200 tableaux rangés y font ~6 800 requêtes,
+  plus les emprunts au pool (chacun paie quelques allers-retours, cf.
+  `db/_conn.reuse_connection`) — à ~1 ms l'aller-retour, une estimation de quelques
+  dizaines de secondes, sous la borne d'un appel d'outil (`OTO_BORNE_OUTIL_S`, 120 s).
+  À mesurer avant de relever le plafond.
+- La face REST n'a ni `project_id` ni le lot : elle n'avait pas le coût de trois appels.
+  Le jour où elle en a besoin, elle appelle `capabilities/datastore/creation.creer_le_lot`.
+  Bancs : `tests/datastore/test_creation_proprietaire_projet_lot.py`.

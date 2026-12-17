@@ -28,7 +28,11 @@ découverte/modèles). Les confondre = fuite cross-org *fail-open* (le superset 
 plus que le contexte chargé) — vécu 2026-06-30 (projets/datastore d'une autre org
 visibles dans le dashboard). Garde-fou : `tests/test_owner_scope_tripwire.py` fige les
 call-sites `owner_pairs()`. **org-owned activé** : `data_create_datastore` /
-`POST /api/datastore/datastores` acceptent un `owner` (classeur d'équipe). Capacité
+`POST /api/datastores` acceptent un `owner` (classeur d'org ou d'équipe), jugé par une
+seule garde (`capabilities/datastore/common.proprietaire_demande`) ; la face agent prend
+aussi `project_id` et un lot (`datastores`), ce qui fait d'un tableau d'org rangé dans un
+projet UN appel au lieu de trois (`docs/datastore.md` §« Créer au nom d'un
+propriétaire »). Capacité
 générique **`oto_resource`** (`capabilities/resources.py`, op `list/get/transfer/share/
 unshare`, autz combinateur `RESOURCE_GOVERN`) = chemin de gouvernance MCP+REST + alimente
 l'object-browser admin.

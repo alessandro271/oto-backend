@@ -1536,6 +1536,10 @@ LOTS: dict[str, Lot] = {
     "zohosign_act:send_from_template": Lot("recipients"),
     "zohosign_act:remind": Lot("recipients"),
     "data_write": Lot("rows"),
+    # the tables of one creation call. Like `rows` above, the tool's own cap is not this
+    # count: it refuses more than `datastore/registre.MAX_LOT_DE_CREATION` (200, measured
+    # in docs/datastore.md). The day `effet()` gates at call time, this max is to align.
+    "data_create_datastore": Lot("datastores"),
     "email_send": Lot("cc"),
     "oto_admin_signal:notify_send": Lot("only"),
     "oto_admin_signal:set_status": Lot("only"),

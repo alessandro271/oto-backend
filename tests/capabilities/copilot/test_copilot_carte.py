@@ -90,3 +90,34 @@ def test_portee():
     assert carte.portee("oto_procedure") == "processes"
     assert carte.portee("oto_trigger") == "agents"
     assert carte.portee("fr_search") == "all"
+
+
+def test_la_carte_dit_le_proprietaire_et_le_projet_d_une_creation():
+    """Un tableau d'org est lisible de tous ses membres : la carte ne doit pas se lire
+    comme celle d'un tableau privé. `owner` et `project_id` sont DITS, pas absorbés."""
+    p = carte.phrase("data_create_datastore",
+                     {"datastore": "leads", "owner": {"type": "org", "id": 5},
+                      "project_id": 9})
+    assert "owned by org 5" in p and "linked to project 9" in p
+    assert "Create the table" in p and "Also changes" not in p
+
+
+def test_la_carte_d_un_lot_compte_ses_tableaux():
+    lot = [{"datastore": f"t{i}"} for i in range(7)]
+    p = carte.phrase("data_create_datastore",
+                     {"datastores": lot, "owner": {"type": "group", "id": 3}})
+    assert p.startswith("Create 7 tables, owned by group 3:")
+    assert "“t0”" in p and "…" in p and "Also changes" not in p
+
+
+def test_un_lot_n_offre_pas_d_annulation():
+    """La réponse d'un lot n'a pas de `ns_id` au premier niveau (chaque tableau est dans
+    `results`) : aucune annulation n'est offerte — supprimer cent tableaux d'un clic
+    n'est pas défaire. Un tableau seul garde la sienne."""
+    from oto_mcp.capabilities.copilot import annulation
+
+    prep = annulation.Preparation("data_create_datastore", "g1")
+    lot = {"results": [{"datastore": "a", "ok": True, "ns_id": 4}], "created": 1,
+           "linked": 0, "failed": 0}
+    assert annulation.offre(prep, lot) is None
+    assert annulation.offre(prep, {"ns_id": 4, "datastore": "a"}) == ("table", {"ns_id": 4})

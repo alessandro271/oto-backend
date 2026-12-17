@@ -75,14 +75,30 @@ def _phrase(target: str, a: dict) -> tuple[str, list, bool]:
     op = a.get("op")
     ds = a.get("datastore")
     if target == "data_create_datastore":
+        # Who will OWN it and where it goes are said in the sentence, never folded into
+        # "covered": an org-owned table is readable by every member — the card must not
+        # read like a private one.
+        proprio = a.get("owner") if isinstance(a.get("owner"), dict) else {}
+        chez = (f", owned by {proprio.get('type')} {proprio.get('id')}"
+                if proprio.get("type") in ("org", "group") else "")
+        projet = (f", linked to project {a.get('project_id')}"
+                  if a.get("project_id") is not None else "")
+        lot = a.get("datastores")
+        if isinstance(lot, list):
+            noms = [str(el.get("datastore")) for el in lot if isinstance(el, dict)]
+            apercu = ", ".join(_q(n) for n in noms[:5]) + (" …" if len(noms) > 5 else "")
+            return t(f"Create {len(noms)} table{'s' if len(noms) != 1 else ''}"
+                     f"{chez}{projet}: {apercu}.",
+                     ["datastores", "owner", "project_id"])
         sch = a.get("schema") if isinstance(a.get("schema"), dict) else {}
         cols = [f.get("key") or f.get("name") for f in (sch.get("fields") or a.get("fields") or [])
                 if isinstance(f, dict)]
         cols = [c for c in cols if c]
         suite = (f" with {len(cols)} column{'s' if len(cols) > 1 else ''}: {', '.join(cols)}"
                  if cols else "")
-        return t(f"Create the table {_q(a.get('name') or ds or 'new table')}{suite}.",
-                 ["name", "schema", "fields", "owner", "description", "label"])
+        return t(f"Create the table {_q(a.get('name') or ds or 'new table')}{chez}{projet}"
+                 f"{suite}.",
+                 ["name", "schema", "fields", "owner", "project_id", "description", "label"])
     if target == "data_write":
         if a.get("id"):
             return t(f"Change {_champs(a.get('row'))} on one row of table {ds}.", ["row"])
