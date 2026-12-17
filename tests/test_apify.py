@@ -709,6 +709,8 @@ def test_run_sync_replays_a_poll_cut_by_a_read_timeout():
                               horloge=[0, 100, 110])
     assert out == [{"a": 1}]
     assert inst.run_status.call_count == 2
+    assert [c.kwargs["timeout"] for c in inst.run_status.call_args_list] == [75, 75], \
+        "le read timeout suit l'attente demandée, sous le budget"
     assert traces == [{"quantity": 42100, "apify_run_id": RUN}]
     inst.run.assert_called_once()
 

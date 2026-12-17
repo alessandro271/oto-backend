@@ -134,6 +134,8 @@ _WAIT_SLICE_S = 60
 #: d'un run : un `GET /actor-runs/{id}` ne lance rien, le rejouer est sûr. Au-delà — ou
 #: le budget de `_SYNC_BUDGET_S` épuisé — l'erreur nomme le run pour `apify_run_status`.
 _COUPURES_TOLEREES = 2
+#: Au-delà de `waitForFinish`, ce qu'Apify a pour répondre avant qu'on coupe.
+_MARGE_POLL_S = 15
 #: Ce qu'est une coupure réseau ; le client (connectors) ne rejoue que des statuts HTTP.
 _COUPURES = (requests.Timeout, requests.ConnectionError)
 
@@ -958,8 +960,12 @@ def lancer_acteur(
                     f"`apify_run_status(run_id=\"{run_id}\")`, then read its output "
                     "with `apify_dataset_items`.")
             try:
-                out = client.run_status(
-                    run_id, wait_for_finish=min(_WAIT_SLICE_S, int(reste)))
+                attente = min(_WAIT_SLICE_S, int(reste))
+                # Le read timeout suit l'attente demandée (pas les 90 s du client) : trois
+                # coupures tiennent dans le budget, et l'erreur qui nomme le run arrive
+                # avant le mur de 300 s du runner.
+                out = client.run_status(run_id, wait_for_finish=attente,
+                                        timeout=attente + _MARGE_POLL_S)
             except _COUPURES as e:
                 coupures += 1
                 if coupures > _COUPURES_TOLEREES:
