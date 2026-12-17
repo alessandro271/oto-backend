@@ -5,7 +5,9 @@ lit, écrit ou lance passe par le front, qui le relaie ICI, au nom du lecteur. C
 la seule porte : le front n'appelle plus les tableaux ni les agents pour une app.
 
 **Ce qui est servi** : lire (`read_rows`, `read_aggregate`), écrire une valeur
-déclarée (`write_cell`), ajouter une ligne (`add_row`), supprimer une ligne montrée
+déclarée (`write_cell`), plusieurs valeurs typées d'une ligne montrée (`update_row`),
+ajouter une ligne (`add_row`), ajouter ou modifier la ligne d'une clé métier
+(`upsert_row`, tableau à clé, champs dans `add` ET `set`), supprimer une ligne montrée
 (`remove_row`, tableau déclaré `remove: true`), lancer un agent
 (`start_agent`), suivre ses runs (`agent_runs`, `run_result`). Et un LOT de lectures
 (`batch`, au plus `MAX_LECTURES_PAR_LOT`) : l'écran d'une app s'ouvre sur huit à quinze
@@ -114,8 +116,8 @@ from .. import client_trace, config, db, geste, images_connues, ownership, roles
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, lisible, org_de_l_app,
-                             tableau_de_l_org)
+from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, TYPES_LIBRES, lisible,
+                             org_de_l_app, tableau_de_l_org)
 from .registry import CAPABILITIES
 
 logger = logging.getLogger(__name__)
@@ -140,7 +142,8 @@ MAX_NOTE = 4000
 MAX_RUNS = 50
 _JOB_DONE = frozenset({"done", "failed", "expired"})
 # Ce qui écrit, lance ou dépose : servi seulement avec un consentement du lecteur.
-GESTES = frozenset({"write_cell", "add_row", "remove_row", "start_agent", "upload_file"})
+GESTES = frozenset({"write_cell", "update_row", "add_row", "upsert_row", "remove_row",
+                    "start_agent", "upload_file"})
 # Le rôle de partage qui CLIQUE sans modifier l'app (« Use ») ; Edit et Manage aussi.
 ROLE_USE = frozenset({"contributor"})
 # Un accord = un jeton = UN geste, celui que le résumé décrit : jamais un lot sur un clic.
@@ -187,8 +190,8 @@ MAX_ID_DE_LECTURE = 64
 # Le code d'une lecture d'un lot que la borne `statement_timeout` a coupée : SA réponse.
 READ_TIMEOUT = "read_timeout"
 
-Action = Literal["read_rows", "read_aggregate", "write_cell", "add_row", "remove_row",
-                 "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
+Action = Literal["read_rows", "read_aggregate", "write_cell", "update_row", "add_row",
+                 "upsert_row", "remove_row", "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
                  "file_url", "batch"]
 
 
@@ -215,13 +218,13 @@ class AppCallInput(BaseModel):
     # route de dépôt vérifie que ce qui arrive y correspond.
     file: Optional[dict] = None
     consent: Optional[str] = Field(
-        default=None, description="write_cell, add_row, remove_row, start_agent: the "
+        default=None, description="write_cell, update_row, add_row, upsert_row, remove_row, start_agent: the "
         "token `POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
     # Posé par l'HÔTE seul, après avoir affiché `summary` dans son chrome et reçu la
     # confirmation du lecteur — jamais recopié du message de l'app. Exigé quand le
     # consentement a rendu `confirm: true` (`accord_exige`) ; hors de l'empreinte.
     confirmed: bool = Field(
-        default=False, description="write_cell, add_row, remove_row, start_agent: set by "
+        default=False, description="write_cell, update_row, add_row, upsert_row, remove_row, start_agent: set by "
         "the HOST only, after it showed the consent's `summary` in its own chrome and the viewer "
         "confirmed there — never copied from the app's message. Required when the "
         "consent answered `confirm: true`.")
@@ -294,6 +297,9 @@ class AppCallOut(BaseModel):
     through_app: Optional[bool] = None
     # remove_row : l'`_id` de la ligne supprimée.
     removed: Optional[str] = None
+    # upsert_row : vrai quand la ligne a été AJOUTÉE, faux quand une ligne de cette clé
+    # a été modifiée.
+    created: Optional[bool] = None
     job_id: Optional[int] = None
     runs: Optional[list[AppRun]] = None
     run: Optional[AppRun] = None
@@ -695,8 +701,9 @@ def _resume(app: dict, action: str, target: dict, content: dict, text: str) -> d
 
 
 def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
-                       field: Optional[str], preteur: Optional[str]) -> None:
-    """`write_cell` ou `remove_row` sur un tableau au périmètre de lignes : la ligne visée
+                       fields: "list[str] | tuple", preteur: Optional[str]) -> None:
+    """`write_cell`, `update_row` ou `remove_row` sur un tableau au périmètre de lignes :
+    aucun des champs écrits (`fields`) ne place la ligne dans le périmètre, et la ligne visée
     doit en être, lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
     `_id`), jamais comparée ici — couches et types se lisent comme à la lecture. Sinon
     le refus d'une ligne qui n'existe pas (404 `row_not_found`) : rien ne dit qu'elle
@@ -711,9 +718,10 @@ def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
     if p is None:
         return
     clauses, champs = p
-    if champs is not None and field in champs:
-        raise _refus(403, "row_scope_field",
-                     f"“{field}” places a row in your scope: it can't be changed here.")
+    for field in fields:
+        if champs is not None and field in champs:
+            raise _refus(403, "row_scope_field",
+                         f"“{field}” places a row in your scope: it can't be changed here.")
     with _sous(ctx, app, preteur) as qui:
         trouve = R._list_rows(qui, R.ListRowsInput(
             datastore=ns, limit=1, fields=["_id"],
@@ -801,6 +809,143 @@ def _comme(preteur: Optional[str]) -> str:
             else "as you")
 
 
+# Une date telle qu'une app la pose : année, mois, jour, ou instant ISO (le store la
+# relit et la range — `datastore.dates`).
+_DATE_D_APP = re.compile(r"^\d{4}(-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?"
+                         r"(Z|[+-]\d{2}:?\d{2})?)?)?)?$")
+
+
+def _valeur_permise(allowed: Any, field: str, value: Any) -> None:
+    """`value` est-elle ce que `set` déclare pour `field` : une des valeurs de sa liste,
+    un texte libre borné (le vide efface), ou une valeur du TYPE déclaré (`null`
+    efface) ? Le format du champ au schéma reste jugé par l'écriture elle-même."""
+    if allowed == TEXTE_LIBRE:
+        if not isinstance(value, str):
+            raise _refus(400, "value_required", f"Give a text for {field}.")
+        if len(value) > MAX_TEXTE_LIBRE:
+            raise _refus(400, "value_too_long",
+                         f"{field} takes at most {MAX_TEXTE_LIBRE} characters.")
+        return
+    if isinstance(allowed, str):
+        if value is None:
+            return
+        if allowed == "number":
+            ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and value == value and value not in (float("inf"), float("-inf")))
+        elif allowed == "boolean":
+            ok = isinstance(value, bool)
+        else:   # date
+            ok = isinstance(value, str) and bool(_DATE_D_APP.match(value))
+        if not ok:
+            raise _refus(400, "invalid_value", f"{field} takes a {allowed} (or null to clear it).")
+        return
+    if not isinstance(value, str) or value not in allowed:
+        raise _refus(403, "undeclared_value",
+                     f"“{_valeur(value)}” isn't a value this app may set {field} to.")
+
+
+def _upsert(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
+    """`upsert_row` : la ligne dont la CLÉ MÉTIER du tableau (`schema.key`, lue sur le
+    schéma vivant) porte cette valeur est modifiée, sinon une ligne est ajoutée. Jugé
+    comme les deux gestes qu'il peut devenir : chaque champ autre que la clé est dans
+    `add` ET dans `set` (sa valeur jugée par `set`), la clé dans `add` et lisible par
+    l'app. La ligne se cherche par la MÊME lecture qu'une lecture de l'app — sous les
+    droits de l'écriture, dans le périmètre de lignes du lecteur — jamais par la
+    désignation par clé du store, qui viserait le tableau entier : une ligne hors du
+    périmètre n'est jamais modifiée, son ajout se heurte à la clé et le refus reste
+    neutre (`_ajout_neutre`). Les champs du périmètre ne se choisissent pas : imposés à
+    l'ajout, jamais modifiés. Sans révision montrée : c'est le geste « ajouter ou mettre
+    à jour » ; la modification se fait à la révision lue ici (un 409 si la ligne change
+    entre-temps). Le résumé dit lequel des deux, tel que la ligne est À l'émission."""
+    from .datastore import rows as R
+
+    ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+    values = dict(inp.values or {})
+    cle = _cle_du_tableau(ns)
+    if cle is None:
+        raise _refus(400, "no_unique_key",
+                     f"Table “{inp.table}” declares no unique key (`schema.key`): "
+                     "an upsert matches on it. Use add_row and update_row.")
+    cols, sets = t.get("add") or [], t.get("set") or {}
+    if cle not in cols or not lisible(t, cle):
+        raise _refus(403, "undeclared_write",
+                     f"An upsert matches on “{cle}”, the table's unique key: the app must "
+                     "show it and declare it in `add`.")
+    v_cle = values.get(cle)
+    if v_cle is None or v_cle == "" or isinstance(v_cle, (dict, list)):
+        raise _refus(400, "key_required", f"Give a value for “{cle}”, the table's unique key.")
+    p = _perimetre(app, ns)
+    imposes = {} if p is None else p[1]
+    if imposes is None:
+        raise _refus(403, "row_scope_unresolved",
+                     "Your rows in this table can't be told apart (no value set on "
+                     "your share, or no verified email): you can't add or change one.")
+    autres = {k: v for k, v in values.items() if k != cle and k not in imposes}
+    interdits = sorted(k for k in autres if k not in cols or not sets.get(k))
+    if interdits:
+        raise _refus(403, "undeclared_write",
+                     "An upsert may add or change a row: each field must be in `add` and "
+                     f"in `set` (not {', '.join(interdits)}).")
+    for k, v in autres.items():
+        _valeur_permise(sets[k], k, v)
+    _cle_hors_perimetre(app, ns, set(values))
+    clauses = [] if p is None else p[0]
+    champs = t.get("fields")
+
+    def chercher() -> Optional[dict]:
+        with _sous(ctx, app, preteur) as qui:
+            trouve = R._list_rows(qui, R.ListRowsInput(
+                datastore=ns, limit=2,
+                fields=(None if champs is None
+                        else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
+                filters=json.dumps(clauses + [{"field": cle, "op": "eq", "value": v_cle}])))
+        lignes = trouve.get("rows") or []
+        if len(lignes) > 1:
+            raise _refus(409, "row_conflict",
+                         f"Several rows carry this “{cle}”: the upsert can't tell which.")
+        return lignes[0] if lignes else None
+
+    en_place = chercher()
+
+    def faire(_consent_id: int) -> dict:
+        ligne = chercher()
+        if ligne is not None:
+            if not autres:
+                return {"row": _projeter(t, ligne), "through_app": preteur is not None,
+                        "created": False}
+            with _sous(ctx, app, preteur) as qui:
+                row = R._update_row(qui, R.UpdateRowInput(
+                    datastore=ns, row_id=str(ligne["_id"]), patch=dict(autres),
+                    expected_revision=ligne.get("_revision")))
+            return {"row": _projeter(t, row), "through_app": preteur is not None,
+                    "created": False}
+        refus = None
+        with _sous(ctx, app, preteur) as qui:
+            try:
+                row = R._append_row(qui, R.AppendRowInput(
+                    datastore=ns, row={cle: v_cle, **autres, **imposes}))
+            except AuthzDenied as e:
+                refus = e
+        if refus is not None:
+            raise _ajout_neutre(ctx, app, inp.table, refus) from None
+        return {"row": _projeter(t, row), "through_app": preteur is not None, "created": True}
+
+    if en_place is not None:
+        quoi = (f"update row {en_place['_id']} (its “{cle}” is {_valeur(v_cle)})"
+                if autres else f"keep row {en_place['_id']} as it is")
+    else:
+        quoi = f"add a row with “{cle}” = {_valeur(v_cle)} (none has it today)"
+    return faire, _resume(
+        app, inp.action,
+        {"table": inp.table, "table_id": ns, "key": cle, "key_value": v_cle,
+         "row_id": None if en_place is None else str(en_place["_id"])},
+        {"key": {cle: v_cle}, "set": dict(autres),
+         **({"row": {cle: v_cle, **autres, **imposes}} if en_place is None else {})},
+        f"In table “{inp.table}”, {_comme(preteur)}: {quoi}"
+        + (": " + "; ".join(f"{k} = {_valeur(v)}" for k, v in autres.items()) if autres else "")
+        + ". If that row appears or goes before this runs, it is added or updated instead.")
+
+
 def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     """Juge un geste qui écrit ou lance — TOUT ce que l'appel jugera, sans rien
     faire — et rend `(faire, résumé)` : de quoi le faire, et ce que l'écran hôte
@@ -813,24 +958,18 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         allowed = (t.get("set") or {}).get(inp.field or "")
         if not allowed:
             raise _refus(403, "undeclared_write", f"This app may not change “{inp.field}”.")
-        if allowed == TEXTE_LIBRE:
-            # Texte libre : toute chaîne, bornée ; le vide efface. Le format déclaré
-            # du champ (email, url…) reste jugé par l'écriture elle-même.
-            if not isinstance(inp.value, str):
-                raise _refus(400, "value_required", f"Give a text for {inp.field}.")
-            if len(inp.value) > MAX_TEXTE_LIBRE:
-                raise _refus(400, "value_too_long",
-                             f"{inp.field} takes at most {MAX_TEXTE_LIBRE} characters.")
-        elif inp.value not in allowed:
-            raise _refus(403, "undeclared_value",
-                         f"“{inp.value}” isn't a value this app may set {inp.field} to.")
+        if isinstance(allowed, str) and allowed in TYPES_LIBRES:
+            # `write_cell` ne porte qu'un texte : un champ typé s'écrit par `update_row`.
+            raise _refus(400, "typed_field",
+                         f"{inp.field} takes a {allowed}: write it with `update_row`.")
+        _valeur_permise(allowed, inp.field or "", inp.value)
         if not inp.row_id or not inp.expected_revision:
             # Une app écrit une ligne qu'elle a MONTRÉE : sans révision, elle écraserait
             # ce qu'un autre a changé depuis.
             raise _refus(400, "revision_required",
                          "An app's write names the row's `_revision` as it was shown.")
         _cle_hors_perimetre(app, ns, {inp.field} if inp.field else set())
-        _dans_le_perimetre(ctx, app, ns, inp.row_id, inp.field, preteur)
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, [inp.field] if inp.field else [], preteur)
 
         def faire(_consent_id: int) -> dict:
             with _sous(ctx, app, preteur) as qui:
@@ -844,6 +983,42 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             {"set": {inp.field: inp.value}},
             f"Set “{inp.field}” to “{inp.value}” on row {inp.row_id} of table "
             f"“{inp.table}”, {_comme(preteur)}.")
+
+    if inp.action == "update_row":
+        # Plusieurs champs d'UNE ligne montrée, en une écriture : chacun déclaré dans
+        # `set`, sa valeur jugée comme `write_cell` la juge (liste, texte, ou type).
+        ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+        values = inp.values or {}
+        if not values:
+            raise _refus(400, "empty_update", "Give at least one field to change.")
+        sets = t.get("set") or {}
+        interdits = sorted(k for k in values if not sets.get(k))
+        if interdits:
+            raise _refus(403, "undeclared_write",
+                         f"This app may not change: {', '.join(interdits)}.")
+        for k, v in values.items():
+            _valeur_permise(sets[k], k, v)
+        if not inp.row_id or not inp.expected_revision:
+            raise _refus(400, "revision_required",
+                         "An app's write names the row's `_revision` as it was shown.")
+        _cle_hors_perimetre(app, ns, set(values))
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, sorted(values), preteur)
+
+        def faire(_consent_id: int) -> dict:
+            with _sous(ctx, app, preteur) as qui:
+                row = R._update_row(qui, R.UpdateRowInput(
+                    datastore=ns, row_id=inp.row_id, patch=dict(values),
+                    expected_revision=inp.expected_revision))
+            return {"row": _projeter(t, row), "through_app": preteur is not None}
+        return faire, _resume(
+            app, inp.action,
+            {"table": inp.table, "table_id": ns, "row_id": inp.row_id},
+            {"set": dict(values)},
+            f"On row {inp.row_id} of table “{inp.table}”, {_comme(preteur)}, set "
+            + "; ".join(f"{k} = {_valeur(v)}" for k, v in values.items()) + ".")
+
+    if inp.action == "upsert_row":
+        return _upsert(ctx, app, inp)
 
     if inp.action == "add_row":
         ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
@@ -894,7 +1069,7 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             # ligne changée depuis (ou sortie du périmètre) n'est pas supprimée.
             raise _refus(400, "revision_required",
                          "An app's removal names the row's `_revision` as it was shown.")
-        _dans_le_perimetre(ctx, app, ns, inp.row_id, None, preteur)
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, [], preteur)
 
         def faire(_consent_id: int) -> dict:
             # Le chemin des routes de tableau (`me.datastore.delete_row`) : verrou de
@@ -1687,8 +1862,10 @@ CAPABILITIES += [
         description=(
             "What an open app asks, relayed by the front on behalf of its viewer: read "
             "rows or aggregates of a declared table (declared fields only), set a "
-            "declared field to a declared value (with the row's `_revision`), add a "
-            "row with declared columns, start a declared agent, follow its runs — "
+            "declared field to a declared value (with the row's `_revision`), set "
+            "several declared fields of one shown row (`update_row`, typed values), add a "
+            "row with declared columns, add-or-update the row of a unique key "
+            "(`upsert_row`), start a declared agent, follow its runs — "
             "or `batch` up to 10 reads, each answered as its own call in `results`. "
             "Allowed when the app's author may do it AND either the viewer may too, "
             "or the app lends a named person's access to that table (`oto_apps "
@@ -1715,7 +1892,7 @@ CAPABILITIES += [
                           "quelqu'un d'autre depuis le prêt, org qui ne le permet pas, tableau sans liste "
                           "de champs, prêteur qui ne peut pas partager le tableau"),
             DeclaredError(403, "app_view_only",
-                          "un geste (write_cell, add_row, remove_row, start_agent) par "
+                          "un geste (write_cell, update_row, add_row, upsert_row, remove_row, start_agent) par "
                           "qui ne tient que View (`viewer`) : il faut Use (`contributor`), Edit ou "
                           "Manage"),
             DeclaredError(403, "confirmation_required",
@@ -1733,7 +1910,7 @@ CAPABILITIES += [
         authz=ORG_MEMBER,
         description=(
             "Asked by the HOST screen (the front embedding the app, outside its frame) "
-            "for one gesture an open app requests (write_cell, add_row, remove_row, "
+            "for one gesture an open app requests (write_cell, update_row, add_row, upsert_row, remove_row, "
             "start_agent, upload_file). Judged exactly as the call will be, it returns a one-time "
             "token — valid two minutes (15 for an upload), for that one gesture and "
             "those arguments only — and `summary`, built by the server: the action, its "

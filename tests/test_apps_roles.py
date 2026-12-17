@@ -111,6 +111,26 @@ def test_un_role_garde_ou_retire_un_champ_en_texte_libre():
     assert "set.status: the app declares this field as a list" in texte_pb
 
 
+def test_un_role_garde_ou_retire_un_champ_type_sans_en_changer_le_type():
+    types = {"tables": {"fiches": {**BASE["tables"]["fiches"],
+                                   "set": {"status": ["open", "won"], "notes": "number"}}}}
+    clean, problems = forme({**BASE, **types, "default_role": "user", "roles": {
+        "user": {"tables": {"fiches": {"set": {"notes": "number"}}}},
+        "lecteur": {"tables": {"fiches": {"set": {}}}},
+    }})
+    assert problems == []
+    assert R.resserrer(clean, "user")["tables"]["fiches"]["set"] == {"notes": "number"}
+    assert R.resserrer(clean, "lecteur")["tables"]["fiches"]["set"] == {}
+    # Ni un autre type, ni « text », ni une liste à sa place ; ni un type sur une liste.
+    for vals in ("date", "text", ["1"]):
+        _, problems = forme({**BASE, **types, "default_role": "user", "roles": {
+            "user": {"tables": {"fiches": {"set": {"notes": vals}}}}}})
+        assert any("set.notes: the app declares this field as “number”" in p for p in problems)
+    _, problems = forme({**BASE, **types, "default_role": "user", "roles": {
+        "user": {"tables": {"fiches": {"set": {"status": "boolean"}}}}}})
+    assert any("set.status: the app declares this field as a list" in p for p in problems)
+
+
 def test_remove_se_declare_et_se_resserre_sans_jamais_s_elargir():
     """`remove: true` par tableau, rangé seulement quand vrai ; un rôle le garde ou le
     retire (`remove: false`), jamais ne l'ouvre sur un tableau qui ne le déclare pas."""

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .apps_manifeste import TEXTE_LIBRE
+from .apps_manifeste import GENRES_LIBRES, TEXTE_LIBRE
 
 MAX_ROLES = 20
 MAX_SECTIONS = 50
@@ -65,6 +65,13 @@ def _noms(v: Any) -> Optional[list[str]]:
     if not isinstance(v, list) or any(not isinstance(x, str) or not x for x in v):
         return None
     return v
+
+
+def _genre(permis: Any) -> str:
+    """Ce qu'un champ de `set` déclare, dit dans un refus."""
+    if permis == TEXTE_LIBRE:
+        return "free text"
+    return f"“{permis}”" if isinstance(permis, str) else "a list"
 
 
 def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optional[dict]:
@@ -93,17 +100,20 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
             for champ, vals in spec["set"].items():
                 ok = _noms(vals)
                 permis = (t.get("set") or {}).get(champ)
-                if permis == TEXTE_LIBRE or vals == TEXTE_LIBRE:
-                    # Un texte libre se garde tel quel ou se retire (champ absent) :
-                    # jamais une liste sur un texte libre, ni l'inverse.
+                libre = (isinstance(permis, str) and permis in GENRES_LIBRES) or (
+                    isinstance(vals, str) and vals in GENRES_LIBRES)
+                if libre:
+                    # Un texte libre ou un type (`number`, `boolean`, `date`) se garde tel
+                    # quel ou se retire (champ absent) : jamais une liste à sa place, ni
+                    # l'inverse, ni un autre type.
                     if permis is None:
                         problems.append(f"{where}.set.{champ}: the app can't set this field.")
                     elif vals != permis:
                         problems.append(f"{where}.set.{champ}: the app declares this field as "
-                                        f"{'free text' if permis == TEXTE_LIBRE else 'a list'}"
-                                        "; the role keeps it as declared or leaves it out.")
+                                        f"{_genre(permis)}; the role keeps it as declared or "
+                                        "leaves it out.")
                     else:
-                        sets[champ] = TEXTE_LIBRE
+                        sets[champ] = permis
                 elif ok is None:
                     problems.append(f"{where}.set.{champ} must be a list of values.")
                 elif permis is None:
