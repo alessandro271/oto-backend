@@ -346,7 +346,7 @@ qui contient le champ du périmètre, ou aucune.
   rien ; chaque `find` exact et unique (deux occurrences qui se chevauchent sont
   ambiguës aussi ; sinon `all: true`), absent ou ambigu → 400 `invalid_edits` qui
   nomme l'edit, rien d'écrit ; la longueur que le HTML AURAIT est jugée avant chaque
-  remplacement (au plus 1 000 000 de caractères, `MAX_HTML`). Mêmes gardes que `update` : bêta,
+  remplacement (au plus 5 000 000 de caractères, `MAX_HTML`). Mêmes gardes que `update` : bêta,
   écriture sur l'app, un auteur qui lit ce que l'app déclare — l'appelant, sinon celui
   d'avant (§ Modifier une app sans ses tableaux ; personne → 403 `would_break_app`),
   révision ; `expected_rev` → 409, et sans `expected_rev`, la révision LUE (une
