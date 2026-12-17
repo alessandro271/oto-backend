@@ -70,7 +70,12 @@ def _pret(prefixe: str = "") -> str:
 _PRET = _pret()
 # Le même, pour les listes (`a.` devant chaque colonne).
 _PRET_A = _pret("a.")
-_TOUT = _CARTE + ", manifest, html, " + _VERSION + ", " + _PRET
+# L'arbre d'une app en plusieurs fichiers (`db/app_arbres.py`) et son empreinte, qui
+# entre dans son `rev` : renommer ou recouper ses fichiers ne change pas le HTML
+# assemblé, mais change l'app. NULL = une app d'un seul fichier.
+_ARBRE = ("tree_id, (SELECT t.sha256 FROM app_trees t WHERE t.id = apps.tree_id) "
+          "AS tree_sha")
+_TOUT = _CARTE + ", manifest, html, " + _VERSION + ", " + _PRET + ", " + _ARBRE
 # Les révisions ORDINAIRES gardées par app ; les versions publiées, à part.
 MAX_REVISIONS = 50
 MAX_PUBLISHED = 200
@@ -100,10 +105,23 @@ def app_rev(title: str, manifest: Any, html: str, thumbnail: Any) -> str:
     return h.hexdigest()[:16]
 
 
+def _html_du_rev(html: Optional[str], tree_sha: Optional[str]) -> str:
+    """Ce que le `rev` lit du contenu : le HTML, et pour une app en plusieurs fichiers
+    l'empreinte de son arbre en plus. Sans arbre, le HTML seul — le `rev` d'une app
+    d'un seul fichier est celui d'avant, à l'octet près."""
+    return (html or "") if not tree_sha else f"{html or ''}\x00tree:{tree_sha}"
+
+
+def rev_de(row: dict) -> str:
+    """Le `rev` d'une ligne d'app (titre, manifeste, HTML, vignette, arbre)."""
+    return app_rev(row["title"], row["manifest"], _html_du_rev(row["html"], row.get("tree_sha")),
+                   row["thumbnail"])
+
+
 def with_rev(row: Optional[dict]) -> Optional[dict]:
     if row is None or "html" not in row:
         return row
-    return {**row, "rev": app_rev(row["title"], row["manifest"], row["html"], row["thumbnail"])}
+    return {**row, "rev": rev_de(row)}
 
 
 def create(owner: tuple[str, str], context_org_id: Optional[int], *, title: str,
@@ -331,9 +349,13 @@ def update(app_id: int, *, by: str, edited_by: Optional[str] = None,
            expected_rev: Optional[str] = None,
            title: Optional[str] = None, manifest: Optional[dict] = None,
            html: Optional[str] = None, thumbnail: Any = ...,
-           published: bool = False, note: Optional[str] = None) -> Optional[dict]:
+           published: bool = False, note: Optional[str] = None,
+           fichiers: Any = ...) -> Optional[dict]:
     """Change les champs donnés (`thumbnail=None` l'efface ; omis, il reste). Écrit
     l'état précédent dans `app_revisions` d'abord. `None` = app inconnue.
+    `fichiers` : l'arbre d'une app en plusieurs fichiers (`[(chemin, contenu)]`, dont
+    `html` est l'assemblage), `None` pour revenir à un seul fichier ; omis, un `html`
+    écrit sans son arbre fait aussi de l'app une app d'un seul fichier.
     `published` : l'état écrit est une version publiée (`op=restore`), avec `note`.
     `by` devient l'auteur de l'app ; `edited_by` (défaut : `by`) dit qui a écrit."""
     with _connect() as conn:
@@ -341,21 +363,36 @@ def update(app_id: int, *, by: str, edited_by: Optional[str] = None,
             f"SELECT {_TOUT} FROM apps WHERE id = %s FOR UPDATE", (app_id,)).fetchone()
         if prior is None:
             return None
-        current = app_rev(prior["title"], prior["manifest"], prior["html"], prior["thumbnail"])
+        current = rev_de(prior)
         if expected_rev is not None and expected_rev != current:
             raise AppConflict(current)
+        arbre: Any = ...
+        if fichiers is not ...:
+            arbre = None if fichiers is None else _poser_l_arbre(conn, app_id, fichiers, html)
         row = ecrire_sous_verrou(conn, prior, by=by, edited_by=edited_by, title=title,
                                  manifest=manifest,
                                  html=html, thumbnail=thumbnail, published=published,
-                                 note=note)
+                                 note=note, arbre=arbre)
     return with_rev(row)
+
+
+def _poser_l_arbre(conn, app_id: int, fichiers: list[tuple[str, str]],
+                   html: Optional[str]) -> int:
+    """Stocke l'arbre que l'écriture pose. L'invariant se tient ICI : le HTML écrit est
+    l'assemblage de l'arbre, à l'octet près — jamais un arbre qui dirait autre chose
+    que ce que l'app sert."""
+    from . import app_arbres
+    if html is None or "".join(c for _, c in fichiers) != html:
+        raise ValueError("le HTML écrit n'est pas l'assemblage de l'arbre")
+    return app_arbres.stocker(conn, app_id, fichiers)
 
 
 def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] = None,
                        title: Optional[str] = None,
                        manifest: Optional[dict] = None, html: Optional[str] = None,
                        thumbnail: Any = ..., published: bool = False,
-                       note: Optional[str] = None, extra_sets: Iterable[str] = ()) -> dict:
+                       note: Optional[str] = None, extra_sets: Iterable[str] = (),
+                       arbre: Any = ...) -> dict:
     """Le cœur d'une écriture de l'état vivant, sur la ligne `prior` déjà verrouillée
     (`FOR UPDATE`) par l'appelant : garde l'état remplacé dans `app_revisions` (avec sa
     marque de version publiée et sa note), purge, écrit. Partagé par `update` et la
@@ -363,20 +400,30 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
     transaction. Changer le manifeste ou le HTML sans publier fait de l'état vivant
     une écriture ordinaire : il perd sa marque de version publiée.
 
+    `arbre` : l'id de l'arbre que l'état écrit nomme (`db/app_arbres.py`), `None` = un
+    seul fichier ; omis, un `html` écrit sans arbre le remet à `None` — un HTML et un
+    arbre qui ne diraient pas la même chose ne coexistent jamais. Une révision d'une app
+    en plusieurs fichiers garde son arbre, pas une copie du HTML (`html` vide).
+
     La révision ne garde la marque de version publiée que si cette écriture REMPLACE
     la version (manifeste, HTML, ou une publication) : changer la carte d'une version
     publiée la garde vivante, et en ferait sinon une deuxième copie épinglée."""
     app_id = prior["id"]
     remplace = published or manifest is not None or html is not None
+    if html is not None and arbre is ...:
+        arbre = None
+    arbre_d_avant = prior.get("tree_id")
     conn.execute(
         "INSERT INTO app_revisions (app_id, title, manifest, html, thumbnail, edited_by, "
-        "author, published_at, note, saved_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-        (app_id, prior["title"], Jsonb(prior["manifest"]), prior["html"],
+        "author, published_at, note, saved_at, tree_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (app_id, prior["title"], Jsonb(prior["manifest"]),
+         "" if arbre_d_avant else prior["html"],
          Jsonb(prior["thumbnail"]) if prior["thumbnail"] is not None else None,
          prior.get("edited_by") or prior["updated_by"], prior["updated_by"],
          prior.get("published_at") if remplace else None,
-         prior.get("version_note") if remplace else None, prior.get("updated_at")),
+         prior.get("version_note") if remplace else None, prior.get("updated_at"),
+         arbre_d_avant),
     )
     # Deux bornes : les révisions ordinaires, puis les versions publiées — jamais l'une
     # ne pousse l'autre dehors.
@@ -424,6 +471,9 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
     if thumbnail is not ...:
         sets.append("thumbnail = %s")
         params.append(Jsonb(thumbnail) if thumbnail is not None else None)
+    if arbre is not ...:
+        sets.append("tree_id = %s")
+        params.append(arbre)
     if prior["acts_as"]:
         if prior["acts_as"] != (edited_by or by):
             # Le prêt vaut pour le code que la personne nommée a approuvé : toute écriture
@@ -447,20 +497,39 @@ def ecrire_sous_verrou(conn, prior: dict, *, by: str, edited_by: Optional[str] =
         sets += ["published_at = NULL", "version_note = NULL"]
     if manifest is not None or html is not None:
         apprendre_les_images(conn, prior, html, manifest)
-    return conn.execute(
+    row = conn.execute(
         f"UPDATE apps SET {', '.join(sets)} WHERE id = %s RETURNING {_TOUT}",
         (*params, app_id),
     ).fetchone()
+    from . import app_arbres
+    app_arbres.ramasser(conn, app_id)
+    return row
 
 
 # Le poids cumulé du plus récent au plus ancien, et le rang de chaque révision dans sa
 # sorte : tombe ce qui dépasse le budget hors des planchers. `octet_length` : la taille
 # brute sans décompresser (un `length` lirait chaque HTML stocké).
+# Une révision d'une app en PLUSIEURS FICHIERS n'a pas de HTML (`html` vide) : elle pèse
+# les contenus qu'elle est la plus RÉCENTE à citer (`_OCTETS_NEUFS`) — ce que la base
+# garde de plus pour elle, un contenu partagé par dix versions comptant une fois. Le
+# budget borne ainsi les octets réellement stockés, pas la taille assemblée : sinon une
+# app découpée perdrait son historique aussi vite qu'avant, pour des versions qui ne
+# coûtent presque rien. Une révision d'un seul fichier pèse son HTML, comme avant.
+_OCTETS_NEUFS = (
+    "SELECT id, SUM(size) AS octets FROM ("
+    "  SELECT r2.id, b.size, "
+    "         ROW_NUMBER() OVER (PARTITION BY x.sha ORDER BY r2.id DESC) AS n "
+    "  FROM app_revisions r2 JOIN app_trees t ON t.id = r2.tree_id "
+    "  CROSS JOIN LATERAL unnest(t.blobs) AS x(sha) "
+    "  JOIN app_blobs b ON b.app_id = t.app_id AND b.sha256 = x.sha "
+    "  WHERE r2.app_id = %s) u WHERE n = 1 GROUP BY id")
 _AU_DELA_DU_BUDGET = (
-    "SELECT id FROM (SELECT id, published_at IS NULL AS ordinaire, "
-    "SUM(octet_length(html)) OVER (ORDER BY id DESC ROWS UNBOUNDED PRECEDING) AS cumul, "
-    "ROW_NUMBER() OVER (PARTITION BY published_at IS NULL ORDER BY id DESC) AS rang "
-    "FROM app_revisions WHERE app_id = %s) r "
+    "SELECT id FROM (SELECT r.id, r.published_at IS NULL AS ordinaire, "
+    "SUM(octet_length(r.html) + COALESCE(c.octets, 0)) "
+    "OVER (ORDER BY r.id DESC ROWS UNBOUNDED PRECEDING) AS cumul, "
+    "ROW_NUMBER() OVER (PARTITION BY r.published_at IS NULL ORDER BY r.id DESC) AS rang "
+    f"FROM app_revisions r LEFT JOIN ({_OCTETS_NEUFS}) c ON c.id = r.id "
+    "WHERE r.app_id = %s) r "
     "WHERE cumul > %s AND rang > CASE WHEN ordinaire THEN %s ELSE %s END")
 
 
@@ -469,7 +538,7 @@ def _purger_au_budget(conn, app_id: int) -> int:
     d'abord, planchers gardés. Dans la transaction de l'appelant ; rend le nombre retiré."""
     return conn.execute(
         f"DELETE FROM app_revisions WHERE id IN ({_AU_DELA_DU_BUDGET})",
-        (app_id, BUDGET_REVISIONS, PLANCHER_ORDINAIRES, PLANCHER_PUBLIEES),
+        (app_id, app_id, BUDGET_REVISIONS, PLANCHER_ORDINAIRES, PLANCHER_PUBLIEES),
     ).rowcount
 
 
@@ -484,13 +553,12 @@ def set_acts_as(app_id: int, sub: Optional[str],
     est celui de la capacité (`capabilities/apps.py`, `op=act_as`)."""
     with _connect() as conn:
         prior = conn.execute(
-            "SELECT title, manifest, html, thumbnail FROM apps WHERE id = %s FOR UPDATE",
-            (app_id,)).fetchone()
+            f"SELECT title, manifest, html, thumbnail, {_ARBRE} FROM apps WHERE id = %s "
+            "FOR UPDATE", (app_id,)).fetchone()
         if prior is None:
             return None
         if expected_rev is not None:
-            courant = app_rev(prior["title"], prior["manifest"], prior["html"],
-                              prior["thumbnail"])
+            courant = rev_de(prior)
             if courant != expected_rev:
                 raise AppConflict(courant)
         return with_rev(conn.execute(
@@ -544,14 +612,20 @@ def revisions(app_id: int, limit: int = MAX_REVISIONS + MAX_PUBLISHED) -> list[d
 
 def revision(app_id: int, revision_id: int) -> Optional[dict]:
     """Un état antérieur, entier. `app_id` est dans la clause : la révision d'une
-    autre app ne se restaure pas ici."""
+    autre app ne se restaure pas ici. Celle d'une app en plusieurs fichiers rend son
+    HTML RÉASSEMBLÉ, et ses fichiers (`files`, `[(chemin, contenu)]`)."""
+    from . import app_arbres
     with _connect() as conn:
-        return conn.execute(
+        row = conn.execute(
             "SELECT id, app_id, title, manifest, html, thumbnail, edited_by, author, "
-            "created_at, published_at, note, saved_at FROM app_revisions "
+            "created_at, published_at, note, saved_at, tree_id FROM app_revisions "
             "WHERE id = %s AND app_id = %s",
             (revision_id, app_id),
         ).fetchone()
+        if row is None or not row.get("tree_id"):
+            return row
+        fichiers = app_arbres.fichiers(int(row["tree_id"]), conn)
+    return {**row, "html": "".join(c for _, c in fichiers or []), "files": fichiers}
 
 
 def project_owners(project_ids: Iterable[int]) -> dict[str, tuple[str, str]]:
