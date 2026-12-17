@@ -1258,7 +1258,7 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "oto_admin_user": {"lire": "list get", "detruire": "set_role"},
     "oto_admin_vault_health": "lire",
     # publish rend un brouillon vivant pour tous les lecteurs ; delete_draft le jette.
-    "oto_apps": {"lire": "list get revisions revision validate read_file roles reads source", "ecrire": "create update patch unarchive file set_drafts set_role set_scope grant_through_app", "envoyer": "act_as", "detruire": "archive restore unfile put_file publish delete_draft revoke_through_app"},
+    "oto_apps": {"lire": "list get revisions revision validate read_file roles reads source files", "ecrire": "create update patch unarchive file set_drafts set_role set_scope grant_through_app put_source move_source split join", "envoyer": "act_as", "detruire": "archive restore unfile put_file publish delete_draft revoke_through_app delete_source"},
     "oto_clear_group": "ecrire",
     "oto_clear_org": "ecrire",
     "oto_clear_project": "ecrire",
@@ -1728,7 +1728,7 @@ PAS_UN_LOT: dict[str, str] = {
     "data_review_app": "fields",
     "data_write": "force versions",
     "oto_admin_guide": "slots",
-    "oto_apps": "project_ids edits tables lines",
+    "oto_apps": "project_ids edits tables lines parts",
     "oto_connector": "connectors",
     "oto_doc": "pages fields",
     "oto_fleet": "tools",
