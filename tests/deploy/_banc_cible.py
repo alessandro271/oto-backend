@@ -49,13 +49,15 @@ fi''',
 if [ "$1" = clone ]; then mkdir -p "${!#}/.git"; echo "$3" > "${!#}/.git/origine"; exit 0; fi
 if [ "$1" = -C ] && [ "$3" = remote ]; then cat "$2/.git/origine"; exit 0; fi
 # L'arbre du RUNNER (#2269) a sa tête à lui (`.git/tete`, absente au clone) : `reset --hard`
-# la pose et apporte le verrou du runner ; `BANC_RUNNER_FETCH_KO` : son fetch échoue.
+# la pose et apporte le projet et le verrou du runner ; `BANC_RUNNER_FETCH_KO` : son fetch échoue.
 case "${2:-}" in
   *-runner)
     if [ "$1" = -C ]; then
       case "$3" in
         fetch) [ -n "${BANC_RUNNER_FETCH_KO:-}" ] && { echo "git : fetch du runner en échec" >&2; exit 1; }; exit 0 ;;
-        reset) echo "${!#}" > "$2/.git/tete"; touch "$2/uv.lock"; exit 0 ;;
+        # le projet du tag tient lieu de celui du runner : le banc au vrai uv
+        # (`test_plancher_python_cible_uv_reel.py`) y installe un projet minimal, hors réseau
+        reset) echo "${!#}" > "$2/.git/tete"; cp "$BANC_TAG/pyproject.toml" "$BANC_TAG/uv.lock" "$2/"; exit 0 ;;
         rev-parse) [ -f "$2/.git/tete" ] && { cat "$2/.git/tete"; exit 0; }; exit 128 ;;
       esac
     fi ;;
