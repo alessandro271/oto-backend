@@ -524,7 +524,8 @@ def prets_permis(org_id: Optional[int]) -> bool:
     return apps_act_as.permis(org_id)
 
 
-def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str]:
+def _preteur(app: dict, ns: str, t: dict, want: str,
+             de_l_app: Optional[tuple[Optional[str], str]] = None) -> tuple[Optional[str], str]:
     """`(qui, "")` quand l'app PRÊTE l'accès de `qui` à ce tableau pour `want`, sinon
     `(None, pourquoi)`. Les gardes, toutes requises (`docs/apps.md` § Une app qui prête
     l'accès de quelqu'un) :
@@ -545,7 +546,25 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
       elle-même.
 
     Les agents ne se prêtent pas : un lancement reste au nom du lecteur, avec ses
-    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre."""
+    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre.
+
+    `de_l_app` : ce que `_pret_de_l_app(app)` a déjà rendu — ce qui ne dépend pas du
+    tableau, jugé une fois quand on juge chaque tableau déclaré (`apps._pret_vu`)."""
+    qui, raison = de_l_app if de_l_app is not None else _pret_de_l_app(app)
+    if qui is None:
+        return None, raison
+    if not isinstance(t.get("fields"), list):
+        return None, "the table is declared without a list of fields"
+    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
+        return None, "the person who lent their access can't share this table"
+    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+        return None, f"the person who lent their access can't {want} this table"
+    return str(qui), ""
+
+
+def _pret_de_l_app(app: dict) -> tuple[Optional[str], str]:
+    """Les gardes du prêt qui ne dépendent pas du tableau (`_preteur`) : `(qui, "")`
+    quand l'app prête encore l'accès de `qui`, sinon `(None, pourquoi)`."""
     qui = app.get("acts_as")
     if app.get("_brouillon"):
         return None, "a draft preview never lends access"
@@ -565,12 +584,6 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
         # écriture de l'état vivant le suspend. Elle le retire par `op=act_as
         # enabled=false`. Qu'elle ne gère plus l'app, et le prêt tombe.
         return None, "the person who lent their access no longer manages this app"
-    if not isinstance(t.get("fields"), list):
-        return None, "the table is declared without a list of fields"
-    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
-        return None, "the person who lent their access can't share this table"
-    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
-        return None, f"the person who lent their access can't {want} this table"
     return str(qui), ""
 
 

@@ -320,8 +320,9 @@ qui contient le champ du périmètre, ou aucune.
 ## Ce que le serveur juge
 
 - **À l'écriture** (`capabilities/apps_manifeste.py`) — `create`, `update` ET
-  `restore` : la forme du manifeste (mêmes règles que le front, au plus 32 000
-  caractères de JSON), puis que chaque tableau déclaré se résout **pour l'auteur**,
+  `restore` : la forme du manifeste (mêmes règles que le front, au plus 300 tableaux,
+  100 agents et 400 000 caractères de JSON — un ERP migré, un tableau par table
+  métier, avec ses champs et ses rôles), puis que chaque tableau déclaré se résout **pour l'auteur**,
   que chaque champ déclaré existe dans son schéma, et que chaque tableau et chaque
   agent **vivent dans l'org de l'app** (`org_de_l_app`) — jamais dans l'org active de
   l'auteur ni du lecteur. Un manifeste qui nomme ce que l'auteur ne voit pas,
@@ -623,7 +624,10 @@ l'app, puis le prêt.
 **Ce que voient les éditeurs** : `op=get` (et la réponse d'`op=act_as`) porte
 `acts_as` = `{sub, email, at, current, tables: {alias: null | pourquoi pas}}` — le
 jugement même de l'appel, tableau par tableau ; chaque carte d'`op=list` porte `lends`
-= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien.
+= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien — et
+n'en paie pas le jugement : `_pret_vu` ne tourne que pour un éditeur, et ce qui ne
+dépend pas du tableau (`_pret_de_l_app` : org, appartenance, gestion de l'app) se juge
+une fois, pas une fois par tableau déclaré.
 
 **Qui décide de qui voit** : la personne nommée prête SES droits, et le prêt suit
 l'audience de l'app. Quiconque peut repartager l'app (un autre gérant, le partage par

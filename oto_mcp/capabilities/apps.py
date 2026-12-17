@@ -467,8 +467,10 @@ def _cards(sub: str, rows: list[dict], writable: Optional[set[int]] = None) -> l
 
 def _view(sub: str, row: dict, as_role: Optional[str] = None) -> dict:
     from . import apps_appel, apps_roles, apps_sections
-    pret = _pret_vu(row)
     row = _cards(sub, [row])[0]
+    # Le prêt tableau par tableau ne se dit qu'aux éditeurs : un lecteur n'en paie
+    # pas le jugement (deux lectures par tableau déclaré) à chaque ouverture.
+    pret = _pret_vu(row) if row.get("can_edit") else None
     row["can_use"] = bool(row.get("can_edit")) or apps_appel.peut_cliquer(sub, int(row["id"]))
     if "manifest" in row:
         # Un lecteur reçoit le manifeste de SON rôle, sans la définition des rôles ;
@@ -512,9 +514,11 @@ def _pret_vu(row: dict) -> Optional[dict]:
     if not qui:
         return None
     tables = {}
+    # Ce qui ne dépend pas du tableau (org, appartenance, gestion de l'app) : une fois.
+    de_l_app = apps_appel._pret_de_l_app(row)
     for alias, t in ((row.get("manifest") or {}).get("tables") or {}).items():
         if isinstance(t, dict) and str(t.get("table") or "").isdigit():
-            _, raison = apps_appel._preteur(row, str(t["table"]), t, "read")
+            _, raison = apps_appel._preteur(row, str(t["table"]), t, "read", de_l_app)
             tables[alias] = raison or None
     return {"sub": qui, "email": db.emails_by_subs([qui]).get(qui),
             "at": row.get("acts_as_at"),
