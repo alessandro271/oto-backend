@@ -313,6 +313,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # Neighbour of `waalaxy` by trade (LinkedIn outreach), served by the generic
     # reader of its description.
     "heyreach",
+    # French B2B prospecting database (companies, people in post, emails and phones),
+    # by the customer's own key and credits; served by the generic reader of its
+    # description.
+    "pharow",
     "airtable",
     "tally",
     # Neighbour of `tally` by trade (online forms); read-only.

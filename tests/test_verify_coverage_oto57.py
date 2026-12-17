@@ -93,6 +93,8 @@ QUOTA_AUTORISE = {
     "seranking",
     # `tests/test_decrits.py::test_dataforseo_probe_raises_on_an_account_run_dry` (solde sous 1 USD, refus 40200)
     "dataforseo",
+    # `tests/test_decrits.py::test_pharow_probe_reads_the_credits_left` (`data.credits.remaining` sous 1)
+    "pharow",
 }
 
 
