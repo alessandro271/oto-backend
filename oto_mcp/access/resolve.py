@@ -30,8 +30,9 @@ from .. import links
 from .. import (providers, credentials_store, db, group_store, instance_refs, org_store,
                 session_org, tenant_vault)
 from ..connectors import cle_perso, connect_link
-from . import (cascade, chain_shadow, credits, heritage, indices, limite_du_jour,
-               platform_rate, prets, quotas, rbac, resolve_anon, scope, tenant_budget)
+from . import (cascade, chain_shadow, cle_revoquee, credits, heritage, indices,
+               limite_du_jour, platform_rate, prets, quotas, rbac, resolve_anon, scope,
+               tenant_budget)
 from .resolved_credential import ResolvedCredential
 
 logger = logging.getLogger(__name__)
@@ -365,14 +366,13 @@ def _resolve_credential_impl(provider: str, want: str, sub: str,
                     + heritage.indice_refus(sub, active_org, provider)
                 ),
             )
-        # The platform tier only exists if the registry ALLOWS it (gate in the walker).
+        # A caller cut OFF the platform key (F-046) is told so — not "no key, connect".
+        cle_revoquee.refuser_si_revoquee(CredentialUnavailable, sub, active_org, lien_org,
+                                         porteur)
         raise connect_link.sans_compte(
             CredentialUnavailable, provider, sub=sub, org=lien_org,
-            # The key is set on the CARRIER (delegation): sending someone to
-            # "the Whatsapp section" of their account page, where there is no field,
-            # is a dead end. The "a team has the key" hint is also looked up
-            # under the carrier — that is where shared secrets exist.
-            # A team of the caller holding the key opens the refusal (#1317).
+            # Key set on the CARRIER (delegation) — the "a team has the key" hint too:
+            # that is where shared secrets exist. A team holding it opens it (#1317).
             message=(
                 indices.refus_sans_cle(sub, active_org, porteur,
                                        f"No `{porteur}` key configured for you. ",

@@ -137,8 +137,14 @@ def test_le_blocage_se_voit_a_la_resolution_reelle(base, monkeypatch):
 
     org_de = {"membre": 42, "autre": 77}
     monkeypatch.setattr(access, "current_org", lambda sub: org_de.get(sub))
-    with pytest.raises(McpError):
+    with pytest.raises(McpError) as refus:
         resolve._resolve_credential_impl("aiark", "auto", "membre")
+    # The member is told their org was cut off the shared key — not the refusal of a
+    # caller who has no key ("configure one, connect"), which sends agents to reconnect.
+    assert refus.value.error.data == {"code": "platform_key_revoked", "scope": "org",
+                                      "retryable": False}
+    assert "key configured for you" not in refus.value.error.message
+    assert "To connect, open" not in refus.value.error.message
     servi = resolve._resolve_credential_impl("aiark", "auto", "autre")
     assert servi.is_platform and servi.secret == "k-1"
 

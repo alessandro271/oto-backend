@@ -5,8 +5,10 @@ tiennent deux choses :
 
 1. **la garde** : une résolution faite PENDANT l'exécution d'un outil part avec une clé, l'org de l'appel —
    sur chaque chemin qui exécute un connecteur (appel MCP, appel relayé, capacité en fil et en boucle, fils lancés à
-   la main). L'espion lit la clé là où la lib la lit (`RESOLUTION_SCOPE`, à la création de la résolution) ;
-2. **le comportement** : une org qui sature son quota ne bloque pas la résolution d'une autre org.
+   la main) — et, là où le sub est connu, avec le compte de la personne, posé une fois au plus haut bloc. L'espion lit
+   les clés là où la lib les lit (`RESOLUTION_SCOPE`, `RESOLUTION_ACCOUNT`, à la création de la résolution) ;
+2. **le comportement** : une org qui sature son quota ne bloque pas la résolution d'une autre org ; un compte qui
+   sature le sien, à travers ses orgs, ne bloque pas un autre compte.
 
 Aucun accès réseau : `getaddrinfo` est remplacé là où la lib l'appelle.
 """
@@ -31,15 +33,24 @@ def _reponse(port):
     return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (_ADRESSE, port))]
 
 
+class _Vues(list):
+    """Les clés d'org vues, une par résolution ; `comptes`, les clés de compte vues, dans le même ordre."""
+
+    def __init__(self):
+        super().__init__()
+        self.comptes: list = []
+
+
 @pytest.fixture
 def cles_vues(monkeypatch):
-    """Chaque résolution lancée par la lib, avec la clé qu'elle a lue dans le contexte de l'appelant ; `getaddrinfo`
-    répond tout de suite."""
-    vues: list = []
+    """Chaque résolution lancée par la lib, avec la clé (et le compte, `.comptes`) qu'elle a lus dans le contexte de
+    l'appelant ; `getaddrinfo` répond tout de suite."""
+    vues = _Vues()
     origine = url_guard._Resolution.__init__
 
     def espion(self, *args, **kwargs):
         vues.append(kwargs.get("scope"))
+        vues.comptes.append(kwargs.get("account"))
         origine(self, *args, **kwargs)
 
     monkeypatch.setattr(url_guard._Resolution, "__init__", espion)
@@ -90,6 +101,7 @@ def test_un_appel_mcp_resout_sous_l_org_de_l_appel(cles_vues, monkeypatch):
     monkeypatch.setattr(call_context.access_level_gate, "require_covered", _aucun_refus)
     monkeypatch.setattr(call_context.access, "regler_appel", lambda *a, **k: None)
     monkeypatch.setattr(call_context.budget, "ouvrir_appel", lambda *a, **k: None)
+    monkeypatch.setattr(call_context, "current_user_sub_from_token", lambda: "sub-mcp")
 
     class _Msg:
         name = "fr_get"
@@ -104,7 +116,49 @@ def test_un_appel_mcp_resout_sous_l_org_de_l_appel(cles_vues, monkeypatch):
 
     asyncio.run(call_context.CallContextMiddleware().on_call_tool(_Ctx(), _outil))
     _sans_cle_ni_none(cles_vues, "4242")
+    assert set(cles_vues.comptes) == {"sub-mcp"}, "le compte du jeton part avec chaque résolution"
     assert url_guard.RESOLUTION_SCOPE.get() is None, "la clé est rendue en sortie"
+    assert url_guard.RESOLUTION_ACCOUNT.get() is None, "le compte est rendu en sortie"
+
+
+def test_sous_un_appel_mcp_une_capacite_herite_du_compte_de_l_appel(cles_vues, monkeypatch):
+    """Le compte se pose UNE fois, au plus haut bloc (l'appel MCP) : une capacité imbriquée résout sous l'org de son
+    contexte, mais garde le compte de l'appel, même si son contexte nomme un autre sub."""
+    from oto_mcp.capabilities._execution import execute
+    from oto_mcp.capabilities._types import ResolvedCtx
+    from oto_mcp.middleware import call_context
+
+    monkeypatch.setattr(access, "current_org", lambda sub: 4242)
+
+    async def _rien(*a, **k):
+        return []
+
+    async def _aucun_refus(*a, **k):
+        return None
+
+    monkeypatch.setattr(call_context.run_org, "pin_for_call", _rien)
+    monkeypatch.setattr(call_context.guide_run, "reprendre_run_du_jeton", _aucun_refus)
+    monkeypatch.setattr(call_context.outils_du_travail, "exiger", _aucun_refus)
+    monkeypatch.setattr(call_context.activation_gate, "require_active", _aucun_refus)
+    monkeypatch.setattr(call_context.access_level_gate, "require_covered", _aucun_refus)
+    monkeypatch.setattr(call_context.access, "regler_appel", lambda *a, **k: None)
+    monkeypatch.setattr(call_context.budget, "ouvrir_appel", lambda *a, **k: None)
+    monkeypatch.setattr(call_context, "current_user_sub_from_token", lambda: "sub-mcp")
+
+    class _Msg:
+        name = "oto_sonde"
+        arguments: dict = {}
+
+    class _Ctx:
+        message = _Msg()
+
+    async def _outil(_ctx):
+        return await execute(lambda ctx, inp: _resoudre(),
+                             lambda: (ResolvedCtx(sub="sub-autre", org_id=31), None))
+
+    asyncio.run(call_context.CallContextMiddleware().on_call_tool(_Ctx(), _outil))
+    _sans_cle_ni_none(cles_vues, "31")
+    assert cles_vues.comptes == ["sub-mcp"]
 
 
 def test_un_appel_relaye_resout_sous_l_org_de_la_cible(cles_vues, monkeypatch):
@@ -147,6 +201,7 @@ def test_un_appel_relaye_resout_sous_l_org_de_la_cible(cles_vues, monkeypatch):
     issue = asyncio.run(_go())
     assert issue.ok, issue
     _sans_cle_ni_none(cles_vues, "77")
+    assert set(cles_vues.comptes) == {"sub-relaye"}, "hors appel MCP, le relais pose le compte qu'il connaît"
 
 
 @pytest.mark.parametrize("asynchrone", [False, True])
@@ -168,6 +223,7 @@ def test_une_capacite_resout_sous_l_org_de_son_contexte(cles_vues, asynchrone):
 
     asyncio.run(execute(handler, _prepare))
     _sans_cle_ni_none(cles_vues, "31")
+    assert cles_vues.comptes == ["sub-capacite"], "en REST, la capacité est le plus haut bloc : elle pose le compte"
 
 
 def test_une_capacite_sans_org_garde_l_org_de_l_appel(cles_vues):
@@ -190,6 +246,36 @@ def test_un_fil_lance_a_la_main_herite_de_la_cle(cles_vues):
         list(pool.map(quota_dns.dans_le_contexte(lambda _: _resoudre()), range(8)))
         pool.submit(quota_dns.dans_le_contexte(_resoudre)).result()
     _sans_cle_ni_none(cles_vues, "9")
+
+
+def test_un_bloc_imbrique_herite_du_compte(cles_vues):
+    """`portee(org)` sous un compte en place garde ce compte ; `portee(org, autre_sub)` aussi (le compte se pose une
+    fois) ; un fil lancé par `dans_le_contexte` l'emporte ; en sortie, rien ne reste."""
+    with quota_dns.portee(1, "sub-a"):
+        with quota_dns.portee(2):
+            _resoudre()
+        with quota_dns.portee(3, "sub-b"):
+            _resoudre()
+        with quota_dns.portee(None), ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(quota_dns.dans_le_contexte(_resoudre)).result()
+    assert list(cles_vues) == ["2", "3", "1"]
+    assert cles_vues.comptes == ["sub-a", "sub-a", "sub-a"]
+    assert url_guard.RESOLUTION_ACCOUNT.get() is None
+
+
+def test_sans_sub_aucun_compte_n_est_pose(cles_vues, monkeypatch):
+    """Un service de fond, une org seule : la clé d'org part, aucun compte."""
+    from oto_mcp import scheduler
+
+    monkeypatch.setattr(scheduler.db, "claim_due_scheduled_emails", lambda: [{"id": 1, "org_id": 44}])
+    monkeypatch.setattr(scheduler, "_send_one", lambda row: _resoudre())
+    assert scheduler._process_due_batch() == 1
+    with quota_dns.portee(None, service="images_connues"):
+        _resoudre()
+    with quota_dns.portee(5):
+        _resoudre()
+    assert list(cles_vues) == ["44", "service:images_connues", "5"]
+    assert cles_vues.comptes == [None, None, None]
 
 
 def test_un_fil_nu_n_herite_de_rien(cles_vues):
@@ -258,6 +344,7 @@ def test_un_retour_oauth_resout_sous_l_org_du_state(cles_vues, monkeypatch):
                               read=lambda state: etat, finish=_finish, cards=lambda: ["carte"])
     flow.complete(retour, "sub-oauth", "code", "state")
     _sans_cle_ni_none(cles_vues, "41")
+    assert cles_vues.comptes == ["sub-oauth"]
 
 
 class _Requete:
@@ -363,9 +450,11 @@ def dns_qui_ne_repond_pas(monkeypatch):
     yield libere
     libere.set()
     fin = time.monotonic() + 5
-    while (url_guard._scope_tokens or url_guard._in_flight) and time.monotonic() < fin:
+    while ((url_guard._scope_tokens or url_guard._account_tokens or url_guard._in_flight)
+           and time.monotonic() < fin):
         time.sleep(0.01)
-    assert not url_guard._scope_tokens and not url_guard._in_flight, "la lib a rendu chaque place"
+    assert not url_guard._scope_tokens and not url_guard._account_tokens and not url_guard._in_flight, \
+        "la lib a rendu chaque place"
 
 
 def _lent(i: int) -> str:
@@ -406,7 +495,60 @@ def test_sans_cle_le_quota_d_une_org_ne_s_applique_pas(dns_qui_ne_repond_pas):
     assert not url_guard._scope_tokens
 
 
+def test_le_quota_d_un_compte_vaut_a_travers_ses_orgs(dns_qui_ne_repond_pas):
+    """Un même sub occupe le quota de deux de ses orgs : son quota de compte est plein. Sa résolution suivante, dans
+    une TROISIÈME org encore vide, est refusée tout de suite ; un autre sub, dans cette même org, passe."""
+    par_compte, par_org = url_guard.MAX_RESOLUTIONS_PER_ACCOUNT, url_guard.MAX_RESOLUTIONS_PER_SCOPE
+    orgs = -(-par_compte // par_org)
+    assert orgs >= 2, "l'épreuve suppose un compte qui dépasse le quota d'une seule org"
+
+    def _sous_a(i):
+        with quota_dns.portee(100 + i % orgs, "sub-a"):
+            with pytest.raises(OSError):
+                egress.resolved_addresses(_lent(i), 443)
+
+    with ThreadPoolExecutor(max_workers=par_compte) as pool:
+        list(pool.map(_sous_a, range(par_compte)))
+    assert url_guard._account_tokens.get("sub-a") == par_compte
+    assert all(url_guard._scope_tokens.get(str(100 + o), 0) <= par_org for o in range(orgs))
+    assert url_guard._scope_tokens.get("200") is None, "la troisième org n'a encore rien pris"
+
+    with quota_dns.portee(200, "sub-a"):
+        debut = time.monotonic()
+        with pytest.raises(OSError, match="trop de résolutions"):
+            egress.resolved_addresses(_lent(par_compte), 443)
+        assert time.monotonic() - debut < 0.1, "refusé tout de suite, sans attendre le délai"
+
+    with quota_dns.portee(200, "sub-b"):
+        assert egress.resolved_addresses(_nom(), 443) == {_ADRESSE}
+
+
 # ── 3. #2247 : la résolution du transport épinglé est bornée ─────────────────────
+
+def test_resolved_addresses_passe_par_resolve_bounded(monkeypatch):
+    """`egress.resolved_addresses` lit la façade publique de la lib (`url_guard.resolve_bounded`), jamais
+    `_resolve_within` ; elle garde les adresses des paires (famille, adresse) et traduit un plafond en `OSError`."""
+    appels: list = []
+
+    def _bornee(host, port, seconds):
+        appels.append((host, port, seconds))
+        return [(socket.AF_INET, _ADRESSE), (socket.AF_INET6, "2001:db8::1")]
+
+    def _privee(*a, **k):
+        raise AssertionError("`_resolve_within` est privée : la façade est `resolve_bounded`")
+
+    monkeypatch.setattr(url_guard, "resolve_bounded", _bornee)
+    monkeypatch.setattr(url_guard, "_resolve_within", _privee)
+    assert egress.resolved_addresses("hote.example", 8443) == {_ADRESSE, "2001:db8::1"}
+    assert appels == [("hote.example", 8443, egress.DELAI_RESOLUTION_S)]
+
+    def _plein(host, port, seconds):
+        raise url_guard.PinRefused("plein")
+
+    monkeypatch.setattr(url_guard, "resolve_bounded", _plein)
+    with pytest.raises(OSError, match="trop de résolutions"):
+        egress.resolved_addresses("hote.example", 443)
+
 
 def test_une_resolution_qui_ne_repond_pas_rend_le_fil_vite(dns_qui_ne_repond_pas):
     """`egress.resolved_addresses` (la résolution du transport épinglé et du refus précoce) : un nom qui ne répond
