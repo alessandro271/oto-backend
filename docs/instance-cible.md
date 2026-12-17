@@ -785,12 +785,56 @@ vient du tronc au tag jugé. Le tag est validé avant de servir de référence. 
 Actions, le script se lance pareil depuis l'arbre du tag, ses entrées en variables
 d'environnement (en-tête de `scripts/contrat-cible.sh`).
 
-## Hors de ce dépôt : les workers runner
+## Le runner de l'instance (#2269)
 
-Les workers `oto-runner` vivent dans leur propre dépôt et y suivent `main`. Pour une
-cible, ils doivent tourner **au même tag** que son back-end : il faudra, dans ce dépôt-là,
-une montée pilotée par tag (même déclenchement manuel, même approbation), et une
-déclaration de l'URL du back-end de la cible. Rien de ce chantier ne le fait.
+Toute exécution de fond pour les clients passe par le runner (`oto-runner`,
+`docs/conception/runner-une-seule-boite.md`). Une instance cible le reçoit **avec sa
+montée**, sans geste humain : sinon, ses déclencheurs de recette sont refusés en
+`409 recipe_worker_unavailable`, alors que le tronc les sert.
+
+Ce que fait la montée d'un rôle (`deploy/cible/deployer.sh`, action `deployer`) :
+
+- **Avant la bascule** (`amorcer.sh … runner-verifier`) : l'épingle du runner se lit, son
+  unité se rend. Un refus n'y bascule rien.
+- **Après la bascule et la maintenance** :
+  1. `oto-mcp runner secret --fichier /etc/<i>/<r>/runner.env --label "<i>-<r> recette"`,
+     sous le lanceur du rôle, depuis l'arbre qui sert : la base du rôle garde le secret de
+     machine du worker si le fichier en porte un qu'elle reconnaît, sinon elle en déclare
+     un neuf, l'écrit dans le fichier (0600, root, écriture atomique) et révoque les
+     anciens du même label. **Le secret ne passe ni par les arguments ni par la sortie**,
+     qui remonte au journal du workflow : la commande n'imprime que le `worker_sub`.
+  2. `amorcer.sh … runner` : clone `https://github.com/otomata-tech/oto-runner.git` dans
+     `/opt/<i>/<r>-runner`, le met au commit qu'épingle **le tag**
+     (`deploy/cible/runner.sha`) et le relit, l'installe par son verrou (`uv sync
+     --frozen`, sur le Python géré de l'instance), pose `<i>-<r>-runner.service`
+     (gabarit `deploy/cible/runner.service`), puis le relance **s'il a changé** (empreinte
+     du commit, de l'unité et du secret, `/etc/<i>/<r>/runner.empreinte`) et attend
+     « worker de recettes armé » dans son journal (60 s).
+
+| Ce qu'elle pose | Où |
+|---|---|
+| Arbre du runner, au commit épinglé, et son venv | `/opt/<i>/<r>-runner` |
+| Secret de machine (`OTO_WORKER_SECRET=…`) | `/etc/<i>/<r>/runner.env` (0600, root) |
+| Unité du worker de recettes | `<i>-<r>-runner.service` |
+
+L'unité : `OTO_RUNNER_DEPOT=recette` (aucun modèle, aucune clé de modèle), `OTO_BASE` =
+l'hôte public du rôle (jamais le défaut du runner, qui viserait une autre instance),
+utilisateur dynamique, aucune écriture hors de son `StateDirectory`, arrêt gracieux
+(`KillMode=mixed`, patience de 1050 s, au-delà du bail d'une recette). Un client pur : ni
+base, ni Secret Manager.
+
+**Le runner suit son back-end, tag pour tag** : changer de version de runner = changer
+`deploy/cible/runner.sha` (un commit de la branche principale d'`oto-runner`), livré par le
+tag suivant. Le **retour arrière** ne touche pas le runner : client pur, il reste
+compatible d'une version à l'autre, et le code d'avant ne saurait peut-être pas écrire son
+secret.
+
+Un échec du secret ou de l'armement fait **échouer la montée**, sans rien rebasculer : le
+back-end sert, mais ses déclencheurs de recette restent refusés. Corriger la cause, puis
+remonter le même tag. Lire : `journalctl -u <i>-<r>-runner.service -n 50`.
+
+Notre box n'est pas encore sur ce chemin : son runner suit la branche principale
+d'`oto-runner` par son propre déploiement, et ses secrets de worker ont été posés à la main.
 
 ## Passer notre box au lanceur (#967, lot 5)
 

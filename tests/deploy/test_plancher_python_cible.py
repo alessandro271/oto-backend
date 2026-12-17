@@ -62,7 +62,10 @@ def actif(banc: Banc) -> str:
 
 
 def venvs_crees(banc: Banc) -> list[str]:
-    return [c for c in banc.commandes() if c.startswith("uv venv")]
+    """Les venvs des COULEURS — celui du runner (#2269, `<rôle>-runner`) suit son propre
+    commit, jugé à part (`test_runner_cible_2269.py`)."""
+    return [c for c in banc.commandes()
+            if c.startswith("uv venv") and not c.endswith("-runner/.venv")]
 
 
 def monter(banc: Banc, tag: str, **env: str) -> subprocess.CompletedProcess:

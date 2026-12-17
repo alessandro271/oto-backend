@@ -13,7 +13,8 @@
 # du plancher du `pyproject` via uv (Ubuntu 24.04 n'embarque que 3.12), les deux arbres
 # du rôle (clone du tronc + venv à eux), les fichiers d'environnement du rôle, les
 # unités systemd (gabarits de `deploy/cible/`), le pointeur de couleur à la naissance,
-# l'amont Caddy initial, le script de vidange.
+# l'amont Caddy initial, le script de vidange ; puis, à chaque montée, le runner du rôle
+# (étapes `runner-verifier` et `runner`, #2269).
 #
 # Ce qu'elle EXIGE et ne pose jamais (le socle de la machine, geste d'opérateur) :
 #   - root ; `uv`, `git`, `caddy`, `python3`, `systemctl` présents ;
@@ -28,6 +29,15 @@
 #                                                            l'arbre de <couleur> (avant bascule)
 #         amorcer.sh <déclaration.json> <rôle> maintenance  pose les unités de maintenance
 #                                                            sur l'arbre de la couleur active
+#         amorcer.sh <déclaration.json> <rôle> runner-verifier
+#                                                            lit l'épingle du runner et rend
+#                                                            son unité, sans rien poser (avant
+#                                                            bascule)
+#         amorcer.sh <déclaration.json> <rôle> runner       installe le runner du rôle au
+#                                                            commit épinglé par le tag, pose
+#                                                            son unité, le relance s'il a
+#                                                            changé et attend qu'il s'arme
+#                                                            (après bascule, son secret écrit)
 # Env   : OTO_CIBLE_DEPOT  URL du dépôt du tronc (posée par la porte, deploy/cible/porte.sh)
 # ============================================================================
 set -euo pipefail
@@ -54,6 +64,7 @@ rendre_dans() {
       -e "s|@ARBRE@|${BG_TREE}|g" -e "s|@ETC@|${ETC_ROLE}|g" \
       -e "s|@CLE_SCW@|${CLE_SCW}|g" -e "s|@ARBRE_ACTIF@|${arbre_actif}|g" \
       -e "s|@ARRET_MAX@|$((BG_DRAIN_MAX + 30))|g" \
+      -e "s|@RUNNER@|${RUNNER_ARBRE}|g" -e "s|@RUNNER_BASE@|${RUNNER_BASE}|g" \
       "$gabarit" > "$fichier"; then
     rm -f "$fichier"; refus "gabarit $gabarit : rendu en échec"
   fi
@@ -101,6 +112,99 @@ preparer_maintenance() {
   done
 }
 
+# --- le runner du rôle (#2269) : toute exécution de fond pour les clients passe par lui.
+# --- La montée l'installe au commit qu'épingle le TAG (deploy/cible/runner.sha) — le
+# --- runner suit son back-end, tag pour tag —, lui remet son secret de machine (écrit
+# --- avant cette étape par `oto-mcp runner secret`, sous le lanceur du rôle, deploy/cible/
+# --- deployer.sh), pose son unité et le relance s'il a changé. Deux étapes, comme la
+# --- maintenance : `runner-verifier` AVANT la bascule (l'épingle se lit, l'unité se rend :
+# --- un refus n'y bascule rien), `runner` APRÈS. Le retour arrière ne le touche pas : un
+# --- client pur reste compatible d'une version à l'autre, et le code d'avant ne saurait
+# --- peut-être pas écrire son secret.
+RUNNER_DEPOT="https://github.com/otomata-tech/oto-runner.git"
+RUNNER_ARME="worker de recettes armé"
+RUNNER_ESSAIS=20
+RUNNER_PAS=3
+
+lire_epingle() {
+  local fichier="$ICI/runner.sha" lignes
+  [ -r "$fichier" ] || refus "épingle du runner $fichier absente du tag"
+  lignes=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$fichier") || true
+  [[ "$lignes" =~ ^[0-9a-f]{40}$ ]] \
+    || refus "épingle du runner illisible ($fichier) : un commit de 40 caractères attendu, seul sur sa ligne"
+  echo "$lignes"
+}
+
+if [ "$ETAPE" = runner-verifier ] || [ "$ETAPE" = runner ]; then
+  RENDU=$(mktemp -d)
+  trap 'rm -rf "$RENDU"' EXIT
+  COMMIT_RUNNER=$(lire_epingle)
+  rendre_dans "$ICI/runner.service" "$RENDU/${RUNNER_UNITE}.service"
+fi
+
+if [ "$ETAPE" = runner-verifier ]; then
+  amorce_log "runner : épingle ${COMMIT_RUNNER:0:12} lue, unité ${RUNNER_UNITE}.service rendue — posée après la bascule"
+  exit 0
+fi
+
+if [ "$ETAPE" = runner ]; then
+  [ "$(id -u)" = 0 ] || refus "le runner se pose en root (par la porte, deploy/cible/porte.sh)"
+  [ -s "$RUNNER_SECRET" ] || refus "secret du runner absent ($RUNNER_SECRET) — « oto-mcp runner secret » n'a pas tourné"
+  [ "$(stat -c %a "$RUNNER_SECRET")" = 600 ] || refus "$RUNNER_SECRET doit être en 0600 (lu par systemd seul)"
+  PYV=$(python3 "$ICI/plancher_python.py" plancher "$RACINE_TAG/pyproject.toml") \
+    || refus "plancher Python illisible dans le pyproject du tag (motif ci-dessus)"
+  export UV_PYTHON_INSTALL_DIR="$PYTHONS" UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_DOWNLOADS=never
+
+  # L'arbre : un clone du dépôt public du runner, au commit épinglé, relu après coup.
+  if [ ! -d "$RUNNER_ARBRE/.git" ]; then
+    git clone --quiet "$RUNNER_DEPOT" "$RUNNER_ARBRE" || refus "clone du runner ($RUNNER_DEPOT) en échec"
+    amorce_log "runner : arbre ${RUNNER_ARBRE} cloné"
+  fi
+  origine=$(git -C "$RUNNER_ARBRE" remote get-url origin)
+  [ "$origine" = "$RUNNER_DEPOT" ] || refus "$RUNNER_ARBRE suit $origine, pas le runner ($RUNNER_DEPOT)"
+  avant=$(git -C "$RUNNER_ARBRE" rev-parse HEAD 2>/dev/null) || avant=""
+  if [ "$avant" != "$COMMIT_RUNNER" ]; then
+    git -C "$RUNNER_ARBRE" fetch --quiet origin || refus "fetch du runner en échec : ${RUNNER_ARBRE} reste à ${avant:-rien}"
+    git -C "$RUNNER_ARBRE" reset --quiet --hard "$COMMIT_RUNNER" \
+      || refus "le commit épinglé ${COMMIT_RUNNER} est introuvable dans le runner"
+  fi
+  tete=$(git -C "$RUNNER_ARBRE" rev-parse HEAD) || refus "tête de ${RUNNER_ARBRE} illisible"
+  [ "$tete" = "$COMMIT_RUNNER" ] || refus "${RUNNER_ARBRE} est à ${tete}, pas au commit épinglé ${COMMIT_RUNNER}"
+  if [ ! -x "$RUNNER_ARBRE/.venv/bin/python" ]; then
+    uv venv --quiet --seed --python "$PYV" --python-preference only-managed "$RUNNER_ARBRE/.venv" \
+      || refus "venv Python ${PYV} du runner non créé"
+  fi
+  (cd "$RUNNER_ARBRE" && uv sync --frozen --quiet) || refus "installation du runner (uv sync --frozen) en échec"
+
+  # L'unité. L'empreinte (commit, unité rendue, secret) dit si le runner a changé : sinon,
+  # et s'il tourne, il n'est pas relancé — un relancement attend la fin de la recette en
+  # vol (patience de l'unité), une montée qui ne le change pas n'a pas à la payer.
+  empreinte=$({ echo "$COMMIT_RUNNER"; cat "$RENDU/${RUNNER_UNITE}.service" "$RUNNER_SECRET"; } \
+    | sha256sum | cut -d' ' -f1)
+  install -m 0644 "$RENDU/${RUNNER_UNITE}.service" "/etc/systemd/system/${RUNNER_UNITE}.service" \
+    || refus "écriture de /etc/systemd/system/${RUNNER_UNITE}.service en échec"
+  systemctl daemon-reload || refus "systemctl daemon-reload en échec"
+  systemctl enable "${RUNNER_UNITE}.service" >/dev/null || refus "systemctl enable ${RUNNER_UNITE}.service en échec"
+  precedente=$(cat "$RUNNER_EMPREINTE" 2>/dev/null) || precedente=""
+  if [ "$empreinte" = "$precedente" ] && systemctl is-active --quiet "${RUNNER_UNITE}.service"; then
+    amorce_log "runner : ${RUNNER_UNITE} inchangé (${COMMIT_RUNNER:0:12}) et actif — pas relancé"
+    exit 0
+  fi
+  depuis=$(date +%s)
+  systemctl restart "${RUNNER_UNITE}.service" || refus "systemctl restart ${RUNNER_UNITE}.service en échec"
+  for _ in $(seq 1 "$RUNNER_ESSAIS"); do
+    if systemctl is-active --quiet "${RUNNER_UNITE}.service" \
+        && journalctl -q --no-pager -u "${RUNNER_UNITE}.service" --since "@${depuis}" | grep -qF -- "$RUNNER_ARME"; then
+      printf '%s\n' "$empreinte" > "$RENDU/empreinte"
+      install -m 0600 "$RENDU/empreinte" "$RUNNER_EMPREINTE" || refus "écriture de $RUNNER_EMPREINTE en échec"
+      amorce_log "runner : ${RUNNER_UNITE} armé au commit ${COMMIT_RUNNER:0:12} (file de l'hôte public du rôle)"
+      exit 0
+    fi
+    sleep "$RUNNER_PAS"
+  done
+  refus "${RUNNER_UNITE} ne s'est pas armé en $((RUNNER_ESSAIS * RUNNER_PAS)) s (« ${RUNNER_ARME} » absent de son journal). Lire : journalctl -u ${RUNNER_UNITE}.service -n 50"
+fi
+
 if [ "$ETAPE" = maintenance-verifier ] || [ "$ETAPE" = maintenance ]; then
   RENDU=$(mktemp -d)
   trap 'rm -rf "$RENDU"' EXIT
@@ -139,7 +243,7 @@ if [ "$ETAPE" = maintenance ]; then
   amorce_log "maintenance : ${UNITE}-maintenance.timer et ${UNITE}-journal-archive.timer sur ${BG_TREE}-${actif}"
   exit 0
 fi
-[ "$ETAPE" = socle ] || refus "étape inconnue « $ETAPE » (socle | maintenance-verifier | maintenance)"
+[ "$ETAPE" = socle ] || refus "étape inconnue « $ETAPE » (socle | maintenance-verifier | maintenance | runner-verifier | runner)"
 
 # --- ce que l'amorce exige et ne pose pas ----------------------------------------
 [ "$(id -u)" = 0 ] || refus "l'amorce tourne en root (par la porte, deploy/cible/porte.sh)"

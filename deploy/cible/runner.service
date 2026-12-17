@@ -1,0 +1,46 @@
+# Gabarit du runner d'un rôle d'instance cible (#2269) — RENDU par deploy/cible/amorcer.sh
+# (étape `runner`) à chaque montée, jamais posé tel quel. Toute exécution de fond pour les
+# clients passe par le runner (oto-runner) ; celui-ci est son worker de RECETTES
+# (`OTO_RUNNER_DEPOT=recette`) : aucun modèle, aucune clé de modèle, il ne fait que
+# réserver les travaux de recette du rôle et rappeler son back-end.
+#
+# Un client pur : aucun accès à la base ni au Secret Manager du rôle. Il ne possède que son
+# secret de machine (`@ETC@/runner.env`, 0600 root, écrit par `oto-mcp runner secret`
+# depuis la base du rôle) et l'adresse PUBLIQUE du rôle — jamais le défaut du runner, qui
+# viserait une autre instance. Utilisateur dynamique : ni compte, ni maison, ni écriture
+# hors de son StateDirectory.
+[Unit]
+Description=Runner oto (worker de recettes) — @UNITE@
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+WorkingDirectory=@RUNNER@
+Environment=OTO_RUNNER_ARMED=1
+Environment=OTO_RUNNER_DEPOT=recette
+Environment=OTO_BASE=@RUNNER_BASE@
+Environment=OTO_RUNNER_PASSAGES_DIR=/var/lib/@UNITE@-runner/passages
+EnvironmentFile=@ETC@/runner.env
+StateDirectory=@UNITE@-runner
+ExecStart=@RUNNER@/.venv/bin/python -m oto_runner.worker
+Restart=on-failure
+RestartSec=30
+# Arrêt gracieux : au SIGTERM, le worker ne réserve plus rien et finit la recette en vol.
+# La patience couvre son bail (`oto_runner/recette.py`, BAIL_S = 1020 s), plus une marge ;
+# KillMode=mixed : SIGTERM au seul processus principal, SIGKILL au groupe à l'échéance.
+KillMode=mixed
+TimeoutStopSec=1050
+SyslogIdentifier=@UNITE@-runner
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.0.0/16
+IPAddressDeny=fe80::/10
+
+[Install]
+WantedBy=multi-user.target

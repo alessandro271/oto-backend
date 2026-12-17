@@ -15,6 +15,12 @@
 #   5. la maintenance du rôle suit l'arbre qui sert désormais : ses unités sont rendues et
 #      validées AVANT la bascule (un refus n'y bascule rien), posées APRÈS ; un échec de la
 #      pose fait échouer le déploiement, en nommant l'arbre que visent encore les unités.
+#   6. le runner du rôle (#2269) — toute exécution de fond pour les clients passe par lui :
+#      son épingle se lit et son unité se rend AVANT la bascule ; APRÈS, et à la montée
+#      seulement, `oto-mcp runner secret` garde ou crée son secret de machine dans la base
+#      du rôle (écrit dans un fichier, jamais sur la sortie), puis l'amorce l'installe au
+#      commit épinglé par le tag, le relance s'il a changé et attend qu'il s'arme. Le retour
+#      arrière ne le touche pas.
 #
 # usage : deployer.sh <déclaration.json> deployer <rôle> <tag>
 #         deployer.sh <déclaration.json> retour   <rôle> <tag>   rebascule sur la couleur
@@ -221,6 +227,10 @@ if ! bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" maintenance-verifier "$CIBLE"
   echo "déploiement : REFUS — les unités de maintenance et d'archive du journal ne se rendent pas pour ${CIBLE} (motif ci-dessus) : rien n'a basculé, ${ROLE} reste servi par $(bg_active)" >&2
   exit 1
 fi
+if [ "$ACTION" = deployer ] && ! bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" runner-verifier; then
+  echo "déploiement : REFUS — le runner du rôle ne se rend pas (motif ci-dessus) : rien n'a basculé, ${ROLE} reste servi par $(bg_active)" >&2
+  exit 1
+fi
 
 case "$ACTION" in
   deployer) bg_run "$TAG" ;;
@@ -256,4 +266,24 @@ if ! bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" maintenance; then
     echo "  Contrôler : systemctl cat ${UNITE}-maintenance.service ${UNITE}-journal-archive.service | grep WorkingDirectory"
   } >&2
   exit 1
+fi
+
+# --- le runner du rôle (#2269), à la montée seulement, APRÈS la bascule et la maintenance :
+# --- son secret de machine d'abord, depuis l'arbre qui sert et sous le lanceur du rôle (la
+# --- base du rôle) — la commande l'écrit dans le fichier d'environnement de l'unité, il
+# --- ne passe ni par les arguments ni par cette sortie, qui remonte au journal du
+# --- workflow —, puis l'installation et le relancement. Un échec ne rebascule rien : le
+# --- back-end sert, mais ses déclencheurs de recette restent refusés tant que le runner
+# --- ne s'arme pas — le déploiement ÉCHOUE, bruyamment.
+if [ "$ACTION" = deployer ]; then
+  servie=$(bg_active) || { echo "déploiement : ÉCHEC — pointeur de couleur illisible après la bascule : runner non posé" >&2; exit 1; }
+  lanceur=$(lanceur_de "${BG_TREE}-${servie}")
+  if ! $lanceur runner secret --fichier "$RUNNER_SECRET" --label "${UNITE} recette"; then
+    echo "déploiement : ÉCHEC — ${ROLE} a basculé et est servi par ${servie}, mais le secret de machine de son runner n'est pas assuré (motif ci-dessus) : ses déclencheurs de recette restent refusés. Corriger la cause, puis remonter le même tag." >&2
+    exit 1
+  fi
+  if ! bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" runner; then
+    echo "déploiement : ÉCHEC — ${ROLE} a basculé et est servi par ${servie}, mais son runner (${RUNNER_UNITE}) n'est pas armé (motif ci-dessus) : ses déclencheurs de recette restent refusés. Corriger la cause, puis remonter le même tag." >&2
+    exit 1
+  fi
 fi

@@ -243,6 +243,15 @@ def variables(doc: dict, role: str) -> dict[str, str]:
         "BG_DRAIN": f"/usr/local/lib/{i}/oto-mcp-drain.sh",
         "BG_DRAIN_UNIT": f"{unite}-vidange",
         "BG_LANCEUR": "versionne",
+        # Le runner du rôle (#2269) : son arbre, son unité, le fichier d'environnement
+        # qui porte son secret de machine (écrit par `oto-mcp runner secret`, jamais par
+        # la déclaration), et l'adresse PUBLIQUE du rôle qu'il sert — jamais le défaut
+        # du runner, qui viserait une autre instance.
+        "RUNNER_ARBRE": f"/opt/{i}/{role}-runner",
+        "RUNNER_UNITE": f"{unite}-runner",
+        "RUNNER_SECRET": f"{etc}/runner.env",
+        "RUNNER_EMPREINTE": f"{etc}/runner.empreinte",
+        "RUNNER_BASE": f"https://{r['hote_public']}",
     }
 
 
