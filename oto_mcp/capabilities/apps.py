@@ -513,13 +513,14 @@ def _pret_vu(row: dict) -> Optional[dict]:
     qui = row.get("acts_as")
     if not qui:
         return None
-    tables = {}
-    # Ce qui ne dépend pas du tableau (org, appartenance, gestion de l'app) : une fois.
+    # Ce qui ne dépend pas du tableau (org, appartenance, gestion de l'app) : une fois ;
+    # ce qui en dépend, d'un coup pour tous (`_preteurs`).
     de_l_app = apps_appel._pret_de_l_app(row)
-    for alias, t in ((row.get("manifest") or {}).get("tables") or {}).items():
-        if isinstance(t, dict) and str(t.get("table") or "").isdigit():
-            _, raison = apps_appel._preteur(row, str(t["table"]), t, "read", de_l_app)
-            tables[alias] = raison or None
+    declares = {alias: t for alias, t in
+                ((row.get("manifest") or {}).get("tables") or {}).items()
+                if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
+    tables = {alias: raison or None for alias, (_, raison) in
+              apps_appel._preteurs(row, declares, "read", de_l_app).items()}
     return {"sub": qui, "email": db.emails_by_subs([qui]).get(qui),
             "at": row.get("acts_as_at"),
             "current": bool(row.get("acts_as_current")),
@@ -973,6 +974,34 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             **_avec(extra, _avertir_pret(row, changed))}
 
 
+class _gouverne_les_tableaux:
+    """`ownership.can_govern(sub, tableau, ns)`, jugé d'un coup pour une liste
+    (`juger` : propriétaires en une requête, puis `can_govern_many`) et retenu le temps
+    de CE geste — un numéro jugé ne se relit pas. Un numéro non jugé d'avance l'est seul,
+    par `can_govern` même."""
+
+    def __init__(self, sub: str):
+        self.sub, self.vus = sub, {}
+
+    def juger(self, ns_ids) -> None:
+        neufs = sorted({int(n) for n in ns_ids} - set(self.vus))
+        if not neufs:
+            return
+        lus = db.datastore_owners(neufs)
+        owners = {str(n): ownership.proprietaire_de_ligne(lus[n]) if n in lus else None
+                  for n in neufs}
+        verdicts = ownership.can_govern_many(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                             owners)
+        self.vus.update({n: verdicts[str(n)] for n in neufs})
+
+    def __call__(self, ns) -> bool:
+        n = int(ns)
+        if n not in self.vus:
+            self.vus[n] = ownership.can_govern(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                               str(n))
+        return self.vus[n]
+
+
 def _lectures(sub: str, inp: AppInput) -> dict:
     """Le journal des lectures d'app (`app_reads`, `docs/apps.md` § Journal des
     lectures), à qui gouverne ce qu'il concerne — et rien d'autre :
@@ -982,11 +1011,12 @@ def _lectures(sub: str, inp: AppInput) -> dict:
     - sans `app_id`, `tables` = des NUMÉROS de tableaux qu'on gouverne : leurs lectures,
       par toutes les apps."""
     jours = int(inp.days or 30)
-    gere = lambda ns: ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, str(ns))
+    gere = _gouverne_les_tableaux(sub)
     if inp.app_id is None:
         _require(bool(inp.tables) and all(str(t).isdigit() for t in inp.tables),
                  "missing_tables", "Name an app (`app_id`), or tables by number in `tables`.")
         ns_ids = sorted({int(t) for t in inp.tables})
+        gere.juger(ns_ids)
         _require(all(gere(n) for n in ns_ids), "forbidden",
                  "Only who can share these tables reads who read them.", 403)
         lignes = db.apps.reads_of_tables(ns_ids, jours)
@@ -1011,6 +1041,7 @@ def _lectures(sub: str, inp: AppInput) -> dict:
         if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
     if inp.tables:
         candidats &= {int(t) for t in inp.tables if str(t).isdigit()}
+    gere.juger(candidats)
     gouvernes = {n for n in candidats if gere(n)}
     if not gouvernes:
         _require(_can(sub, int(app["id"]), "read"), "unknown_app",

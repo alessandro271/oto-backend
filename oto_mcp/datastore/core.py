@@ -322,6 +322,64 @@ class DatastorePg(SchemaOpsMixin, RegistreMixin, LectureMixin, EcritureMixin,
                 raise DatastoreReadOnly(datastore)
         return ns
 
+    def trouver_plusieurs(self, refs: list[str]) -> dict[str, Optional[dict]]:
+        """`_trouver` en LECTURE pour une liste d'adresses, en une requête
+        (`db.resolve_datastore_ns_many`) : `{adresse: ligne}` pour chaque adresse que
+        `_trouver` rendrait SANS HÉSITER — des chiffres qui désignent, dans la portée
+        de l'org active (`_active_scope`), un seul tableau visible, dont c'est
+        l'identifiant. La ligne porte aussi `schema` et `context_org_id`. `None` = une
+        adresse que `_trouver` dirait introuvable (`DatastoreNotFound`) : aucune ligne
+        visible, et aucun run en cours qui pourrait la tenir.
+
+        Une adresse ABSENTE du résultat n'est pas refusée : elle repasse par
+        `_resolve` / `_trouver`, qui lève ou trouve comme avant — introuvable (le
+        tableau tenu par un run, l'indice d'une autre org), homonyme en chiffres
+        (`AdresseAmbigue`), nom, `slot:`. Tout le lot y repasse quand un cran que la
+        requête groupée ne juge pas est en jeu : un store d'org ou d'endpoint, la vue
+        bornée (`visible_in_org`, tableau par tableau), la portée d'un appel d'app
+        (`_par_l_app`). Rien n'est retenu de l'appel (journal, `dernier_tableau`) :
+        c'est `retenir` qui le fait, comme `_resolve`.
+
+        ⚠️ Pourquoi elle existe : écrire une app résolvait chaque tableau déclaré deux
+        fois (`_resolve`, puis `get_schema`), plus son org — ~5 requêtes par tableau,
+        ~1 500 à 300 tableaux, à CHAQUE écriture (`apps_manifeste.auteur`)."""
+        from . import par_l_app
+
+        if (self.sub is None or self.acting_org is not None or self.allowed_ns_ids is not None
+                or par_l_app.peut_servir(self.sub) or ownership.vue_bornee() is not None):
+            return {}
+        # Un numéro sous sa forme canonique seulement (ni zéro en tête, ni hors d'un
+        # entier de la base) : les autres chiffres repassent par `_trouver`.
+        refs = [str(r) for r in refs
+                if str(r).isascii() and str(r).isdigit() and not est_un_nom_de_tableau(r)
+                and str(r) == str(int(r)) and int(r) < 2 ** 31]
+        if not refs:
+            return {}
+        org_ids, group_ids = self._active_scope()
+        lignes = db.resolve_datastore_ns_many(
+            sorted(set(refs)), sub=self.sub, org_ids=org_ids, group_ids=group_ids)
+        # Hors d'un run, rien ne tient un tableau pour l'acteur (`hors_org.
+        # tenu_par_le_run`) : une adresse qui ne désigne aucune ligne visible est
+        # introuvable, comme `_trouver` le dirait.
+        sans_run = not hors_org.run_courant()
+        out: dict[str, Optional[dict]] = {}
+        for ref, rows in lignes.items():
+            ids = {int(r["id"]) for r in rows}
+            if ids == {int(ref)}:
+                out[ref] = rows[0]
+            elif not rows and sans_run:
+                out[ref] = None
+        return out
+
+    def retenir(self, ns: dict) -> int:
+        """Ce que `_resolve` retient d'un tableau résolu (journal de l'appel, forme de la
+        désignation, `dernier_tableau`), pour une ligne trouvée par `trouver_plusieurs`."""
+        ns_id = int(ns["id"])
+        session_org.note_call_trace(ns_id=ns_id, ns_name=ns.get("datastore"))
+        session_org.noter_forme_tableau(session_org.REF_NUMBER)
+        self.dernier_tableau = {"ns_id": ns_id, "datastore": ns.get("datastore")}
+        return ns_id
+
     def _par_l_app(self, datastore: str, write: bool) -> Optional[dict]:
         """Le tableau tenu À TRAVERS l'app ouverte (`datastore/par_l_app.py`), quand le
         lecteur ne le tient pas lui-même assez : dans la portée d'un appel d'app

@@ -329,6 +329,26 @@ qui contient le champ du périmètre, ou aucune.
   ou ce qui vit ailleurs, est refusé, 400 `invalid_manifest`, chaque problème listé ;
   `op=validate` (`app_id`, sinon l'org active ; `html` optionnel) rend la liste sans
   rien écrire.
+  **Ce jugement ne coûte pas une requête par tableau.** Les tableaux se résolvent pour
+  l'auteur en une requête groupée (`DatastorePg.trouver_plusieurs`, même prédicat de
+  visibilité que la résolution d'un tableau, `db.resolve_datastore_ns_many`) et leur
+  org se juge d'un coup (`ownership.orgs_ou_vivent_les_tableaux`). Une adresse que la
+  requête groupée ne tranche pas sans hésiter — homonyme en chiffres, forme non
+  canonique, `slot:`, adresse sans ligne visible pendant un run (qui peut la tenir) —
+  et tout le lot sous la vue bornée, un store d'org ou d'endpoint, ou dans la portée
+  d'un appel d'app, repassent tableau par tableau, par la résolution même
+  (`_resolve`). Les agents restent jugés un par un (au plus 100). De même, l'ouverture
+  par un éditeur d'une app qui prête juge le prêt de tous ses tableaux d'un coup
+  (`apps_appel._preteurs`, la règle de `_preteur`), et `op=reads` la gouvernance de
+  tous les tableaux nommés (`can_govern_many`). Les verdicts sont ceux du jugement
+  tableau par tableau, cellule par cellule (`tests/test_apps_acces_equivalence_db.py`),
+  et le nombre de requêtes est le même à 3 et à 300 tableaux
+  (`tests/test_apps_acces_groupe_db.py`).
+  **Le jugement se refait à CHAQUE écriture, même d'un manifeste inchangé** : il ne
+  garde pas seulement l'appel — qui rejuge de toute façon l'auteur sur chaque tableau
+  (`app_author_lost_access`) —, il désigne aussi QUI devient l'auteur (`updated_by`,
+  `_auteur_garde`), refuse une écriture que personne n'atteint plus, et juge champs,
+  périmètres et clé métier contre le schéma d'aujourd'hui.
 - **Le HTML se LIT à l'écriture, sans refuser** (`capabilities/apps_html.py`) —
   `create`, `update`, `patch`, `restore` et `validate` (qui prend aussi `html`) rendent
   `warnings` : chaque appel `oto.rows` / `oto.aggregate` écrit en clair (le pont

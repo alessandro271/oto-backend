@@ -32,10 +32,11 @@ ALIAS = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 MAX_HEIGHT = 4000
 DEFAULT_HEIGHT = 480
 # Un ERP migré déclare un tableau par table métier (≈ 150) : 300 laisse le double.
-# Rien ne grandit avec ce nombre à l'APPEL (un appel ne touche que l'alias qu'il nomme) ;
-# l'écriture résout chaque tableau une fois (`auteur`), l'ouverture par un éditeur d'une
-# app qui prête juge chaque tableau (`apps._pret_vu`) — bornés par
-# `tests/test_apps_300_tableaux_db.py`. Les agents restent à 100 : rien ne le demande.
+# Rien ne grandit avec ce nombre en requêtes : l'appel ne touche que l'alias qu'il nomme ;
+# l'écriture résout tous les tableaux d'un coup (`auteur`), l'ouverture par un éditeur
+# d'une app qui prête juge leur prêt d'un coup (`apps._pret_vu`) — même nombre de
+# requêtes à 3 et à 300 (`tests/test_apps_acces_groupe_db.py`). Les agents restent à
+# 100 : rien ne le demande.
 MAX_TABLES = 300
 MAX_AGENTS = 100
 # Le manifeste sérialisé, en caractères : il est relu à CHAQUE appel d'une app ouverte
@@ -210,7 +211,7 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     """Ce que l'AUTEUR ne peut pas toucher parmi ce que le manifeste déclare, et ce qui
     ne vit pas dans l'org de l'app (`project_org`, `org_de_l_app`). Range au passage le numéro de
     chaque tableau résolu dans `clean` (`table`)."""
-    from .. import db
+    from .. import db, ownership
     from ..datastore.core import DatastoreAmbigu, DatastoreNotFound, make_store
     from ..datastore.errors import TableauParNom
 
@@ -220,18 +221,40 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     roles_nomment = champs_nommes(clean)
     perimetres = champs_de_perimetre(clean)
     store = make_store(sub)
+    # Les tableaux que la résolution groupée tranche sans hésiter (`trouver_plusieurs`) :
+    # une requête pour tous, leur org jugée d'un coup. Les autres — et tout le lot sous
+    # un store qui ne l'offre pas — passent tableau par tableau, comme avant.
+    trouver = getattr(store, "trouver_plusieurs", None)
+    trouves = trouver([t["table"] for t in clean["tables"].values()]) if trouver else {}
+    origines = ownership.orgs_ou_vivent_les_tableaux(
+        {str(l["id"]): l for l in trouves.values() if l is not None}) if trouves else {}
+    from ..datastore import acces_agent as aga
     for alias, t in clean["tables"].items():
-        try:
-            ns_id = store._resolve(t["table"])
-            schema = store.get_schema(t["table"])
-        except TableauParNom as e:
-            problems.append(f"tables.{alias}: {e.indice}")
-            continue
-        except (DatastoreNotFound, DatastoreAmbigu):
-            # Même phrase qu'un tableau absent ou invisible : rien ne dit lequel.
+        ligne = trouves.get(str(t["table"]))
+        if str(t["table"]) in trouves and ligne is None:
+            # Introuvable pour l'auteur : le refus de `DatastoreNotFound` ci-dessous.
             problems.append(f"tables.{alias}: table `{t['table']}` isn't one you can read here.")
             continue
-        if not tableau_de_l_org(str(ns_id), project_org):
+        if ligne is not None:
+            # Ce que `_resolve` puis `get_schema` auraient rendu et retenu.
+            ns_id = store.retenir(ligne)
+            schema = aga.schema_servi(ligne.get("schema"))
+            org, connue = origines[str(ns_id)]
+            dans_l_org = (project_org is not None and connue and org is not None
+                          and int(org) == int(project_org))
+        else:
+            try:
+                ns_id = store._resolve(t["table"])
+                schema = store.get_schema(t["table"])
+            except TableauParNom as e:
+                problems.append(f"tables.{alias}: {e.indice}")
+                continue
+            except (DatastoreNotFound, DatastoreAmbigu):
+                # Même phrase qu'un tableau absent ou invisible : rien ne dit lequel.
+                problems.append(f"tables.{alias}: table `{t['table']}` isn't one you can read here.")
+                continue
+            dans_l_org = tableau_de_l_org(str(ns_id), project_org)
+        if not dans_l_org:
             problems.append(f"tables.{alias}: table `{t['table']}` isn't in this app's "
                             "organization.")
             continue
@@ -272,8 +295,12 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
         unknown = sorted(n for n in named if n not in declared)
         if unknown:
             problems.append(f"tables.{alias}: no such field: {', '.join(unknown)}.")
+    # Un même agent déclaré sous deux noms ne se relit pas (mémoire de ce seul jugement).
+    agents_vus: dict[int, bool] = {}
     for alias, a in clean["agents"].items():
-        if project_org is None or db.get_trigger(a["id"], int(project_org)) is None:
+        if project_org is not None and a["id"] not in agents_vus:
+            agents_vus[a["id"]] = db.get_trigger(a["id"], int(project_org)) is not None
+        if project_org is None or not agents_vus[a["id"]]:
             problems.append(f"agents.{alias}: agent {a['id']} isn't one of this app's "
                             "organization.")
     return problems
