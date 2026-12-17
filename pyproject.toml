@@ -64,7 +64,8 @@ dependencies = [
     # Le mainteneur bump ici, puis `update-branch` la PR. L'atomicité du revert cède
     # devant ça. Cf. docs/contributions-forks.md (amendement du 2026-09-01).
     # v1.277.0 = pharow 1.0.0 (description seule, servie ici par le lecteur générique : `providers/pharow.py`) ;
-    # discord 1.0.0, linkedin_unipile 1.6.0 et pipecorn 1.3.0 dans la lib.
+    # linkedin_unipile 1.6.0 (mentions, réponse à un commentaire, repost, image de commentaire, références
+    # de post, types de réaction v2 : lus par `tools/unipile.py`) ; discord 1.0.0 et pipecorn 1.3.0 dans la lib.
     # v1.276.0 = url_guard : `resolve_bounded` (façade publique de la résolution bornée, lue par
     # `egress.resolved_addresses` au lieu de `_resolve_within`) et quota de résolutions par compte
     # (`resolution_scope(..., account=)`, 32 places par compte), posé ici par `quota_dns` là où le sub est connu.
