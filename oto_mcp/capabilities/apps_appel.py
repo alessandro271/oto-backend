@@ -5,7 +5,8 @@ lit, écrit ou lance passe par le front, qui le relaie ICI, au nom du lecteur. C
 la seule porte : le front n'appelle plus les tableaux ni les agents pour une app.
 
 **Ce qui est servi** : lire (`read_rows`, `read_aggregate`), écrire une valeur
-déclarée (`write_cell`), ajouter une ligne (`add_row`), lancer un agent
+déclarée (`write_cell`), ajouter une ligne (`add_row`), supprimer une ligne montrée
+(`remove_row`, tableau déclaré `remove: true`), lancer un agent
 (`start_agent`), suivre ses runs (`agent_runs`, `run_result`). Et un LOT de lectures
 (`batch`, au plus `MAX_LECTURES_PAR_LOT`) : l'écran d'une app s'ouvre sur huit à quinze
 lectures, qui prenaient chacune une place des routes lourdes (8 en cours pour tout le
@@ -139,7 +140,7 @@ MAX_NOTE = 4000
 MAX_RUNS = 50
 _JOB_DONE = frozenset({"done", "failed", "expired"})
 # Ce qui écrit, lance ou dépose : servi seulement avec un consentement du lecteur.
-GESTES = frozenset({"write_cell", "add_row", "start_agent", "upload_file"})
+GESTES = frozenset({"write_cell", "add_row", "remove_row", "start_agent", "upload_file"})
 # Le rôle de partage qui CLIQUE sans modifier l'app (« Use ») ; Edit et Manage aussi.
 ROLE_USE = frozenset({"contributor"})
 # Un accord = un jeton = UN geste, celui que le résumé décrit : jamais un lot sur un clic.
@@ -186,7 +187,7 @@ MAX_ID_DE_LECTURE = 64
 # Le code d'une lecture d'un lot que la borne `statement_timeout` a coupée : SA réponse.
 READ_TIMEOUT = "read_timeout"
 
-Action = Literal["read_rows", "read_aggregate", "write_cell", "add_row",
+Action = Literal["read_rows", "read_aggregate", "write_cell", "add_row", "remove_row",
                  "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
                  "file_url", "batch"]
 
@@ -214,14 +215,14 @@ class AppCallInput(BaseModel):
     # route de dépôt vérifie que ce qui arrive y correspond.
     file: Optional[dict] = None
     consent: Optional[str] = Field(
-        default=None, description="write_cell, add_row, start_agent: the token "
-        "`POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
+        default=None, description="write_cell, add_row, remove_row, start_agent: the "
+        "token `POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
     # Posé par l'HÔTE seul, après avoir affiché `summary` dans son chrome et reçu la
     # confirmation du lecteur — jamais recopié du message de l'app. Exigé quand le
     # consentement a rendu `confirm: true` (`accord_exige`) ; hors de l'empreinte.
     confirmed: bool = Field(
-        default=False, description="write_cell, add_row, start_agent: set by the HOST "
-        "only, after it showed the consent's `summary` in its own chrome and the viewer "
+        default=False, description="write_cell, add_row, remove_row, start_agent: set by "
+        "the HOST only, after it showed the consent's `summary` in its own chrome and the viewer "
         "confirmed there — never copied from the app's message. Required when the "
         "consent answered `confirm: true`.")
     draft: bool = Field(
@@ -291,6 +292,8 @@ class AppCallOut(BaseModel):
     # (`_preteur`) — le lecteur n'a pas d'accès propre au tableau : l'hôte ne propose
     # pas de l'annuler par les routes de tableau, qui le lui refuseraient.
     through_app: Optional[bool] = None
+    # remove_row : l'`_id` de la ligne supprimée.
+    removed: Optional[str] = None
     job_id: Optional[int] = None
     runs: Optional[list[AppRun]] = None
     run: Optional[AppRun] = None
@@ -693,8 +696,8 @@ def _resume(app: dict, action: str, target: dict, content: dict, text: str) -> d
 
 def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
                        field: Optional[str], preteur: Optional[str]) -> None:
-    """`write_cell` sur un tableau au périmètre de lignes : la ligne visée doit en être,
-    lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
+    """`write_cell` ou `remove_row` sur un tableau au périmètre de lignes : la ligne visée
+    doit en être, lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
     `_id`), jamais comparée ici — couches et types se lisent comme à la lecture. Sinon
     le refus d'une ligne qui n'existe pas (404 `row_not_found`) : rien ne dit qu'elle
     existe chez un autre. Jugé AVANT l'écriture, donc avant le 409 de révision qui
@@ -880,6 +883,34 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             app, inp.action, {"table": inp.table, "table_id": ns}, {"row": values},
             f"Add a row to table “{inp.table}”, {_comme(preteur)}: "
             + "; ".join(f"{k} = {_valeur(v)}" for k, v in values.items()) + ".")
+
+    if inp.action == "remove_row":
+        ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+        if t.get("remove") is not True:
+            raise _refus(403, "undeclared_write",
+                         f"This app may not remove rows from “{inp.table}”.")
+        if not inp.row_id or not inp.expected_revision:
+            # Une app supprime une ligne qu'elle a MONTRÉE, à la révision montrée : une
+            # ligne changée depuis (ou sortie du périmètre) n'est pas supprimée.
+            raise _refus(400, "revision_required",
+                         "An app's removal names the row's `_revision` as it was shown.")
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, None, preteur)
+
+        def faire(_consent_id: int) -> dict:
+            # Le chemin des routes de tableau (`me.datastore.delete_row`) : verrou de
+            # la ligne, bail, révision, journal du tableau.
+            with _sous(ctx, app, preteur) as qui:
+                out = R._delete_row(qui, R.DeleteRowInput(
+                    datastore=ns, row_id=inp.row_id,
+                    expected_revision=inp.expected_revision))
+            return {"removed": str(out.get("id") or inp.row_id),
+                    "through_app": preteur is not None}
+        return faire, _resume(
+            app, inp.action,
+            {"table": inp.table, "table_id": ns, "row_id": inp.row_id},
+            {"remove": {"row_id": inp.row_id}},
+            f"Remove row {inp.row_id} from table “{inp.table}”, {_comme(preteur)}. "
+            "This can't be undone.")
 
     if inp.action == "upload_file":
         name, size, media_type = _annonce(app, inp.file)
@@ -1420,7 +1451,8 @@ def _par_l_app(sub: str, app: dict):
     seuls tableaux du manifeste resserré au rôle du lecteur, au droit que tient par
     CETTE app (`app_table_access`, tant qu'il est un partage vivant de l'app) l'un des
     partages RETENUS pour son rôle et son périmètre (`_ouvre_par_l_app`) — en écriture
-    seulement si l'app y écrit (`set` ou `add`). Lu une fois par tableau et par appel."""
+    seulement si l'app y écrit (`set`, `add` ou `remove`). Lu une fois par tableau et
+    par appel."""
     from ..datastore import par_l_app
 
     tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()
@@ -1448,7 +1480,7 @@ def _par_l_app(sub: str, app: dict):
                     app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, ns):
                 d = None
             t = tables[ns]
-            if d == "write" and not (t.get("set") or t.get("add")):
+            if d == "write" and not (t.get("set") or t.get("add") or t.get("remove")):
                 d = "read"
             vus[ns] = d
         return vus[ns]
@@ -1683,8 +1715,8 @@ CAPABILITIES += [
                           "quelqu'un d'autre depuis le prêt, org qui ne le permet pas, tableau sans liste "
                           "de champs, prêteur qui ne peut pas partager le tableau"),
             DeclaredError(403, "app_view_only",
-                          "un geste (write_cell, add_row, start_agent) par qui ne tient "
-                          "que View (`viewer`) : il faut Use (`contributor`), Edit ou "
+                          "un geste (write_cell, add_row, remove_row, start_agent) par "
+                          "qui ne tient que View (`viewer`) : il faut Use (`contributor`), Edit ou "
                           "Manage"),
             DeclaredError(403, "confirmation_required",
                           "un geste sur une app dont la version servie a été écrite par "
@@ -1701,8 +1733,8 @@ CAPABILITIES += [
         authz=ORG_MEMBER,
         description=(
             "Asked by the HOST screen (the front embedding the app, outside its frame) "
-            "for one gesture an open app requests (write_cell, add_row, start_agent, "
-            "upload_file). Judged exactly as the call will be, it returns a one-time "
+            "for one gesture an open app requests (write_cell, add_row, remove_row, "
+            "start_agent, upload_file). Judged exactly as the call will be, it returns a one-time "
             "token — valid two minutes (15 for an upload), for that one gesture and "
             "those arguments only — and `summary`, built by the server: the action, its "
             "target and the content it writes. The host MUST show the summary in its "

@@ -17,10 +17,12 @@ le `ns_id`) : un nom résout dans l'org active de qui le lit, et à l'APPEL l'ap
 un lecteur qui n'est pas l'auteur — le même nom y désignerait un autre tableau. À
 l'appel (`apps_appel.py`), la règle « droits = auteur ∩ lecteur » juge ce numéro.
 
-**`set`, `add` et `agents` bornent les gestes** de l'appel d'une app (`write_cell`,
-`add_row`, `start_agent`, `agent_runs`, `run_result`), chacun servi avec le
-consentement du lecteur (`apps_appel.py`, oto-backend#1386). Un champ de `set` porte
-la liste de ses valeurs, ou `"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`).
+**`set`, `add`, `remove` et `agents` bornent les gestes** de l'appel d'une app
+(`write_cell`, `add_row`, `remove_row`, `start_agent`, `agent_runs`, `run_result`),
+chacun servi avec le consentement du lecteur (`apps_appel.py`, oto-backend#1386). Un
+champ de `set` porte la liste de ses valeurs, ou `"text"` : un texte libre borné
+(`MAX_TEXTE_LIBRE`). `remove: true` laisse l'app supprimer une ligne qu'elle a montrée ;
+rangé seulement quand il est vrai — un manifeste sans suppression garde sa forme.
 """
 from __future__ import annotations
 
@@ -102,6 +104,11 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
             if not add and t["add"]:
                 problems.append(f"{where}.add must be a list of names.")
         tables[alias] = {"table": ref.strip(), "fields": fields, "set": sets, "add": add}
+        if t.get("remove") is not None:
+            if not isinstance(t["remove"], bool):
+                problems.append(f"{where}.remove must be true or false.")
+            elif t["remove"]:
+                tables[alias]["remove"] = True
     agents: dict[str, dict] = {}
     raw_agents = raw.get("agents") or {}
     if not isinstance(raw_agents, dict):

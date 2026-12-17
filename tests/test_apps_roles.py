@@ -109,3 +109,28 @@ def test_un_role_garde_ou_retire_un_champ_en_texte_libre():
     texte_pb = "\n".join(problems)
     assert "set.notes: the app declares this field as free text" in texte_pb
     assert "set.status: the app declares this field as a list" in texte_pb
+
+
+def test_remove_se_declare_et_se_resserre_sans_jamais_s_elargir():
+    """`remove: true` par tableau, rangé seulement quand vrai ; un rôle le garde ou le
+    retire (`remove: false`), jamais ne l'ouvre sur un tableau qui ne le déclare pas."""
+    m = {**BASE, "tables": {**BASE["tables"], "fiches": {**BASE["tables"]["fiches"],
+                                                         "remove": True}}}
+    clean, problems = forme(m)
+    assert problems == [] and clean["tables"]["fiches"]["remove"] is True
+    assert "remove" not in clean["tables"]["stats"]
+    # `remove: false` range la même forme qu'un tableau sans suppression.
+    assert forme({**BASE, "tables": {"stats": {"table": "13", "remove": False}}})[0][
+        "tables"]["stats"] == forme({**BASE, "tables": {"stats": {"table": "13"}}})[0][
+        "tables"]["stats"]
+    assert any("remove must be true or false" in p for p in forme(
+        {**BASE, "tables": {"stats": {"table": "13", "remove": "yes"}}})[1])
+    _, problems = forme({**m, "roles": {"user": {"tables": {"stats": {"remove": True}}}},
+                         "default_role": "user"})
+    assert any("stats.remove: the app can't remove rows" in p for p in problems)
+    clean, problems = forme({**m, "roles": {"user": {"tables": {"fiches": {"remove": False}}},
+                                            "admin": {}},
+                             "default_role": "user"})
+    assert problems == []
+    assert R.resserrer(clean, "user")["tables"]["fiches"]["remove"] is False
+    assert R.resserrer(clean, "admin")["tables"]["fiches"]["remove"] is True

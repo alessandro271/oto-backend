@@ -27,7 +27,10 @@ CTX = ResolvedCtx(sub=LECTEUR, org_id=43, channel="rest")
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 MANIFEST = {
     "tables": {"leads": {"table": "12", "fields": ["name", "status"],
-                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"]}},
+                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"],
+                         "remove": True},
+               # Déclaré sans `remove` : aucune suppression.
+               "notes": {"table": "13", "fields": ["name"], "set": {}, "add": ["name"]}},
     "agents": {"enrich": {"id": 9, "run": True, "input": True},
                "watch": {"id": 10, "run": False, "input": False}},
 }
@@ -47,14 +50,16 @@ def hote():
 
 @pytest.fixture
 def s(monkeypatch):
-    rec = {"update": [], "append": [], "run_now": [], "consents": {}, "pending": 0,
+    rec = {"update": [], "append": [], "delete": [], "run_now": [], "consents": {}, "pending": 0,
            "niveaux": {(AUTEUR, 9): "editor", (LECTEUR, 9): "editor",
                        (AUTEUR, 10): "viewer", (LECTEUR, 10): "viewer"},
            "jobs": [], "results": {}}
     droits = {(LECTEUR, "app"): True, (AUTEUR, "12", "read"): True,
               (AUTEUR, "12", "write"): True,
               # Le lecteur a son propre accès au tableau : l'app ne prête rien.
-              (LECTEUR, "12", "read"): True, (LECTEUR, "12", "write"): True}
+              (LECTEUR, "12", "read"): True, (LECTEUR, "12", "write"): True,
+              (AUTEUR, "13", "read"): True, (AUTEUR, "13", "write"): True,
+              (LECTEUR, "13", "read"): True, (LECTEUR, "13", "write"): True}
 
     def can_access(sub, rtype, rid, want="read"):
         if rtype == "app":
@@ -76,6 +81,8 @@ def s(monkeypatch):
         "_id": inp.row_id, "_revision": "2", "name": "A", "status": "ok", "email": "x", **inp.patch})
     monkeypatch.setattr(R, "_append_row", lambda ctx, inp: rec["append"].append((ctx.sub, inp)) or {
         "_id": "r9", "_revision": "1", **inp.row})
+    monkeypatch.setattr(R, "_delete_row", lambda ctx, inp: rec["delete"].append((ctx.sub, inp)) or {
+        "ok": True, "id": inp.row_id})
     monkeypatch.setattr(db, "get_trigger", lambda tid, org: {"id": tid, "org_id": org,
                                                             "label": f"Agent {tid}"} if org == ORG else None)
     monkeypatch.setattr(_acces_agent, "niveau", lambda sub, org, t: rec["niveaux"].get((sub, int(t["id"]))))
@@ -126,16 +133,17 @@ def refus(fn, *a, **kw) -> AuthzDenied:
 
 ECRIRE = dict(action="write_cell", table="leads", row_id="r1", field="status", value="ok",
               expected_revision="1")
+RETIRER = dict(action="remove_row", table="leads", row_id="r1", expected_revision="1")
 
 
 # ── Le consentement ────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("geste_", [ECRIRE, dict(action="add_row", table="leads", values={"name": "B"}),
-                                    dict(action="start_agent", agent="enrich")])
+                                    RETIRER, dict(action="start_agent", agent="enrich")])
 def test_sans_consentement_rien_n_est_fait(s, geste_):
     e = refus(call, **geste_)
     assert (e.status, e.code) == (403, "consent_required")
-    assert s["update"] == s["append"] == s["run_now"] == []
+    assert s["update"] == s["append"] == s["delete"] == s["run_now"] == []
 
 
 @pytest.fixture
@@ -151,14 +159,14 @@ def view(s, monkeypatch):
 
 
 @pytest.mark.parametrize("geste_", [ECRIRE, dict(action="add_row", table="leads", values={"name": "B"}),
-                                    dict(action="start_agent", agent="enrich")])
+                                    RETIRER, dict(action="start_agent", agent="enrich")])
 def test_view_ne_clique_pas(view, geste_):
     """View : 403 `app_view_only` à l'émission du consentement comme à l'appel."""
     e = refus(consent, **geste_)
     assert (e.status, e.code) == (403, "app_view_only")
     assert refus(call, consent="x", **geste_).code == "app_view_only"
     assert view["consents"] == {}
-    assert view["update"] == view["append"] == view["run_now"] == []
+    assert view["update"] == view["append"] == view["delete"] == view["run_now"] == []
 
 
 def test_use_clique_aux_droits_du_lecteur(view):
@@ -448,3 +456,48 @@ def test_un_geste_d_app_n_apprend_aucune_image(s, monkeypatch, geste_):
     call(**geste_, consent=consent(**geste_))
     assert vu == [True]
     assert ic._GESTE_D_APP.get() is False
+
+
+# ── Supprimer une ligne montrée (`remove: true`) ───────────────────────────
+
+def test_supprimer_une_ligne_montree_une_fois(s):
+    """`remove_row` : jeton à usage unique, le chemin des routes de tableau (révision
+    montrée), au nom du lecteur ; le résumé dit que c'est définitif."""
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **RETIRER))["summary"]
+    assert (r["action"], r["target"]) == ("remove_row", {"table": "leads", "table_id": "12",
+                                                         "row_id": "r1"})
+    assert r["content"] == {"remove": {"row_id": "r1"}}
+    assert "r1" in r["text"] and "can't be undone" in r["text"]
+    jeton = consent(**RETIRER)
+    with geste.portee(geste.CONSOLE, LECTEUR, "g-rm"):
+        out = call(consent=jeton, **RETIRER)
+    assert out == {"removed": "r1", "through_app": False}
+    (sub, inp), = s["delete"]
+    assert (sub, inp.datastore, inp.row_id, inp.expected_revision) == (LECTEUR, "12", "r1", "1")
+    assert [c["geste"] for c in s["consents"].values() if c["used"]] == ["g-rm"]
+    assert refus(call, consent=jeton, **RETIRER).code == "consent_invalid"
+    # Un jeton pour une ligne ne supprime pas l'autre.
+    jeton = consent(**RETIRER)
+    assert refus(call, consent=jeton, **{**RETIRER, "row_id": "r2"}).code == "consent_invalid"
+    assert len(s["delete"]) == 1
+
+
+def test_supprimer_exige_la_declaration_et_la_revision(s):
+    assert refus(consent, **{**RETIRER, "table": "notes"}).code == "undeclared_write"
+    assert refus(consent, **{**RETIRER, "expected_revision": None}).code == "revision_required"
+    assert refus(consent, **{**RETIRER, "row_id": None}).code == "revision_required"
+    s["droits"][(AUTEUR, "12", "write")] = False
+    assert refus(consent, **RETIRER).code == "app_author_lost_access"
+    assert s["consents"] == {} and s["delete"] == []
+
+
+def test_un_role_qui_retire_remove_ne_supprime_pas(s, monkeypatch):
+    """Un rôle `{remove: false}` resserre : le lecteur qui le tient ne supprime rien."""
+    roles = {**MANIFEST, "roles": {"lecteur": {"tables": {"leads": {"remove": False}}}},
+             "default_role": "lecteur"}
+    monkeypatch.setattr(db.apps, "get_for_call",
+                        lambda i: {**APP, "manifest": roles} if i == 5 else None)
+    from oto_mcp.capabilities import apps_roles
+    monkeypatch.setattr(apps_roles, "choix_du_lecteur", lambda sub, app: {
+        "editeur": False, "role": "lecteur", "portees": [], "partages": []})
+    assert refus(consent, **RETIRER).code == "undeclared_write"
