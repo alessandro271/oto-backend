@@ -4112,7 +4112,8 @@ Module : `capabilities/_declencheur_recette.py`.
   `input`, `tools`, `max_*`, `payload_mode`/`payload_fields`), `recipe_immutable` (un agent
   ne devient pas, ni ne cesse d'être, un agent-recette), `unknown_recipe`,
   `recipe_not_published`, `recipe_version_unknown`, `recipe_missing_params`, refus du
-  tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant).
+  tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant — jugé seulement quand le geste
+  promet une exécution : création allumée, rallumage, `run_now` ; un agent né éteint se pose).
 - **À l'enfilage** (tick, webhook, `run_now`), la recette épinglée est revérifiée ;
   indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`, son
   motif (`code: message`) dans `runner_hook_deliveries.reason`, que le propriétaire lit

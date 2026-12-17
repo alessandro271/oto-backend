@@ -127,6 +127,33 @@ def test_sans_execution_des_recettes_assuree(client, live):
     db.claim_next_job(None, "worker:banc-modele", lease_seconds=60, depot="anthropic")
     r = _poser(client, proprio)
     assert _err(r) == (409, "recipe_worker_unavailable"), r.text
+    r = _poser(client, proprio, enabled=True)
+    assert _err(r) == (409, "recipe_worker_unavailable"), r.text
+
+
+def test_sans_worker_un_agent_ne_eteint_se_pose_puis_ne_se_rallume_pas(client, live):
+    """Un agent-recette né ÉTEINT ne promet rien, il se pose sans worker
+    `recette`. Le rallumer, ou le lancer, promet une exécution : 409. ⚠️ Avant la
+    fixture `org` (son worker de PLATEFORME sert toutes les orgs)."""
+    from oto_mcp import db
+    proprio = "usr_recette_eteint"
+    oid = _org("Org agent éteint", proprio)
+    db.claim_next_job(None, "worker:banc-modele", lease_seconds=60, depot="anthropic")
+    r = _poser(client, proprio, enabled=False)
+    assert r.status_code == 200, r.text
+    tid = r.json()["trigger"]["id"]
+    assert r.json()["trigger"]["enabled"] is False
+    r = client.post(TRIGGERS, headers=_h(proprio),
+                    json={"op": "update", "trigger_id": tid, "enabled": True})
+    assert _err(r) == (409, "recipe_worker_unavailable"), r.text
+    assert db.get_trigger(tid, oid)["enabled"] is False
+    r = client.post(TRIGGERS, headers=_h(proprio),
+                    json={"op": "run_now", "trigger_id": tid})
+    assert _err(r) == (409, "recipe_worker_unavailable"), r.text
+    # Éteint, il se retouche toujours (renommer ne promet rien).
+    r = client.post(TRIGGERS, headers=_h(proprio),
+                    json={"op": "update", "trigger_id": tid, "label": "renommé"})
+    assert r.status_code == 200, r.text
 
 
 def test_recipe_hors_de_create_et_update(client, org):
