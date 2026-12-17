@@ -166,6 +166,7 @@ _READ_OPS = frozenset({
     "roles",     # les rôles d'une app et ses partages (`me.app`)
     "reads",     # le journal des lectures d'une app (`me.app`)
     "source",  # le HTML d'une app par morceaux, pour le lire (`me.app`)
+    "files",  # la liste des fichiers d'une app en plusieurs fichiers (`me.app`)
     "plan", "status",  # ce qu'un effacement d'org ferait, et où il en est (`org.erasure`)
 })
 
