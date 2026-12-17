@@ -781,11 +781,12 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
                                            "grant_through_app", "revoke_through_app",
                                            "act_as", "source")
                       else "write")
+    # L'org de l'APP, en plus de celle de l'appel (gardée par l'adaptateur) : l'app d'une
+    # org suspendue se ferme à tous, invités d'une autre org compris — gestes sur ses
+    # fichiers compris.
+    org_suspension.exiger(org_de_l_app(row))
     if inp.op in _GESTES_D_ARBRE or inp.op == "files":
         return _arbre(ctx, row, inp)
-    # L'org de l'APP, en plus de celle de l'appel (gardée par l'adaptateur) : l'app d'une
-    # org suspendue se ferme à tous, invités d'une autre org compris.
-    org_suspension.exiger(org_de_l_app(row))
 
     if inp.op in ("roles", "set_role", "set_scope", "grant_through_app", "revoke_through_app"):
         return _roles(sub, row, inp)

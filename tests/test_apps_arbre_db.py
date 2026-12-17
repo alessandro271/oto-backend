@@ -355,3 +355,34 @@ def test_un_patch_qui_laisse_un_script_non_classe_est_refuse_comme_avant(jumelle
             op="put_source", app_id=j["apps"][1], path="fuite.html",
             content="<script>const fuite = 1;</script>\n", before="fin.html"))
     assert e.value.code == "sections_not_classified"
+
+
+def test_l_app_d_une_org_suspendue_refuse_aussi_les_gestes_sur_ses_fichiers(live):
+    """Les gestes sur les fichiers passent la garde de l'org DE L'APP, comme `patch` et
+    `source` : un éditeur (invité d'une autre org compris) ne découpe ni ne réécrit
+    l'app d'une org suspendue."""
+    from oto_mcp import org_store, org_suspension
+    u = uuid.uuid4().hex[:8]
+    sub = f"susp_{u}"
+    db.upsert_user(sub, email=f"{sub}@example.test")
+    org = org_store.create_org(f"o_{u}", created_by=sub)
+    org_store.add_org_member(org, sub, "org_admin")
+    ctx = ResolvedCtx(sub=sub, org_id=org, channel="rest")
+    app = int(A._app(ctx, A.AppInput(op="create", title="Susp", manifest={},
+                                     html=HTML))["app"]["id"])
+    A._app(ctx, A.AppInput(op="split", app_id=app, parts=PARTS))
+    org_store.suspend_org(org, by="test", reason="trial")
+    org_suspension.invalider()
+    try:
+        for kw in ({"op": "files"}, {"op": "join"},
+                   {"op": "put_source", "path": "z.js", "content": "z"},
+                   {"op": "delete_source", "path": "foot.html"},
+                   {"op": "move_source", "path": "foot.html", "new_path": "fin.html"}):
+            with pytest.raises(AuthzDenied) as e:
+                A._app(ctx, A.AppInput(app_id=app, **kw))
+            assert e.value.code == "org_suspended", kw
+    finally:
+        org_store.resume_org(org)
+        org_suspension.invalider()
+    assert [f["path"] for f in A._app(ctx, A.AppInput(op="files", app_id=app))["files"]] \
+        == [p["path"] for p in PARTS]
