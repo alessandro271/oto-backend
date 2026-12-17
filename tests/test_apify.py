@@ -693,3 +693,70 @@ def test_the_run_reaches_the_journal_as_the_job_of_the_billed_line():
         releve, server._TRACED_ARGS)
     assert row["quantity"] == 42100
     assert row["args"] == {"run_id": RUN, "apify_run_id": RUN}
+
+
+# --- Une coupure réseau sur l'attente d'un run (Total Energies, 17/12/2026) ----------
+#
+# Le client ne rejoue que des statuts HTTP : un read timeout sur `GET /actor-runs/{id}`
+# remontait nu, sans le run. L'attente est un GET idempotent : elle est rejouée, et un
+# échec final nomme le run pour `apify_run_status`.
+
+def test_run_sync_replays_a_poll_cut_by_a_read_timeout():
+    import requests
+
+    coupure = requests.ReadTimeout("Read timed out. (read timeout=90)")
+    out, traces, inst = _sync(_r("RUNNING"), statuts=[coupure, _r("SUCCEEDED")],
+                              horloge=[0, 100, 110])
+    assert out == [{"a": 1}]
+    assert inst.run_status.call_count == 2
+    assert traces == [{"quantity": 42100, "apify_run_id": RUN}]
+    inst.run.assert_called_once()
+
+
+def test_run_sync_names_the_run_when_the_poll_keeps_timing_out():
+    import requests
+    from oto_mcp.mcp_errors import McpError
+
+    coupures = [requests.ReadTimeout("t"), requests.ConnectionError("reset"),
+                requests.ReadTimeout("t")]
+    out, traces, inst = _sync(_r("RUNNING"), statuts=coupures, horloge=[0, 10, 20, 30])
+    assert isinstance(out, McpError)
+    assert RUN in str(out) and "apify_run_status" in str(out)
+    assert "ReadTimeout" in str(out)
+    assert inst.run_status.call_count == 3
+    inst.run.assert_called_once()   # le lancement n'est jamais rejoué
+    inst.dataset_items.assert_not_called()
+    assert traces == []
+
+
+def test_run_sync_a_success_resets_the_tolerated_cuts():
+    import requests
+
+    t = requests.ReadTimeout("t")
+    out, _, inst = _sync(_r("RUNNING"),
+                         statuts=[t, t, _r("RUNNING"), t, t, _r("SUCCEEDED")],
+                         horloge=[0, 10, 20, 30, 40, 50, 60])
+    assert out == [{"a": 1}] and inst.run_status.call_count == 6
+
+
+def test_run_sync_does_not_replay_a_start_cut_by_a_timeout():
+    import requests
+
+    key, cls = _with_fake_client()
+    with key, cls as c, patch("oto_mcp.tools.apify.session_org.note_call_trace"):
+        inst = c.return_value
+        inst.api_key = "fake-key"
+        inst.run.side_effect = requests.ReadTimeout("t")
+        with pytest.raises(requests.ReadTimeout):
+            _tool("apify_run_sync").fn(actor_id="apify/x")
+    inst.run.assert_called_once()
+    inst.run_status.assert_not_called()
+
+
+def test_run_sync_answers_with_the_run_when_reading_its_output_times_out():
+    import requests
+
+    out, traces, _ = _sync(_r("SUCCEEDED"), items=requests.ReadTimeout("t"))
+    assert traces == [{"quantity": 42100, "apify_run_id": RUN}]
+    assert out["run_id"] == RUN and out["items"] is None
+    assert "apify_dataset_items" in out["error"]

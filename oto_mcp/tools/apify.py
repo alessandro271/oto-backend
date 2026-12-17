@@ -33,6 +33,7 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
 
+import requests
 from fastmcp import FastMCP
 from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
@@ -129,6 +130,12 @@ _SEUIL_ATTEINT = 0.95
 # Apify's own cap on `waitForFinish`, and the 300 s the synchronous endpoint used to hold.
 _SYNC_BUDGET_S = 300
 _WAIT_SLICE_S = 60
+#: Les coupures réseau (read timeout, connexion tombée) tolérées D'AFFILÉE sur l'attente
+#: d'un run : un `GET /actor-runs/{id}` ne lance rien, le rejouer est sûr. Au-delà — ou
+#: le budget de `_SYNC_BUDGET_S` épuisé — l'erreur nomme le run pour `apify_run_status`.
+_COUPURES_TOLEREES = 2
+#: Ce qu'est une coupure réseau ; le client (connectors) ne rejoue que des statuts HTTP.
+_COUPURES = (requests.Timeout, requests.ConnectionError)
 
 
 def _maintenant() -> float:
@@ -889,6 +896,11 @@ def _upstream_du_run(run_id: str):
         raise _bad(str(e) + reprise)
     except UpstreamHTTPError as e:
         raise _bad(_upstream_message(e) + reprise)
+    except requests.RequestException as e:
+        # Total Energies, 17/12/2026 : un read timeout sur l'attente remontait nu, sans
+        # le run — l'agent ne pouvait que relancer (et repayer) le scrape.
+        raise _bad(f"Apify did not answer while waiting for the run ({type_de(e)})."
+                   + reprise)
 
 
 def lancer_acteur(
@@ -932,6 +944,7 @@ def lancer_acteur(
     # From here the run EXISTS: every refusal names it, so the agent can pick it
     # up with `apify_run_status` instead of launching (and paying for) it again.
     with _upstream_du_run(run_id):
+        coupures = 0
         while run.get("status") not in _TERMINAL:
             reste = _SYNC_BUDGET_S - (_maintenant() - debut)
             if reste < 1:
@@ -944,8 +957,17 @@ def lancer_acteur(
                     f"after {_SYNC_BUDGET_S} s. It keeps running: poll it with "
                     f"`apify_run_status(run_id=\"{run_id}\")`, then read its output "
                     "with `apify_dataset_items`.")
-            out = client.run_status(
-                run_id, wait_for_finish=min(_WAIT_SLICE_S, int(reste)))
+            try:
+                out = client.run_status(
+                    run_id, wait_for_finish=min(_WAIT_SLICE_S, int(reste)))
+            except _COUPURES as e:
+                coupures += 1
+                if coupures > _COUPURES_TOLEREES:
+                    raise
+                logger.warning("apify: attente du run %s coupée (%s), nouvel essai %s/%s",
+                               run_id, type_de(e), coupures, _COUPURES_TOLEREES)
+                continue
+            coupures = 0
             run = _run_of(out) or {}
     # Finished: billed NOW, before reading the output — a dataset that cannot be
     # read must not leave a finished run unbilled. Only an ANSWERED call is billed
@@ -956,7 +978,7 @@ def lancer_acteur(
     dataset_id = run.get("defaultDatasetId")
     try:
         items = client.dataset_items(dataset_id, limit=limit, fields=fields)
-    except (ValueError, UpstreamHTTPError) as e:
+    except (ValueError, UpstreamHTTPError, requests.RequestException) as e:
         detail = (_upstream_message(e) if isinstance(e, UpstreamHTTPError)
                   else str(e))
         return {"error": f"Apify run {run_id} ({actor_id}) ended {status}, but its "
