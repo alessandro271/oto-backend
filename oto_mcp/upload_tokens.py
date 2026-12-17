@@ -93,6 +93,12 @@ def sous_cle(usage: bytes) -> bytes:
     return hmac.new(_secret(), usage, hashlib.sha256).digest()
 
 
+def signer_pour(usage: bytes, payload: bytes) -> bytes:
+    """La signature HMAC-SHA256 de `payload` sous la sous-clé de `usage` : un seul
+    endroit signe pour les jetons d'un usage propre (`desktop_handoff`…)."""
+    return hmac.new(sous_cle(usage), payload, hashlib.sha256).digest()
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
