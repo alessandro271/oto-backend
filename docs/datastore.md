@@ -4084,6 +4084,11 @@ sous un jeton `oto_` ou un jeton de délégation, ce chemin ne pouvait pas about
   (`db/projects.portee_admet_un_tableau_neuf`) — sinon 400 `owner_not_in_project_org`.
   Puis chaque lien passe par le VRAI `oto_project op=link` (`projects._project`) : ses
   gardes, son fil d'activité et le provisionnement de slot restent les siens.
+  ⚠️ Appelé DANS le serveur, ce lien passe à côté de la liste d'outils d'un travail
+  hébergé, que le middleware ne tient que pour l'outil appelé : le tool la rejoue
+  (`tools/datastore._exiger_le_lien_dans_le_travail`) avant toute création — un travail
+  qui ne liste pas `oto_project` est refusé `tool_not_in_job`, rien n'est créé. Tout
+  autre appelant de `creation.lier` / `creer_le_lot` (une recette) doit la rejouer aussi.
 - **Le lot** (`datastores`, ≤ `MAX_LOT_DE_CREATION` = 200, `datastore/registre.py`) :
   validé EN ENTIER d'abord (taille → `batch_too_large`, forme de chaque élément, doublon
   dans la liste → `duplicate_in_batch`), puis un résultat par tableau ; un nom déjà pris

@@ -284,6 +284,13 @@ qui n'a pas pu se préparer laisse l'appel partir (la personne l'a approuvé) et
 le dit (« no undo for this change »). Un échec de l'annulation rend 409 `undo_failed`
 sans le message du store, qui reste au journal.
 
+`data_create_datastore` (17/12/2026) : un LOT (`datastores=…`) n'a pas d'annulation et sa
+carte le dit (`annulable(target, args)`) ; un tableau créé chez l'org ou une équipe
+(`owner=`) n'offre l'annulation qu'à qui peut le supprimer (`ownership.can_govern`) — un
+membre simple la verrait refusée. Un lot, ou une création chez l'org ou une équipe,
+demande TOUJOURS (`classement.classer` → `destructive`) : ouvrir un tableau à toute l'org
+vaut un partage, et « ne plus demander » donné pour un tableau privé ne le couvre pas.
+
 ## Payer le modèle (`cle.py`)
 
 L'ordre d'un travail hébergé : la clé DÉPOSÉE par l'org (jamais mesurée) ; sinon une clé

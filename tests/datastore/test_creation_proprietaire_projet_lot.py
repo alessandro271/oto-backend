@@ -553,3 +553,15 @@ def test_l_annulation_d_un_tableau_d_org_suit_le_droit_de_le_supprimer(monde, li
         org_store.add_org_member(monde["org_a"], monde["moi"], "org_member")
     perso = {"ns_id": ns, "owner_type": "user", "owner_id": monde["moi"]}
     assert annulation.offre(prep, perso) == ("table", {"ns_id": ns})
+
+
+def test_le_copilote_demande_toujours_pour_l_org_et_le_lot():
+    """« Ne plus demander », donné pour un tableau privé, ne couvre ni un tableau ouvert
+    à toute l'org ou une équipe, ni un lot sans annulation."""
+    from oto_mcp.capabilities.copilot import classement as c
+    assert c.classer("data_create_datastore", {"datastore": "x"}) == c.ECRITURE
+    for args in ({"datastore": "x", "owner": {"type": "org", "id": 1}},
+                 {"datastore": "x", "owner": {"type": "group", "id": 1}},
+                 {"datastores": [{"datastore": "x"}]}):
+        assert c.classer("data_create_datastore", args) == c.DESTRUCTIF
+        assert not c.rouge("data_create_datastore", args)

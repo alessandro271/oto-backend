@@ -144,6 +144,14 @@ def classer(target: str, args: dict, annotations=None) -> str:
         return DESTRUCTIF
     if target not in _ECRITURES_SIMPLES:
         return DESTRUCTIF
+    # A table born the org's or a team's is readable by all its members — the opening a
+    # share or a transfer would be, and those always ask; a BATCH has no Undo. Neither is
+    # covered by a "don't ask again" given for a private table of the same tool.
+    if target == "data_create_datastore" and (
+            isinstance(args.get("datastores"), list)
+            or (isinstance(args.get("owner"), dict)
+                and args["owner"].get("type") in ("org", "group"))):
+        return DESTRUCTIF
     # A link to the outside written into a doc or a row could be fetched later (an image
     # in a doc loads on open): ask, every time.
     if _URL.search(json.dumps(args, ensure_ascii=False, default=str)):
