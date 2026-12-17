@@ -373,3 +373,183 @@ def test_une_panne_arrete_le_lot_et_le_recu_le_dit(outil, monde, monkeypatch):
     codes = [r.get("code") for r in recu["results"]]
     assert codes == [None, "internal_error", "not_attempted", "not_attempted"]
     assert recu["aborted"]["at"] == 1 and recu["created"] == 1 and recu["failed"] == 3
+
+
+# ── la liste d'outils d'un travail hébergé, et son verrou d'org ───────────────
+
+def _nb_par_noms(noms) -> int:
+    """Les tableaux de CES noms — pas un `count(*)` global, que des voisins (`-n 2`)
+    font bouger."""
+    from oto_mcp.db._conn import _connect
+    with _connect() as c:
+        return c.execute("SELECT count(*) AS n FROM user_datastores WHERE namespace = ANY(%s)",
+                         (list(noms),)).fetchone()["n"]
+
+
+@pytest.fixture
+def travail(monde):
+    """Pose, le temps d'un banc, le verrou d'un jeton de délégation : moi, un travail
+    de l'org A dont la charge EN BASE liste `outils`."""
+    from oto_mcp import db, verrou_org
+    from oto_mcp.verrou_org import Verrou
+    poses = []
+
+    def poser(outils, org=None):
+        org = monde["org_a"] if org is None else org
+        job = db.enqueue_job(org, "start", payload={"tools": list(outils)}, sub=monde["moi"])
+        poses.append(verrou_org.poser(Verrou(sub=monde["moi"], org_id=org,
+                                             job_id=int(job["id"]))))
+    yield poser
+    for p in reversed(poses):
+        verrou_org.lever(p)
+
+
+def test_un_travail_sans_oto_project_ne_range_pas_et_rien_n_est_cree(outil, monde, travail):
+    """Le lien passe par `oto_project op=link`, appelé DANS le serveur : la liste du
+    travail, tenue par le middleware pour l'outil APPELÉ seulement, est rejouée ici —
+    avant toute création, en mode seul comme en lot."""
+    travail(["data_create_datastore"])
+    seul, lot = _nom(), [_nom(), _nom()]
+    with pytest.raises(McpError) as e:
+        outil(datastore=seul, owner={"type": "org", "id": monde["org_a"]},
+              project_id=monde["projet_a"])
+    assert _code(e) == "tool_not_in_job" and e.value.error.data["tool"] == "oto_project"
+    with pytest.raises(McpError) as e:
+        outil(datastores=[{"datastore": n} for n in lot],
+              owner={"type": "org", "id": monde["org_a"]}, project_id=monde["projet_a"])
+    assert _code(e) == "tool_not_in_job"
+    assert _nb_par_noms([seul, *lot]) == 0
+    # Sans `project_id`, le même travail crée — le refus ne vise que le lien.
+    out = outil(datastore=_nom(), owner={"type": "org", "id": monde["org_a"]})
+    assert out["owner_type"] == "org"
+
+
+def test_un_travail_qui_liste_oto_project_range(outil, monde, travail):
+    travail(["data_create_datastore", "oto_project"])
+    out = outil(datastore=_nom(), owner={"type": "org", "id": monde["org_a"]},
+                project_id=monde["projet_a"])
+    assert out["link_status"] == "linked" and out["ns_id"] in _lies(monde["projet_a"])
+
+
+def test_un_travail_de_l_org_a_ne_cree_pas_chez_l_org_b(outil, monde, travail):
+    """Membre de A et de B, mais le travail est de A : `owner` = B (ou une équipe de B)
+    est refusé par le verrou d'org (`roles`, mode `enforce`, le défaut) — la route REST
+    refuse, elle, tout jeton de délégation (`api.base.ROUTES_DE_LA_DELEGATION`)."""
+    from oto_mcp import group_store
+    eq_b = group_store.create_group(monde["org_b"], f"eq_b_{uuid.uuid4().hex[:6]}",
+                                    created_by=monde["moi"])
+    group_store.add_group_member(eq_b, monde["moi"])
+    travail(["data_create_datastore", "oto_project"])
+    noms = [_nom(), _nom()]
+    with pytest.raises(McpError) as e:
+        outil(datastore=noms[0], owner={"type": "org", "id": monde["org_b"]})
+    assert _code(e) == "not_org_member"
+    with pytest.raises(McpError) as e:
+        outil(datastore=noms[1], owner={"type": "group", "id": eq_b})
+    assert _code(e) == "not_group_member"
+    assert _nb_par_noms(noms) == 0
+
+
+def test_un_jeton_porte_n_atteint_pas_la_creation():
+    """Un jeton PORTÉ n'entre pas sur la face MCP (`server._verify_api_token`, banc
+    `tests/test_mcp_api_token.py`) ; sur la face REST, sa portée ne couvre pas la
+    création — `project_id` ou pas, rien à garder de plus dans le tool."""
+    from oto_mcp.auth import token_scopes
+    portee = {"namespaces": {"1": "write"}, "projects": {"1": "read"}}
+    assert not token_scopes.authorize(portee, "POST", "/api/datastores")
+    assert not token_scopes.authorize(portee, "POST", "/api/me/projects")
+
+
+# ── un lot refusé d'entrée ne laisse AUCUN tableau ─────────────────────────────
+
+@pytest.mark.parametrize("cas", ["inconnu", "lu", "autre_org_appel", "portee",
+                                 "non_membre", "equipe_etrangere"])
+def test_un_lot_refuse_d_entree_ne_cree_rien(outil, monde, appel_dans, cas):
+    owner = {"type": "org", "id": monde["org_a"]}
+    projet = monde["projet_a"]
+    if cas == "inconnu":
+        projet = 2_000_000_000
+    elif cas == "lu":
+        projet = monde["projet_lu"]
+    elif cas == "autre_org_appel":
+        appel_dans(monde["org_a"])
+        projet = monde["projet_b"]
+    elif cas == "portee":
+        appel_dans(monde["org_b"])
+        projet = monde["projet_b"]
+    elif cas == "non_membre":
+        owner = {"type": "org", "id": monde["org_v"]}
+    else:
+        owner = {"type": "group", "id": monde["eq_v"]}
+    noms = [_nom(), _nom(), _nom()]
+    with pytest.raises(McpError) as e:
+        outil(datastores=[{"datastore": n} for n in noms], owner=owner, project_id=projet)
+    assert _code(e) in {"unknown_project", "forbidden", "wrong_org_context",
+                        "owner_not_in_project_org", "not_org_member", "not_group_member"}
+    assert _nb_par_noms(noms) == 0
+
+
+# ── la copie Python de la portée = le SQL du lien ─────────────────────────────
+
+def test_la_portee_d_un_tableau_neuf_est_celle_du_sql(monde, appel_dans, live):
+    """`portee_admet_un_tableau_neuf` recopie `_portee_sql('tableau')` pour un tableau qui
+    n'existe pas encore. Chaque paire (projet, propriétaire) est jugée par les deux : la
+    copie AVANT la création, le SQL sur le tableau réellement créé."""
+    from oto_mcp import db
+    from oto_mcp.db import projects as dbp
+
+    perso_a = db.create_project("user", monde["moi"], _nom("pp"), created_by=monde["moi"],
+                                context_org_id=monde["org_a"])
+    perso_nu = db.create_project("user", monde["moi"], _nom("pn"), created_by=monde["moi"])
+    equipe = db.create_project("group", str(monde["eq_a"]), _nom("pe"),
+                               created_by=monde["moi"])
+    projets = [monde["projet_a"], monde["projet_b"], perso_a, perso_nu, equipe]
+    proprios = [("org", str(monde["org_a"]), None), ("org", str(monde["org_b"]), None),
+                ("group", str(monde["eq_a"]), None), ("group", str(monde["eq_v"]), None),
+                ("user", monde["moi"], monde["org_a"]), ("user", monde["moi"], monde["org_b"]),
+                ("user", monde["moi"], None)]
+    vus = set()
+    for ot, oid, org_appel in proprios:
+        ns = db.create_datastore(ot, oid, _nom("par"), context_org_id=org_appel)
+        for p in projets:
+            copie = dbp.portee_admet_un_tableau_neuf(p, ot, oid, context_org_id=org_appel)
+            sql = ns in dbp.refs_dans_la_portee(p, "tableau", [ns])
+            assert copie == sql, (p, ot, oid, org_appel)
+            vus.add(copie)
+    assert vus == {True, False}
+
+
+# ── hors de la boucle, et l'annulation du copilote ────────────────────────────
+
+def test_le_tool_est_synchrone_donc_servi_au_fil(monde):
+    """~34 requêtes par tableau rangé : le corps doit tourner HORS de la boucle. Un tool
+    `def` est servi au fil par FastMCP (`run_in_thread`, défaut) ; un `async def` le
+    tiendrait dans la boucle mono-loop."""
+    import inspect
+    from fastmcp import FastMCP
+    from oto_mcp.tools import datastore as surface
+    mcp = FastMCP("creation-fil")
+    surface.register(mcp)
+    t = asyncio.run(mcp.get_tool("data_create_datastore"))
+    assert not inspect.iscoroutinefunction(t.fn) and t.run_in_thread is True
+
+
+def test_l_annulation_d_un_tableau_d_org_suit_le_droit_de_le_supprimer(monde, live):
+    from oto_mcp import db, org_store
+    from oto_mcp.capabilities.copilot import annulation
+
+    assert not annulation.annulable("data_create_datastore",
+                                    {"datastores": [{"datastore": "x"}]})
+    assert annulation.annulable("data_create_datastore", {"datastore": "x"})
+
+    ns = db.create_datastore("org", str(monde["org_a"]), _nom("an"))
+    rendu = {"ns_id": ns, "owner_type": "org", "owner_id": str(monde["org_a"])}
+    prep = annulation.Preparation("data_create_datastore", "g", extra={"sub": monde["moi"]})
+    assert annulation.offre(prep, rendu) is None, "un membre simple ne le supprimerait pas"
+    org_store.add_org_member(monde["org_a"], monde["moi"], "org_admin")
+    try:
+        assert annulation.offre(prep, rendu) == ("table", {"ns_id": ns})
+    finally:
+        org_store.add_org_member(monde["org_a"], monde["moi"], "org_member")
+    perso = {"ns_id": ns, "owner_type": "user", "owner_id": monde["moi"]}
+    assert annulation.offre(prep, perso) == ("table", {"ns_id": ns})

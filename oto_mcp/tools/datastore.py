@@ -149,6 +149,25 @@ def _lot_valide(lot) -> list[dict]:
     return elements
 
 
+def _exiger_le_lien_dans_le_travail() -> None:
+    """`project_id` links each table through `oto_project op=link`, called here in the
+    server — past the hosted job's tool list, which the middleware only holds for the
+    tool CALLED (`outils_du_travail`). The list is held here, before anything is created:
+    a job that does not list `oto_project` does not write to a project through this
+    tool either. Not a composite step (`ouvrir_composite`): the model names the project.
+    Outside a hosted job, nothing changes (`refus` returns None)."""
+    from .. import outils_du_travail
+    message = outils_du_travail.refus("oto_project")
+    if message is not None:
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message=(f"Refusal `{outils_du_travail.CODE}`: `project_id` links the tables "
+                     f"through `oto_project` (op=link). {message} Nothing was created; "
+                     "without `project_id` the tables are created unlinked."),
+            data={"code": outils_du_travail.CODE, "retryable": False,
+                  "tool": "oto_project"}))
+
+
 def _refus_nomme(d) -> McpError:
     """Un `AuthzDenied` de capacité, tel que l'adaptateur MCP des capacités le rend :
     le message, et le code + le statut EN DONNÉES (le journal d'appels garde le code)."""
@@ -810,6 +829,8 @@ def register(mcp: FastMCP) -> None:
         from ..capabilities.datastore.common import proprietaire_demande
         store = _store_for(sub)
         ctx = None
+        if project_id is not None:
+            _exiger_le_lien_dans_le_travail()
         try:
             owner_type, owner_id = proprietaire_demande(sub, owner)
             if owner_type is not None or project_id is not None:

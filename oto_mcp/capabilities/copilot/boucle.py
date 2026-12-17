@@ -127,7 +127,7 @@ async def _lancer_outil(fil: dict, b: Boite, bloc: dict) -> AsyncIterator[dict]:
         except Exception:
             logger.warning("copilot : préparation de l'annulation impossible — l'appel "
                            "part sans annulation, et l'étape le dit", exc_info=True)
-            sans_annulation = annulation.annulable(target)
+            sans_annulation = annulation.annulable(target, targs)
     # A tool whose errors are withheld (`garde.erreur_tue`) runs, and fails, under
     # `en_cours`: Sentry then takes neither its message nor its HTTP breadcrumbs.
     taire = garde.en_cours(target) if garde.erreur_tue(target) else contextlib.nullcontext()
@@ -219,7 +219,7 @@ async def drainer(fil: dict, b: Boite, etat: dict) -> AsyncIterator[dict]:
             fil["pending"] = {"kind": "approval", "block": bloc, "sorte": sorte}
             etat["pause"] = True
             titre = carte.phrase(name, args)
-            if not annulation.annulable(target):
+            if not annulation.annulable(target, targs):
                 titre = f"{titre} {annulation.SANS_ANNULATION}"
             yield ev("approval_required", id=bloc["id"], title=titre,
                      steps=[{"title": carte.libelle(name, args),
