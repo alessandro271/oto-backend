@@ -23,7 +23,7 @@ import requests
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, credentials_store, session_org
+from .. import access, credentials_store, quota_dns, session_org
 from ..access import CredentialUnavailable
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
@@ -356,7 +356,7 @@ def register(mcp: FastMCP) -> None:
         panne: Optional[Exception] = None
         try:
             with ThreadPoolExecutor(max_workers=fil) as ex:
-                futurs = [ex.submit(_une, i, cle, state)
+                futurs = [ex.submit(quota_dns.dans_le_contexte(_une), i, cle, state)
                           for i, (cle, state) in enumerate(paires)]
                 for f in as_completed(futurs):
                     try:
@@ -754,7 +754,7 @@ def qualifier(plan: Plan, *, cursor: Optional[str], limite: int, fenetre_s: floa
             client = client_partage(units=len(envoi))
             # Workers only make the HTTP call; reads and writes stay on this thread.
             with ThreadPoolExecutor(max_workers=plan.fil) as ex:
-                futurs = {ex.submit(_decide, st): (rid, rev)
+                futurs = {ex.submit(quota_dns.dans_le_contexte(_decide), st): (rid, rev)
                           for rid, rev, st in envoi}
                 for f in as_completed(futurs):
                     rid, rev = futurs[f]

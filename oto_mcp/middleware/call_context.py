@@ -9,7 +9,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from starlette.concurrency import run_in_threadpool
 
 from .. import (access, call_axes, guide_run, outils_du_travail, outils_retires, providers,
-               redaction, run_org, session_org, verrou_org)
+               quota_dns, redaction, run_org, session_org, verrou_org)
 from ..mcp_errors import McpError
 from ..access import credits as budget
 from ..auth.hooks import current_user_sub_from_token
@@ -282,11 +282,20 @@ class CallContextMiddleware(Middleware):
             # `op` of the arguments (same guard, same place, as in `oto_call`).
             await access_level_gate.require_covered(
                 name, args, lambda: self._schema_of(context, name))
+            # Le quota de résolutions DNS de l'org de l'appel (`quota_dns`), posé APRÈS les
+            # axes et l'org du run : l'org que l'outil résout est celle qui paie ses
+            # résolutions. Hors boucle : l'org maison se lit en base. AVANT le relevé du
+            # budget : une lecture qui lève ne laisse aucun relevé ouvert sans règlement.
+            cle_dns = await run_in_threadpool(quota_dns.cle_de_l_appel)
+            # Le compte du jeton, pour le quota par compte : posé ICI, une fois pour tout
+            # l'appel ; les blocs imbriqués (capacité, `oto_call`) en héritent.
+            compte_dns = await run_in_threadpool(current_user_sub_from_token)
             # Le budget d'unités : un outil du périmètre reçoit son relevé (identifiant,
             # arguments) avant de partir, la résolution de la clé plateforme y réserve.
             budget.ouvrir_appel(name, args)
             try:
-                result = await call_next(context)
+                with quota_dns.sous_la_cle(cle_dns, compte=compte_dns):
+                    result = await call_next(context)
             except Exception as e:
                 # L'échec se règle aussi (budget seulement) : un refus net libère, le
                 # reste se règle au montant réservé — puis l'erreur de l'appel repart.

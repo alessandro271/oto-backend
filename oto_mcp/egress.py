@@ -95,10 +95,11 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-import socket
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
+
+from oto.tools.common import url_guard
 
 logger = logging.getLogger(__name__)
 
@@ -335,13 +336,32 @@ def _vise_l_instance(hote: str) -> bool:
 
 # ── le contrôle ───────────────────────────────────────────────────────────────
 
+#: Secondes qu'une résolution attend sa réponse, au plus : le délai de résolution de la garde d'URL de la lib.
+DELAI_RESOLUTION_S = url_guard.DEFAULT_CONNECT_TIMEOUT
+
+
 def resolved_addresses(hote: str, port: int) -> set[str]:
     """Toutes les adresses vers lesquelles cet hôte résout, sans scope IPv6.
 
+    Bornée comme dans la lib, par SA résolution (`url_guard.resolve_bounded`, qui ne
+    juge pas les adresses : `decide` les juge ensuite) :
+    `getaddrinfo` ne prend aucun délai, il tourne donc dans un fil à part, attendu
+    `DELAI_RESOLUTION_S` au plus (`TimeoutError`, un `OSError`, au-delà) ; les fils de
+    résolution du processus sont plafonnés (en tout, par domaine enregistrable, par
+    clé d'org et par compte, `quota_dns`), et une résolution au-delà d'un plafond est
+    refusée tout de suite (`OSError`), sans fil. Un même (hôte, port) déjà en cours de résolution est
+    attendu, pas résolu une seconde fois.
+
     Fonction publique et séparée : c'est le point que les épreuves remplacent
     pour éprouver la garde sans dépendre du DNS de la machine qui les joue."""
-    infos = socket.getaddrinfo(hote, port, proto=socket.IPPROTO_TCP)
-    return {info[4][0].split("%", 1)[0] for info in infos}
+    try:
+        return {adresse for _famille, adresse in
+                url_guard.resolve_bounded(hote, port, DELAI_RESOLUTION_S)}
+    except url_guard.PinRefused:
+        # Un plafond de fils atteint : la destination n'a pas été jugée, la résolution
+        # n'a pas eu lieu. Un `OSError`, comme un nom qui ne résout pas : chaque appelant
+        # le traduit déjà (refus précoce, connexion en échec).
+        raise OSError("trop de résolutions DNS en cours ; réessayer") from None
 
 
 def check_url(url: str, *, connector: str, field: str = "base_url",

@@ -200,6 +200,9 @@ def _serveur(monkeypatch, *, kind="delegation", run_du_jeton="r1"):
     monkeypatch.setattr(hooks, "current_token_axes",
                         lambda: {"token_id": 7, "token_kind": kind})
     monkeypatch.setattr(hooks, "current_user_sub_from_token", lambda: "u1")
+    # La clé du quota DNS de l'appel lit l'org en base : hors sujet ici.
+    from oto_mcp import quota_dns
+    monkeypatch.setattr(quota_dns, "cle_de_l_appel", lambda: "u1")
     lectures = []
 
     def lire(sub, token_id):
