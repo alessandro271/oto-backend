@@ -1991,7 +1991,7 @@ def register(mcp: FastMCP) -> None:
           public identifier or provider id (`ACoA…`); a company page = its
           `https://www.linkedin.com/company/…` address or numeric id. Example:
           `text="Merci {{0}} et l'équipe {{1}} !"`, `mentions=["https://www.linkedin.com/in/jdupont/",
-          "https://www.linkedin.com/company/tulina/"]`. Writing "@Jean Dupont" in the
+          "https://www.linkedin.com/company/example/"]`. Writing "@Jean Dupont" in the
           text tags no one: it stays plain text. A mention that cannot be resolved,
           or a `{{i}}` without its entry, is refused and nothing is published.
         - **"react_post"**: reacts to a POST (`post_id`) — `value`: linkedin_like
@@ -2036,8 +2036,8 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             op: see above (default "send").
-            text: send / publish_post / comment_post — the content; `{{i}}` marks
-                where `mentions[i]` goes.
+            text: send / publish_post / repost_post / comment_post — the content;
+                `{{i}}` marks where `mentions[i]` goes.
             chat_id: thread id (send-in-a-thread, update, react_message v2).
             recipient_id: op="send" — recipient's provider id (new thread).
             message_id: op="react_message" — id of the targeted message.
@@ -2045,7 +2045,7 @@ def register(mcp: FastMCP) -> None:
             action: op="update" — the thread action; op="update_member" — the premium
                 action.
             value: op="update" — value of the thread action; op="react_post" — the
-                reaction type (default linkedin_like).
+                reaction type (default LIKE, i.e. linkedin_like).
             post_id: comment_post / react_post / repost_post — the post (id, URN or
                 address).
             message: op="invite" — accompanying note (≤300 characters).
@@ -2062,8 +2062,8 @@ def register(mcp: FastMCP) -> None:
             stage: op="update_member" — recruiter pipeline stage.
             list_id: op="update_member" — target Sales Navigator list (saveLead).
             company_id: op="invite_to_follow_page" — the page's numeric id.
-            mentions: publish_post / comment_post — members or company pages to tag,
-                placed by `{{i}}` in `text` (see above).
+            mentions: publish_post / repost_post / comment_post — members or company
+                pages to tag, placed by `{{i}}` in `text` (see above).
             comment_id: op="comment_post" — reply to this comment instead of
                 commenting the post.
             image: op="comment_post" — one image (https URL or file reference).
