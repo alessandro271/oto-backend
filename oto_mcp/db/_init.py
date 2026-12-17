@@ -14,7 +14,7 @@ import time
 import psycopg
 
 from . import (_prerequis, org_d_inscription, slack_reglage, regions_de_modeles, modeles_eteints, access_shadow, alertes_agents, copilot as copilot_store, doc_archivage, index_concurrent, index_releve, journal_calls, journal_jour, _tenant_primaire, _version_alembic, connector_instances, datastore_ns, journal_revisions, attribution_cellules, regles_de_comptes,
-               credits, embed_file, projects, recipes, revision, runner_fleets, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
+               credits, embed_file, projects, recipes, revision, runner_fleets, runner_hooks, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
 from ._conn import _connect
 from ._ddl_garde import GardeDdl, ddl_a_faire
 from ._schema import _SCHEMA
@@ -692,10 +692,22 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
         conn.execute(runner_triggers.DDL_COLONNE_EFFORT)
     if _colonne_absente(conn, "runner_fleets", runner_fleets.COLONNE_EFFORT):
         conn.execute(runner_fleets.DDL_COLONNE_EFFORT)
+    # La recette d'un agent sans modèle — la même que pose la révision
+    # `20261216_1105_triggers_recette` : ordre indifférent entre elles.
+    if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_RECETTE):
+        conn.execute(runner_triggers.DDL_COLONNE_RECETTE)
+    # Le motif d'un refus de livraison, lu par le propriétaire — la même que pose la
+    # révision `20261216_1105_triggers_recette` : ordre indifférent entre elles.
+    if _colonne_absente(conn, "runner_hook_deliveries", runner_hooks.COLONNE_MOTIF):
+        conn.execute(runner_hooks.DDL_COLONNE_MOTIF)
     # Les webhooks qu'oto a inscrits chez la source d'un agent — la même que pose la
     # révision `0072` : ordre indifférent entre elles.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_HOOK_SOURCES):
         conn.execute(runner_triggers.DDL_COLONNE_HOOK_SOURCES)
+    # La configuration non secrète de la porte d'un webhook — la même que pose la
+    # révision `20261215_1500_hook_auth_config` : ordre indifférent entre elles.
+    if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_HOOK_AUTH_CONFIG):
+        conn.execute(runner_triggers.DDL_COLONNE_HOOK_AUTH_CONFIG)
     # La date du dernier changement d'un agent — la même que pose la révision
     # `20261023_1033_trigger_updated_at` : ordre indifférent entre elles.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_UPDATED_AT):

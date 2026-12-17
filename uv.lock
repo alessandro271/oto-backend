@@ -1304,12 +1304,13 @@ wheels = [
 
 [[package]]
 name = "oto-core"
-version = "1.271.0"
-source = { git = "https://github.com/otomata-tech/oto-core.git?rev=v1.271.0#78e4007750d91de4ead01cf578b9de40634ab08b" }
+version = "1.276.0"
+source = { git = "https://github.com/otomata-tech/oto-core.git?rev=v1.276.0#93e85adacdedd16fabbd2cde486fced55d371e0c" }
 dependencies = [
     { name = "defusedxml" },
     { name = "france-opendata" },
     { name = "jsonschema" },
+    { name = "publicsuffixlist" },
     { name = "pyyaml" },
     { name = "requests" },
 ]
@@ -1392,7 +1393,7 @@ requires-dist = [
     { name = "mcp-types", specifier = ">=2.3.0,<2.4" },
     { name = "nh3", specifier = ">=0.2.17" },
     { name = "openpyxl", specifier = ">=3.1" },
-    { name = "oto-core", extras = ["anonymize", "planity"], git = "https://github.com/otomata-tech/oto-core.git?rev=v1.271.0" },
+    { name = "oto-core", extras = ["anonymize", "planity"], git = "https://github.com/otomata-tech/oto-core.git?rev=v1.276.0" },
     { name = "packaging", specifier = ">=23" },
     { name = "patchright", specifier = ">=0.1.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
@@ -1577,6 +1578,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/90/82/7a23d26039827ecd4ebe93905651029ddd307c5182ad59296dfb6f67b528/psycopg_pool-3.3.1.tar.gz", hash = "sha256:b10b10b7a175d5cc1592147dc5b7eec8a9e0834eb3ed2c4a92c858e2f51eb63c", size = 31661, upload-time = "2026-05-01T23:31:59.809Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/37/ed/89c2c620af0e1660354cd8aabf9f5b21f911597ce22acb37c805d6c86bc8/psycopg_pool-3.3.1-py3-none-any.whl", hash = "sha256:2af5b432941c4c9ad5c87b3fa410aec910ec8f7c122855897983a06c45f2e4b5", size = 40023, upload-time = "2026-05-01T23:31:53.136Z" },
+]
+
+[[package]]
+name = "publicsuffixlist"
+version = "1.1.2.20261214"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/57/e4415599f94b0c753ebf27e5c37b7c49ec5f6f164352e8f377babc622f18/publicsuffixlist-1.1.2.20261214.tar.gz", hash = "sha256:8bfc4e85868b943f532436fbcd75001c4814d3c05392222a25c18f0a118a28c6", size = 110799, upload-time = "2026-12-14T18:57:58.088Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/af/df/9373e22948a608e82cf5b527173480e1b88b2976519ae03a4c7e005aa258/publicsuffixlist-1.1.2.20261214-py3-none-any.whl", hash = "sha256:92455761f1b7acf1eef6aed9403b97285c5f27f0dba678fa0caf18aad2ab4ca7", size = 113643, upload-time = "2026-12-14T18:57:56.849Z" },
 ]
 
 [[package]]

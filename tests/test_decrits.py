@@ -266,6 +266,10 @@ def test_a_sensitive_function_without_effect_is_refused_at_mount():
 @pytest.mark.parametrize("mutate, raison", [
     (lambda d: d["functions"][0].update({"async": {"collect": "get_thing"}}), "function get_account: async"),
     (lambda d: d["functions"][0].update({"checks": []}), "function get_account: checks"),
+    # The reader notes one settled quantity per call: a cost in several units would raise after the vendor billed it.
+    (lambda d: d["functions"][0].update({"cost": {"per": "request", "units": [
+        {"unit": "input_tokens", "worst": 1000}, {"unit": "output_tokens", "worst": 1000}]}}),
+     r"function get_account: a cost in several units \(cost.units\)"),
     (lambda d: d["functions"][0].update({"background": True}),
      "essai.get_account: a background function is not run by the Python engine"),
     (lambda d: d["functions"][0].update({"output": {"file": {"from": "body"}}}), "essai.get_account: a rendered file"),

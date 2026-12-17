@@ -426,7 +426,8 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=LECTURE)
     async def web_read(url: str, browser: bool = False, as_html: bool = False,
                        max_chars: int = _DEFAULT_MAX_CHARS, links: bool = False,
-                       link_contains: Optional[str] = None) -> dict:
+                       link_contains: Optional[str] = None,
+                       start: int = 0) -> dict:
         """Read a PUBLIC web page, escalating until it yields — and always
         saying which path was used.
 
@@ -441,7 +442,7 @@ def register(mcp: FastMCP) -> None:
         `browser=true` the answer stops at ② and tells you what to do.
 
         Returns `{content, title, final_url, hote, chemin, tentatives, cout,
-        truncated}` — `chemin` = which path actually produced the content
+        truncated, total_chars, start, next_start}` — `chemin` = which path actually produced the content
         (`http` | `serper` | `browser`), `tentatives` = every path tried and
         why it moved on, `cout` = what the read cost (serper credits, browser
         session). A skipped path (no serper key, Browserbase not configured)
@@ -464,6 +465,12 @@ def register(mcp: FastMCP) -> None:
             as_html: True = raw HTML/DOM instead of readable text (①/③ only —
                 ② returns markdown).
             max_chars: cap on returned content (truncation is flagged).
+            start: character position where the returned window begins in
+                the page text (default 0). When `truncated` is true, call again
+                with `start=next_start` to read the rest — `total_chars` is the
+                page's full length. Each call re-fetches the page (and pays its
+                tier again): if the page changed between calls, positions may
+                drift and pieces may overlap or skip text.
             links: True = also return the page's links, `links: [{href, text}]`
                 (absolute, deduplicated, at most 500; `links_total` and
                 `links_truncated` say if more exist) — the readable text
@@ -479,6 +486,7 @@ def register(mcp: FastMCP) -> None:
         url_perimeter.refuse_if_excluded(url, per)
 
         cap = max(1, int(max_chars))
+        debut = max(0, int(start))
         avec_liens = bool(links or link_contains)
         tentatives: list = []
         cout = {"serper_credits": 0, "browser_session": False}
@@ -508,8 +516,12 @@ def register(mcp: FastMCP) -> None:
             url_perimeter.refuse_if_excluded(final_url, per)
             servi = urlsplit(final_url).hostname if final_url else None
             conforme = _meme_site(demande, servi) if servi else None
-            out = {"chemin": chemin, "content": content[:cap],
-                   "truncated": len(content) > cap, "title": title,
+            fin = debut + cap
+            out = {"chemin": chemin, "content": content[debut:fin],
+                   "truncated": len(content) > fin, "total_chars": len(content),
+                   "start": debut,
+                   "next_start": fin if len(content) > fin else None,
+                   "title": title,
                    "final_url": final_url,
                    "hote": {"demande": demande, "servi": servi,
                             "conforme": conforme},

@@ -23,7 +23,7 @@ import requests
 from fastmcp import FastMCP
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, credentials_store, session_org
+from .. import access, credentials_store, quota_dns, session_org
 from ..access import CredentialUnavailable
 from ..connectors import verify as connector_verify
 from ..mcp_errors import McpError
@@ -356,7 +356,7 @@ def register(mcp: FastMCP) -> None:
         panne: Optional[Exception] = None
         try:
             with ThreadPoolExecutor(max_workers=fil) as ex:
-                futurs = [ex.submit(_une, i, cle, state)
+                futurs = [ex.submit(quota_dns.dans_le_contexte(_une), i, cle, state)
                           for i, (cle, state) in enumerate(paires)]
                 for f in as_completed(futurs):
                     try:
@@ -462,6 +462,9 @@ def register(mcp: FastMCP) -> None:
         Args:
             datastore: the table number (ns_id) or `slot:<name>`.
             questions: the rubric, same shape and rules as `jev_ask`; `criteria` required.
+                `type` is one of `choice` (one of its criteria → text/enum column),
+                `score` (ordered levels → number column) or `noul` (yes/no as a 0-1
+                probability → NUMBER column).
             state_fields: columns to send, each a name or `{name: max_chars}`.
             output: `{question: column}`; choice → text/enum, score and noul → number.
                 Missing columns are created.
@@ -751,7 +754,7 @@ def qualifier(plan: Plan, *, cursor: Optional[str], limite: int, fenetre_s: floa
             client = client_partage(units=len(envoi))
             # Workers only make the HTTP call; reads and writes stay on this thread.
             with ThreadPoolExecutor(max_workers=plan.fil) as ex:
-                futurs = {ex.submit(_decide, st): (rid, rev)
+                futurs = {ex.submit(quota_dns.dans_le_contexte(_decide), st): (rid, rev)
                           for rid, rev, st in envoi}
                 for f in as_completed(futurs):
                     rid, rev = futurs[f]

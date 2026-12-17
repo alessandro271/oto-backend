@@ -35,6 +35,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access, output_projection
 from ..connectors import verify as connector_verify
+from . import leexi_transcript
 
 
 def _bad(msg: str) -> McpError:
@@ -70,6 +71,30 @@ def _slim_calls(payload: Any, fields: Optional[list]) -> Any:
     if notice is None and vue == rows:
         return payload
     return output_projection.with_notice({**payload, "data": vue}, notice, "projection")
+
+
+# `op='get'` serves `simple_transcript` (paragraphs) AND `transcript` (every WORD with its
+# timestamps): the word level is several times heavier than the paragraphs — a one-hour
+# call came back as one line of 63k-130k chars that a client could not read back
+# (signals #2435, #2445-#2447). Dropped by default, opt-in `with_word_transcript`.
+_HINT_MOTS = ("Word-level `transcript` (per-word timestamps) omitted; the paragraph "
+              "transcript is `simple_transcript`. `with_word_transcript=True` returns it.")
+
+
+def _sans_transcript_mots(payload: Any) -> Any:
+    """`op='get'` without the word-level `transcript` (flat call or `{"data": {...}}`).
+
+    Dropped ONLY when a non-empty `simple_transcript` carries the text: a call whose
+    paragraphs are missing or empty keeps its word-level transcript, the only text left."""
+    if not isinstance(payload, dict):
+        return payload
+    appel = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if "transcript" not in appel or not appel.get("simple_transcript"):
+        return payload
+    allege = {k: v for k, v in appel.items() if k != "transcript"}
+    out = {**payload, "data": allege} if appel is not payload else allege
+    return output_projection.with_notice(
+        out, {"omitted": ["transcript"], "hint": _HINT_MOTS}, "projection")
 
 
 def _upstream_message(e) -> str:
@@ -162,7 +187,7 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def leexi_calls(
-        op: Literal["search", "get", "create", "presign"] = "search",
+        op: Literal["search", "get", "transcript", "create", "presign"] = "search",
         call_uuid: Optional[str] = None,
         owner_uuid: Optional[list[str]] = None,
         participating_user_uuid: Optional[list[str]] = None,
@@ -173,15 +198,21 @@ def register(mcp: FastMCP) -> None:
         date_filter: Optional[str] = None,
         order: Optional[str] = None,
         with_transcript: bool = False,
+        with_word_transcript: bool = False,
         fields: Optional[dict | list[str]] = None,
         extension: Optional[str] = None,
         page: Optional[int] = None,
         items: int = 10,
+        start: int = 0,
+        offset: int = 0,
+        max_chars: int = leexi_transcript.MAX_CHARS_DEFAULT,
     ) -> Any:
         """Leexi — recorded calls and meetings, and their transcripts.
 
         This is where you find what was SAID: `op='get'` returns the call with
-        its topics and transcript (paragraph- and word-level), whereas
+        its topics and paragraph transcript (`simple_transcript`; the word-level
+        `transcript` only with `with_word_transcript=True`, or when the
+        paragraphs are missing), whereas
         `op='search'` returns a light view: the heavy columns (`prompts`,
         `chapters`, `tasks`, `mentioned_tasks`, `scorecards`, `feedbacks`) come
         back as their size (`<key>_length`), named in `projection.omitted`.
@@ -192,7 +223,11 @@ def register(mcp: FastMCP) -> None:
           owner, participant, customer email or phone, and date window.
           ⚠️ An empty list may simply mean the key has no access
           to any call: the scope is set on the Leexi side.
-        - `get` — one call WITH its transcript (`call_uuid`).
+        - `get` — one call WITH its transcript (`call_uuid`), in one result:
+          too big past ~30 min of call, use `transcript`.
+        - `transcript` — a call's paragraph transcript in pages of whole
+          paragraphs (`start` = paragraph index). Read pages until
+          `next_start` is null; never treat an unread page as having no content.
         - `create` — registers an imported call (`fields`). Requires that the
           file has already been uploaded via `op='presign'`; creation is
           asynchronous and the summary only arrives several minutes later.
@@ -203,8 +238,8 @@ def register(mcp: FastMCP) -> None:
         outside the key's scope answers 404, on purpose.
 
         Args:
-            op: search | get | create | presign.
-            call_uuid: op='get' — the call to read.
+            op: search | get | transcript | create | presign.
+            call_uuid: op='get'/'transcript' — the call to read.
             owner_uuid: op='search' — filter by owner(s).
             participating_user_uuid: op='search' — filter by participant(s).
             customer_email_address: op='search' — filter by customer email(s).
@@ -215,6 +250,10 @@ def register(mcp: FastMCP) -> None:
             order: op='search' — sort, e.g. 'performed_at desc'.
             with_transcript: op='search' — attaches the paragraph transcript
                 (`simple_transcript`, served whole: heavy response).
+            with_word_transcript: op='get' — also return the word-level
+                `transcript` (per-word timestamps; several times heavier, same
+                text as `simple_transcript`). Off by default; kept anyway
+                when `simple_transcript` is missing or empty.
             fields: op='search' — a LIST of keys kept on each call (`uuid`
                 always kept), `["*"]` for every column. op='create' — the call
                 body, an OBJECT (direction, external_id, performed_at,
@@ -222,6 +261,12 @@ def register(mcp: FastMCP) -> None:
             extension: op='presign' — file extension, e.g. 'mp3'.
             page: page number.
             items: rows per page (1-100, default 10).
+            start: op='transcript' — first paragraph of the page (0 = the
+                beginning); then pass each page's `next_start`, until it is null.
+            offset: op='transcript' — only to resume a cut paragraph: the
+                page's `next_offset`, passed with `start=next_start`.
+            max_chars: op='transcript' — page size in characters (1000-35000,
+                default 25000).
         """
         if op == "search" and fields is not None and not (
                 isinstance(fields, list) and fields):
@@ -229,7 +274,7 @@ def register(mcp: FastMCP) -> None:
                        'or `["*"]` for every column (omit it for the light view).')
         if op == "create" and fields is not None and not isinstance(fields, dict):
             raise _bad("op='create': `fields` is the call body, an object.")
-        if op in ("get", "presign") and fields is not None:
+        if op in ("get", "transcript", "presign") and fields is not None:
             raise _bad(f"op='{op}' does not use `fields`.")
         if op == "search":
             return _slim_calls(_run(lambda: _client().list_calls(
@@ -242,14 +287,23 @@ def register(mcp: FastMCP) -> None:
                 with_simple_transcript=with_transcript or None)), fields)
         if op == "get":
             _need(call_uuid, "call_uuid", op)
-            return _run(lambda: _client().get_call(call_uuid))
+            appel = _run(lambda: _client().get_call(call_uuid))
+            return appel if with_word_transcript else _sans_transcript_mots(appel)
+        if op == "transcript":
+            _need(call_uuid, "call_uuid", op)
+            _run(lambda: leexi_transcript.check_args(start, offset, max_chars))
+            appel = _run(lambda: _client().get_call(call_uuid))
+            return _run(lambda: leexi_transcript.page(
+                appel, call_uuid=call_uuid, start=start, offset=offset,
+                max_chars=max_chars))
         if op == "create":
             _need(fields, "fields", op)
             return _run(lambda: _client().create_call(fields))
         if op == "presign":
             _need(extension, "extension", op)
             return _run(lambda: _client().presign_recording_url(extension))
-        raise _bad(f"`op` invalid: {op!r} (expected: search | get | create | presign).")
+        raise _bad(f"`op` invalid: {op!r} "
+                   "(expected: search | get | transcript | create | presign).")
 
     # --- notes ---------------------------------------------------------------
 

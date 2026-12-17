@@ -63,6 +63,21 @@ dependencies = [
     # branche : on n'écrit pas dans le dépôt d'autrui (l'API Contents rend 404 dessus).
     # Le mainteneur bump ici, puis `update-branch` la PR. L'atomicité du revert cède
     # devant ça. Cf. docs/contributions-forks.md (amendement du 2026-09-01).
+    # v1.276.0 = url_guard : `resolve_bounded` (façade publique de la résolution bornée, lue par
+    # `egress.resolved_addresses` au lieu de `_resolve_within`) et quota de résolutions par compte
+    # (`resolution_scope(..., account=)`, 32 places par compte), posé ici par `quota_dns` là où le sub est connu.
+    # v1.275.0 = url_guard : plafond global des résolutions porté de 64 à 256 (avec 16 par org, 4 orgs ne remplissent
+    # plus tout), place tenue dès l'acquisition ; `output.file from: text` et brevo 2.1.0 (sans effet ici : l'outil
+    # brevo de ce dépôt est écrit à la main).
+    # v1.274.0 = url_guard : quota de résolutions DNS par org (`resolution_scope`, 16 places par clé), posé ici autour
+    # de chaque exécution qui connaît son org ; refus au plafond journalisés hors du verrou, regroupés.
+    # v1.273.0 = supabase `run_query` (lib seule : pas d'outil servi ici ; erreurs Supabase en `UpstreamHTTPError`
+    # avec le corps borné, `project_ref` vérifié avant envoi), zohoanalytics 1.0.1 (libellés de connexion), url_guard :
+    # fils de résolution plafonnés (global et par domaine enregistrable, dépendance `publicsuffixlist`).
+    # v1.272.0 = transport épinglé de la lib (url_guard : session fournie admise si son adaptateur porte
+    # `guarded_transport`, d'où le marqueur sur `egress_transport.AdaptateurEpingle`) ; threecx 2.0.0, lemlist 2.0.0
+    # (appels, transcription par `call_id`), slack/slack_user 2.0.0 (accès OAuth de l'hôte oto 2 ; la carte
+    # `slack` d'ici, écrite à la main, ne change pas), twilio, emailbison, zohoanalytics, coûts apollo/pappers
     # v1.271.0 = 403 Google nommés par la raison (slides, docs, drive, calendar, sheets), refus .pptx
     # v1.270.0 = google_slides 1.0.0 (connectors #371) : lire et modifier une présentation Google Slides sur
     # place, en `oauth2_user`, servi ici par le lecteur générique sur la carte `drive` (`providers/google_slides.py`).
@@ -660,7 +675,7 @@ dependencies = [
     # antérieur, pip ignore un extra inconnu (avec un avertissement) — le
     # connecteur marcherait par accident, en tirant les deux libs du socle. Cette
     # ligne et ce tag se déplacent donc ENSEMBLE.
-    "oto-core[anonymize,planity] @ git+https://github.com/otomata-tech/oto-core.git@v1.271.0",
+    "oto-core[anonymize,planity] @ git+https://github.com/otomata-tech/oto-core.git@v1.276.0",
     # Patchright = client CDP qui pilote le Chrome HÉBERGÉ Browserbase (connect_over_cdp)
     # pour les connecteurs d'API privée cookie-bound (tools/brevo.py, tools/crunchbase.py).
     # AUCUN browser local sur la box (connect_over_cdp ne lance rien → pas de binaire Chrome

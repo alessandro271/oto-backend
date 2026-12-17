@@ -85,8 +85,8 @@ règle :
 
 | Entrée | Réglage d'instance | Trace (`tool_calls.args`) | Revue |
 | --- | --- | --- | --- |
-| Tableau désigné par son NOM (§ ci-dessous) | `OTO_MCP_COMPAT_TABLEAU_PAR_NOM` | `ref_kind = 'name'` | 14/12/2026 (#1296) |
 | Renommages de vocabulaire (outils, chemins REST en 308, valeurs) | — (toujours servis) | `deprecated_name`, `deprecated_value`, ligne de chaque 308 | `REVUE*` |
+| Rattachement Unipile d'un compte neuf sans preuve, refusé `proof_required` (#1948, `compat-surfaces-servies.md`) | — (jamais : l'ancienne conduite est la faille) | — | — |
 
 Les renommages qui suivent sont antérieurs à cette règle. Depuis la décision du
 23/11/2026, ils ne servent plus de date de retrait non plus : §La règle du retrait
@@ -253,21 +253,18 @@ Les vitrines anonymes `/api/guide-library[/{slug}]` (marché) et `/api/guides/li
 qui n'y menaient plus que vers un 404 (otomata-tech/oto#84). La face authentifiée
 `/api/me/guide-library` reste.
 
-### Une adresse : le NOM d'un tableau (lot 0 du retrait, 29/09/2026) — RETIRÉ du métier, TAMPON par instance
+### Une adresse : le NOM d'un tableau (lot 0 du retrait, 29/09/2026) — RETIRÉ, tampon compris
 
 ⚠️ **Retiré du code métier** : un nom de tableau y est refusé, sans repli, sur toutes les
 faces (`400 datastore_by_name`, `datastore/errors.TableauParNom`, #1786). C'est ce qui est
 servi par défaut.
 
-**Tampon depuis le 23/11/2026** : une instance dont des consommateurs désignent encore un
-tableau par son nom allume `OTO_MCP_COMPAT_TABLEAU_PAR_NOM`. Le nom est alors traduit en
-numéro au bord (MCP, REST, portée d'un jeton), avec la résolution d'avant le retrait, et
-chaque désignation laisse `args.ref_kind = 'name'` au journal. Un nom qui ne désigne rien
-reste refusé comme introuvable. La réponse MCP le signale comme accepté et déprécié, avec
-le numéro à passer. La description des outils ne documente que le numéro. Revue le
-14/12/2026 (#1296) : l'entrée part quand le compteur est à zéro chez toutes les instances
-qui l'ont allumée. Détails, lieux couverts et requête :
-`docs/compat-surfaces-servies.md` §Les entrées. Ce qui suit est l'histoire.
+**Tampon du 23/11 au 15/12/2026, RETIRÉ** (#1296) : une instance pouvait allumer un
+réglage qui traduisait le nom en numéro au bord. À la revue, le journal ne comptait sur
+14 jours qu'un appel par nom, refusé, et aucun appel traduit. Le réglage, la traduction
+et ses bords sont retirés : un nom est refusé partout, et le refus dit de passer le
+numéro que rend `data_list_datastores`. `docs/compat-surfaces-servies.md` §Les entrées.
+Ce qui suit est l'histoire.
 
 **Sa propre date : un nom de tableau est refusé à partir du 08/11/2026**
 (`deprecations.RETRAIT_NOM_DE_TABLEAU` = `RETRAIT_DATASTORE`, décision d'Alexis : un seul

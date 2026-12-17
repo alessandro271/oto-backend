@@ -34,7 +34,7 @@ Chaque entrée du tampon porte quatre choses, sans exception :
 
 | | |
 | --- | --- |
-| **Un réglage d'instance, éteint par défaut** | `OTO_MCP_COMPAT_<ENTRÉE>`, déclaré dans `env_inventory.py`. Éteint, le refus du métier est servi tel quel. Allumé, l'ancienne forme est traduite. Une valeur illisible refuse le démarrage (`deprecations.verifier_reglages`). |
+| **Un réglage d'instance, éteint par défaut** | `OTO_MCP_COMPAT_<ENTRÉE>`, déclaré dans `env_inventory.py`. Éteint, le refus du métier est servi tel quel. Allumé, l'ancienne forme est traduite. Une valeur illisible refuse le démarrage (une vérification appelée par `server.main`). |
 | **Une trace par appel** | Une clé dans les `args` de la ligne du journal `tool_calls`, jamais la valeur reçue. Elle se pose sur la face MCP (relevé de l'appel) comme sur la face REST (ligne de route), sur un appel traduit comme sur un appel refusé. |
 | **Un critère de retrait** | Le compteur à **zéro** chez **toutes** les instances qui ont allumé le réglage (règle du 25/09/2026, #966). Mesuré, jamais supposé. |
 | **Une date de REVUE** | Une constante du module, et une issue `[AAAA-MM-JJ]` (label `échéance`). C'est le jour où l'on va lire le compteur. Elle ne change **rien** au comportement servi : ce n'est jamais une date couperet. |
@@ -65,13 +65,15 @@ deprecated: pass … »), jamais la recommander.
 1. Le métier passe à la forme d'aujourd'hui, avec son refus nommé.
 2. Dans `deprecations.py`, une section :
    - le réglage (`ENV_COMPAT_…`, lu par `interrupteurs.oui_non`, avec le nom littéral
-     dans `os.environ.get("…")` pour que l'inventaire le voie) et sa vérification dans
-     `verifier_reglages` ;
+     dans `os.environ.get("…")` pour que l'inventaire le voie) et sa vérification au
+     démarrage, appelée par `server.main` ;
    - la date de revue (`REVUE_COMPAT_…`) ;
-   - la traduction, une seule fonction, appelée par les bords existants
-     (`middleware/compat.CompatMiddleware`, `tools/meta.executer_cible`,
-     `capabilities/_rest_adapter`, et `api/base._authenticate` si la forme touche au
-     chemin) ;
+   - la traduction, une seule fonction, appelée par les bords qu'elle touche : un
+     middleware MCP (`server._build_mcp`, sous le journal des appels),
+     `tools/meta.executer_cible` (appel relayé), `capabilities/_rest_adapter`, et
+     `api/base._authenticate` si la forme touche au chemin. Aucun bord n'existe
+     aujourd'hui : le dernier tampon (tableau désigné par son nom) est retiré, et
+     l'historique git de son retrait (#1296) en garde la forme ;
    - la trace : une clé de `args` (ajoutée à `server._TRACED_ARGS` si elle passe par
      le relevé MCP), et la requête qui la compte.
 3. La variable dans `env_inventory.py` (classe `REGLAGE`, défaut `"0"`), puis
@@ -95,41 +97,16 @@ requête de l'entrée sur sa base (lecture seule, `statement_timeout`).
 
 ## Les entrées
 
-### Tableau désigné par son NOM (`OTO_MCP_COMPAT_TABLEAU_PAR_NOM`)
+### Tableau désigné par son NOM — RETIRÉ le 15/12/2026 (#1296)
 
-- **Changement** : #1786. Un tableau se désigne par son numéro (`ns_id`) ou
-  `slot:<nom>`, et un nom est refusé (`400 datastore_by_name`).
-- **Traduction** : `deprecations.traduire_arguments` / `traduire_tableau`. La
-  résolution est celle d'avant #1786 (`db.resolve_datastore_ns` dans la portée active
-  : perso, orgs, équipes, partages). Le métier reçoit ensuite le numéro et applique
-  toutes ses gardes (écriture, vue bornée, projet partagé). Un nom qui ne désigne
-  rien est refusé comme **introuvable** (`datastore_not_found`). Les lieux couverts
-  sont ceux que #1786 a fermés : l'argument `datastore` de tout outil et de toute
-  route `/api/datastores/{datastore}/…`, sauf la création d'un tableau ;
-  `oto_project op=link|unlink` (`target_ref` d'un tableau) ; `oto_fleet op=create`
-  (`namespace`) ; `oto_upload_url` / `oto_import` ; le manifeste d'app
-  (`tables.*.table`) ; la portée d'un jeton émis par `me.token.create` (et son
-  plafond d'émetteur) ; le tableau du chemin jugé sur la portée d'un jeton porté.
-- **Trace** : `args.ref_kind = 'name'` (#1802). Traduit : `ok = true`. Refusé :
-  `error` ou `result_shape = refused(datastore_by_name)`.
-- **Requête** : `index_releve.MESURE_TABLEAU_PAR_NOM`, servie par l'index partiel
-  `idx_tool_calls_ref_nom`, compte par face, org, compte et jeton. Ajouter
-  `tool` et `ok` pour l'outil et l'issue :
-
-  ```sql
-  SET statement_timeout = '15s';
-  SELECT kind AS face, tool, org_id, sub, token_kind, token_id, ok,
-         count(*) AS appels, min(created_at) AS premier, max(created_at) AS dernier
-    FROM tool_calls
-   WHERE args->>'ref_kind' = 'name'
-     AND created_at >= now() - interval '30 days'
-   GROUP BY 1, 2, 3, 4, 5, 6, 7
-   ORDER BY appels DESC;
-  ```
-- **Date de revue** : 14/12/2026 (`REVUE_COMPAT_TABLEAU_PAR_NOM`, issue #1296).
-- **Non couvert** : le jeton émis par un admin plateforme pour un autre compte
-  (`platform.token.create`), dont la portée se résout chez la cible. Il reste refusé
-  par nom.
+Le tampon (#1932) traduisait au bord un nom de tableau en numéro sur les instances qui
+l'allumaient. À la revue du 14/12/2026, le compteur (`args.ref_kind = 'name'`) ne
+montrait sur 14 jours qu'un appel, refusé, et aucun appel traduit : l'entrée est
+retirée, avec son réglage d'instance, ses bords (middleware MCP, `oto_call`, adaptateur
+REST, jeton porté) et sa traduction. Un nom est refusé partout (`400
+datastore_by_name`, `datastore.errors.refus_tableau_par_nom`), avec le geste qui aboutit
+: passer le numéro (`ns_id`) que rend `data_list_datastores`, ou `slot:<nom>`. La trace
+`ref_kind` reste : elle compte ces refus (`docs/datastore.md`).
 
 ### Renommages de vocabulaire : anciens noms d'outils, chemins REST, valeurs
 
@@ -169,3 +146,24 @@ lot D) — suivent la même règle (décision du
   `resource_type` d'hier) est retiré le 23/11/2026 sans nouvelle date, les mesures étant
   à zéro sur toutes les instances — l'avis déjà servi valait préavis (décision du
   23/11/2026).
+
+### Rattachement Unipile d'un compte neuf sans preuve (`proof_required`) — aucun réglage
+
+- **Changement** : #1948. La réconciliation Unipile (`POST /api/me/unipile/reconcile`,
+  `GET /api/me/unipile`, `linkedin_unipile_account(op="status")`) ne rattache plus un
+  candidat unique sans preuve. Un compte neuf ne se lie que sur l'`account_id` de la page
+  de retour, ou sur une ligne morte du compte qui le réclame (reconnexion). Sinon,
+  `bound: false`, `reason: proof_required`, rien n'est écrit et la demande reste. La forme
+  de la réponse ne change pas : seule une valeur de `reason` s'ajoute.
+- **Pas d'entrée au tampon, et il n'y en aura pas.** L'ancienne conduite *est* la faille :
+  la demande en attente dit qui a **demandé** le lien, jamais qui l'a **parcouru**. Un
+  lien transféré, parcouru par un tiers avec **son** compte de messagerie, rattachait ce
+  compte à l'auteur du lien (même classe que celle fermée pour OAuth par #1900/#1914). Un
+  réglage qui rallumerait l'ancienne conduite rouvrirait la faille sur l'instance qui
+  l'allume : comme les retraits immédiats des envois (`docs/alias-deprecies.md`, retraits
+  « pour la sécurité »), le refus est servi partout, sans traduction ni date de revue.
+- **Ce que doit faire un consommateur** : relire l'`account_id` de l'adresse de retour
+  (`?unipile=connected&account_id=…`) et le repasser à la réconciliation. Un front qui ne
+  le relit pas ne lie plus aucun compte neuf : il se met à jour **avant** la mise en ligne
+  de ce changement. Un agent demande l'`account_id` à la personne
+  (`linkedin_unipile_account(op="status", account_id=…)`).

@@ -630,3 +630,27 @@ def test_une_panne_de_l_analyseur_de_liens_remonte(monkeypatch):
     monkeypatch.setattr(W._LinkExtractor, "feed", _casse)
     with pytest.raises(RuntimeError):
         W.extract_links(_HTML_LIENS, "https://www.acme.fr/fr/clients")
+
+
+# ── start : la suite d'une page plus longue que max_chars (#2435) ───────────
+
+def test_start_sert_la_suite_et_dit_ou_reprendre(monkeypatch):
+    lire = _web_read(monkeypatch,
+                     fetch={"ok": True, "status": 200, "html": _HTML_OK,
+                            "final_url": "https://acme.fr", "verdict": "lu"})
+    entier = lire(url="https://acme.fr", max_chars=100_000)
+    texte, total = entier["content"], entier["total_chars"]
+    assert total == len(texte) and entier["truncated"] is False
+    assert entier["next_start"] is None and entier["start"] == 0
+
+    morceaux, offset = [], 0
+    while offset is not None:
+        out = lire(url="https://acme.fr", max_chars=300, start=offset)
+        assert out["total_chars"] == total and out["start"] == offset
+        morceaux.append(out["content"])
+        assert out["truncated"] is (out["next_start"] is not None)
+        offset = out["next_start"]
+    assert len(morceaux) > 1 and "".join(morceaux) == texte
+
+    au_dela = lire(url="https://acme.fr", max_chars=300, start=total + 10)
+    assert au_dela["content"] == "" and au_dela["truncated"] is False

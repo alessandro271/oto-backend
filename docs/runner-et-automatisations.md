@@ -1315,9 +1315,10 @@ le connecteur déclare `platform` dans ses `auth_modes` et une clé **fermée**
 (`platform_key_open=False`) — le grant de l'org est le droit, et le retirer coupe
 l'org à la réservation suivante, ses agents compris.
 
-- **L'ordre à la remise** : repli d'abonnement (jamais sur notre clé) → clé de l'org →
-  clé partagée → refus « clés d'org seules » → garde `runner.org_key_required` → le
-  comportement d'avant. La résolution est la cascade ordinaire, au nom du demandeur et
+- **L'ordre à la remise** : repli d'abonnement (sur la clé de l'org, jamais sur notre
+  clé ; ou, payeur `cle_plateforme` stampé, sur la clé partagée refacturée, sinon
+  défait — `docs/repli-cle-plateforme.md`) → clé de l'org → clé partagée → refus « clés
+  d'org seules » → garde `runner.org_key_required` → le comportement d'avant. La résolution est la cascade ordinaire, au nom du demandeur et
   dans l'org du travail (`_cle_exigee.cle_partagee`), et seuls les rangs `tenant` et
   `platform` y comptent.
 - **Refacturée, ou pas** (20/10/2026) : seule la clé de la plateforme ou du tenant
@@ -1733,10 +1734,11 @@ préréglage de webhook.
 - **Ajouter une source** qui suit un schéma existant = une entrée dans
   `PREREGLAGES` + son banc (le vecteur publié par la source quand elle en a un).
   `test_l_API_de_pose_sert_EXACTEMENT_le_registre` garde la pose et le registre
-  alignés. Une source qui signe le corps brut dans UN en-tête, sans préfixe, est un
-  préréglage `hmac_body` de plus (paramètres, pas de code). Un **nouveau schéma**
-  (horodatage signé avec le corps à la Stripe/Slack, préfixe `sha256=` à la GitHub,
-  poignée de main de vérification) reste du code — une fois par schéma, pas par source.
+  alignés. Depuis le 15/12/2026, une source qui SIGNE en HMAC — préfixe, horodatage
+  signé, paires `t=…,v1=…` compris — n'est plus du code du tout : c'est le schéma
+  `hmac` (section suivante), un préréglage de données ou les paramètres de l'agent.
+  Reste du code : une **poignée de main** qui exige une réponse calculée (le
+  `url_verification` de Slack, le CRC de certaines plateformes) — une fois par forme.
 - ⚠️ **Base partagée, fenêtre de déploiement** : l'ancien code ne connaît pas
   `lemlist` ni `none` (ni, au renommage du 20/10, `body_secret`). Il les traite en **fermé** — son porteur filtre `bearer`, sa
   signature filtre `standard_webhooks` : 404, rien n'enfile. Une ligne posée
@@ -1747,6 +1749,93 @@ préréglage de webhook.
   (`oto_trigger op=get`), son `rotate_address` la renouvelle par un outil. ⚠️ **Ne
   poser aucun `none` avant que la prod porte ce lot**, et renouveler l'adresse
   (`hook_auth=none` redemandé) de tout agent posé pendant la fenêtre.
+
+#### Toute source, sans code : la porte DÉCRITE par des paramètres (15/12/2026)
+
+Le registre des préréglages passait déjà par une donnée par source, mais chaque forme
+de signature nouvelle (préfixe `sha256=`, horodatage signé, `t=…,v1=…`) restait du
+code. Une source se branche désormais **sans une ligne de code** : la porte d'un agent
+est décrite par des PARAMÈTRES, posés par son propriétaire (ou un admin) sur la même
+capacité REST `runner.trigger.hook_auth`, et rangés — non secrets — dans
+`runner_triggers.hook_auth_config` (`{params, setup_until}`, JSONB ; révision
+`20261215_1500_hook_auth_config` + démarrage). Trois modes neufs :
+
+| `hook_auth` | la preuve | le secret |
+|---|---|---|
+| `hmac` (+ `github`, `stripe`, `slack_signature`, `shopify`) | un HMAC décrit par `signature_hmac.ParametresHmac` | celui que la SOURCE affiche, collé (`signing_secret`), chiffré comme `standard_webhooks` |
+| `static_header` | NOTRE `otoh_` dans un en-tête que l'agent nomme (`{"header": "x-api-key"}`, défaut `x-webhook-token`) | frappé par nous, haché, rendu une fois (comme `bearer`) |
+| `query_token` | NOTRE `otoh_` dans `?token=` | idem — **la plus faible** : plafond exigé |
+
+- **`hmac`, le schéma générique** (`oto_mcp/signature_hmac.py`, module pur) :
+  `header`, `algorithm` (`sha256` | `sha1` | `sha512`), `encoding` (`hex` | `base64`),
+  `prefix` (`sha256=`, `v0=`, `v1,`), `header_format` (`plain` : signatures séparées
+  par des espaces ; `key_value` : paires `t=…,v1=…` avec `signature_key` /
+  `timestamp_key`), `signed` dans une liste FERMÉE (`body`, `timestamp.body`,
+  `v0:timestamp:body`, `id.timestamp.body` — pas de langage de gabarit sur des octets
+  hostiles), `timestamp_header` + `timestamp_ms` + `tolerance_s` (300 s par défaut,
+  ≤ 3600), `id_header` (déduplication), `secret_format` (`raw` : les octets UTF-8 du
+  secret, `whsec_` compris pour Stripe ; `whsec_base64` : Standard Webhooks). Une
+  description incohérente est refusée à la pose en disant quoi corriger
+  (`invalid_hook_auth_params`) ; une clé inconnue aussi.
+- **Un fournisseur = une donnée** : `signature_hmac.PRESETS`, chacun avec le lien de sa
+  documentation, et un banc contre un vecteur venu d'AILLEURS (les exemples publiés de
+  GitHub et de Slack ; `openssl` pour Stripe et Shopify) —
+  `tests/test_webhook_hmac_generique.py`. `standard_webhooks` garde son code historique
+  ; les mêmes paramètres le décrivent (`signature_hmac.STANDARD_WEBHOOKS`) et rendent le
+  même verdict sur le même vecteur.
+- **Mêmes gardes que les autres signatures** (`runner_hook._par_hmac`) : l'agent est lu
+  par son id ET un préréglage `hmac` (`trigger_hmac`, garde SQL) ; vérifiée sur les
+  octets reçus, avant le parse ; temps constant, toutes les signatures comparées ; un
+  calcul leurre quand rien ne correspond ; le même 404 pour une signature fausse ;
+  `hook_stale_timestamp` seulement pour une signature VALIDE. Un horodatage déclaré
+  est EXIGÉ.
+- **Rejouable ⇒ plafond** : sans horodatage signé (`github`, `shopify`, un `hmac` qui
+  n'en déclare pas), une livraison capturée garde une signature valide ; `id_header`
+  déduplique mais ne signe rien. `max_per_day` est alors exigé à la pose et ne se
+  retire pas (`runner_hook.exige_un_plafond`, qui lit les paramètres de l'agent), comme
+  pour `minari`. `query_token` aussi : une URL se journalise chez la source et chez
+  tout proxy — le journal d'accès d'uvicorn masque la valeur de `token` par son nom et
+  Sentry ne reçoit pas la query de `/api/hooks/*`, mais ⚠️ le **reverse proxy** garde
+  l'URL entière.
+- **Horodaté sans en-tête d'identifiant ⇒ identifiant lu dans le corps** : `stripe` et
+  `slack_signature` ne posent aucun identifiant de livraison en en-tête ; la
+  déduplication lit celui du corps SIGNÉ, après la preuve (`id` pour Stripe,
+  `event_id` pour Slack : `runner_hook._CHEMINS_ID_HMAC`, porté par `Prereglage.
+  chemin_id` comme pour `minari`). Une livraison déjà acceptée, reçue de nouveau dans
+  la fenêtre d'horodatage, ne refait donc pas de déroulé.
+- **`static_header` / `query_token` portent NOTRE porteur** (`Prereglage.
+  porte_le_porteur`) : haché, comparé dans le WHERE (`trigger_par_secret(…, mode)`),
+  `rotate_secret` marche, l'écran du porteur les sert (`_secret_par_lien.GENRES`). Le
+  bon jeton dans un AUTRE en-tête que celui que l'agent a nommé n'ouvre pas ; le même
+  jeton en `Authorization` non plus (c'est la porte `bearer`). Aucun secret collé
+  (`not_signature_mode`).
+- **La fenêtre d'INSTALLATION** (`setup_window_minutes`, 1–60). Beaucoup de sources
+  envoient un ESSAI dès la création du webhook — AVANT de montrer leur secret — et
+  désactivent le webhook si l'essai est refusé. Pour un préréglage dont le secret vient
+  de la source (`standard_webhooks`, `hmac` et ses préréglages, `minari` :
+  `Prereglage.secret_de_la_source`), la pose admet alors le mode SANS secret et ouvre
+  une fenêtre courte ; elle émet une adresse privée si l'agent n'en a pas. Pendant la
+  fenêtre, et seulement **par l'adresse privée** et **tant qu'aucun secret n'est
+  collé** (quatre gardes dans le WHERE de `trigger_en_installation`, horloge de la
+  base), une livraison qui ne prouve rien d'autre reçoit **200 `setup: true`** et
+  **RIEN n'est enfilé** — jamais un run sur une livraison non vérifiée. Elle est
+  journalisée `setup_ping` : ni acceptée (pas de doublon, pas de plafond consommé) ni
+  refusée. Coller le secret ferme la fenêtre (le WHERE l'ignore, et la pose l'efface) ;
+  OUVRIR une fenêtre efface le secret déjà posé (il la fermerait, ou serait celui d'un
+  autre préréglage).
+  Parcours type : créer l'agent ; poser `hook_auth=standard_webhooks
+  setup_window_minutes=15` ; créer le webhook chez la source avec l'adresse servie
+  (son essai reçoit 200) ; coller le `whsec_…` qu'elle affiche.
+- ⚠️ **Base partagée** : l'ancien code ne connaît aucun des modes neufs ; sa garde SQL
+  filtre par nom, il les traite donc en FERMÉ (404). Et il ignore la colonne.
+- ⚠️ Le corps reste jugé JSON **avant** la preuve (`invalid_json`) : un essai de
+  source en formulaire reçoit 400. Une poignée de main (Slack `url_verification`)
+  n'est pas servie : la signature passe, mais la réponse calculée n'est pas rendue.
+- **Pas de face MCP pour poser la porte** : le mode, les paramètres et la fenêtre
+  passent par la même capacité REST que le secret, qu'une personne règle sur l'écran
+  de l'agent. `oto_trigger` en sert l'ÉTAT (`hook_auth`, `hook_auth_params`,
+  `signing_secret_set`, `setup_window_until`) pour qu'un agent dise à la personne ce
+  qui manque.
 
 #### Brancher une source : le serveur inscrit le webhook lui-même (20/10/2026)
 
@@ -2908,10 +2997,28 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   usage (`limit_utilisation`) dépasse le seuil de CETTE org. La pause est portée par la
   personne : le seuil de 80 % d'une org la met en attente partout, mais une autre org
   qui tolère 95 % a encore de la marge sur ce forfait — elle ne paie pas le repli. Une
-  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Jamais**
-  `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne remplace
-  pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est une
-  absence, et l'org doit la voir.
+  pause écrite sans sa cause (avant la révision `0025`) n'ouvre rien. **Par défaut,
+  jamais** `needs_login`/`disconnected` — se reconnecter est un geste que le repli ne
+  remplace pas —, **jamais** un pool vide : personne ne prête n'est pas une pause, c'est
+  une absence, et l'org doit la voir.
+- **Ou, si l'instance le permet et que l'org l'a choisi, AUSSI un abonnement
+  déconnecté (22/11/2026).** Le réglage d'org `repli_quand` (org_admin, qui et quand),
+  sous le même interrupteur d'instance que le repli sur la clé de plateforme
+  (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, décision du 15/12/2026) : éteint, il n'est ni servi
+  ni lu, et le repli est la règle ci-dessus à l'identique. Allumé : `plafond` (le défaut —
+  la règle ci-dessus) ou `plafond_ou_deconnexion`, qui élargit le SEUL déclencheur, ni la
+  porte (`repli_api`) ni le payeur ni les bornes : l'abonnement du demandeur ouvert dans
+  l'org, `needs_login` ou `disconnected` (sandbox posé, depuis dix minutes au moins,
+  `DECONNEXION_TENUE_S`) ; en pool, chaque prêteur vivant en pause pour l'org OU
+  déconnecté (un pool mélangé se replie) ; sans mode réglé, le pool d'un demandeur qui
+  n'a pas d'abonnement ouvert ici. Restent en attente : un pool sans prêteur, un
+  demandeur sans abonnement hors de ce cas, un prêteur servable, `repli_api` fermé, une
+  org sans payeur, et un modèle ÉTEINT par l'org (`orgs.disabled_models`, celui du
+  travail ou celui d'arrivée, `_modeles_allumes`). Une déconnexion se stampe
+  (`_plateforme.repli.cause = deconnexion`, `reason = signed_out`). Reconnecté,
+  l'abonnement reprend les travaux suivants ; un travail déjà replié finit sur son
+  payeur. `PUT /api/orgs/{id}/model-subscriptions/{family}/fallback-when`. Révision
+  `20261215_1449_repli_quand`. Détail : `docs/repli-cle-plateforme.md` §Quand se replier.
 - **Qui paie : l'org, sur SA clé déposée, ou personne.** `_cle_ok_pour_repli` exige la
   clé de l'org au coffre — pas le barreau tenant, pas la clé de plateforme, pas la clé
   d'environnement du worker. ⚠️ **Ne pas lire `runner.org_key_required` ici** : ce réglage
@@ -2920,6 +3027,22 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   la première version, corrigé avant mise en service). Le réglage répond à « qui peut
   tourner ? », cette fonction à « qui PAIE ? ». Sans clé d'org : le travail **attend**,
   comme avant — jamais un échec dur.
+- **Ou, sans clé d'org, la clé de PLATEFORME — si l'org l'a dit (19/11/2026).** Une
+  seconde manière, explicite, de dire « je paie » : le réglage d'org
+  `repli_cle_plateforme` (qui, quand), posé par un org_admin, sur une instance qui le
+  permet (`OTO_REPLI_CLE_PLATEFORME_PERMIS`, fermé par défaut). Il choisit le payeur, pas
+  le repli : `repli_api` reste la porte. Une org qui a sa clé paie toujours sur elle. La
+  clé de plateforme est la clé PARTAGÉE accordée à l'org, refacturée tour par tour à ses
+  crédits (`meter_usage`), jamais la clé d'environnement du worker ; sans accord, sans
+  prix du modèle replié au barème, ou pour une org qui règle les crédits de chaque
+  personne, le travail attend. Un repli sur la clé de plateforme s'écrit
+  `_plateforme.repli.payeur = cle_plateforme` (sans ce champ, un repli est payé par la
+  clé de l'org), et la remise sert ce payeur ou défait le repli — jamais rien
+  d'autre. Réglé par `GET|PUT /api/orgs/{id}/model-subscriptions/{family}/platform-key-fallback`,
+  routes montées seulement sur une instance qui le permet (ailleurs, rien de neuf n'est
+  servi). Révision
+  `20261212_1500_repli_plateforme`. Détail, bornes et preuve de facturation :
+  `docs/repli-cle-plateforme.md`.
 - **L'org le CHOISIT** : colonne `org_model_subscription_modes.repli_api`. Sans
   réglage de l'org, c'est le **défaut de l'instance** : `OTO_REPLI_API_PAR_DEFAUT`
   (décision du 08/10/2026), fermé si l'instance ne déclare rien — les clés d'org
@@ -2938,8 +3061,10 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   personnel, le pool de l'org en pool —, comme le chemin abonnement (`_deja_en_vol`).
   Même modèle, même palier : Opus reste Opus.
 - **Le repli se STAMPE, jamais silencieusement** : `payload._plateforme.repli` porte
-  l'avant, l'après, le mode et l'échéance qui l'a déclenché, visible partout où la charge
-  l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au relevé.
+  l'avant, l'après, le mode, sa raison (`reason`, et `cause` pour une déconnexion) et
+  l'échéance qui l'a déclenché (`reset_at`, nulle pour une déconnexion), visible partout
+  où la charge l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au
+  relevé.
 - **Le travail rerouté est un travail `anthropic` ORDINAIRE** : la charge du modèle
   d'arrivée (`runner_models.charge` — `model`, `model_family`, et son `effort` :
   `claude-haiku-4-5` répond 400 sans `effort=none`) est réécrite DANS l'écriture de la
@@ -3958,3 +4083,68 @@ la liste que le travail a reçue plus les manquants : le geste entier, que l'éc
 une personne), et un `error` qui dit à l'agent quoi faire, et seulement cela :
 `run_finish(outcome="blocked")` en les nommant.
 Un nom d'outil construit à l'exécution n'est pas lu : il reste jugé à l'appel.
+
+## Agent-recette — une recette publiée, sans modèle (2026-11-27)
+
+Un déclencheur peut jouer une **recette publiée de son org** au lieu d'une procédure avec
+un modèle : `oto_trigger op=create recipe={slug, version?, params?, datastore?}` (même
+capacité en REST). Tout le reste est celui d'un agent — horaire (`kind=schedule`, `cron`),
+porte (`kind=webhook`), `run_now`, file, livraisons, partage, pause — et rien de ce qui
+suppose un modèle : ni modèle, ni clé, ni abonnement, ni instruction, ni liste d'outils.
+Module : `capabilities/_declencheur_recette.py`.
+
+- **Version épinglée.** La pose épingle la version en service ; une version publiée
+  ensuite ne tourne pas tant qu'on ne ré-épingle pas (`op=update recipe={slug, version}`).
+  Le run tourne sous l'identité du propriétaire (ou de l'appelant de `run_now`), et tout
+  membre peut publier une recette-code : suivre « la dernière » exécuterait le code d'un
+  autre avec ses droits. La lecture sert `recipe_title` et `recipe_latest_version`.
+- **Retouche (revue #2018, 02/12/2026).** `op=update recipe={…}` est PARTIEL : une clé
+  absente garde la valeur posée (`{version: N}` ré-épingle sans repasser le slug), une clé
+  passée à `null` la vide (`datastore: null` — une recette-code seulement). Changer la
+  recette, sa version, ses params ou son tableau est un geste de PROPRIÉTAIRE ou d'admin
+  d'org (`recipe_owner_only` ; l'admin qui retouche l'agent d'un autre est journalisé, et
+  `updated_by` le porte) — la règle de #1499 : le run part sous l'identité du
+  propriétaire. Un éditeur garde la pause, l'horaire, le libellé. Les contrôles de la
+  création sont rejoués : `hook_door_human_only` (webhook, jeton de délégation),
+  `tools_human_only` (outils de la nouvelle recette hors du travail appelant ou de la liste
+  déjà posée), tableau jugé écrivable pour le PROPRIÉTAIRE.
+- **Refus nommés.** `recipe_trigger_field` (un champ d'agent passé : `procedure`, `model`,
+  `input`, `tools`, `max_*`, `payload_mode`/`payload_fields`), `recipe_immutable` (un agent
+  ne devient pas, ni ne cesse d'être, un agent-recette), `unknown_recipe`,
+  `recipe_not_published`, `recipe_version_unknown`, `recipe_missing_params`, refus du
+  tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant).
+- **À l'enfilage** (tick, webhook, `run_now`), la recette épinglée est revérifiée ;
+  indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`, son
+  motif (`code: message`) dans `runner_hook_deliveries.reason`, que le propriétaire lit
+  par `op=deliveries`. Le webhook rend le code NU `trigger_recipe_unavailable` (le
+  motif — slug, params — jamais à la source) ; `run_now` le même code, motif en
+  `details.reason`. Toute erreur imprévue de la vérification devient le refus
+  `recipe_check_failed` : jamais une exception qui sortirait de `_tick` après la
+  consommation de l'échéance. Le
+  tableau se juge à l'exécution. Le corps d'un webhook n'entre pas dans les params (v1).
+- **Charge** (une définition, `_declencheur_recette.charge`) :
+  `{recipe: {slug, version, scope: "org", params, datastore?}, model_family: "recette",
+  tools: ["oto_recipe", …outils cités par la version], label, trigger_id, project_id}`.
+  La famille `recette` (`runner_models.FAMILLE_RECETTE`) route le travail : seul un worker
+  de PLATEFORME qui réserve avec `provider="recette"` le voit (`famille_seule`, refusé à
+  un membre : `recipe_worker_platform_only`) ; aucune clé de modèle n'est remise
+  (`runner_jobs._avec_cle`), le jeton délégué l'est. Un worker d'un autre dépôt ne le
+  voit jamais (clause de famille de `claim_next_job`).
+- **Exécution.** Le worker (`oto-runner`, mode `recette`) appelle `POST /api/me/recipes`
+  `{op: "run", slug, scope: "org", version, params, datastore}` avec le jeton délégué et
+  l'en-tête `X-Oto-Run` du run qu'il a ouvert. Cette route est la seule face REST du jeton
+  délégué en plus du fil (`api.base.ROUTES_DE_LA_DELEGATION`), et elle n'y sert QUE ce
+  corps-là, égal à la charge du travail (`recipes._exiger_la_recette_du_travail`,
+  `delegation_recipe_mismatch` sinon). Un travail recette n'est jamais rejoué.
+- **Report au lieu d'échec (28/11/2026).** Un travail recette n'a qu'une tentative ; un
+  refus AVANT démarrage (429 `sandbox_busy` du bac à sable, plafond de la route lourde) le
+  tuait alors que rien n'avait tourné. Le worker appelle `runner.jobs op=defer`
+  `{job_id, retry_after_seconds, reason}` (worker qui tient le travail, famille `recette`
+  seulement : `defer_recipe_only`) : `pending`, tentative rendue, run détaché (la reprise
+  ouvre un run neuf), échéance reculée de `Retry-After` borné 5–600 s, compte `_reports`
+  dans la charge. Au-delà de `REPORTS_RECETTE_MAX` (30) : `failed`,
+  `recipe_never_started: <raison>`.
+- **Base partagée avec l'ancien code.** La ligne garde `procedure = ''`, `tools = []`,
+  `model = NULL` (servie `procedure: null`) : l'ancien tick et l'ancien webhook la lisent
+  sans modèle et sautent l'occurrence (`refused_no_model`) — jamais un run de modèle.
+  Colonne `runner_triggers.recipe` (révision `20261216_1105_triggers_recette` + démarrage).

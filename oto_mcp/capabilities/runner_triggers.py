@@ -32,12 +32,14 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import (_abonnement, _acces_agent, _cle_exigee, _instruction, _limites_du_run,
-               _modele, _procedure_du_travail, _projet_de_l_agent,
+from . import (_abonnement, _acces_agent, _cle_exigee, _declencheur_recette, _instruction,
+               _limites_du_run,
+               _modele, _porte_du_hook, _procedure_du_travail, _projet_de_l_agent,
                _secret_par_lien, _source_du_hook, runner_jobs)
 from .. import (db, deprecations, org_store, outils_du_travail, ownership,
                 procedure_retiree, roles, runner_hook, runner_models, runner_tick,
-                session_visibility, tool_alias, tool_registry, verrou_org)
+                session_visibility, signature_hmac, tool_alias, tool_registry,
+                verrou_org)
 from ..db import recipes as db_recipes
 from ..recipes import outils_cites
 from ..tools import catalogue as tool_catalogue
@@ -383,6 +385,21 @@ class TriggerInput(BaseModel):
             "still waiting): read `job_status` for what the job became."
         ))
 
+    # Un AGENT-RECETTE (sans modèle) : la recette publiée qu'il joue.
+    recipe: Optional[dict[str, Any]] = Field(default=None, description=(
+        "create/update: makes this a RECIPE agent — it runs a published recipe of the "
+        "org, with NO model, on its schedule (`cron`) or its webhook, or with "
+        "`run_now`: {slug, version?, params?, datastore?}. The version is PINNED (the "
+        "one in service at create; a number re-pins on update): a newer published "
+        "version never runs until re-pinned. With `recipe`, `procedure`, `model`, "
+        "`input`, `tools`, `max_steps`, `max_tokens`, `max_run_seconds`, "
+        "`payload_mode`/`payload_fields` are refused (`recipe_trigger_field`). Set at "
+        "create only: an agent never becomes, or stops being, a recipe agent "
+        "(`recipe_immutable`). The run is the owner's (or, with run_now, the "
+        "caller's): their rights on the table, their connectors. update is partial (an "
+        "omitted key is kept, `datastore: null` clears it) and reserved to the owner or "
+        "an org admin (`recipe_owner_only`)."))
+
 
 class ToolWarning(BaseModel):
     """Un outil déclaré dans `tools` qui pourrait ne pas être joignable au run.
@@ -431,6 +448,14 @@ class Trigger(BaseModel):
     # listes. `null` = hors dossier. Aucune hiérarchie ni règle d'accès.
     folder: Optional[str] = None
     procedure: Optional[str] = None
+    #: Un AGENT-RECETTE : `{slug, version, params, datastore}` (version épinglée).
+    #: `null` = un agent à modèle. `procedure` et `model` sont alors `null`.
+    recipe: Optional[dict] = None
+    #: Agent-recette seulement : le titre de la recette, et la version PUBLIÉE
+    #: aujourd'hui — « v3 épinglée, v4 disponible » quand elle diffère de
+    #: `recipe.version`. `null` si la recette a disparu.
+    recipe_title: Optional[str] = None
+    recipe_latest_version: Optional[int] = None
     project_id: Optional[int] = None
     tools: Optional[list[str]] = None
     #: Les `oto_admin_*` que l'agent exerce avec le rôle plateforme de son porteur
@@ -504,6 +529,12 @@ class Trigger(BaseModel):
     hook_auth: Optional[str] = None
     #: Le secret de signature est-il posé ? JAMAIS le secret, ni son chiffré.
     signing_secret_set: Optional[bool] = None
+    #: Ce qui DÉCRIT la porte sans être un secret : les paramètres de signature d'un
+    #: agent `hmac`, l'en-tête d'un `static_header` (`runner_triggers.hook_auth_config`).
+    hook_auth_params: Optional[dict] = None
+    #: La fin de la fenêtre d'installation (ISO 8601), tant qu'elle est posée — elle
+    #: n'ouvre que si aucun secret de signature n'est collé.
+    setup_window_until: Optional[str] = None
     #: Le plafond journalier déclaré, `null` = aucun.
     max_per_day: Optional[int] = None
     #: L'agent a-t-il une adresse privée ? (Elle est dans `hook_url`.)
@@ -634,7 +665,9 @@ class Delivery(BaseModel):
     #: fenêtre — un rejeu ou une horloge dérivée) | `refused_no_model` (l'agent ne
     #: déclare aucun modèle : rien n'est enfilé) | `refused_requires` (un agent qu'il
     #: exige n'a pas réussi aujourd'hui : l'échéance est sautée) | `refused_model_disabled`
-    #: (un admin de l'org a éteint le modèle de l'agent : rien n'est enfilé). Un refus garde son MOTIF : c'est lui qui rend une
+    #: (un admin de l'org a éteint le modèle de l'agent : rien n'est enfilé) | `setup_ping`
+    #: (l'essai d'une source pendant la fenêtre d'installation : 200, rien n'est
+    #: enfilé, ni accepté ni refusé). Un refus garde son MOTIF : c'est lui qui rend une
     #: source mal branchée réparable plutôt que mystérieuse.
     #: ⚠️ Figé à la RÉCEPTION : `queued` = « acceptée, travail enfilé », jamais
     #: « encore en attente ». Ce que le travail est devenu depuis, c'est `job_status`.
@@ -999,6 +1032,8 @@ def _avec_hook(org_id: int, t: dict, compte: Optional[dict] = None,
     `compte`/`file` : déjà lus pour toute une liste (`_servis_en_liste`) ; absents, ils
     se lisent pour ce seul déclencheur.
     """
+    if t.get("recipe") and "recipe_title" not in t:
+        t = _declencheur_recette.lecture(org_id, [t])[0]
     if (t.get("kind") or "schedule") != "webhook":
         return t
     if compte is None:
@@ -1016,10 +1051,13 @@ def _avec_hook(org_id: int, t: dict, compte: Optional[dict] = None,
     # ⚠️ `hook_slug` ne se sert JAMAIS brut : un `Output` DÉCRIT, il ne filtre
     # pas (`_types.py`) — laissé dans le dict, il partirait en clair à côté de
     # l'URL masquée. `hook_url` et `private_address` en portent tout ce qu'il faut.
-    servi = {k: v for k, v in t.items() if k != "hook_slug"}
+    servi = {k: v for k, v in t.items() if k not in ("hook_slug", "hook_auth_config")}
+    config = runner_hook.config_du_hook(t)
     return {**servi,
             "hook_auth": t.get("hook_auth") or runner_hook.BEARER,
             "signing_secret_set": bool(t.get("signing_secret_set")),
+            "hook_auth_params": config.get("params"),
+            "setup_window_until": config.get("setup_until"),
             "private_address": bool(t.get("hook_slug")),
             "hook_url": _url_du_hook(adresse),
             "deliveries_24h": compte["recues_24h"],
@@ -1041,6 +1079,8 @@ def _servis_en_liste(org_id: int, ts: list[dict]) -> list[dict]:
     derniers = db.derniers_travaux(org_id, ids)
     comptes = db.comptages_livraisons(org_id, hooks)
     files = db.files_des_declencheurs(org_id, hooks)
+    # Les agents-recettes : titre et version publiée, une lecture par recette distincte.
+    ts = _declencheur_recette.lecture(org_id, ts)
     return [_avec_hook(org_id, {**t, **pertes[int(t["id"])], **derniers[int(t["id"])]},
                        comptes.get(int(t["id"])), files.get(int(t["id"])))
             for t in ts]
@@ -1559,6 +1599,156 @@ def _exiger_lancable(ctx: ResolvedCtx, t: dict, procedure: Optional[str],
     _cle_exigee.exiger_a_la_pose(ctx.org_id, famille)
 
 
+def _refuser_les_champs_d_agent(inp: TriggerInput) -> None:
+    """Un agent-recette n'a ni procédure, ni modèle, ni instruction, ni outils, ni corps
+    de webhook transmis : chacun de ces champs passé est REFUSÉ en le nommant, jamais
+    ignoré."""
+    refuses = _declencheur_recette.champs_refuses(inp)
+    if refuses:
+        raise AuthzDenied(
+            400, "recipe_trigger_field",
+            f"{', '.join('`' + c + '`' for c in refuses)} ne s'applique pas à un "
+            "agent-recette : il joue une recette publiée, sans modèle ni procédure. "
+            "Ses réglages sont `recipe` (slug, version, params, datastore), l'horaire "
+            "ou la porte, et l'état de marche.")
+
+
+def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
+    """`op=create` avec `recipe` : un agent SANS modèle qui joue une recette publiée de
+    l'org (`_declencheur_recette`). Mêmes horaire, porte et
+    adresse privée qu'un agent ; ni modèle, ni clé, ni abonnement — un worker
+    `recette` vivant suffit (`exige_servi`)."""
+    _refuser_les_champs_d_agent(inp)
+    webhook = (inp.kind or "schedule") == "webhook"
+    if webhook:
+        _exiger_une_personne_a_la_porte()
+    if not webhook and not inp.cron:
+        raise AuthzDenied(400, "missing_fields",
+                          "create exige : cron — quand jouer la recette (ou "
+                          "`kind=webhook`).")
+    if webhook and inp.cron:
+        raise AuthzDenied(
+            400, "invalid_schedule",
+            "une automatisation `webhook` n'a pas de cadencement : c'est la source "
+            "qui décide quand. Retire `cron`, ou déclare une automatisation horaire.")
+    _valide_le_webhook(inp)
+    tz = inp.tz or _TZ_DEFAUT
+    if not webhook:
+        try:
+            runner_tick.validate_cron(inp.cron, tz)
+        except ValueError as e:
+            raise AuthzDenied(400, "invalid_schedule", str(e))
+    recette = _declencheur_recette.valider(ctx.org_id, _declencheur_recette.spec(inp.recipe),
+                                           sub=ctx.sub)
+    _exiger_projet_de_l_org(ctx, inp.project_id)
+    # Sous un jeton de délégation, l'agent créé n'appelle pas plus que le travail qui
+    # le crée (`tools_human_only`) : la liste de son travail, c'est ce que cite la
+    # recette.
+    exiger_aucun_outil_hors_du_travail(_declencheur_recette.outils(ctx.org_id, recette))
+    _declencheur_recette.exiger_un_worker(ctx.org_id)
+    genre = "webhook" if webhook else "schedule"
+    secret = hache = None
+    if webhook:
+        secret, hache = runner_hook.nouveau_secret()
+    # Comme tout agent (#2078) : il naît SANS partage — son propriétaire le partage.
+    t = db.create_trigger(
+        ctx.org_id, ctx.sub, procedure="", tools=[], tz=tz,
+        cron=inp.cron or None,
+        next_due=runner_tick.next_due(inp.cron, tz) if not webhook else None,
+        project_id=inp.project_id, label=inp.label, model=None, kind=genre,
+        payload_mode=runner_hook.IGNORE, max_per_hour=inp.max_per_hour,
+        fraicheur_s=inp.freshness_seconds, max_per_day=inp.max_per_day or None,
+        enabled=inp.enabled is not False, recipe=recette)
+    t = _acces_agent.avec_visibilites(ctx.org_id, [t])[0]
+    if webhook:
+        adresse = runner_hook.nouvelle_adresse()
+        db.poser_adresse_de_hook(t["id"], ctx.org_id, adresse)
+        db.poser_secret_de_hook(t["id"], ctx.org_id, hache)
+        t = {**t, "hook_slug": adresse}
+        return {"trigger": _avec_hook(ctx.org_id, t),
+                **_secret_par_lien.remettre(ctx, t, secret)}
+    return {"trigger": _avec_hook(ctx.org_id, t)}
+
+
+def _lancer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput, t: dict) -> dict:
+    """`op=run_now` d'un agent-recette : la recette épinglée revérifiée, un worker
+    `recette` vivant, la même borne de file qu'un agent, puis la charge de
+    l'horloge (`_declencheur_recette.charge`) sous l'identité de l'APPELANT. Un
+    `handoff` n'a nulle part où aller (aucune instruction) : il est écarté, et la
+    réponse le dit (`handoff_ignored`)."""
+    refus = _declencheur_recette.motif_de_refus(t)
+    if refus is not None:
+        raise AuthzDenied(409, "trigger_recipe_unavailable",
+                          f"this agent's recipe cannot run as pinned: {refus[1]}",
+                          details={"reason": refus[0]})
+    _declencheur_recette.exiger_un_worker(ctx.org_id)
+    en_attente = db.file_du_declencheur(t["id"], ctx.org_id)["pending"]
+    if en_attente:
+        raise AuthzDenied(409, "run_already_queued",
+                          f"une exécution de cet agent est déjà en file ({en_attente} "
+                          "en attente) : elle partira dès qu'une place se libère. "
+                          "Suis-la dans l'historique de l'agent, ou vide la file "
+                          "(`op=clear_queue`) avant d'en relancer une.")
+    chaine = _maillon_suivant(ctx.org_id, inp.trigger_id)
+    charge = _declencheur_recette.charge(
+        t, "enchaîné" if chaine else "à la demande",
+        project_id=_projet_de_l_agent.de_l_agent(t, ctx.sub).project_id)
+    exiger_un_lancement_sans_role_plateforme(ctx.org_id, t["id"], ctx.sub)
+    res = db.enqueue_job(ctx.org_id, "start",
+                         payload={k: v for k, v in charge.items() if v is not None},
+                         sub=ctx.sub, chaine=chaine)
+    logger.info("agent-recette %s (org %s) : run lancé à la demande de %s — job %s",
+                t["id"], ctx.org_id, ctx.sub, res["id"])
+    return {"ok": True,
+            "job": {"id": res["id"], "status": res["status"],
+                    "due_at": str(res["due_at"]), **({"chain": chaine} if chaine else {})},
+            **({"handoff_ignored": True} if inp.handoff else {}),
+            "trigger": _avec_hook(ctx.org_id, t)}
+
+
+def _repointer_un_agent_recette(ctx: ResolvedCtx, actuel: dict, spec: dict) -> dict:
+    """`op=update recipe=…` : changer la recette, sa version, ses params ou son tableau.
+
+    ⚠️ **Un geste de PROPRIÉTAIRE** (ou d'admin d'org, tracé) — la règle de #1499 pour
+    la procédure : le run part sous l'identité du propriétaire, ses droits sur le
+    tableau, ses connecteurs. Un éditeur à qui l'agent est partagé le pause, change son
+    horaire ou son libellé ; il ne choisit pas ce qui s'exécute au nom d'un autre
+    (`recipe_owner_only`).
+
+    Les contrôles de la création sont rejoués : la porte d'un webhook ne se touche pas
+    sous un jeton de délégation (`hook_door_human_only` — repointer, c'est choisir ce
+    que la porte réveille), les outils que cite la nouvelle recette ne dépassent ni le
+    travail appelant ni la liste déjà posée (`tools_human_only`), et le tableau se juge
+    écrivable pour le PROPRIÉTAIRE, pas pour l'appelant."""
+    if (actuel.get("kind") or "schedule") == "webhook":
+        _exiger_une_personne_a_la_porte()
+    niveau = _acces_agent.niveau(ctx.sub, ctx.org_id, actuel)
+    if niveau not in _acces_agent.GOUVERNER:
+        raise AuthzDenied(
+            403, "recipe_owner_only",
+            "changing what a recipe agent runs (its recipe, version, params or table) is "
+            "reserved to its owner or an org admin: the run executes as its owner. You "
+            "can still pause it, change its schedule or its label.")
+    proprietaire = actuel.get("sub")
+    recette = _declencheur_recette.valider(ctx.org_id, spec, actuel.get("recipe"),
+                                           sub=proprietaire)
+    outils = _declencheur_recette.outils(ctx.org_id, recette)
+    exiger_aucun_outil_hors_du_travail(outils)
+    exiger_aucun_ajout_d_agent(
+        {"tools": _declencheur_recette.outils(ctx.org_id, actuel.get("recipe") or {})
+         if (actuel.get("recipe") or {}).get("version") else []}, outils)
+    # GOUVERNER passé : qui n'est pas le propriétaire est un admin de l'org.
+    if niveau != "owner" and ctx.sub != proprietaire:
+        # Slug et version seulement : les params peuvent porter une donnée métier.
+        logger.warning("agent-recette %s (org %s) : recette repointée par l'admin %s "
+                       "pour le propriétaire %s — %s v%s → %s v%s", actuel.get("id"),
+                       ctx.org_id, ctx.sub, proprietaire,
+                       (actuel.get("recipe") or {}).get("slug"),
+                       (actuel.get("recipe") or {}).get("version"),
+                       recette["slug"], recette["version"])
+    return recette
+
+
 #: Les statuts d'un travail qui n'est PAS fini : il attend (`pending`, `held` pour un
 #: agent en pause) ou il tourne (`claimed`). Les autres (`done`, `failed`, `expired`)
 #: se relancent.
@@ -1684,6 +1874,11 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         raise AuthzDenied(400, "platform_tools_update_only",
                           "`platform_tools` ne se pose que par `op=update`, sur un agent "
                           "existant.")
+    if inp.op == "create" and inp.recipe is not None:
+        return _creer_un_agent_recette(ctx, inp)
+    if inp.recipe is not None and inp.op != "update":
+        raise AuthzDenied(400, "recipe_create_update_only",
+                          "`recipe` ne se passe qu'à `op=create` ou `op=update`.")
     if inp.op == "create":
         webhook = (inp.kind or "schedule") == "webhook"
         if webhook:
@@ -1977,6 +2172,8 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # Gardé sur le RUNNER, pas sur `enabled` (`_exiger_lancable`).
         t = db.get_trigger(inp.trigger_id, ctx.org_id)
         _acces_agent.exiger(ctx, t, _acces_agent.ECRIRE)
+        if _declencheur_recette.est_recette(t):
+            return _lancer_un_agent_recette(ctx, inp, t)
         _exiger_lancable(ctx, t, t.get("procedure"), t.get("model"))
         # Un travail de cet agent attend déjà un worker : un second ne partirait pas
         # plus tôt, il doublerait le run. Le prédicat est celui de `clear_queue`.
@@ -2241,7 +2438,8 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                 # stocké se lirait « aucune livraison acceptée ».
                 champs[col] = (v or None) if c == "max_per_day" else v
         porte = runner_hook.prereglage(_actuel().get("hook_auth"))
-        if champs.get("max_per_day", 1) is None and porte.exige_un_plafond:
+        if champs.get("max_per_day", 1) is None and runner_hook.exige_un_plafond(
+                porte.nom, runner_hook.config_du_hook(_actuel()).get("params")):
             # Retirer le plafond d'un agent SANS preuve, ou dont les livraisons se
             # REJOUENT (signature sans horodatage), rouvrirait une dépense sans fond
             # à quiconque voit l'adresse ou a capturé un corps signé.
@@ -2249,6 +2447,7 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                 400, "daily_cap_required",
                 f"cet agent (`{porte.nom}`) "
                 + ("n'exige aucune preuve" if porte.schema == runner_hook.NONE
+                   else "reçoit son jeton dans l'URL" if porte.schema == runner_hook.QUERY_TOKEN
                    else "reçoit des livraisons signées sans horodatage, donc rejouables")
                 + " : son plafond `max_per_day` ne se retire pas. Change d'abord sa "
                 "méthode d'authentification.")
@@ -2282,22 +2481,28 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # opposés pour la même org, et celui qu'on retirerait est le seul qui dit
         # quoi faire.
         actuel = _actuel()
+        recette_rallumee = _declencheur_recette.est_recette(actuel)
         # La famille EFFECTIVE de ce rallumage : celle posée DANS cet appel s'il
         # y en a une, sinon celle déjà en base — c'est elle, et seulement elle,
         # que la clé exigée (14/09/2026) et `exige_servi` doivent juger, jamais
         # toutes les familles exigées à la fois.
-        famille_pose = (famille if inp.model is not None
+        famille_pose = (_declencheur_recette.FAMILLE if recette_rallumee
+                        else famille if inp.model is not None
                         else runner_models.famille((actuel or {}).get("model")))
-        # Un agent posé sans modèle avant le 24/09/2026 ne se rallume pas sans en
-        # déclarer un : il tournerait sur le modèle du worker, donc sur notre clé.
-        _modele.exige_un_modele(famille_pose)
-        _cle_exigee.exiger_a_la_pose(ctx.org_id, famille_pose, etat)
+        if not recette_rallumee:
+            # Un agent posé sans modèle avant le 24/09/2026 ne se rallume pas sans en
+            # déclarer un : il tournerait sur le modèle du worker, donc sur notre clé.
+            # Un AGENT-RECETTE n'a pas de modèle par nature : ni modèle, ni clé, ni
+            # abonnement à juger — un worker `recette` vivant (`exige_servi` plus bas).
+            _modele.exige_un_modele(famille_pose)
+            _cle_exigee.exiger_a_la_pose(ctx.org_id, famille_pose, etat)
         # Même garde qu'à la création, sur le propriétaire STOCKÉ : rallumer
         # l'agent d'un collègue posé sur un abonnement ferait payer son forfait
         # pour le travail d'un autre — sauf s'il l'a prêté (`_pose_pour`).
-        _abonnement.exiger_a_la_pose(_pose_pour(famille_pose),
-                                     (actuel or {}).get("sub"), famille_pose,
-                                     org_id=ctx.org_id)
+        if not recette_rallumee:
+            _abonnement.exiger_a_la_pose(_pose_pour(famille_pose),
+                                         (actuel or {}).get("sub"), famille_pose,
+                                         org_id=ctx.org_id)
         # ⚠️ **RALLUMER REPREND LE RYTHME, ça ne rembobine pas** (arbitré le
         # 02/09, #826). Une échéance figée pendant l'extinction est restée dans
         # le PASSÉ : sans ce recalcul, le tick voyait le déclencheur dû à la
@@ -2323,7 +2528,10 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # Rallumer promet aussi un MODÈLE : celui qu'on pose dans cet appel, sinon
         # celui qui est stocké. Un déclencheur éteint pendant qu'une famille
         # disparaissait ne doit pas se rallumer sur une promesse morte.
-        _modele.exige_servi(etat, famille_pose)
+        if recette_rallumee:
+            _declencheur_recette.exiger_un_worker(ctx.org_id)
+        else:
+            _modele.exige_servi(etat, famille_pose)
     elif famille and inp.enabled is None:
         # Changer le modèle d'un déclencheur ALLUMÉ, c'est promettre ce modèle dès
         # l'occurrence suivante. Éteint, rien n'est promis : la retouche passe.
@@ -2370,6 +2578,20 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     # lit donc ici, juste avant d'écrire.
     if not _actuel():
         raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
+    # Un AGENT-RECETTE se retouche par `recipe` (re-épingler, params, tableau), son
+    # horaire ou sa porte, et son état de marche ; jamais en agent à modèle — et un
+    # agent à modèle ne devient pas un agent-recette (`recipe_immutable`).
+    if inp.recipe is not None and not _declencheur_recette.est_recette(_actuel()):
+        raise AuthzDenied(
+            400, "recipe_immutable",
+            "cet agent joue une procédure avec un modèle : `recipe` se pose à la "
+            "création d'un agent-recette et ne se change pas en cours de route. Crée un "
+            "agent-recette (`op=create recipe=…`), puis supprime celui-ci.")
+    if _declencheur_recette.est_recette(_actuel()):
+        _refuser_les_champs_d_agent(inp)
+        if inp.recipe is not None:
+            champs["recipe"] = _repointer_un_agent_recette(
+                ctx, _actuel(), _declencheur_recette.spec(inp.recipe))
     if "procedure" in champs:
         # Repointer l'agent : la même règle qu'à sa pose, pour son PROPRIÉTAIRE — c'est
         # sous lui qu'il tourne et lit, quel que soit l'éditeur (#1499).
@@ -2616,7 +2838,9 @@ class HookAuthInput(BaseModel):
     # `lemlist` : l'ANCIEN nom de `body_secret`, admis par le schéma pour être
     # REFUSÉ en le nommant (`hook_auth_renamed`), jamais traduit en silence.
     hook_auth: Literal["bearer", "standard_webhooks", "body_secret", "lemlist",
-                       "none", "slack", "linear", "minari"] = Field(
+                       "none", "slack", "linear", "minari", "hmac", "github",
+                       "stripe", "slack_signature", "shopify", "static_header",
+                       "query_token"] = Field(
         description=(
         "How the sender proves who it is. `bearer`: the sender posts "
         "`Authorization: Bearer otoh_…`, a secret the platform generates. "
@@ -2647,12 +2871,47 @@ class HookAuthInput(BaseModel):
         "(Settings → API & webhook → Show Secret) — paste it as `signing_secret`; "
         "Minari sends no timestamp, so a retry of the same `call.call_id` does not "
         "start a second run but other events can be replayed: the agent must carry "
-        "a `max_per_day` cap (`daily_cap_required`), which then cannot be removed."))
+        "a `max_per_day` cap (`daily_cap_required`), which then cannot be removed. "
+        "ANY OTHER SENDER, without code: `hmac` — the sender signs with a secret it "
+        "shows (paste it as `signing_secret`), described by `hook_auth_params` "
+        "(header, algorithm, encoding, prefix, signed message, timestamp, delivery "
+        "id). Known senders are named parameter sets: `github` "
+        "(`X-Hub-Signature-256: sha256=<hex>`), `stripe` (`Stripe-Signature: "
+        "t=…,v1=…`), `slack_signature` (`X-Slack-Signature: v0=…`), `shopify` "
+        "(`X-Shopify-Hmac-Sha256`, base64). Without a signed timestamp (`github`, "
+        "`shopify`, an `hmac` with none) deliveries can be replayed: `max_per_day` is "
+        "required. `static_header`: the agent's `otoh_…` token in a header the "
+        "sender lets you name (`hook_auth_params={\"header\": \"X-Api-Key\"}`, "
+        "default `X-Webhook-Token`). `query_token`: the token in the URL, "
+        "`?token=otoh_…` — the WEAKEST proof (a URL is logged by the sender and by "
+        "proxies): `max_per_day` required. Both mint a new token, returned once as "
+        "`hook_secret`."))
     signing_secret: Optional[str] = Field(default=None, description=(
         "The signing secret the SENDER generated. `standard_webhooks`: starts with "
-        "`whsec_`. `minari`: the secret Minari shows, as is. Required when switching "
-        "to either mode; optional afterwards (a new one replaces the old one). "
-        "Write-only: stored encrypted, never returned."))
+        "`whsec_`. `minari`, `hmac` and its presets: the secret the sender shows, as "
+        "is (`hmac` with `secret_format=whsec_base64`: a `whsec_` secret). Required "
+        "when switching to one of these modes, unless `setup_window_minutes` is set; "
+        "optional afterwards (a new one replaces the old one, and closes the setup "
+        "window). Write-only: stored encrypted, never returned."))
+    hook_auth_params: Optional[dict] = Field(default=None, description=(
+        "Not secret. `hmac`: how the sender signs — `header` (required), `algorithm` "
+        "(`sha256` | `sha1` | `sha512`), `encoding` (`hex` | `base64`), `prefix` "
+        "(e.g. `sha256=`), `header_format` (`plain` | `key_value` with "
+        "`signature_key`/`timestamp_key`, e.g. `t=…,v1=…`), `signed` (`body` | "
+        "`timestamp.body` | `v0:timestamp:body` | `id.timestamp.body`), "
+        "`timestamp_header`, `timestamp_ms`, `tolerance_s` (default 300), "
+        "`id_header` (dedup of retries), `secret_format` (`raw` | `whsec_base64`). "
+        "`static_header`: `{\"header\": \"<name>\"}`. Refused on any other mode."))
+    setup_window_minutes: Optional[int] = Field(default=None, ge=1,
+                                                le=_porte_du_hook.FENETRE_MAX_MIN,
+                                                description=(
+        "For a sender that sends a TEST request when its webhook is created, BEFORE it "
+        "shows its signing secret (and disables the webhook if that test fails): for "
+        "this many minutes (≤ 60), and only while no signing secret is set, the "
+        "agent's private address answers 200 to any request WITHOUT running the "
+        "agent (`setup_ping` in its deliveries). Pasting the secret closes it. Only "
+        "for modes whose secret the sender makes (`standard_webhooks`, `hmac` and "
+        "its presets, `minari`); mints a private address if the agent has none."))
 
 
 class HookAuthOut(BaseModel):
@@ -2736,7 +2995,8 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
         # Même 404 qu'un agent inconnu : un agent programmé n'a pas de porte.
         raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
     vise = runner_hook.prereglage(inp.hook_auth)
-    colle = vise.schema == runner_hook.HMAC_CORPS and vise.secret_colle
+    colle = ((vise.schema == runner_hook.HMAC_CORPS and vise.secret_colle)
+             or vise.schema == runner_hook.HMAC)
     if vise.schema == runner_hook.HMAC_CORPS and not colle:
         # Le secret d'un `hmac_body` est fabriqué par le serveur et donné à la source
         # par `connect_source` : il n'y a rien à coller ici. Accepté, le mode
@@ -2748,6 +3008,9 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
             f"source={inp.hook_auth}` : le serveur fabrique le secret et l'inscrit chez "
             "la source lui-même — rien à coller.")
     secret = inp.signing_secret
+    _porte_du_hook.juger_la_fenetre(inp.hook_auth, inp.setup_window_minutes, secret)
+    params = _porte_du_hook.params_a_poser(inp.hook_auth, inp.hook_auth_params, actuel)
+    fenetre = inp.setup_window_minutes is not None
     if (secret is not None and vise.schema == runner_hook.STANDARD_WEBHOOKS
             and runner_hook.cle_de_signature(secret) is None):
         raise AuthzDenied(
@@ -2764,7 +3027,14 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
             f"le secret de signature doit être celui que `{inp.hook_auth}` affiche, "
             "collé tel quel (une ligne, sans espace autour). Un jeton `otoh_` n'en est "
             "pas un.")
-    if vise.exige_un_plafond and not actuel.get("max_per_day"):
+    if (secret is not None and vise.schema == runner_hook.HMAC
+            and signature_hmac.cle(secret, vise.hmac or signature_hmac.depuis_dict(params))
+            is None):
+        raise AuthzDenied(
+            400, "invalid_signing_secret",
+            "`secret_format=whsec_base64` attend un secret `whsec_` suivi de base64.")
+    if (runner_hook.exige_un_plafond(inp.hook_auth, params)
+            and not actuel.get("max_per_day")):
         # `none` : l'adresse privée n'est pas exigée ici — passer en `none` en ÉMET
         # une neuve (`_hook_auth_sync`), l'id numérique cesse alors d'ouvrir.
         # Quiconque voit l'adresse déclenche. Rejouable (`minari`, signature sans
@@ -2775,6 +3045,8 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
             (f"`{inp.hook_auth}` exige un plafond `max_per_day` : "
              + ("quiconque voit l'adresse peut déclencher l'agent."
                 if vise.schema == runner_hook.NONE else
+                "le jeton voyage dans l'URL, que la source et tout proxy journalisent."
+                if vise.schema == runner_hook.QUERY_TOKEN else
                 "la source ne signe aucun horodatage, une livraison capturée se "
                 "rejouerait.")
              + " Pose-le d'abord (op=update)."))
@@ -2785,8 +3057,9 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
         raise AuthzDenied(
             400, "not_signature_mode",
             "`signing_secret` n'est lu qu'en mode signature à secret collé "
-            "(`standard_webhooks`, `minari`) — posé avec le porteur, il serait inerte.")
-    if colle and not secret and (not actuel.get("signing_secret_set")
+            "(`standard_webhooks`, `minari`, `hmac` et ses préréglages) — posé avec le "
+            "porteur, il serait inerte.")
+    if colle and not secret and not fenetre and (not actuel.get("signing_secret_set")
                                  # ⚠️ Le NOM, pas le schéma : le secret d'un agent
                                  # `linear` débranché est aussi `hmac_body`, mais c'est
                                  # celui de Linear — rien de Minari ne se vérifierait.
@@ -2795,7 +3068,7 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
             400, "missing_signing_secret",
             f"`{inp.hook_auth}` exige `signing_secret` — le secret que la source "
             "affiche. Sans lui, aucune livraison ne pourrait être vérifiée.")
-    if (inp.hook_auth == runner_hook.STANDARD_WEBHOOKS and not secret
+    if (inp.hook_auth == runner_hook.STANDARD_WEBHOOKS and not secret and not fenetre
             and (not actuel.get("signing_secret_set")
                  # Le secret posé est celui d'un AUTRE schéma (un agent `linear`
                  # débranché) : il n'a pas la forme `whsec_`, rien ne se vérifierait.
@@ -2888,13 +3161,15 @@ def _hook_auth_sync(ctx: ResolvedCtx, inp: HookAuthInput) -> dict:
                          inp.trigger_id, inp.signing_secret)
                      if inp.signing_secret else None)
         db.poser_auth_de_hook(inp.trigger_id, ctx.org_id, mode,
-                              secret_enc=enveloppe)
+                              secret_enc=enveloppe,
+                              effacer_le_secret=bool(inp.setup_window_minutes))
         if mode_avant != mode:
             db.poser_secret_de_hook(inp.trigger_id, ctx.org_id, None)
         logger.warning("webhook %s (org %s) : authentification par SIGNATURE posée "
                        "par %s%s", inp.trigger_id, ctx.org_id, ctx.sub,
                        " (secret posé)" if enveloppe else "")
-    elif vise.schema == runner_hook.HMAC_CORPS and vise.secret_colle:
+    elif ((vise.schema == runner_hook.HMAC_CORPS and vise.secret_colle)
+          or vise.schema == runner_hook.HMAC):
         # Comme `standard_webhooks` : le secret de la SOURCE, chiffré pour CETTE
         # ligne ; le porteur s'efface au changement de mode (un `otoh_` fuité ne
         # rouvre pas la porte). Sans secret neuf, celui déjà posé pour ce même
@@ -2902,8 +3177,12 @@ def _hook_auth_sync(ctx: ResolvedCtx, inp: HookAuthInput) -> dict:
         enveloppe = (runner_hook.chiffrer_secret_de_signature(
                          inp.trigger_id, inp.signing_secret)
                      if inp.signing_secret else None)
+        # Une fenêtre d'installation EFFACE le secret posé : elle dit « j'attends le
+        # secret d'une source neuve », et un secret restant la fermerait (garde SQL)
+        # — ou serait celui d'un autre préréglage, qui ne vérifierait rien.
         db.poser_auth_de_hook(inp.trigger_id, ctx.org_id, mode,
-                              secret_enc=enveloppe)
+                              secret_enc=enveloppe,
+                              effacer_le_secret=bool(inp.setup_window_minutes))
         if mode_avant != mode:
             db.poser_secret_de_hook(inp.trigger_id, ctx.org_id, None)
         logger.warning("webhook %s (org %s) : signature `%s` posée par %s%s",
@@ -2941,6 +3220,22 @@ def _hook_auth_sync(ctx: ResolvedCtx, inp: HookAuthInput) -> dict:
         logger.warning("webhook %s (org %s) : passé en `%s` par %s — secret de "
                        "signature effacé, porteur neuf émis", inp.trigger_id,
                        ctx.org_id, mode, ctx.sub)
+    # La configuration NON SECRÈTE (`hook_auth_config`) : paramètres, fenêtre
+    # d'installation. Écrite seulement si elle change — un agent sans rien de tout ça
+    # garde NULL, comme avant.
+    config = _porte_du_hook.config(
+        mode, _porte_du_hook.params_a_poser(mode, inp.hook_auth_params, actuel),
+        inp.setup_window_minutes, bool(inp.signing_secret), actuel)
+    if config != runner_hook.config_du_hook(actuel):
+        db.poser_config_de_hook(inp.trigger_id, ctx.org_id, config or None)
+    if inp.setup_window_minutes and not actuel.get("hook_slug"):
+        # La fenêtre ne s'ouvre QUE par l'adresse privée (un id numérique se
+        # parcourt) : un agent qui n'en a pas en reçoit une, servie dans `hook_url`.
+        db.poser_adresse_de_hook(inp.trigger_id, ctx.org_id, runner_hook.nouvelle_adresse())
+    if inp.setup_window_minutes:
+        logger.warning("webhook %s (org %s) : fenêtre d'installation de %s min ouverte "
+                       "par %s", inp.trigger_id, ctx.org_id, inp.setup_window_minutes,
+                       ctx.sub)
     t = db.get_trigger(inp.trigger_id, ctx.org_id) or actuel
     return _avec_mon_acces(ctx, {"trigger": _avec_hook(ctx.org_id, _avec_pertes(ctx.org_id, t)),
                                  "hook_secret": porteur, "hook_url": adresse_neuve})
@@ -3177,6 +3472,27 @@ CAPABILITIES += [
                           "dans des projets que l'appelant ne lit pas"),
             DeclaredError(404, "trigger_not_found",
                           "automatisation inconnue dans l'org du porteur"),
+            # Les AGENTS-RECETTES (sans modèle, `recipe`).
+            DeclaredError(400, "recipe_create_update_only",
+                          "`recipe` hors d'`op=create` / `op=update`"),
+            DeclaredError(400, "invalid_recipe_spec",
+                          "`recipe` qui n'est pas {slug, version?, params?, datastore?}"),
+            DeclaredError(400, "recipe_trigger_field",
+                          "un champ d'agent à modèle (`procedure`, `model`, `input`, "
+                          "`tools`, `max_steps`…) passé avec `recipe` ou sur un "
+                          "agent-recette"),
+            DeclaredError(400, "recipe_immutable",
+                          "`update recipe=…` sur un agent à modèle : `recipe` se pose à "
+                          "la création d'un agent-recette"),
+            DeclaredError(403, "recipe_owner_only",
+                          "`update recipe=…` (recette, version, params, tableau) par un "
+                          "autre que le propriétaire de l'agent ou un admin d'org"),
+            DeclaredError(409, "recipe_worker_unavailable",
+                          "agent-recette créé, rallumé ou lancé alors que l'exécution "
+                          "des recettes n'est pas assurée pour l'org en ce moment"),
+            DeclaredError(409, "trigger_recipe_unavailable",
+                          "`run_now` d'un agent-recette dont la recette épinglée ne peut "
+                          "plus tourner (motif dans `details.reason`)"),
             DeclaredError(400, "procedure_archived",
                           "`run_now` d'un agent dont la procédure est archivée"),
             DeclaredError(403, "model_disabled",
@@ -3377,6 +3693,17 @@ CAPABILITIES += [
             "refuses every delivery — or, on a product without that page, the token "
             "itself in `hook_secret`, once: hand it to the person who sets up the "
             "sending app. "
+            "ANY SENDER, no code: how the sender proves itself (`hook_auth`) is set by "
+            "a person on the agent's page (REST `PUT …/hook-auth`, never a tool: a "
+            "secret never passes through you) — `bearer`, `standard_webhooks` (Svix-style "
+            "`webhook-*` headers, `whsec_` secret), `github`, `stripe`, "
+            "`slack_signature`, `shopify`, `hmac` (any other HMAC signature, described "
+            "by parameters), `static_header` (token in a named header), `query_token` "
+            "(`?token=`, weakest), `body_secret`, `none`. For a sender that tests the "
+            "webhook before showing its secret, they open a short setup window: the "
+            "test gets 200 and nothing runs until the secret is pasted. Each trigger "
+            "serves `hook_auth`, `hook_auth_params` (not secret), `signing_secret_set` "
+            "and `setup_window_until`: read them to tell the person what is missing. "
             "op=connect_source (webhook agent, owner or org admin; `source=lemlist`, "
             "`allo` or `linear`, `events=[…]`, optional `account` when the org holds "
             "several keys of the sender, Lemlist only: optional `campaign_id`, "
@@ -3484,13 +3811,30 @@ CAPABILITIES += [
                           "`standard_webhooks` : le secret n'a pas la forme `whsec_` + "
                           "base64 ; `minari` : vide, multiligne, démesuré ou un `otoh_`"),
             DeclaredError(400, "not_signature_mode",
-                          "`signing_secret` avec `hook_auth=bearer` — il serait inerte"),
+                          "`signing_secret` avec un mode qui ne lit pas de secret de la "
+                          "source (`bearer`, `static_header`, `query_token`…) — il serait "
+                          "inerte"),
             DeclaredError(400, "missing_signing_secret",
-                          "`standard_webhooks` ou `minari` sans secret, ni fourni ni "
-                          "déjà posé pour ce même mode"),
+                          "`standard_webhooks`, `minari` ou `hmac` (et ses préréglages) "
+                          "sans secret, ni fourni ni déjà posé pour ce même mode, et sans "
+                          "`setup_window_minutes`"),
             DeclaredError(400, "daily_cap_required",
-                          "`none` ou `minari` (signature sans horodatage, rejouable) "
+                          "`none`, `query_token`, ou une signature sans horodatage "
+                          "(`minari`, `github`, `shopify`, un `hmac` sans horodatage) "
                           "sans plafond `max_per_day`"),
+            DeclaredError(400, "missing_hook_auth_params",
+                          "`hmac` sans `hook_auth_params` (ni fournis ni déjà posés)"),
+            DeclaredError(400, "invalid_hook_auth_params",
+                          "`hook_auth_params` incohérents : le message dit quoi corriger"),
+            DeclaredError(400, "hook_auth_params_not_accepted",
+                          "`hook_auth_params` sur un mode qui n'en lit pas (seuls `hmac` "
+                          "et `static_header` en lisent)"),
+            DeclaredError(400, "setup_window_not_applicable",
+                          "`setup_window_minutes` sur un mode dont le secret ne vient pas "
+                          "de la source"),
+            DeclaredError(400, "setup_window_with_secret",
+                          "`setup_window_minutes` avec `signing_secret` : le secret "
+                          "fermerait la fenêtre aussitôt"),
             DeclaredError(503, "encryption_unavailable",
                           "le serveur ne peut pas chiffrer le secret"),
             DeclaredError(404, "trigger_not_found",
@@ -3529,8 +3873,16 @@ CAPABILITIES += [
             "raw body (`X-Webhook-Signature`, hex HMAC-SHA256) with the secret it shows, "
             "pasted here as `signing_secret`; retries of an accepted `call.call_id` are "
             "deduplicated, other events can be replayed, so it requires a `max_per_day` "
-            "cap like `none`. REST only: a raw secret never goes through a "
-            "tool call. Only the agent's owner or an org admin may change it: the "
-            "agent runs as its owner."),
+            "cap like `none`. ANY other sender, without code: `hmac` + "
+            "`hook_auth_params` describes its signature (header, algorithm, encoding, "
+            "prefix, signed message, timestamp, delivery id), and `github`, `stripe`, "
+            "`slack_signature`, `shopify` are named parameter sets; the sender's secret "
+            "is pasted as `signing_secret`. `static_header` (our token in a header you "
+            "name) and `query_token` (`?token=`, weakest, cap required) mint a token, "
+            "returned once. `setup_window_minutes` (≤ 60): for a sender that tests its "
+            "webhook before showing its secret — until the secret is pasted, the "
+            "private address answers 200 WITHOUT running the agent. REST only: a raw "
+            "secret never goes through a tool call. Only the agent's owner or an org "
+            "admin may change it: the agent runs as its owner."),
     ),
 ]

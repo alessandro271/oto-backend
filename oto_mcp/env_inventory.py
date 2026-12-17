@@ -467,6 +467,17 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = ces travaux attendent la réinitialisation ; "
              "l'org peut toujours l'ouvrir ou le couper. Toute autre valeur lève.",
              ("oto_mcp/db/org_subscription_pool.py:75",)),
+    Variable("OTO_REPLI_CLE_PLATEFORME_PERMIS", Classe.REGLAGE, "",
+             "Permet qu'un travail d'abonnement Claude épuisé, d'une org SANS clé déposée "
+             "qui l'a choisi (`repli_cle_plateforme`, réglé par un org_admin), rejoue sur "
+             "la clé PARTAGÉE de la plateforme accordée à l'org, chaque appel refacturé à "
+             "ses crédits (`1`, `true`, `yes`, `on`) ; et qu'une org choisisse de se "
+             "replier AUSSI quand l'abonnement est déconnecté depuis dix minutes "
+             "(`repli_quand`). Absente, vide ou un non = rien de neuf n'est servi (ses "
+             "routes `…/platform-key-fallback` et `…/fallback-when` ne sont pas montées, "
+             "lu au démarrage) et un réglage déjà posé est ignoré. À ne déclarer que sur "
+             "une instance qui facture sa clé partagée. Toute autre valeur lève.",
+             ("oto_mcp/db/org_subscription_pool.py:196",)),
     Variable("OTO_CONNECTEURS_ACTIFS_PAR_DEFAUT", Classe.REGLAGE, "",
              "Ouvre à la plateforme, à chaque boot, tout connecteur du registre qui n'y "
              "a encore AUCUNE ligne (`1`, `true`, `yes`, `on`) — arriéré compris : au "
@@ -989,12 +1000,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "anonyme des projets publiés, séparés par des virgules.",
              ("oto_mcp/auth/anon.py:59",)),
     # -- interrupteurs booléens (défaut neutre = comportement historique) -----
-    Variable("OTO_MCP_COMPAT_TABLEAU_PAR_NOM", Classe.REGLAGE, "0",
-             "Tampon de compatibilité (`deprecations`) : allumé, un tableau désigné "
-             "par son NOM est traduit en numéro au bord (MCP, REST) et tracé "
-             "(`args.ref_kind = 'name'`) ; éteint, il est refusé (`datastore_by_name`). "
-             "Valeur illisible = refus de démarrer. Retrait au compteur zéro.",
-             ("oto_mcp/deprecations.py:477",)),
     Variable("OTO_HANG_WATCH_ENABLED", Classe.REGLAGE, "1",
              "Surveillance des callbacks lents de l'event loop.",
              ("oto_mcp/hang_watch.py:68", "oto_mcp/hang_watch.py:85")),
@@ -1151,6 +1156,18 @@ _REGLAGES: tuple[Variable, ...] = (
              "Jours entre le premier constat de la perte du droit `unipile` et la "
              "suppression du compte chez unipile. Entier ≥ 1, sinon le travail lève.",
              ("oto_mcp/unipile_fin_de_droit.py:70",)),
+    Variable("OTO_UNIPILE_ORPHELINS", Classe.REGLAGE, "",
+             "Ouvre le travail `unipile-orphelins` (#2211) : suppression chez unipile "
+             "des comptes de la clé plateforme qu'aucune ligne `unipile_accounts` ne "
+             "rattache, créés depuis plus d'1 h (plus la marge d'horloge) et après "
+             "`OTO_UNIPILE_ORPHELINS_DEPUIS`. Absente : le travail journalise ce qu'il "
+             "supprimerait, ne supprime rien.", ("oto_mcp/maintenance.py:743",)),
+    Variable("OTO_UNIPILE_ORPHELINS_DEPUIS", Classe.REGLAGE, None,
+             "Borne de mise en service du travail `unipile-orphelins`, en ISO 8601 "
+             "(`AAAA-MM-JJ` ou `AAAA-MM-JJThh:mm:ss`, UTC si sans fuseau) : un compte "
+             "créé chez unipile avant elle n'est jamais touché. Sans défaut : absente "
+             "ou illisible, le travail lève dès qu'une clé plateforme unipile existe, "
+             "à blanc compris.", ("oto_mcp/maintenance.py:751",)),
     # -- secrets / URLs optionnels (absence = dégradation propre) -------------
     Variable("BLS_API_KEY", Classe.REGLAGE, None,
              "Clé d'enregistrement BLS de l'exploitant — lève le quota de l'API publique "

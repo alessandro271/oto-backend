@@ -74,7 +74,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 
-from .. import access, output_projection, session_org
+from .. import access, output_projection, quota_dns, session_org
 from ..connectors import verify as connector_verify
 
 logger = logging.getLogger(__name__)
@@ -294,7 +294,8 @@ def _run_batch(items: list, fn) -> tuple[list, list, Optional[Exception]]:
 
     fatal: Optional[Exception] = None
     pool = ThreadPoolExecutor(max_workers=min(_BULK_CONCURRENCY, len(items)))
-    futures = [pool.submit(_guarded, it) for it in items]
+    lance = quota_dns.dans_le_contexte(_guarded)
+    futures = [pool.submit(lance, it) for it in items]
     try:
         for fut in as_completed(futures):
             exc = None if fut.cancelled() else fut.exception()

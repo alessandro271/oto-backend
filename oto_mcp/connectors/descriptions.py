@@ -431,8 +431,12 @@ def _refus_du_chemin(f: dict) -> Optional[str]:
 def _refus_de_la_fonction(description: dict, f: dict) -> list[str]:
     # `async` (a job whose cost its collect settles) has no place in oto 1 yet; `checks` and `expect` raise a refusal
     # without a status, which the error taxonomy does not classify yet. `scopes` (what an access level must grant) is
-    # served since 13/11/2026: `niveaux_d_acces`.
+    # served since 13/11/2026: `niveaux_d_acces`. A cost in several units (`cost.units`) is not settled by the reader,
+    # which notes ONE quantity per call (`cost.settled_quantity`, which raises on it): refused here, never after a call
+    # the vendor has already billed.
     raisons = [f"function {f['name']}: {cle}" for cle in ("async", "checks", "expect") if cle in f]
+    if "units" in (f.get("cost") or {}):
+        raisons.append(f"function {f['name']}: a cost in several units (cost.units)")
     chemin = _refus_du_chemin(f)
     if chemin is not None:
         raisons.append(chemin)

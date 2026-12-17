@@ -641,6 +641,86 @@ def test_un_worker_ne_fait_que_les_verbes_du_bail(espion):
         assert "geste d'organisation" in e.value.message
 
 
+def _ops_servies():
+    """Les opérations de `runner.jobs`, lues sur le schéma servi — jamais recopiées."""
+    import typing
+    return set(typing.get_args(RJ.JobsInput.model_fields["op"].annotation))
+
+
+def _ops_reservees_au_worker():
+    """Les opérations dont `_jobs` mène à un refus `platform_worker_only` pour qui n'est
+    pas worker de plateforme : elles n'existent QUE pour lui. Lues dans le code de
+    `_jobs` (chaque branche `inp.op == …`, et les fonctions du module qu'elle appelle,
+    de proche en proche), pas recopiées : une opération ajoutée demain s'y range seule."""
+    import ast
+    import inspect
+    arbre = ast.parse(inspect.getsource(RJ))
+    fonctions = {n.name: n for n in arbre.body if isinstance(n, ast.FunctionDef)}
+
+    def refuse_le_membre(noeud, vues):
+        for n in ast.walk(noeud):
+            if isinstance(n, ast.Constant) and n.value == "platform_worker_only":
+                return True
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id in fonctions and n.func.id not in vues):
+                vues.add(n.func.id)
+                if refuse_le_membre(fonctions[n.func.id], vues):
+                    return True
+        return False
+
+    ops = set()
+    for n in ast.walk(fonctions["_jobs"]):
+        if (isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+                and isinstance(n.test.left, ast.Attribute) and n.test.left.attr == "op"
+                and isinstance(n.test.ops[0], ast.Eq)
+                and isinstance(n.test.comparators[0], ast.Constant)):
+            if any(refuse_le_membre(b, set()) for b in n.body):
+                ops.add(n.test.comparators[0].value)
+    return ops
+
+
+class _BaseAtteinte(Exception):
+    """La garde de `_jobs` est passée : le traitement de l'opération a touché la base."""
+
+
+class _BaseInjoignable:
+    def __getattr__(self, nom):
+        raise _BaseAtteinte(nom)
+
+
+def test_chaque_operation_servie_au_worker_passe_la_garde_de_jobs(monkeypatch):
+    """oto-backend#2262 : `op=forfait` était déclarée et traitée, mais absente de
+    `_VERBES_DU_WORKER` — la sonde du forfait recevait 403 `worker_verbs_only` avant
+    d'atteindre son traitement, et aucun banc ne passait par `_jobs`.
+
+    Ce banc passe par la VRAIE route, avec le principal d'un worker de plateforme, pour
+    chaque opération qu'elle lui sert : celles de la liste, et celles que le code
+    réserve au worker (lues dans `_jobs`, voir `_ops_reservees_au_worker`). Une
+    opération réservée au worker qui manque à la liste le fait échouer."""
+    servies = _ops_servies()
+    reservees = _ops_reservees_au_worker()
+    assert reservees, "le relevé ne trouve rien : c'est lui qui est cassé, pas la liste"
+    assert reservees <= servies, reservees - servies
+    assert RJ._VERBES_DU_WORKER <= servies, RJ._VERBES_DU_WORKER - servies
+    assert reservees <= RJ._VERBES_DU_WORKER, (
+        f"réservées au worker de plateforme mais refusées par la garde de `_jobs` : "
+        f"{sorted(reservees - RJ._VERBES_DU_WORKER)}")
+    # Aucune base : ce banc ne regarde que la garde, pas ce que fait l'opération.
+    monkeypatch.setattr(RJ, "db", _BaseInjoignable())
+    for op in sorted(servies):
+        try:
+            _appel(_worker(), op=op)
+        except AuthzDenied as e:
+            if op in RJ._VERBES_DU_WORKER or op in reservees:
+                assert e.code != "worker_verbs_only", op
+            else:
+                assert e.code == "worker_verbs_only", op
+        except _BaseAtteinte:
+            assert op in RJ._VERBES_DU_WORKER, f"`{op}` atteint la base sans être permis"
+        else:
+            assert op in RJ._VERBES_DU_WORKER, f"`{op}` servi au worker sans être permis"
+
+
 def test_un_membre_sans_org_est_TOUJOURS_refuse(espion):
     """La voie du worker n'ouvre rien au membre : sans org, un membre reste au
     refus d'avant, avec le même mot pour s'en sortir."""

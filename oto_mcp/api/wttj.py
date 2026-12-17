@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
-from .. import db, garde_identite
+from .. import db, garde_identite, quota_dns
 from ..capabilities._types import ContratDeRoute, DeclaredError
 from ..tools import wttj_resume
 from .base import _json_error
@@ -79,7 +79,9 @@ async def resume_open(request: Request):
                            "the agent for the candidate again to get a new one.")
     start, trace = time.monotonic(), {}
     try:
-        url = await _open(payload, trace)
+        # Sous le quota DNS de l'org que le lien scelle (`quota_dns`).
+        with quota_dns.portee(payload.get("org"), payload["sub"]):
+            url = await _open(payload, trace)
     except wttj_resume.Refused as e:
         _journal(payload, trace, start, ok=False, error=e.code)
         return _json_error(request, e.status, e.code, e.message)

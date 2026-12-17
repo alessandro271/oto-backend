@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from fastmcp import Context, FastMCP
+# FastMCP's refusal of a function tool's arguments — NOT a pydantic subclass.
+from fastmcp.exceptions import ValidationError as ArgumentsRefuses
 from ..mcp_errors import McpError
 from mcp.types import ErrorData, INVALID_PARAMS
 from pydantic import ValidationError
@@ -22,14 +24,13 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import (access, call_axes, calllog, db, deprecations, error_taxonomy, geste,
                 guide_run, outils_du_travail, outils_retires, output_projection,
-                redaction, run_org, session_humaine, session_org, tool_alias,
+                quota_dns, redaction, run_org, session_humaine, session_org, tool_alias,
                 verrou_org)
 from ..access import credits as budget
 from ..auth.hooks import current_user_sub_from_token
 from ..connectors import access_level_gate, activation_gate
 from ..lectures_sensibles import garde as lectures_garde
 from ..connectors import health as connector_health
-from ..middleware import compat
 from ..tool_visibility import namespace_of
 
 # Meta/spine tools not dispatchable via `oto_call` (ADR 0036 §4): already always visible,
@@ -113,7 +114,8 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
                              trace: Optional[dict] = None,
                              org_id: object = _UNSET,
                              run_id: Optional[str] = None,
-                             call_uid: Optional[str] = None) -> None:
+                             call_uid: Optional[str] = None,
+                             error_kind: Optional[str] = None) -> None:
     """Logs the dispatched call UNDER THE TARGET NAME (ADR 0036 §5 / 0017): without this
     only `oto_call` shows up in `tool_calls` and the usage inventory goes blind
     to the latent catalog. Best-effort — never blocking.
@@ -140,6 +142,9 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
             "server": "oto", "kind": "mcp", "sub": sub, "tool": name,
             "args": calllog.truncated_args(args, tool=name),
             "ok": ok, "error": error, "duration_ms": duration_ms,
+            # The taxonomy's category, as the middleware writes it for a direct call
+            # (`calllog.error_kind`): without it, a dispatched failure stayed unclassified.
+            "error_kind": error_kind,
             "session_id": session_id, "run_id": run_id,
             # The org UNDER WHICH THE TARGET RESOLVED, read by `oto_call` before undoing
             # its axes — not the home org we would re-read afterwards.
@@ -161,6 +166,31 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
         await asyncio.to_thread(db.insert_tool_call, row)
     except Exception:
         logger.warning("tracing oto_call → %s failed (non-blocking)", name, exc_info=True)
+
+
+def _refus_d_arguments(exc: BaseException, tool, demande: str) -> str:
+    """The text of a target's arguments refused by its schema: the one a DIRECT call
+    serves (`error_taxonomy.classify`, which names the faulty key and the schema to
+    read), headed by the name the caller asked for. Only this text reaches the agent:
+    the error envelope rewrites `data`, and the wire keeps the message
+    (`ErreurEnResultatMiddleware`) — an `input_schema` pointed to there would be lost."""
+    proprietes = list(((getattr(tool, "parameters", None) or {}).get("properties") or {}))
+    message = error_taxonomy.classify(exc, proprietes).message
+    tete = "Invalid arguments"
+    if message.startswith(tete):
+        message = f"{tete} for `{demande}`{message[len(tete):]}"
+    return message
+
+
+def _categorie_d_echec(echec: Optional[BaseException]) -> Optional[str]:
+    """The `error_kind` of a target's row: the taxonomy's category for an `Exception`
+    (`calllog.error_kind`, as for a direct call), `cancelled` for a call cancelled in
+    flight, None for a success."""
+    if isinstance(echec, asyncio.CancelledError):
+        return error_taxonomy.CANCELLED
+    if isinstance(echec, Exception):
+        return calllog.error_kind(echec)
+    return None
 
 
 async def _resolve_tool(ctx: Context, name: str):
@@ -268,6 +298,11 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
                                                   voie=lectures_garde.VOIE_OTO_CALL)
         except lectures_garde.RefusLectureSensible as e:
             raise lectures_garde.vers_mcp(e) from None
+        # The DNS resolution quota of the org the TARGET resolves in (`quota_dns`), after
+        # the axes and the run's org — off the loop: the home org is read from the base.
+        # The account (`sub`) is set here only outside an MCP call (recipes run from the
+        # server): under one, the account the call set is kept.
+        cle_dns = await run_in_threadpool(quota_dns.cle_de, sub)
     except BaseException:
         for _reset, _tok in reversed(undo):
             _reset(_tok)
@@ -308,14 +343,10 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # OUTSIDE the middleware chain (hence outside redaction): we re-apply it further
         # down. This is what makes it possible to reach a hidden tool (the visibility
         # denylist only blocks the `tools/call` protocol path).
-        # The compatibility buffer (`deprecations`), as for a direct call
-        # (`middleware/compat`): an old argument form the instance turned on is
-        # translated here, on the TARGET's record.
-        await compat.traduire(name, args, sub)
         # Relayé (recette, fonction, cascade, agent intégré) ou l'appel direct d'une
         # personne : ce que lit une écriture réservée à une session humaine
         # (`session_humaine.hors_session`).
-        with session_humaine.relaye(direct):
+        with session_humaine.relaye(direct), quota_dns.sous_la_cle(cle_dns, compte=sub):
             result = await tool.run(args)
         # A SENSITIVE READ is logged — one row per patient served, committed — BEFORE
         # the target's own row is traced (`finally` below): a failed log refuses the read,
@@ -324,13 +355,20 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             await lectures_garde.apres(sensible, result, cible_uid)
         except lectures_garde.RefusLectureSensible as e:
             ok, err, echec, refus_journal = False, e.code, e, e
-    except ValidationError as e:
+    except (ValidationError, ArgumentsRefuses) as e:
+        # The target's SCHEMA refused the arguments: the caller's fault, raised as such.
+        # FastMCP raises its OWN `ValidationError` for a function tool's arguments, not a
+        # pydantic subclass: caught alone, the pydantic one let every schema refusal fall
+        # below as a target failure. A pydantic error from the target's BODY is tagged
+        # by FastMCP (`_ToolBodyError`) and stays a target failure.
         ok, err, echec = False, "invalid_arguments", e
+        validation = error_taxonomy.validation_error_in_chain(e)
         raise McpError(ErrorData(
             code=INVALID_PARAMS,
-            message=f"Invalid arguments for `{demande}` — see `input_schema`.",
-            data={"input_schema": getattr(tool, "parameters", None),
-                  "errors": e.errors()}))
+            message=_refus_d_arguments(e, tool, demande),
+            data={"code": "invalid_input",
+                  "input_schema": getattr(tool, "parameters", None),
+                  "errors": validation.errors() if validation is not None else []}))
     # noqa: SILENT — the called tool's failure is returned in ok/err to the requester
     except Exception as e:  # noqa: BLE001 — the target's error IS a result
         # Two audiences, two messages. The LOG keeps the raw one, truncated — same
@@ -399,7 +437,10 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
             await _trace_target_call(sub, name, args, ok, err,
                                      int((time.monotonic() - started) * 1000),
                                      trace=target_trace, org_id=target_org,
-                                     run_id=target_run, call_uid=cible_uid)
+                                     run_id=target_run, call_uid=cible_uid,
+                                     # An `Exception` is classified as the middleware
+                                     # does; a cancellation is NAMED, not left NULL.
+                                     error_kind=_categorie_d_echec(echec))
         finally:
             # Last: everything above (settlement, log) also ran under `en_cours`.
             taire.close()

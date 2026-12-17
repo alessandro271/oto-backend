@@ -434,6 +434,13 @@ et `batch`, un lot de lectures (plus bas).
   `_revision`, les dates), filtre / tri / regroupement / mesure sur ces champs seuls,
   recherche plein texte seulement sans liste de champs. `limit` et `offset` sont des
   entiers (sinon 400 `invalid_options`), `limit` ≤ 200.
+- **`read_rows` : un total BORNÉ** (`page_rows(total_max=…)`) — une app pagine en boucle,
+  et chaque page recomptait tout le jeu (avec `q`, le compte coûte autant que de lignes
+  trouvées). Borne : `max(TOTAL_MAX_APP, offset + limit + 1)` (5 000 ;
+  `TOTAL_MAX_APP_RECHERCHE`, 1 000, avec `q`). Elle glisse avec la page : un lecteur
+  séquentiel (`offset >= total`) va jusqu'au bout ; au-delà, `total` vaut la borne et
+  `total_capped: true` le dit (aussi dans chaque lecture d'un `batch`). Le compte exact
+  reste servi par `read_aggregate` (`count_rows`).
 - **Route lourde** (`api/routes_lourdes.py`) : 240/min par jeton, 8 en parallèle — une
   app laissée ouverte relit ses tableaux en fond. L'appel relit le manifeste sans le
   HTML (`db.apps.get_for_call`).
@@ -452,7 +459,7 @@ et `batch`, un lot de lectures (plus bas).
   Corps : `{action: "batch", draft?, reads: [{id, action, table, options}]}`, au plus
   `MAX_LECTURES_PAR_LOT` (10) lectures, `action` ∈ `read_rows` | `read_aggregate`.
   Réponse : `{results: [...]}`, une par lecture, dans l'ordre, sous son `id` :
-  `{id, ok: true, rows, total}` ou `{id, ok: true, groups}` — ce qu'un appel seul aurait
+  `{id, ok: true, rows, total, total_capped}` ou `{id, ok: true, groups}` — ce qu'un appel seul aurait
   rendu —, ou `{id, ok: false, status, code, detail}` — le refus qu'un appel seul aurait
   rendu (`details` quand il en porte). Ce qui se juge UNE fois pour tout le lot : la
   forme du lot (400 `invalid_batch` : `reads` vide ou absent, une lecture sans `id` de 1 à

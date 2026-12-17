@@ -60,6 +60,7 @@ def hub(monkeypatch):
     box = {}
     monkeypatch.setattr(hs, "HubSpotClient", lambda *a, **k: box["c"])
     monkeypatch.setattr("oto_mcp.auth.hubspot.bearer", lambda *a, **k: "k")
+    monkeypatch.setattr("oto_mcp.auth.hubspot.bearer_for_lists", lambda *a, **k: "k")
 
     def call(client, **kw):
         from fastmcp import FastMCP

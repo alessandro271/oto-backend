@@ -243,7 +243,9 @@ def probleme_de_declaration(nom: str) -> Optional[str]:
     refus = hors_connecteur(outil)
     if refus:
         return refus
-    classe = effets.classer(outil, op or None)
+    # Sur le VERBE seul : une op que `EFFETS` déclare lectrice depuis reste déclarable,
+    # une recette qui la listait déjà dans `writes` se valide toujours.
+    classe = effets.classer_par_verbe(outil, op or None)
     if classe == "lire":
         return f"`{nom}` reads: call it without declaring it"
     if classe == "detruire":

@@ -51,16 +51,45 @@ def _platform_denied(sub, active_org, inst: dict) -> bool:
     scope refuses — `user:<sub>`, the active team `group:<gid>` (#1239) or
     `org:<active org>` — because a block is aimed at one of them, and the others must
     not reopen it."""
+    return _denied_scope(sub, active_org, inst) is not None
+
+
+def _denied_scope(sub, active_org, inst: dict) -> "str | None":
+    """WHICH scope of `sub` is revoked on this instance (`user:<sub>`, `group:<gid>`,
+    `org:<id>`), most specific first, or None — the rule of `_platform_denied`, which
+    only needs the yes/no. The refusal needs the scope: it says whose access went."""
     denied = (inst.get("meta") or {}).get(DENIED_META_KEY) or []
     if not denied:
-        return False
+        return None
     if sub and f"user:{sub}" in denied:
-        return True
+        return f"user:{sub}"
     if any(str(s).startswith("group:") for s in denied):
         g = grants_chain.active_group(sub, active_org)
         if g is not None and f"group:{g}" in denied:
-            return True
-    return active_org is not None and f"org:{active_org}" in denied
+            return f"group:{g}"
+    if active_org is not None and f"org:{active_org}" in denied:
+        return f"org:{active_org}"
+    return None
+
+
+def revoked_scope(sub, provider: str, active_org) -> "str | None":
+    """The caller's scope REVOKED on `provider`'s platform key, or None.
+
+    Read at refusal time only (`access.cle_revoquee`), once the walk has found
+    nothing: it answers "was this caller cut off the platform key?", not "does a key
+    serve?". Same two paths as the rung: the grants chain when it has an opinion (a
+    refusal there names its grantee), the vault rows' `share_denied` otherwise — a
+    revocation on ANY key of the connector counts, as in `_legacy_platform_grant_meta`."""
+    verdict = grants_chain.platform_rung(sub, provider, active_org)
+    if verdict is not None:
+        if verdict.granted or verdict.grantee is None:
+            return None
+        return f"{verdict.grantee[0]}:{verdict.grantee[1]}"
+    for inst in credentials_store.list_platform_instances(provider):
+        revoque = _denied_scope(sub, active_org, inst)
+        if revoque is not None:
+            return revoque
+    return None
 
 
 def _platform_instance_usable(sub, active_org, inst: dict) -> bool:

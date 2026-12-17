@@ -146,6 +146,7 @@ chemins = [
   "oto_mcp/borne_session.py",
   "oto_mcp/egress.py",
   "oto_mcp/egress_transport.py",
+  "oto_mcp/quota_dns.py",
   "oto_mcp/crypto.py",
   "oto_mcp/env_inventory.py",
   "oto_mcp/env_secrets.py",
@@ -515,6 +516,8 @@ tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.p
 nom = "runner et automatisations"
 sources = [
   "oto_mcp/runner_*.py",
+  # La signature HMAC d'une source décrite par des paramètres (`runner_hook`, schéma `hmac`).
+  "oto_mcp/signature_hmac.py",
   "oto_mcp/run_*.py",
   "oto_mcp/routine_fire.py",
   # Les événements de l'app Slack publiée : un déclencheur d'agent (`runner_hook.enfiler`).
@@ -524,7 +527,6 @@ sources = [
   # Le réglage d'org « mention seule » : qui, hors d'un DM, est une demande.
   "oto_mcp/db/slack_reglage.py",
   "oto_mcp/db/apify_runs.py",
-  "oto_mcp/apify_releve.py",
   "oto_mcp/db/higgsfield_jobs.py",
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
@@ -554,7 +556,12 @@ tests = [
   "tests/**/test_run_*.py",
   "tests/**/test_routine*.py",
   "tests/**/test_*abonnement*.py",
+  # Le repli d'un abonnement épuisé : sur la clé de l'org, ou sur celle de la plateforme.
+  "tests/**/test_repli*.py",
+  "tests/**/test_migration_20261212_repli_plateforme.py",
+  "tests/**/test_migration_20261215_repli_quand.py",
   "tests/**/test_declencheur*.py",
+  "tests/**/test_webhook*.py",
   "tests/**/test_slack_events.py",
   "tests/**/test_slack_agent_posts_db.py",
   "tests/**/test_slack_reglage.py",

@@ -7,10 +7,9 @@ validé AVANT de rendre — sous le `call_uid` de la ligne `tool_calls` de l'app
 posé par `ToolCallLogger`, plus externe).
 
 Sa place (`server._build_mcp`) : SOUS `ToolCallLogger` (qui écrit l'appel refusé avec
-son code, jamais ses arguments masqués ni son résultat) et `CompatMiddleware` (la garde
-lit les arguments que l'outil recevra), AU-DESSUS du délai d'outil et de Sentry (un appel
-coupé n'écrit rien ; Sentry capture sous `en_cours`). Le contexte de l'appel (org, axes)
-est posé plus haut, par `CallContextMiddleware`.
+son code, jamais ses arguments masqués ni son résultat), AU-DESSUS du délai d'outil et de
+Sentry (un appel coupé n'écrit rien ; Sentry capture sous `en_cours`). Le contexte de
+l'appel (org, axes) est posé plus haut, par `CallContextMiddleware`.
 """
 from __future__ import annotations
 

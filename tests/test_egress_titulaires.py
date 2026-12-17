@@ -346,7 +346,8 @@ def test_les_outils_sortent_au_nom_de_la_ligne_resolue(monkeypatch):
     monkeypatch.setattr("oto.tools.threecx.ThreeCXClient", _Double)
     monkeypatch.setattr(access, "resolve_credential", resolu(GROUPE))
     assert egress.titulaire_des_champs(access.resolve_credential_fields("threecx")) == GROUPE
-    threecx.client()
+    with threecx.client():
+        pass
     for t in (MEMBRE, AUTRE_ORG):
         monkeypatch.setattr(access, "resolve_credential", resolu(t))
         with pytest.raises(egress.EgressRefused, match="destination refusée"):
@@ -479,7 +480,6 @@ _SORTIES_ADMISES = {
     ("oto_mcp/api/fichiers.py", "httpx"):
         "le stockage objet de l'instance (`OTO_MCP_S3_ENDPOINT`), sur une URL qu'elle vient "
         "de présigner elle-même — la destination de boto, jamais une adresse d'appelant",
-    ("oto_mcp/apify_releve.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/tools/apify.py", "requests"): "hôte fixe de l'API Apify",
     ("oto_mcp/auth/annuaire.py", "requests"):
         "annuaire d'identité de l'instance, déclaré par l'opérateur",

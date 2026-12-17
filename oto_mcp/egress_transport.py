@@ -8,7 +8,8 @@ que personne n'a contrôlé. Ce module ferme ces deux fenêtres pour toute sessi
 
 - à chaque ouverture de socket — premier appel, connexion de reprise, CHAQUE saut
   de redirection — l'hôte est résolu une seule fois par `egress.resolved_addresses`
-  (la couture que les épreuves remplacent) ;
+  (la couture que les épreuves remplacent), dans un délai et sous les plafonds de fils
+  de la garde d'URL de la lib, quota par org compris (`quota_dns`) ;
 - la MÊME décision que `check_url` s'applique à ces adresses (`egress.refuse_instance`
   puis `egress.decide` : toute adresse interne refuse, exceptions nommées selon la
   politique) ;
@@ -107,6 +108,12 @@ class _Epinglee:
             adresses = egress.resolved_addresses(self._dns_host, self.port)
         except socket.gaierror as e:
             raise NameResolutionError(hote, self, e) from e
+        except TimeoutError as e:
+            # Une résolution qui ne répond pas, bornée par `egress.resolved_addresses` :
+            # le fil de travail est rendu, comme sur un délai de connexion.
+            raise ConnectTimeoutError(
+                self, f"Resolution of {hote} timed out. "
+                      f"(timeout={egress.DELAI_RESOLUTION_S:g})") from e
         except OSError as e:
             raise NewConnectionError(
                 self, f"Failed to resolve {hote}: {e}") from e
@@ -164,6 +171,12 @@ def _classes_de_pool(politique: Politique) -> dict:
 
 class AdaptateurEpingle(HTTPAdapter):
     """L'adaptateur `requests` qui monte les connexions épinglées d'une politique."""
+
+    #: Le marqueur par lequel la lib de connecteurs reconnaît un adaptateur qui garde ses connexions
+    #: (`oto.tools.common.url_guard.require_guarded`, depuis oto-core v1.272.0) : une session fournie par le
+    #: consommateur n'y est admise que si son adaptateur le porte, sinon `PinRefused`. Ce transport-ci le porte :
+    #: chaque connexion est jugée par la garde d'egress, sur l'adresse jointe.
+    guarded_transport = True
 
     def __init__(self, politique: Politique, **kw):
         self._politique = politique

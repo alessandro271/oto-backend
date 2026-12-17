@@ -11,6 +11,7 @@ import inspect
 
 from starlette.concurrency import run_in_threadpool
 
+from .. import quota_dns
 from ..datastore.errors import TableauParNom
 from ._types import AuthzDenied
 from .datastore.common import refus_nom_de_tableau
@@ -30,11 +31,15 @@ def _nom_de_tableau_sous(refus: AuthzDenied):
 
 
 async def execute(handler, prepare):
-    """Une préparation, un handler ; aucune traduction d'erreur de transport."""
+    """Une préparation, un handler ; aucune traduction d'erreur de transport.
+
+    Le handler s'exécute, au fil comme à la boucle, sous la clé du quota de résolutions
+    DNS de l'org de son contexte résolu (`quota_dns.portee`)."""
     def work():
         ctx, inp = prepare()
         try:
-            return ctx, handler(ctx, inp)
+            with quota_dns.portee(ctx.org_id, ctx.sub):
+                return ctx, handler(ctx, inp)
         except AuthzDenied as refus:
             # Un nom de tableau est refusé sous SON code, quel que soit le 404 que le
             # handler a posé en le rattrapant comme « introuvable ».
@@ -45,5 +50,6 @@ async def execute(handler, prepare):
 
     ctx, result = await run_in_threadpool(work)
     if inspect.isawaitable(result):
-        result = await result
+        with quota_dns.portee(ctx.org_id, ctx.sub):
+            result = await result
     return ctx, result
