@@ -149,9 +149,9 @@ def _empreinte(texte: str) -> str:
     return _b64url(hashlib.sha256(texte.encode()).digest())
 
 
-def _cle() -> bytes:
+def _signer(payload: bytes) -> bytes:
     from . import upload_tokens
-    return upload_tokens.sous_cle(_USAGE_CLE)
+    return upload_tokens.signer_pour(_USAGE_CLE, payload)
 
 
 def emettre_code(sub: str, *, state: str, code_challenge: str, redirect_uri: str,
@@ -164,7 +164,7 @@ def emettre_code(sub: str, *, state: str, code_challenge: str, redirect_uri: str
          "sh": _empreinte(state), "cc": code_challenge, "ru": redirect_uri,
          "exp": int(maintenant if maintenant is not None else time.time()) + ttl},
         separators=(",", ":"), sort_keys=True).encode()
-    sig = hmac.new(_cle(), payload, hashlib.sha256).digest()
+    sig = _signer(payload)
     return f"{_b64url(payload)}.{_b64url(sig)}", ttl
 
 
@@ -177,7 +177,7 @@ def _ouvrir(code: str) -> Optional[dict]:
     # noqa: SILENT — fail-closed : un code illisible est un code inconnu (`invalid_grant`)
     except Exception:
         return None
-    if not hmac.compare_digest(sig, hmac.new(_cle(), payload, hashlib.sha256).digest()):
+    if not hmac.compare_digest(sig, _signer(payload)):
         return None
     try:
         data = json.loads(payload)

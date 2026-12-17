@@ -914,3 +914,13 @@ sources = [
   "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]
+
+[[volet]]
+nom = "connexion du client de bureau"
+# Handoff navigateur → client de bureau (code signé, échange contre un one-time token).
+sources = [
+  "oto_mcp/desktop_handoff.py",
+  "oto_mcp/api/desktop.py",
+  "oto_mcp/capabilities/desktop_handoff.py",
+]
+tests = ["tests/test_desktop_handoff.py", "tests/api/test_desktop_handoff_rest.py"]
