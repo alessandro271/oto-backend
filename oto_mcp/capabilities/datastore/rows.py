@@ -111,6 +111,11 @@ class ListRowsInput(EntreeDatastore):
     limit: Optional[int] = None
     order_by: Optional[str] = None
     order_dir: str = "desc"
+    # Les clés SECONDAIRES du tri, après `order_by` : `champ` (croissant) ou `-champ`
+    # (décroissant), au plus 5 — comma-separated en query, comme `fields`.
+    then_by: Optional[list[str] | str] = Field(default=None, description=(
+        "Secondary sort keys after `order_by`, at most 5: `field` (ascending) or "
+        "`-field` (descending), each sorted by its declared type like `order_by`."))
     q: Optional[str] = _Q
     q_scope: Optional[recherche.PorteeRecherche] = _Q_SCOPE
     # JSON encodé : filtre d'égalité exacte `{colonne: valeur}` — le MÊME paramètre
@@ -152,6 +157,15 @@ class ListRowsInput(EntreeDatastore):
 
         La virgule sépare une valeur unique ; la forme répétée (`?versions=a&versions=b`) arrive
         déjà en liste depuis l'adaptateur. Les deux se combinent."""
+        if v is None:
+            return None
+        brut = v if isinstance(v, list) else str(v).split(",")
+        return [m for m in (str(x).strip() for x in brut) if m]
+
+    @field_validator("then_by", mode="after")
+    @classmethod
+    def _then_by_en_liste(cls, v):
+        """Même patron que `_versions_en_liste` ci-dessus, même raison (#367)."""
         if v is None:
             return None
         brut = v if isinstance(v, list) else str(v).split(",")
@@ -654,7 +668,8 @@ def _list_rows(ctx: ResolvedCtx, inp: ListRowsInput) -> dict:
             q=inp.q or None, q_scope=inp.q_scope, filter=filter_eq,
             filters=filters, layers=layers,
             versions=_versions(inp.versions), fields=inp.fields,
-            total_max=inp.total_max, **empties)
+            total_max=inp.total_max,
+            **({"then_by": inp.then_by} if inp.then_by else {}), **empties)
         return {**page, **identite.numero(store.dernier_tableau)}
     except DatastoreNotFound:
         raise ns_not_found(ctx.sub, ns)

@@ -103,6 +103,7 @@ from .query import (  # noqa: F401
     group_key,
     order_health_sql,
     thin_read_cte_sql,
+    typed_order_keys_sql,
     typed_order_sql,
 )
 from .users import upsert_user
@@ -780,11 +781,39 @@ def _page_en_un_message(conn, sql: str, params: tuple, *, stats: str = "") -> di
     ).fetchone()
 
 
+def _ordre_secondaire(then_by: list) -> tuple[str, list]:
+    """Les clés SECONDAIRES d'un tri à plusieurs clés, sans départage : chaque clé de
+    `then_by` — `(champ, "ASC"|"DESC", type, options)`, le type résolu par le store
+    comme pour `order_by` (#336). Une clé méta se lit sur sa colonne ; un champ typé
+    par `typed_order_keys_sql` (ses trois blocs), sinon en texte, comme `order_by`
+    lui-même. Le départage par `row_id` s'ajoute une fois, après toutes les clés
+    (`datastore_list_rows`)."""
+    parts: list[str] = []
+    params: list = []
+    for champ, sens, otype, oopts in then_by:
+        sens = "ASC" if str(sens).upper() == "ASC" else "DESC"
+        if champ == "_created_at":
+            parts.append(f"created_at {sens}")
+        elif champ == "_updated_at":
+            parts.append(f"updated_at {sens}")
+        elif otype:
+            _v, _vp = field_read_sql(champ)
+            sql, _op = typed_order_keys_sql(_v, _vp, otype, oopts, sens)
+            parts.append(sql)
+            params.extend(_op)
+        else:
+            _v, _vp = field_read_sql(champ)
+            parts.append(f"{_v} {sens}")
+            params.extend(_vp)
+    return ", ".join(parts), params
+
+
 def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = None,
                         order_by: Optional[str] = None, order_dir: str = "desc",
                         q: Optional["Recherche"] = None, filters: Optional[list] = None,
                         order_type: Optional[str] = None,
-                        order_options: Optional[list] = None) -> list[dict]:
+                        order_options: Optional[list] = None,
+                        then_by: Optional[list] = None) -> list[dict]:
     """Page de rows d'un namespace. `order_by` : `_created_at`/`_updated_at`/`_id`
     (colonnes méta) ou un nom de champ user → `data->>field`. `q` : la recherche
     validée (`datastore.recherche.Recherche`) — chaque mot par le sens OU par
@@ -809,8 +838,11 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
     page filtrée sans tri. La CTE mince ramène chacun à une lecture par ligne."""
     direction = "ASC" if str(order_dir).lower() == "asc" else "DESC"
     order_simple = order_by not in (None, "", "_created_at", "_updated_at", "_id")
-    thin = thin_read_cte_sql(ns_id, q, filters,
-                             order_by if (order_type and order_simple) else None)
+    # `then_by` : les clés SECONDAIRES du tri (`_ordre_secondaire`), après `order_by` et
+    # avant le départage par `row_id`. Elles passent par le chemin historique : la CTE
+    # mince n'isole que la colonne de `order_by`.
+    thin = None if then_by else thin_read_cte_sql(
+        ns_id, q, filters, order_by if (order_type and order_simple) else None)
     if thin is not None and (not order_simple or order_type):
         cte_sql, cte_params, where_sql, where_params = thin
         tail = ""
@@ -860,24 +892,26 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
             return [{k: v for k, v in r.items() if k != "rn"}
                     for r in conn.execute(sql, params_).fetchall()]
     where, params = _ds_where(ns_id, q, filters)
+    # Les CLÉS du tri, sans départage : `row_id` s'ajoute une seule fois, après elles
+    # et après celles de `then_by` (`_ordre_secondaire`).
     if order_by in (None, "") and q:
         from .search import rang_des_lignes_sql  # lazy : search → projects → datastore
         rang, rparams = rang_des_lignes_sql(q)
-        order_sql = f"{rang} DESC, created_at {direction}, row_id {direction}"
+        cles = f"{rang} DESC, created_at {direction}"
         params.extend(rparams)
     elif order_by in (None, "", "_created_at"):
-        order_sql = f"created_at {direction}, row_id {direction}"
+        cles = f"created_at {direction}"
     elif order_by == "_updated_at":
-        order_sql = f"updated_at {direction}, row_id {direction}"
+        cles = f"updated_at {direction}"
     elif order_by == "_id":
-        order_sql = f"row_id {direction}"
+        cles = ""
     elif order_type:
         _v, _vp = field_read_sql(order_by)
-        order_sql, _op = typed_order_sql(_v, _vp, order_type, order_options, direction)
+        cles, _op = typed_order_keys_sql(_v, _vp, order_type, order_options, direction)
         params.extend(_op)
     else:
         _v, _vp = field_read_sql(order_by)
-        order_sql = f"{_v} {direction}, row_id {direction}"
+        cles = f"{_v} {direction}"
         # ⚠️ TOUS les paramètres de l'expression, pas le nom une fois : depuis #318 la
         # lecture d'une colonne est un COALESCE à DEUX emplacements (plate ou à
         # couches), et un chemin de liste en compte quatre. N'en fournir qu'un faisait
@@ -885,6 +919,11 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
         # stubbait le SQL : il vérifiait quel CHEMIN de code est pris, jamais que la
         # requête s'exécute. La sonde qui l'attrape est donc contre un vrai PostgreSQL.
         params.extend(_vp)
+    if then_by and order_by not in (None, "", "_id"):
+        secondaires, _sp = _ordre_secondaire(then_by)
+        cles = f"{cles}, {secondaires}"
+        params.extend(_sp)
+    order_sql = f"{cles}, row_id {direction}" if cles else f"row_id {direction}"
     tail = ""
     if limit is not None:
         tail = " LIMIT %s OFFSET %s"

@@ -116,8 +116,10 @@ def _refuse_composite_compare(filters: Optional[list],
     forme d'une valeur ne le dirait que ligne par ligne, et une colonne en cours de
     conversion porte les deux. Le schéma n'est lu que si un filtre compare une valeur
     sur un nom nu — un appel sans comparaison ne paie rien."""
+    from ..db.query import ds_feuilles
+
     candidats = []
-    for f in filters or []:
+    for f in ds_feuilles(filters or []):
         if not isinstance(f, dict) or f.get("op") not in _OPS_DE_COMPARAISON:
             continue
         cibles = f.get("fields") if f.get("fields") is not None else [f.get("field")]

@@ -277,6 +277,7 @@ class LectureMixin:
         empties: str = dsl.EMPTIES_DEFAUT,
         fields: Optional[list[str]] = None,
         total_max: Optional[int] = None,
+        then_by: Optional[list[str]] = None,
     ) -> dict:
         """Page server-side (tri/recherche/filtres SQL) + total — pour le dashboard.
         Deux formes de filtre CUMULABLES, comme `aggregate` : `filter` exact
@@ -312,7 +313,13 @@ class LectureMixin:
         (`db.datastore_count_rows`). Au-delà, `total` vaut `total_max` et
         `total_capped` le DIT : jamais un total tronqué qui se lirait exact. Absent =
         total exact, sans `total_capped` (contrat inchangé : le dashboard pagine et
-        exporte sur ce total)."""
+        exporte sur ce total).
+
+        `then_by` : les clés SECONDAIRES du tri, après `order_by` — `"champ"` (croissant)
+        ou `"-champ"` (décroissant), chacune typée comme `order_by` (#336). Ignorées sans
+        `order_by` (ou sur `_id`, déjà unique). Servies par le chemin historique
+        (`db.datastore_list_rows`), jamais par la page mince ; `order_health` ne
+        compte que `order_by`."""
         if total_max is not None and total_max < 1:
             raise ValueError(f"total_max={total_max}: an integer ≥ 1 is expected.")
         cherche = valeurs_servies.resoudre(recherche(q, q_scope))
@@ -323,11 +330,22 @@ class LectureMixin:
         # Le tri honore le TYPE déclaré (#336) — résolu ICI, où le schéma est connu :
         # la couche db reçoit un type générique, jamais le schéma.
         otype, oopts = dsv2.order_spec(sch, order_by)
+        secondaires = None
+        if then_by and order_by not in (None, "", "_id"):
+            if len(then_by) > 5:
+                raise ValueError("then_by : au plus 5 clés secondaires")
+            secondaires = []
+            for cle in then_by:
+                champ = cle[1:] if cle.startswith("-") else cle
+                if not champ:
+                    raise ValueError("then_by : une clé de tri vide")
+                st, so = dsv2.order_spec(sch, champ)
+                secondaires.append((champ, "DESC" if cle.startswith("-") else "ASC", st, so))
         # Page + total + compteurs d'écart en UNE requête quand la lecture est
         # amincissable (oto-backend#980, suite) — `None` = pas amincissable
         # (ex. recherche plein texte `q`), on retombe alors sur des appels séparés :
         # page mince au tri méta sans `q`, sinon les trois appels historiques.
-        combined = db.datastore_page_with_stats(
+        combined = None if secondaires else db.datastore_page_with_stats(
             ns_id, offset=offset, limit=limit, order_by=order_by,
             order_dir=order_dir, q=cherche, filters=clauses,
             order_type=otype, order_options=oopts)
@@ -335,7 +353,7 @@ class LectureMixin:
             rows, total, off_type, empty = combined
             health = ({"off_type": off_type, "empty": empty}
                       if (off_type or empty) else None)
-        elif not cherche and not otype and order_by in _TRIS_META:
+        elif not secondaires and not cherche and not otype and order_by in _TRIS_META:
             # Tri méta sans recherche (le défaut du tableau, sans filtre amincissable) :
             # la page se coupe sur les clés, sans fenêtre sur tout le jeu — mêmes
             # lignes que `datastore_list_rows`. Le total reste celui d'en dessous :
@@ -351,7 +369,8 @@ class LectureMixin:
             rows = db.datastore_list_rows(
                 ns_id, offset=offset, limit=limit, order_by=order_by,
                 order_dir=order_dir, q=cherche, filters=clauses,
-                order_type=otype, order_options=oopts)
+                order_type=otype, order_options=oopts,
+                **({"then_by": secondaires} if secondaires else {}))
             total = db.datastore_count_rows(
                 ns_id, q=cherche, filters=clauses,
                 jusqua=None if total_max is None else total_max + 1)

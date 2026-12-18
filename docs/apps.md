@@ -464,6 +464,23 @@ et `batch`, un lot de lectures (plus bas).
   `_revision`, les dates), filtre / tri / regroupement / mesure sur ces champs seuls,
   recherche plein texte seulement sans liste de champs. `limit` et `offset` sont des
   entiers (sinon 400 `invalid_options`), `limit` ≤ 200.
+- **Le filtre d'une app** (`options.filter`, `_clauses_de_l_app`) : un objet
+  `{champ: valeur | {op: valeur, …}}` — chaque entrée en ET, une valeur nue est une
+  égalité, un objet porte un OU PLUSIEURS opérateurs du store sur ce champ (`gte` et
+  `lte` ensemble : un intervalle) — ou une LISTE de tels objets, en ET, où un élément
+  `{"any": [filtre, …]}` est un groupe OU (chaque branche un objet ou une liste, 3
+  niveaux au plus ; une branche vide est refusée, elle vaudrait pour toutes les lignes).
+  Traduit au serveur en clauses du store (`filters`, la forme riche ; le groupe y est
+  `{"any": [[clauses], …]}`, `db.query.ds_feuilles`), le périmètre de lignes du lecteur
+  ajouté EN ET, en clauses à part : aucun groupe de l'app ne l'englobe. Chaque champ
+  nommé, à toute profondeur, est un champ déclaré ou une date de la ligne. Un backend
+  d'avant refusait la liste (400 `invalid_filter`) : l'écran hôte le traduit en « pas
+  encore disponible ».
+- **Le tri d'une app** (`options.order_by`, `_tri`) : un champ (et `order_dir`,
+  `desc` par défaut), ou une LISTE de 1 à 5 clés — `"champ"`, `"-champ"` ou
+  `{field, dir}` (`asc` par défaut) —, la première triant, les suivantes départageant
+  (`page_rows(then_by=…)`, chacune triée par son type déclaré comme `order_by`, servie
+  par le chemin historique de `datastore_list_rows`).
 - **`read_rows` : un total BORNÉ** (`page_rows(total_max=…)`) — une app pagine en boucle,
   et chaque page recomptait tout le jeu (avec `q`, le compte coûte autant que de lignes
   trouvées). Borne : `max(TOTAL_MAX_APP, offset + limit + 1)` (5 000 ;
