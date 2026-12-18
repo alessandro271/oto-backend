@@ -413,8 +413,11 @@ tests = []
 
 [[volet]]
 nom = "déploiement"
-sources = ["deploy/**", "tests/deploy/**"]
-tests = ["tests/deploy/test_*.py"]
+# `secret_du_runner` : la commande que joue la montée d'une cible pour la clé de son
+# runner (#2269).
+sources = ["deploy/**", "tests/deploy/**", "oto_mcp/secret_du_runner.py",
+           "tests/test_secret_du_runner.py"]
+tests = ["tests/deploy/test_*.py", "tests/test_secret_du_runner.py"]
 
 [[volet]]
 nom = "contrats figés"
@@ -663,10 +666,12 @@ sources = [
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
   "oto_mcp/capabilities/apps_source.py",
+  "oto_mcp/capabilities/apps_arbre.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
   "oto_mcp/db/app_versions.py",
+  "oto_mcp/db/app_arbres.py",
   "oto_mcp/db/schema/apps.py",
   "oto_mcp/apps_lecteurs_actifs.py",
   "oto_mcp/images_connues.py",
@@ -914,3 +919,13 @@ sources = [
   "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]
+
+[[volet]]
+nom = "connexion du client de bureau"
+# Handoff navigateur → client de bureau (code signé, échange contre un one-time token).
+sources = [
+  "oto_mcp/desktop_handoff.py",
+  "oto_mcp/api/desktop.py",
+  "oto_mcp/capabilities/desktop_handoff.py",
+]
+tests = ["tests/test_desktop_handoff.py", "tests/api/test_desktop_handoff_rest.py"]

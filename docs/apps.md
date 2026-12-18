@@ -346,7 +346,7 @@ qui contient le champ du périmètre, ou aucune.
   rien ; chaque `find` exact et unique (deux occurrences qui se chevauchent sont
   ambiguës aussi ; sinon `all: true`), absent ou ambigu → 400 `invalid_edits` qui
   nomme l'edit, rien d'écrit ; la longueur que le HTML AURAIT est jugée avant chaque
-  remplacement (au plus 1 000 000 de caractères, `MAX_HTML`). Mêmes gardes que `update` : bêta,
+  remplacement (au plus 5 000 000 de caractères, `MAX_HTML`). Mêmes gardes que `update` : bêta,
   écriture sur l'app, un auteur qui lit ce que l'app déclare — l'appelant, sinon celui
   d'avant (§ Modifier une app sans ses tableaux ; personne → 403 `would_break_app`),
   révision ; `expected_rev` → 409, et sans `expected_rev`, la révision LUE (une
@@ -1018,6 +1018,71 @@ une branche avant d'arriver sur sa branche principale (`db/app_versions.py`,
 ⚠️ **Base partagée** : tant que la prod tourne un code d'avant ce lot, elle écrit l'état
 vivant en direct et purge les révisions sans voir les versions publiées — n'activer le
 brouillon d'une app qu'une fois le tag en prod.
+
+## Une app en plusieurs fichiers (`capabilities/apps_arbre.py`, `db/app_arbres.py`)
+
+Décidé le 17/12/2026, phase 1. Une grosse app écrite par des agents bute sur le plafond
+du HTML (`MAX_HTML`), et chaque écriture en gardait une copie ENTIÈRE dans
+`app_revisions` : à un million de caractères, le budget de 100 Mo ne garde qu'une
+centaine de versions, puis une vingtaine quand le plafond monte. Une app peut désormais
+être un **arbre** : une liste ORDONNÉE de fichiers texte, stockés chez nous (pas de
+dépôt), que le serveur assemble en UN HTML — celui que le cadre d'aujourd'hui sert. Rien
+de neuf à l'ouverture : ni hébergement, ni module ES, ni chargement paresseux (phase 2).
+
+- **Assemblage = concaténation, octet pour octet**, dans l'ordre de l'arbre. Aucun
+  gabarit ni marqueur : un fichier est une TRANCHE du HTML (un `.js` peut porter le
+  milieu d'un `<script>` ouvert par le fichier d'avant ; l'extension n'est qu'une
+  indication). C'est ce qui rend `split` exact par construction — `split` puis
+  assemblage rend le HTML de départ à l'octet près —, et ce qui permet de couper par
+  onglet un script de plusieurs centaines de Ko. Les lignes se coupent sur `\n` seul
+  (jamais `splitlines()`, qui coupe aussi sur `\r` et U+2028, présents dans du JS
+  minifié).
+- **Le HTML assemblé reste dans `apps.html` / `apps.draft_html`** : chaque crochet lit
+  ce qu'il lisait — manifeste et avertissements, mode strict et retrait des sections
+  par rôle, registre d'images, prêt (`act_as`), ouverture, aperçu du brouillon. Une app
+  à sections découpée retire, rôle par rôle, exactement ce que retire sa jumelle d'un
+  seul fichier (`tests/test_apps_arbre_db.py`). L'arbre dit seulement de quels fichiers
+  ce HTML est fait (`apps.tree_id`, `apps.draft_tree_id`, `app_revisions.tree_id`).
+  **Invariant tenu par la base** : un HTML écrit avec son arbre doit en être
+  l'assemblage (sinon refus) ; un HTML écrit SANS arbre fait de l'app (ou du brouillon)
+  une app d'un seul fichier.
+- **Stockage dédupliqué** : un contenu de fichier est stocké une fois par app
+  (`app_blobs`, clé = sha256), un arbre est la liste `(chemin, empreinte)`, immuable
+  (`app_trees`, unique par empreinte). Une révision d'une app découpée garde son arbre
+  et un `html` VIDE : une version qui ne change qu'un fichier ne coûte que ce fichier.
+  `op=revision` la rend RÉASSEMBLÉE, avec la liste de ses fichiers. Ce que plus rien ne
+  cite (vivant, brouillon, révision gardée) est ramassé sous le verrou de l'app, dans la
+  transaction de l'écriture. `app_id` sans clé étrangère vers `apps` : lien logique,
+  déclaré tel au classement de l'export (`Via("apps", fk=False)`).
+- **Budget** : une révision découpée pèse les contenus qu'elle est la plus RÉCENTE à
+  citer — ce que la base garde de plus pour elle —, pas sa taille assemblée : sinon une
+  app découpée perdrait son historique aussi vite qu'avant pour des versions qui ne
+  coûtent presque rien. Une révision d'un seul fichier pèse son HTML, comme avant.
+- **`rev`** : pour une app découpée, l'empreinte de l'arbre entre dans le `rev` (et dans
+  celui du brouillon) — renommer ou recouper ne change pas le HTML servi, mais change
+  l'app. Sans arbre, le `rev` est celui d'avant, à l'octet près.
+- **Gestes** (`oto_apps`, éditeurs seuls — un fichier porte ce que les sections
+  retirent à un lecteur) : `files` (la liste, dans l'ordre, et la ligne de l'assemblé
+  où chacun commence) ; `split` (`parts` = `[{path, from_line}]`, sinon une coupe
+  avant et après chaque `<style>` / `<script>`) ; `join` (un seul fichier à nouveau) ;
+  `put_source` (`path`, `content`, `after` / `before` pour un fichier neuf) ;
+  `delete_source` ; `move_source` (`new_path` et/ou `after` / `before`) ; `source` et
+  `patch` avec `path` (dans ce fichier seul). **Sans `path`, `source` et `patch` font ce
+  qu'ils faisaient**, sur le HTML assemblé : le patch est jugé par les règles d'un HTML
+  d'un seul tenant, puis chaque occurrence est rendue au fichier qui la porte ; un
+  `find` à cheval sur deux fichiers est refusé (`invalid_edits`). `update html=` sur une
+  app découpée est refusé (`multifile_app`). Chaque geste passe par le chemin d'un
+  `patch` : brouillon s'il y en a un, `expected_rev` du texte LU, auteur, suspension du
+  prêt, auteur prévenu. Les noms `put_file` / `read_file` / `files` du manifeste
+  désignaient déjà les fichiers DÉPOSÉS par un lecteur : les fichiers source ont leurs
+  propres ops (`*_source`).
+- **Bornes** : `MAX_FICHIER` (500 000 caractères par fichier), `MAX_FICHIERS` (200), un
+  chemin relatif simple (segments `[A-Za-z0-9_][A-Za-z0-9._-]*`, 6 au plus, 200
+  caractères, une extension texte connue, unique sans tenir compte de la casse), et le
+  HTML ASSEMBLÉ sous `MAX_HTML`.
+- **Les apps d'un seul fichier ne changent pas** : `tree_id` NULL, même `rev`, mêmes
+  révisions, mêmes réponses. `restore` d'une révision d'avant le découpage revient à un
+  seul fichier (le chemin de retour arrière).
 
 ## Liste
 

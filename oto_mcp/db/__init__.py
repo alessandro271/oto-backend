@@ -91,6 +91,8 @@ from . import (
     apps,
     # NON aplati : `draft`/`publish` sont trop communs — `db.app_versions.<fn>`.
     app_versions,
+    # NON aplati : les arbres d'une app en plusieurs fichiers — `db.app_arbres.<fn>`.
+    app_arbres,
     # NON aplati : `lister`/`ajouter`/`retirer` sont trop communs —
     # `db.datastore_commentaires.<fn>`.
     datastore_commentaires,

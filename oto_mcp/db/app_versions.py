@@ -20,9 +20,15 @@ from typing import Any, Optional
 from psycopg.types.json import Jsonb
 
 from ._conn import _connect
-from .apps import _TOUT, app_rev, apprendre_les_images, ecrire_sous_verrou, with_rev
+from . import app_arbres
+from .apps import (_TOUT, _html_du_rev, _poser_l_arbre, app_rev, apprendre_les_images,
+                   ecrire_sous_verrou, with_rev)
 
-_BROUILLON = "draft_manifest, draft_html, draft_by, draft_edited_by, draft_at"
+# Le brouillon d'une app en plusieurs fichiers a son arbre (`draft_tree_id`), et son
+# empreinte entre dans son ETag, comme pour l'état vivant.
+_BROUILLON = ("draft_manifest, draft_html, draft_by, draft_edited_by, draft_at, "
+              "draft_tree_id, (SELECT t.sha256 FROM app_trees t "
+              "WHERE t.id = apps.draft_tree_id) AS draft_tree_sha")
 
 
 class DraftConflict(Exception):
@@ -50,10 +56,10 @@ class DraftsOff(Exception):
     posé à côté vieillirait sous elles, et le publier les déferait sans un mot."""
 
 
-def draft_rev(manifest: Any, html: Optional[str]) -> str:
+def draft_rev(manifest: Any, html: Optional[str], tree_sha: Optional[str] = None) -> str:
     """L'ETag d'un brouillon — préfixé, il ne se confond jamais avec celui d'un état
     vivant de même contenu."""
-    return "d" + app_rev("draft", manifest, html or "", None)[:15]
+    return "d" + app_rev("draft", manifest, _html_du_rev(html, tree_sha), None)[:15]
 
 
 def _vue(row: Optional[dict]) -> Optional[dict]:
@@ -61,8 +67,9 @@ def _vue(row: Optional[dict]) -> Optional[dict]:
         return None
     return {"manifest": row["draft_manifest"] or {}, "html": row["draft_html"],
             "by": row["draft_by"], "edited_by": row.get("draft_edited_by") or row["draft_by"],
-            "at": row["draft_at"],
-            "rev": draft_rev(row["draft_manifest"], row["draft_html"])}
+            "at": row["draft_at"], "tree_id": row.get("draft_tree_id"),
+            "rev": draft_rev(row["draft_manifest"], row["draft_html"],
+                             row.get("draft_tree_sha"))}
 
 
 def draft(app_id: int) -> Optional[dict]:
@@ -94,11 +101,15 @@ def _juger(prior: dict, expected_rev: Optional[str]) -> Optional[dict]:
 
 def write_draft(app_id: int, *, by: str, edited_by: Optional[str] = None,
                 expected_rev: Optional[str] = None,
-                manifest: Optional[dict] = None, html: Optional[str] = None) -> Optional[dict]:
+                manifest: Optional[dict] = None, html: Optional[str] = None,
+                fichiers: Any = ..., arbre: Any = ...) -> Optional[dict]:
     """Écrit le brouillon : `manifest` et/ou `html`, le reste repris du brouillon en
     cours ou, sans lui, de l'état vivant. L'auteur du brouillon devient `by` (ses
     droits bornent l'aperçu) ; `edited_by` (défaut : `by`) dit qui l'a écrit. `None` =
-    app inconnue ; `DraftsOff` si l'app ne passe pas par un brouillon."""
+    app inconnue ; `DraftsOff` si l'app ne passe pas par un brouillon.
+    `fichiers` (l'arbre dont `html` est l'assemblage) ou `arbre` (l'id d'un arbre déjà
+    stocké, une restauration) : le brouillon d'une app en plusieurs fichiers ; un `html`
+    écrit sans l'un ni l'autre fait du brouillon un seul fichier (`db.apps.update`)."""
     with _connect() as conn:
         prior = _verrou(conn, app_id)
         if prior is None:
@@ -108,14 +119,23 @@ def write_draft(app_id: int, *, by: str, edited_by: Optional[str] = None,
         if not prior["drafts_enabled"]:
             raise DraftsOff()
         courant = _juger(prior, expected_rev)
-        base = courant or {"manifest": prior["manifest"], "html": prior["html"]}
+        base = courant or {"manifest": prior["manifest"], "html": prior["html"],
+                           "tree_id": prior.get("tree_id")}
         m = manifest if manifest is not None else base["manifest"]
         h = html if html is not None else base["html"]
+        if fichiers is not ...:
+            t = None if fichiers is None else _poser_l_arbre(conn, app_id, fichiers, h)
+        elif arbre is not ...:
+            t = arbre
+        else:
+            t = None if html is not None else base.get("tree_id")
         row = conn.execute(
             "UPDATE apps SET draft_manifest = %s, draft_html = %s, draft_by = %s, "
-            f"draft_edited_by = %s, draft_at = NOW() WHERE id = %s RETURNING {_BROUILLON}",
-            (Jsonb(m), h, by, edited_by or by, app_id)).fetchone()
+            "draft_edited_by = %s, draft_at = NOW(), draft_tree_id = %s WHERE id = %s "
+            f"RETURNING {_BROUILLON}",
+            (Jsonb(m), h, by, edited_by or by, t, app_id)).fetchone()
         apprendre_les_images(conn, prior, h, m)
+        app_arbres.ramasser(conn, app_id)
     return _vue(row)
 
 
@@ -127,8 +147,9 @@ def delete_draft(app_id: int, *, expected_rev: Optional[str] = None) -> bool:
             return False
         _juger(prior, expected_rev)
         conn.execute("UPDATE apps SET draft_manifest = NULL, draft_html = NULL, "
-                     "draft_by = NULL, draft_edited_by = NULL, draft_at = NULL "
-                     "WHERE id = %s", (app_id,))
+                     "draft_by = NULL, draft_edited_by = NULL, draft_at = NULL, "
+                     "draft_tree_id = NULL WHERE id = %s", (app_id,))
+        app_arbres.ramasser(conn, app_id)
     return True
 
 
@@ -163,7 +184,7 @@ def publish(app_id: int, *, by: str, expected_rev: Optional[str], manifest: dict
             raise DraftConflict(courant["rev"])
         row = ecrire_sous_verrou(
             conn, prior, by=by, edited_by=edited_by, manifest=manifest, html=courant["html"],
-            published=True, note=note,
+            published=True, note=note, arbre=courant.get("tree_id"),
             extra_sets=("draft_manifest = NULL", "draft_html = NULL", "draft_by = NULL",
-                        "draft_edited_by = NULL", "draft_at = NULL"))
+                        "draft_edited_by = NULL", "draft_at = NULL", "draft_tree_id = NULL"))
     return with_rev(row)
