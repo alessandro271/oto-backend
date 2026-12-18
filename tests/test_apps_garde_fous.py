@@ -30,12 +30,18 @@ LECTURE_SEULE = {"set": {}, "add": []}
 
 @pytest.mark.parametrize("alias", ["user_roles", "roles", "permissions", "role_permissions",
                                    "sessions", "auth_nonces", "refresh_tokens", "profiles",
-                                   "users", "api_keys", "invitations", "partner_access",
-                                   "acces", "droits", "utilisateurs", "profils",
+                                   "users", "api_keys", "invitations", "team_access",
+                                   "user_acces", "droits", "utilisateurs", "profils",
                                    "login_attempts", "password_resets", "user_accounts",
-                                   "capabilities"])
+                                   "app_capabilities", "userRoles", "document_permissions"])
 def test_les_noms_sensibles(alias):
     assert G.nature(alias)
+
+
+@pytest.mark.parametrize("alias", ["contact_roles", "research_grants", "access", "admins",
+                                   "capabilities", "contacts"])
+def test_des_noms_de_donnees_ne_donnent_pas_de_droits(alias):
+    assert G.nature(alias) != "droits"
 
 
 @pytest.mark.parametrize("alias", ["projects", "leads", "invoices", "notes", "comptes_rendus",
@@ -121,6 +127,69 @@ def test_un_champ_d_acces_sans_ambiguite_compte_sur_tout_tableau(champ):
            "default_role": "viewer"}
     assert _regles(raw) == [("access_field_write", "contacts", "member", champ)]
 
+
+@pytest.mark.parametrize("alias, champ", [("contacts", "isAdmin"), ("contacts", "userRole"),
+                                          ("users", "role_id"), ("members", "role"),
+                                          ("team_members", "role")])
+def test_les_formes_camel_case_role_id_et_les_membres(alias, champ):
+    raw = {"tables": {alias: {"table": "1", "fields": [champ], "set": {champ: "text"}}},
+           "roles": {"viewer": {"tables": {alias: LECTURE_SEULE}}, "member": {}},
+           "default_role": "viewer"}
+    assert _regles(raw) == [("access_field_write", alias, "member", champ)]
+
+
+def _deux_alias(member_ecrit: dict) -> dict:
+    vue = {"table": "21", "fields": ["email", "note"]}
+    return {"tables": {"fiches": {**vue, "set": {"note": "text"}},
+                       "fiches2": {**vue, "set": {"email": "text", "note": "text"}}},
+            "roles": {"viewer": {"rows": {"fiches": {"email": "$email"}},
+                                 "tables": {"fiches": {"set": {"note": "text"}}}},
+                      "member": {"tables": {"fiches2": member_ecrit}}},
+            "default_role": "viewer"}
+
+
+def test_deux_alias_d_un_meme_tableau_partagent_son_perimetre():
+    """Le périmètre se range par NUMÉRO de tableau, comme à l'exécution : la colonne qui
+    borne le rôle par défaut sur « fiches » borne aussi « fiches2 » (même tableau). Un
+    rôle sans périmètre qui l'écrit par « fiches2 » est une violation."""
+    assert _regles(_deux_alias({"set": {"email": "text", "note": "text"}})) == [
+        ("scope_field_write", "fiches2", "member", "email")]
+    assert G.violations(_m(_deux_alias({"set": {"note": "text"}}))) == []
+
+
+def test_le_perimetre_d_un_alias_borne_les_autres_alias_du_tableau():
+    """Le rôle par défaut borné sur « fiches » est borné sur « fiches2 » aussi : y écrire
+    n'est pas `default_role_writes`."""
+    raw = _deux_alias({"set": {"note": "text"}})
+    raw["roles"]["viewer"]["tables"]["fiches2"] = {"set": {"note": "text"}}
+    assert G.violations(_m(raw)) == []
+
+
+def test_un_role_borne_qui_ecrit_la_colonne_de_perimetre_d_un_autre_role():
+    """Borné par `team`, `member` n'écrit pas sa propre colonne (l'exécution le refuse),
+    mais `owner_email`, qui borne le rôle par défaut, déplacerait des lignes."""
+    raw = {"tables": {"projects": {"table": "13", "fields": ["owner_email", "team", "status"],
+                                   "set": {"owner_email": "text", "status": "text"}}},
+           "roles": {"viewer": {"rows": {"projects": {"owner_email": "$email"}},
+                                "tables": {"projects": {"set": {"status": "text"}}}},
+                     "member": {"rows": {"projects": {"team": "$share"}}}},
+           "default_role": "viewer"}
+    assert _regles(raw) == [("scope_field_write", "projects", "member", "owner_email")]
+    raw["roles"]["member"]["tables"] = {"projects": {"set": {"status": "text"}}}
+    assert G.violations(_m(raw)) == []
+
+
+def test_les_colonnes_posees_par_set_scope_bornent_des_lignes():
+    """Un périmètre de partage (`set_scope`, rangé par numéro) fait de sa colonne une
+    colonne de périmètre : un rôle sans périmètre qui l'écrit est une violation."""
+    raw = {"tables": {"projects": {"table": "13", "fields": ["team", "status"],
+                                   "set": {"team": "text", "status": "text"}}},
+           "roles": {"viewer": {"tables": {"projects": LECTURE_SEULE}}, "member": {}},
+           "default_role": "viewer"}
+    assert G.violations(_m(raw)) == []
+    assert [(v["rule"], v.get("field")) for v in G.violations(
+        _m(raw), [{"13": {"team": "ventes"}}])] == [("scope_field_write", "team")]
+
 def test_la_colonne_d_un_perimetre_ecrite_par_un_role_sans_perimetre():
     raw = {"tables": {"projects": {**TABLES["projects"], "set": {"owner_email": "text",
                                                                  "status": "text"}}},
@@ -202,3 +271,73 @@ def test_cent_tableaux_un_refus_borne():
     (w,) = G.apercu(vs)
     assert "100 violations" in w and len(w) < 600
     assert G.roles_a_declarer(_m({"tables": {"notes": TABLES["notes"]}})) is None
+
+
+# ── Un tableau de droits qui relie une personne ─────────────────────────────
+
+@pytest.mark.parametrize("alias, colonnes", [
+    ("project_roles", ["user_id", "role"]), ("deal_access", ["email", "level"]),
+    ("access", ["email"]), ("admins", ["user"]), ("grants", ["member_id", "scope"]),
+    ("acl_entries", ["sub", "resource"]), ("user_groups", ["user_id", "group_id"]),
+    ("group_members", ["member", "group_id"]), ("projectRoles", ["userEmail", "role"])])
+def test_un_tableau_qui_relie_une_personne_a_un_role_donne_des_droits(alias, colonnes):
+    assert G.nature(alias, colonnes) == "droits"
+    raw = {"tables": {alias: {"table": "31", "fields": colonnes,
+                              "add": [colonnes[-1]]}},
+           "roles": {"viewer": {"tables": {alias: LECTURE_SEULE}}, "member": {}},
+           "default_role": "viewer"}
+    assert [r[:3] for r in _regles(raw)] == [("access_table_write", alias, "member")]
+
+
+@pytest.mark.parametrize("alias, colonnes", [
+    ("contact_roles", ["contact_id", "role"]), ("contact_roles", []),
+    ("deal_access", ["deal_id", "level"]), ("access", ["door", "opened_at"]),
+    ("grants", ["amount", "funder"]), ("research_grants", ["user_id", "amount"]),
+    ("acl_entries", ["resource", "level"]), ("group_members", ["group_id", "name"])])
+def test_sans_personne_ces_noms_restent_des_donnees(alias, colonnes):
+    assert G.nature(alias, colonnes) != "droits"
+    raw = {"tables": {alias: {"table": "31", "fields": colonnes or ["x"], "add": ["x"]}},
+           "roles": {"viewer": {"tables": {alias: LECTURE_SEULE}}, "member": {}},
+           "default_role": "viewer"}
+    if colonnes:
+        raw["tables"][alias]["add"] = [colonnes[-1]]
+    assert _regles(raw) == []
+
+
+def test_la_personne_se_lit_sous_tous_les_alias_du_tableau():
+    """La colonne qui désigne une personne, déclarée sous un alias, vaut pour l'autre
+    alias du même tableau."""
+    raw = {"tables": {"team_roles_vue": {"table": "31", "fields": ["user_id", "role"]},
+                      "project_roles": {"table": "31", "add": ["role"]}},
+           "roles": {"viewer": {"tables": {"team_roles_vue": True,
+                                           "project_roles": LECTURE_SEULE}},
+                     "member": {}},
+           "default_role": "viewer"}
+    assert [r[:3] for r in _regles(raw)] == [("access_table_write", "project_roles",
+                                              "member")]
+
+
+@pytest.mark.parametrize("alias", ["membres", "staff", "employees", "equipe",
+                                   "team_membres"])
+def test_le_role_sur_un_tableau_de_membres(alias):
+    raw = {"tables": {alias: {"table": "1", "fields": ["role"], "set": {"role": "text"}}},
+           "roles": {"viewer": {"tables": {alias: LECTURE_SEULE}}, "member": {}},
+           "default_role": "viewer"}
+    assert _regles(raw) == [("access_field_write", alias, "member", "role")]
+
+
+@pytest.mark.parametrize("ordre", [("fiches", "fiches2"), ("fiches2", "fiches")])
+def test_le_perimetre_d_un_role_reunit_tous_ses_alias(ordre):
+    """Un rôle borné par `email` sous « fiches » et par `team` sous « fiches2 » (même
+    tableau) est borné par les deux sous chacun : écrire `team` par « fiches » n'est pas
+    écrire la colonne d'un autre (l'exécution le refuse, 403 `row_scope_field`) — et le
+    résultat ne dépend pas de l'ordre des alias."""
+    vue = {"table": "21", "fields": ["email", "team", "note"]}
+    tables = {"fiches": {**vue, "set": {"team": "text", "note": "text"}},
+              "fiches2": {**vue, "set": {"note": "text"}}}
+    raw = {"tables": {a: tables[a] for a in ordre},
+           "roles": {"viewer": {"rows": {"fiches": {"email": "$email"},
+                                         "fiches2": {"team": "$share"}}},
+                     "member": {"tables": {a: LECTURE_SEULE for a in ordre}}},
+           "default_role": "viewer"}
+    assert G.violations(_m(raw)) == []

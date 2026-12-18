@@ -649,18 +649,41 @@ def _partagee_au_dela(row: dict) -> bool:
 ROLES_QUI_ECRIVENT_PAR_L_APP = frozenset({"contributor"})
 
 
+def _en_attente_utiliser(row: dict) -> bool:
+    """Un partage Utiliser EN ATTENTE (une adresse sans compte, `partage_en_attente`) :
+    il deviendra vivant à l'inscription sans repasser par le standard, donc il expose
+    l'app dès qu'il est posé."""
+    from .. import partage_en_attente
+    return any(p.get("resource_role") in ROLES_QUI_ECRIVENT_PAR_L_APP
+               for p in partage_en_attente.lister(APP_RTYPE, str(row["id"])))
+
+
 def exposition(row: Optional[dict]) -> list[str]:
     """Ce qui EXPOSE l'app à d'autres que ses éditeurs (`apps_garde_fous`) : un
-    partage Utiliser vivant, un prêt d'accès (Voir n'écrit rien par l'app). Vide = seuls ses éditeurs
-    l'atteignent (un brouillon privé de son auteur) : rien n'y est bloqué."""
+    partage Utiliser vivant ou en attente, un prêt d'accès (Voir n'écrit rien par l'app).
+    Vide = seuls ses éditeurs l'atteignent (un brouillon privé de son auteur) : rien n'y
+    est bloqué."""
     if row is None:
         return []
     out = []
     if _partagee_au_dela(row):
         out.append("is shared as Use (contributor): people write through it without editing it")
+    if _en_attente_utiliser(row):
+        out.append("has a pending Use share (an invitation not accepted yet)")
     if row.get("acts_as"):
         out.append("lends access (act_as)")
     return out
+
+
+def portees(row: Optional[dict], sauf: Optional[tuple] = None) -> list[dict]:
+    """Les périmètres de lignes posés par `set_scope` sur les partages vivants de l'app
+    (`{numéro: {champ: valeur}}` chacun) : leurs colonnes bornent des lignes, le standard
+    les compte (`apps_garde_fous.violations`). `sauf` = le partage `(type, id)` dont le
+    geste remplace le périmètre."""
+    if row is None or row.get("id") is None:
+        return []
+    return [g["app_scope"] for g in db.apps.app_role_grants(str(row["id"]))
+            if g.get("app_scope") and (g["principal_type"], str(g["principal_id"])) != sauf]
 
 
 # ── Le standard de sécurité : un choix d'instance ────────────────────────────
@@ -678,36 +701,50 @@ def standard_exige() -> bool:
     return interrupteurs.oui_non(ENV_STANDARD_EXIGE, os.environ.get(ENV_STANDARD_EXIGE))
 
 
-def exiger_le_standard(manifest: Optional[dict], expose: list[str], geste: str) -> list[dict]:
+def exiger_le_standard(manifest: Optional[dict], expose: list[str], geste: str,
+                       scopes: Optional[list[dict]] = None,
+                       avant: Optional[list[dict]] = None) -> list[dict]:
     """Le STANDARD DE SÉCURITÉ (`apps_garde_fous.violations`) sur le manifeste qu'un
     geste LAISSE : app exposée et hors standard = 400 `app_security_standard`, chaque
     violation et sa correction dans le message (seul texte qu'un agent lit en MCP) et
     dans `details` — si l'instance l'exige (`standard_exige`). Rend les violations (à
-    avertir quand l'app n'est pas exposée, ou que l'instance n'exige pas le standard)."""
+    avertir quand l'app n'est pas exposée, ou que l'instance n'exige pas le standard).
+    `scopes` = les périmètres des partages (`portees`). `avant` = les violations de
+    l'état que le geste quitte : seules celles qu'il AJOUTE refusent alors."""
     from . import apps_garde_fous as G
-    vs = G.violations(manifest or {})
-    if vs and expose and standard_exige():
+    vs = G.violations(manifest or {}, scopes)
+    refus = vs if avant is None else [v for v in vs if v not in avant]
+    if refus and expose and standard_exige():
         roles = G.roles_a_declarer(manifest or {})
-        raise AuthzDenied(400, G.CODE, G.message(vs, expose, geste, roles),
-                          details={"code": G.CODE, "exposure": expose, "violations": vs,
+        raise AuthzDenied(400, G.CODE, G.message(refus, expose, geste, roles),
+                          details={"code": G.CODE, "exposure": expose, "violations": refus,
                                    **({"roles_example": roles} if roles else {})})
     return vs
 
 
-def exiger_le_standard_de_l_app(row: dict, geste: str, en_plus: Optional[str] = None) -> None:
+def exiger_le_standard_de_l_app(row: dict, geste: str, en_plus: Optional[str] = None,
+                                scopes: Optional[list[dict]] = None,
+                                seulement_ajouts: bool = False) -> None:
     """Le standard sur l'app EN LIGNE, avant un geste qui l'expose ou garde son
-    exposition (partage Utiliser, prêt, rôle d'un partage) : `en_plus` = ce que
-    le geste ajoute à l'exposition."""
+    exposition (partage Utiliser, prêt, rôle ou périmètre d'un partage) : `en_plus` =
+    ce que le geste ajoute à l'exposition, `scopes` = les périmètres des partages que le
+    geste laisse (par défaut ceux en place). `seulement_ajouts` : refuser seulement les
+    violations que le geste AJOUTE à celles des périmètres en place (un geste qui ne
+    change que des périmètres ne doit pas être bloqué par ce qu'il ne touche pas)."""
+    from . import apps_garde_fous as G
     expose = exposition(row) + ([en_plus] if en_plus else [])
-    exiger_le_standard(row.get("manifest"), expose, geste)
+    en_place = portees(row)
+    avant = G.violations(row.get("manifest") or {}, en_place) if seulement_ajouts else None
+    exiger_le_standard(row.get("manifest"), expose, geste,
+                       en_place if scopes is None else scopes, avant)
 
 
-def _violations_servies(manifest: Optional[dict]) -> dict:
+def _violations_servies(manifest: Optional[dict], scopes: Optional[list[dict]] = None) -> dict:
     """Ce que `validate` rend des violations du standard quand il ne refuse pas (app
     privée, ou instance qui n'exige pas le standard) : chacune et sa correction, que
     l'avertissement résume en une ligne."""
     from . import apps_garde_fous as G
-    vs = G.violations(manifest or {})
+    vs = G.violations(manifest or {}, scopes)
     if not vs:
         return {}
     roles = G.roles_a_declarer(manifest or {})
@@ -727,7 +764,7 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
     from . import apps_garde_fous, apps_sections
     m = manifest or {}
     expose = expose if expose is not None else exposition(row)
-    vs = exiger_le_standard(m, expose, geste)
+    vs = exiger_le_standard(m, expose, geste, portees(row))
     # Le mode strict des sections REFUSE (la seule exception à « le HTML avertit, ne
     # refuse jamais ») : un script, une feuille ou un gestionnaire non classé partirait
     # chez chaque lecteur borné. Jugé ici, avant toute écriture, sur le manifeste et le
@@ -851,7 +888,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             try:
                 out.update(_avertir(manifeste, html, row=app, expose=expose,
                                     geste="this manifest"))
-                out.update(_violations_servies(manifeste))
+                out.update(_violations_servies(manifeste, portees(app)))
             except AuthzDenied as e:
                 if e.code not in ("sections_not_classified", "app_security_standard"):
                     raise
@@ -1297,18 +1334,23 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
     if inp.op in ("set_role", "set_scope", "grant_through_app", "revoke_through_app"):
         _require(inp.principal_type is not None and bool(inp.principal_id), "missing_principal",
                  "`principal_type` and `principal_id` name who the app is shared with.")
-    # Choisir le rôle d'un partage, ouvrir des tableaux par l'app ou lever un
-    # périmètre de lignes, c'est régler ce qu'un lecteur de l'app EXPOSÉE fait : au
-    # standard d'abord. Retirer (revoke, poser un périmètre) ne se bloque jamais.
-    if inp.op in ("set_role", "grant_through_app") or (inp.op == "set_scope"
-                                                       and not inp.scope):
-        # `set_role` accepte un rôle que seul le brouillon déclare (on prépare les rôles
-        # avant de publier) : jugé alors sur le brouillon, ce qui va être servi — une app
-        # d'avant le standard pose ses rôles, puis publie la version qui la corrige.
-        brouillon = (db.app_versions.draft(int(row["id"])) if inp.op == "set_role"
-                     else None)
-        exiger_le_standard_de_l_app(
-            {**row, "manifest": brouillon["manifest"]} if brouillon else row, f"op={inp.op}")
+    # Choisir le rôle d'un partage ou ouvrir des tableaux par l'app, c'est régler ce
+    # qu'un lecteur de l'app EXPOSÉE fait : au standard d'abord. Seul retirer (revoke)
+    # ne se bloque jamais. `set_role` sans rôle rend le partage au rôle par défaut :
+    # jugé comme `set_role role=<default_role>` (le rôle par défaut peut écrire plus que
+    # le rôle quitté). `set_scope` se juge dans `_poser_perimetre`, sur les violations
+    # qu'il ajoute.
+    if inp.op in ("grant_through_app", "set_role"):
+        # `set_role` se juge sur la version EN LIGNE quand elle déclare le rôle ; sur le
+        # brouillon seulement quand lui seul le déclare (on prépare les rôles avant de
+        # publier la version qui corrige l'app).
+        cible = row
+        if inp.op == "set_role" and inp.role is not None and inp.role not in (
+                (row.get("manifest") or {}).get("roles") or {}):
+            brouillon = db.app_versions.draft(int(row["id"]))
+            if brouillon:
+                cible = {**row, "manifest": brouillon["manifest"]}
+        exiger_le_standard_de_l_app(cible, f"op={inp.op}")
     if inp.op == "grant_through_app" or (inp.op == "set_scope" and inp.scope):
         # Qui MODIFIE l'app (Edit, Manage) n'est borné ni par un rôle ni par un
         # périmètre, et l'app ne lui ouvre aucun tableau (`apps_appel._ouvre_par_l_app`) :
@@ -1454,6 +1496,14 @@ def _poser_perimetre(sub: str, row: dict, inp: AppInput) -> None:
     _require(all(ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, ns)
                  for ns in touches), "forbidden",
              "Only who can share these tables chooses which of their rows someone sees.", 403)
+    # Poser, changer ou lever un périmètre change les colonnes qui bornent des lignes :
+    # le standard se juge sur les périmètres que le geste LAISSE, et ne refuse que les
+    # violations qu'il AJOUTE (lever ou resserrer un périmètre sur une app déjà hors
+    # standard ne se bloque pas).
+    qui = (inp.principal_type, str(inp.principal_id))
+    exiger_le_standard_de_l_app(row, "op=set_scope",
+                                scopes=portees(row, sauf=qui) + ([neuf] if neuf else []),
+                                seulement_ajouts=True)
     _require(db.apps.set_app_scope(str(row["id"]), inp.principal_type, str(inp.principal_id),
                                    neuf or None),
              "not_shared", "This app isn't shared with them: share it first.", 404)
@@ -1661,14 +1711,16 @@ _PONT_LIENS_EXTERIEURS = (
 
 _REGLES_DU_STANDARD = (
     "once an app is reachable by people who write through it without editing it (a Use "
-    "share, act_as lending, the org's default Use sharing at creation; View shares can't "
-    "write), its manifest must have (1) `roles` for any write (set / add / remove / "
-    "files); (2) a read-only `default_role`, or one that writes only rows scoped to the "
-    "viewer (`rows` {field: \"$email\" | \"$share\"}); (3) tables that grant access "
-    "(roles, permissions, access, user_roles…) and fields that do (is_admin, "
-    "permissions…; role only on an account / profile table) written only by an admin "
-    "role (named admin / owner, not the default role), and a column used as a row scope "
-    "never written by an unscoped non-admin role.")
+    "share, live or pending, act_as lending, the org's default Use sharing at creation; "
+    "View shares can't write), its manifest must have (1) `roles` for any write (set / "
+    "add / remove / files); (2) a read-only `default_role`, or one that writes only rows "
+    "scoped to the viewer (`rows` {field: \"$email\" | \"$share\"}); (3) tables that "
+    "grant access (roles, user_roles, permissions…, or *_roles / *_access / access / "
+    "grants whose columns name a person: email, user_id, member…) and fields that do (is_admin, "
+    "permissions…; role only on an account / profile / member table) written only by an "
+    "admin role (named admin / owner, not the default role), and a column that scopes "
+    "rows of a table (a role's `rows` under any alias of that table, or a share's "
+    "op=set_scope) never written by a non-admin role it doesn't scope.")
 
 
 def _standard_decrit(exige: bool) -> str:

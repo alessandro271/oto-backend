@@ -34,9 +34,14 @@ Les règles (`violations`), sur le manifeste normalisé (`apps_manifeste.forme`)
   sur un tableau de comptes ou de profils (`users`, `profiles`, `accounts`…) : ailleurs
   il ne décide de rien, l'app ne tire aucun droit d'une ligne (ses rôles viennent des
   partages, `apps_roles`) ;
-- `scope_field_write` — une colonne qui sert de périmètre de lignes à un rôle (`rows`)
-  posable ou ajoutable par un rôle non administrateur SANS périmètre sur ce tableau :
+- `scope_field_write` — une colonne qui borne des lignes d'un tableau (le `rows` d'un
+  rôle, ou le périmètre qu'`op=set_scope` pose sur un partage vivant : `portees`)
+  posable ou ajoutable par un rôle non administrateur qu'elle ne borne pas lui-même :
   il déplacerait des lignes dans le périmètre d'un autre.
+
+Les périmètres se rangent par NUMÉRO de tableau, comme à l'exécution
+(`apps_roles.lignes_du_lecteur`) : deux alias d'un même tableau partagent son
+périmètre, le standard juge leur union.
 
 Un rôle d'ADMINISTRATION se reconnaît à son NOM (`admin`, `owner`…, comme l'outil
 `tools/migrate` du front), jamais s'il est le rôle par défaut.
@@ -68,10 +73,25 @@ _SESSION = re.compile(
     r"|login_attempts?|challenges?)$", re.I)
 _SECRET = re.compile(r"(^|[_-])(invitations?|invites?|api[_-]keys?|secrets?|credentials?"
                      r"|passwords?|password[_-]resets?)$", re.I)
-_DROITS = re.compile(r"(^|[_-])((user|app|member|org|team)_)?(roles?|permissions?|privileges?"
-                     r"|grants?|acls?|admins?|access|acces|droits|habilitations|memberships?"
-                     r"|entitlements?|capabilities)$"
+# Un tableau qui DONNE des droits. Les mots sans ambiguïté (permissions, ACL,
+# habilitations…) comptent avec n'importe quel préfixe ; ceux qui nomment aussi des
+# données (`roles` d'un contact, `grants` d'un dossier de financement, `access` ou
+# `admins` d'un registre) seulement seuls (`roles`) ou préfixés par un porteur de droits
+# (`user_roles`, `team_access`).
+_PORTEUR = r"(users?|app|members?|org|team|group|account|admin|staff)"
+_DROITS = re.compile(r"(^|[_-])(" + _PORTEUR + r"_)?(permissions?|privileges?|acls?|droits"
+                     r"|habilitations|memberships?|entitlements?)$"
+                     r"|^(" + _PORTEUR + r"_)?roles?$"
+                     r"|^" + _PORTEUR + r"_(grants?|admins?|access|acces|capabilities)$"
                      r"|^(roles?|permissions?)[_-]", re.I)
+# Un tableau qui donne des droits SI ses colonnes relient une personne (`_PERSONNE`) : un
+# nom qui désigne aussi des données (`contact_roles` = le rôle d'un contact dans un
+# dossier, `grants` = des subventions) ne compte que s'il porte une personne.
+_DROITS_SI_PERSONNE = re.compile(r"(^|[_-])(roles?|access|acces)$"
+                                 r"|^(admins?|grants?)$"
+                                 r"|^(acl_entries|user_groups|group_members)$", re.I)
+# Une colonne qui désigne une personne (un compte), non un contact ou une fiche.
+_PERSONNE = re.compile(r"^(email|sub|(users?|members?)(_id|_email|_sub)?)$", re.I)
 _IDENTITE = re.compile(r"^(auth[_-])?(users?|utilisateurs?|profiles?|profils?|user[_-]profiles?"
                        r"|accounts?|user[_-]accounts?|identities|identity)$", re.I)
 
@@ -81,8 +101,11 @@ _CHAMP_ACCES = re.compile(r"^(app_role|user_role|user_roles|is_admin|is_staff|is
                           r"|entitlements?)$", re.I)
 # Un nom qui est aussi une donnée ordinaire (le `role` d'un contact, le `scope` d'un
 # projet, les `grants` d'un dossier de financement) : il ne décide d'un accès que sur un
-# tableau de comptes ou de profils (`nature` = `identite`).
-_CHAMP_ACCES_SUR_UN_COMPTE = re.compile(r"^(role|roles|admin|scopes?|access|grants?)$", re.I)
+# tableau de comptes, de profils ou de membres (`_COMPTES`).
+_CHAMP_ACCES_SUR_UN_COMPTE = re.compile(r"^(role|roles|role_id|admin|scopes?|access|grants?)$",
+                                        re.I)
+_MEMBRES = re.compile(r"^((team|org|group|project)_)?(members?|membres?|staff|employees?"
+                      r"|equipes?)$", re.I)
 _CHAMP_SECRET = re.compile(r"^(password|password_hash|encrypted_password|hashed_password"
                            r"|token|nonce|secret|api_key|otp"
                            r"|.+_(token|nonce|secret|api_key|otp|hash))$", re.I)
@@ -98,21 +121,64 @@ _NATURE = {"session": "sessions or tokens", "secret": "invitations, keys or cred
 _LECTURE = frozenset({"table", "fields", "label", "title"})
 
 
-def nature(alias: str) -> Optional[str]:
-    """`session`, `secret`, `droits`, `identite` — ce dont le NOM du tableau a l'air —
-    ou None."""
+def _mots(nom: str) -> str:
+    """Le nom en mots séparés par `_` : `userRoles` → `user_roles`, `isAdmin` →
+    `is_admin` (les motifs lisent des noms en snake_case)."""
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", nom or "")
+
+
+def nature(alias: str, colonnes=()) -> Optional[str]:
+    """`session`, `secret`, `droits`, `identite` — ce dont le NOM du tableau a l'air,
+    et, pour un nom ambigu (`_DROITS_SI_PERSONNE`), ses `colonnes` connues — ou None."""
+    alias = _mots(alias)
     for cle, motif in (("session", _SESSION), ("secret", _SECRET), ("droits", _DROITS),
                        ("identite", _IDENTITE)):
         if motif.search(alias):
             return cle
+    if _DROITS_SI_PERSONNE.search(alias) and any(_PERSONNE.match(_mots(c)) for c in colonnes):
+        return "droits"
     return None
 
 
-def champ_d_acces(champ: str, alias: str) -> bool:
+def champ_d_acces(champ: str, alias: str, colonnes=()) -> bool:
     """Le champ `champ` du tableau `alias` décide-t-il d'un accès ? Un nom ambigu
-    (`role`…) seulement sur un tableau de comptes ou de profils."""
+    (`role`…) seulement sur un tableau de comptes, de profils ou de membres."""
+    champ = _mots(champ)
     return bool(_CHAMP_ACCES.match(champ)
-                or (_CHAMP_ACCES_SUR_UN_COMPTE.match(champ) and nature(alias) == "identite"))
+                or (_CHAMP_ACCES_SUR_UN_COMPTE.match(champ)
+                    and (nature(alias, colonnes) == "identite"
+                         or _MEMBRES.match(_mots(alias)))))
+
+
+def colonnes(manifest: dict) -> dict[str, set[str]]:
+    """Les colonnes CONNUES de chaque alias, réunies par NUMÉRO de tableau (deux alias
+    d'un tableau ont les mêmes colonnes) : ses `fields` déclarés, et ce que chaque rôle
+    y pose, y ajoute ou y borne (`set`, `add`, `rows`). Le manifeste seul, sans le
+    schéma : une colonne jamais nommée n'y est pas."""
+    m = manifest or {}
+    tables = m.get("tables") or {}
+    numero = {a: str((t or {}).get("table")) if isinstance(t, dict) else a
+              for a, t in tables.items()}
+    par_numero: dict[str, set[str]] = {}
+
+    def ajoute(alias, noms):
+        if alias in numero and noms:
+            par_numero.setdefault(numero[alias], set()).update(
+                c for c in noms if isinstance(c, str))
+
+    for alias, t in tables.items():
+        t = t if isinstance(t, dict) else {}
+        ajoute(alias, t.get("fields") or [])
+        ajoute(alias, _ecrits(t))
+    for r in (m.get("roles") or {}).values():
+        r = r if isinstance(r, dict) else {}
+        for alias, t in (r.get("tables") or {}).items():
+            if isinstance(t, dict):
+                ajoute(alias, t.get("fields") or [])
+                ajoute(alias, _ecrits(t))
+        for alias, champs in (r.get("rows") or {}).items():
+            ajoute(alias, champs or {})
+    return {a: par_numero.get(numero[a], set()) for a in tables}
 
 
 def admin(role: str, defaut: Optional[str]) -> bool:
@@ -155,9 +221,22 @@ def _lecture_seule(role: str, alias: str) -> str:
             "declared): a `tables` key opens only the tables it names.")
 
 
-def violations(manifest: dict) -> list[dict]:
+def _perimetre_du_role(role: dict, numero: dict) -> dict[str, set[str]]:
+    """Les colonnes qui bornent les lignes d'un rôle, par NUMÉRO de tableau, comme
+    l'exécution les applique (`apps_roles.lignes_du_lecteur`) : l'union des `rows` de
+    TOUS les alias d'un même tableau, qui le bornent sous chacun de ses alias."""
+    out: dict[str, set[str]] = {}
+    for alias, champs in ((role or {}).get("rows") or {}).items():
+        if alias in numero and champs:
+            out.setdefault(numero[alias], set()).update(champs)
+    return out
+
+
+def violations(manifest: dict, portees: Optional[list] = None) -> list[dict]:
     """Ce qui empêche l'app d'être exposée : `[{rule, table, op, role, field?, fix}]`.
-    Vide = le standard est respecté."""
+    Vide = le standard est respecté. `portees` = les périmètres que `set_scope` pose sur
+    les partages vivants (`{numéro: {champ: valeur}}` chacun) : leurs colonnes bornent
+    des lignes comme celles des rôles."""
     m = manifest or {}
     tables = m.get("tables") or {}
     roles = m.get("roles") or {}
@@ -181,10 +260,19 @@ def violations(manifest: dict) -> list[dict]:
         return out
 
     defaut = m.get("default_role")
+    # Les colonnes qui bornent des lignes, par NUMÉRO de tableau comme à l'exécution :
+    # deux alias d'un même tableau partagent son périmètre, on juge leur union. Celles
+    # des rôles (`rows`) et celles des partages (`set_scope`).
+    numero = {a: str((t or {}).get("table")) for a, t in tables.items()}
+    cols = colonnes(m)
     perimetres: dict[str, set[str]] = {}
     for r in roles.values():
         for alias, champs in ((r or {}).get("rows") or {}).items():
-            perimetres.setdefault(alias, set()).update(champs)
+            if alias in numero:
+                perimetres.setdefault(numero[alias], set()).update(champs or {})
+    for p in portees or ():
+        for ns, champs in (p or {}).items():
+            perimetres.setdefault(str(ns), set()).update(champs or {})
 
     for nom in roles:
         if admin(nom, defaut):
@@ -192,14 +280,15 @@ def violations(manifest: dict) -> list[dict]:
         est_defaut = nom == defaut
         qui = f"default role `{nom}`" if est_defaut else f"role `{nom}`"
         vu = resserrer(m, nom).get("tables") or {}
-        lignes = ((roles[nom] or {}).get("rows") or {})
+        propres = _perimetre_du_role(roles[nom], numero)
         for alias in sorted(vu):
             t = vu[alias] or {}
             ops = gestes(t)
             if not ops:
                 continue
-            borne = bool(lignes.get(alias))
-            if nature(alias) == "droits":
+            ns = str(t.get("table"))
+            borne = bool(propres.get(ns))
+            if nature(alias, cols.get(alias, ())) == "droits":
                 out.append(_v(
                     "access_table_write", alias, ops, nom,
                     f'Table "{alias}" grants access: only an admin role (named admin or '
@@ -217,18 +306,24 @@ def violations(manifest: dict) -> list[dict]:
                     "their share with op=set_scope); that column must not be in its `set`."))
                 continue
             for champ in _ecrits(t):
-                if champ_d_acces(champ, alias):
+                if champ_d_acces(champ, alias, cols.get(alias, ())):
                     out.append(_v(
                         "access_field_write", alias, ops, nom,
                         f'Field "{champ}" decides access: remove it from roles.{nom}.tables.'
                         f"{alias}.set / .add; only an admin role may write it.", field=champ))
-                elif champ in perimetres.get(alias, set()) and not borne:
+                elif (champ in perimetres.get(ns, set())
+                      and champ not in propres.get(ns, set())):
+                    # Sa propre colonne de périmètre : l'exécution la refuse sous tout
+                    # alias du tableau (403 `row_scope_field`), le manifeste seulement
+                    # sous l'alias qui la borne. Celle d'un autre rôle ou d'un partage :
+                    # rien d'autre ne la refuse.
                     out.append(_v(
                         "scope_field_write", alias, ops, nom,
-                        f'Column "{champ}" scopes rows of "{alias}" for a role: {qui} writes '
-                        f"it on every row and could move rows into someone else's scope. "
-                        f"Remove it from roles.{nom}.tables.{alias}.set / .add, or scope "
-                        f"{qui}'s rows too (roles.{nom}.rows.{alias}).", field=champ))
+                        f'Column "{champ}" scopes rows of table "{alias}" for another role '
+                        f"or a share (op=set_scope): {qui} could move rows into someone "
+                        f"else's scope. Remove it from roles.{nom}.tables.{alias}.set / "
+                        ".add (only an admin role may write it), or make it the column that "
+                        f"scopes {qui}'s own rows (roles.{nom}.rows.{alias}).", field=champ))
     return out
 
 
@@ -244,9 +339,10 @@ def a_surveiller(manifest: dict) -> list[str]:
         qui = (f"Default role `{nom}`" if nom == defaut else f"Role `{nom}`") if nom \
             else "Every viewer (no `roles`)"
         vu = resserrer(m, nom).get("tables") or {}
+        cols = colonnes(m)
         for alias in sorted(vu):
             t = vu[alias] or {}
-            nat = nature(alias)
+            nat = nature(alias, cols.get(alias, ()))
             if not gestes(t) or nat == "droits":
                 continue  # rien d'écrit, ou un refus (`violations`)
             if nat:

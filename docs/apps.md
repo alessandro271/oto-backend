@@ -433,7 +433,9 @@ ce qui suit refuse. L'allumer sur une instance se décide après le comptage des
 exposées hors standard : celles-là cessent de s'écrire au premier geste.
 
 **Exposée** = quelqu'un ÉCRIT par l'app sans pouvoir la modifier : un partage Utiliser
-(`contributor`) vivant, un prêt d'accès (`acts_as`), ou le partage par défaut de l'org en
+(`contributor`) vivant, ou EN ATTENTE (une adresse sans compte, `partage_en_attente` :
+il devient vivant à l'inscription sans repasser par le standard, donc il expose dès qu'il
+est posé), un prêt d'accès (`acts_as`), ou le partage par défaut de l'org en
 Utiliser à la naissance (`partage_par_defaut`). Un partage Voir n'expose pas : il ne
 fait rien par l'app (403 `app_view_only`). Un partage Modifier / Gérer non plus : son
 titulaire réécrit le manifeste et aucun rôle ne le borne — c'est une limite connue du
@@ -449,9 +451,17 @@ publique (seuls les projets le sont).
 |---|---|
 | `writes_without_roles` | le manifeste écrit (`set`, `add`, `remove`, ou `files: true`) sans `roles` |
 | `default_role_writes` | le rôle par défaut écrit un tableau sans périmètre de lignes (`rows`, `$email` / `$share`) : lecture seule, ou les lignes du lecteur seules |
-| `access_table_write` | un tableau qui donne des droits (nom : rôles, permissions, accès, `acces`, droits, habilitations, `user_roles`, memberships…) écrit par le rôle par défaut ou un rôle non administrateur, **périmètre ou pas** (ajouter « moi, admin » dans sa propre ligne est une élévation) |
-| `access_field_write` | un champ qui décide d'un accès (`is_admin`, `permissions`, `access_level`, `user_role`…) posable ou ajoutable par ces mêmes rôles ; un nom qui est aussi une donnée ordinaire (`role`, `roles`, `admin`, `access`, `scope`, `grants`) seulement sur un tableau de comptes ou de profils (`users`, `profiles`, `accounts`…) — le `role` d'un contact dans un CRM est son poste, et l'app ne tire aucun droit d'une ligne (ses rôles viennent des partages) |
-| `scope_field_write` | une colonne qui sert de périmètre de lignes à un rôle, posable ou ajoutable par un rôle non administrateur SANS périmètre sur ce tableau (il déplacerait des lignes chez un autre) |
+| `access_table_write` | un tableau qui donne des droits écrit par le rôle par défaut ou un rôle non administrateur, **périmètre ou pas** (ajouter « moi, admin » dans sa propre ligne est une élévation). Nom : `permissions`, `privileges`, `acls`, droits, habilitations, `memberships`, `entitlements` avec n'importe quel préfixe ; `roles` seul ou préfixé par un porteur de droits (`user_roles`, `team_roles`…) ; `grants`, `admins`, `access`, `acces`, `capabilities` préfixés ainsi (`team_access`). Sous n'importe quel préfixe, `*_roles` et `*_access`, et seuls `access`, `admins`, `grants`, ainsi que `acl_entries`, `user_groups` et `group_members`, comptent dès que le tableau RELIE UNE PERSONNE : une de ses colonnes connues du manifeste (`fields`, `set`, `add`, `rows`, réunis par numéro de tableau) est `email`, `sub`, `user`, `user_id`, `member`, `member_id` (ou `*_email` de `user` / `member`) — `contact_roles` sans personne, `research_grants` restent des données. Les noms en camelCase se lisent en snake_case (`userRoles`) |
+| `access_field_write` | un champ qui décide d'un accès (`is_admin`, `permissions`, `access_level`, `user_role`…, camelCase compris : `isAdmin`) posable ou ajoutable par ces mêmes rôles ; un nom qui est aussi une donnée ordinaire (`role`, `roles`, `role_id`, `admin`, `access`, `scope`, `grants`) seulement sur un tableau de comptes, de profils ou de membres (`users`, `profiles`, `accounts`, `members`, `membres`, `staff`, `employees`, `equipe`, `team_members`…) — le `role` d'un contact dans un CRM est son poste, et l'app ne tire aucun droit d'une ligne (ses rôles viennent des partages) |
+| `scope_field_write` | une colonne qui borne des lignes d'un tableau — le `rows` d'un rôle, ou le périmètre qu'`op=set_scope` pose sur un partage vivant —, posable ou ajoutable par un rôle non administrateur qu'elle ne borne pas lui-même (il déplacerait des lignes chez un autre). Sa propre colonne : l'exécution la refuse sous TOUT alias du tableau (403 `row_scope_field`), le manifeste seulement sous l'alias même qui la borne |
+
+**Les périmètres se rangent par NUMÉRO de tableau**, comme à l'exécution
+(`apps_roles.lignes_du_lecteur`) : deux alias d'un même tableau partagent son périmètre,
+et le standard juge leur UNION — une colonne qui borne « fiches » borne aussi « fiches2 »
+si les deux nomment le même tableau. Refuser deux alias sur un tableau aurait refusé des
+apps légitimes (deux vues d'un tableau, l'une en lecture) ; l'union est ce que
+l'exécution applique : pour un rôle, les `rows` de TOUS les alias d'un tableau le
+bornent en ET sous chacun de ses alias.
 
 Un rôle d'**administration** se reconnaît à son NOM (`admin`, `administrator`,
 `superadmin`, `owner`…), comme dans `tools/migrate` (front), et jamais s'il est le
@@ -462,15 +472,18 @@ strict sur deux points (il ne demande pas un rôle par défaut en lecture seule,
 refuse aussi une écriture à périmètre d'un tableau d'identité par un non-admin).
 
 **Où il se juge** — toujours sur l'état que le geste LAISSE (le manifeste écrit, ou
-celui en place ; le brouillon pour une écriture au brouillon et une publication), jamais
-un avant / après :
+celui en place ; le brouillon pour une écriture au brouillon et une publication) ;
+`op=set_scope` seul compare à l'état qu'il quitte :
 
 - `create` (avec le partage par défaut de l'org), `update` (direct et au brouillon),
   `patch` (un fichier ou l'arbre), `restore`, `publish` : refusés AVANT d'écrire ;
-- `oto_apps op=act_as enabled=true`, `op=set_role` (sur le brouillon s'il y en a un : on y
-  prépare les rôles avant de publier la version qui corrige), `op=grant_through_app`, `op=set_scope`
-  qui LÈVE un périmètre, et `oto_resource op=share` d'une app en Utiliser (partage
-  en attente d'une adresse sans compte compris) : jugés sur l'app EN LIGNE ;
+- `oto_apps op=act_as enabled=true`, `op=set_role` (sur la version en ligne quand elle
+  déclare ce rôle ; sur le brouillon quand lui seul le déclare : on y prépare les rôles
+  avant de publier la version qui corrige ; sans rôle, jugé comme `role=<default_role>` :
+  le rôle par défaut peut écrire plus que celui qu'il remplace), `op=grant_through_app`,
+  `op=set_scope` (qu'il pose, change ou lève un périmètre : refusé seulement s'il AJOUTE
+  des violations à celles des périmètres en place), et `oto_resource op=share` d'une app en Utiliser (partage en attente d'une
+  adresse sans compte compris) : jugés sur l'app EN LIGNE ;
 - `op=validate` rend les violations dans `problems` (`ok: false`) et
   `security_violations` quand le geste serait refusé ; sinon (app privée, ou instance qui
   n'exige pas le standard) `ok: true`, l'avertissement en tête de `warnings` et chaque
@@ -478,7 +491,7 @@ un avant / après :
   rien écrire.
 
 Ce qui ne se bloque **jamais** : retirer une exposition (retirer un partage, `act_as
-enabled=false`, `revoke_through_app`, poser un périmètre), archiver, ranger, brouillons
+enabled=false`, `revoke_through_app`), archiver, ranger, brouillons
 (`set_drafts`, `delete_draft`), `put_file`, et **l'appel de l'app** (`apps_appel`).
 
 **Les apps d'avant le standard continuent de servir** : rien ne change pour leurs
