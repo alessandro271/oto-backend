@@ -61,6 +61,8 @@ ROW = {"id": 7, "owner_type": "org", "owner_id": "99", "name": "Proj", "brief_md
     ("ta\U000E0041\U000E0042g", "tag"),
     # Les sélecteurs de variante autres que texte / emoji tombent aussi.
     ("a\ufe00b\ufe0dc\U000E0100d\U000E01EFe", "abcde"),
+    # Tout le plan 14 des ignorables tombe, réservés compris.
+    ("a\U000E0080b\U000E01F0c\U000E0FFFd", "abcd"),
     # Le `<` d'une balise, même séparé de son nom par un blanc ou un invisible.
     ("x < /system> y", "x ‹ /system> y"),
     ("x <\u200b/system>", "x ‹/system>"),
@@ -132,7 +134,12 @@ def seams(monkeypatch):
     "Projet\u2060B",
     "Projet\U000E0041B",
     "Projet\ufe00B",
+    "Projet\ufe0dB",
+    "Projet\U000E0080B",
     "Projet\U000E0100B",
+    "Projet\U000E01EFB",
+    "Projet\U000E01F0B",
+    "Projet\U000E0FFFB",
 ])
 @pytest.mark.parametrize("op, extra", [("create", {}), ("update", {"project_id": 7}),
                                         ("copy", {"project_id": 7})])
@@ -151,10 +158,17 @@ def test_une_icone_hors_ligne_est_refusee(seams, icon):
     assert seams["update"] == []
 
 
-@pytest.mark.parametrize("nom", ["Café ☕\ufe0f", "Note ✍\ufe0e"])
+DRAPEAU_ANGLETERRE = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+DRAPEAU_GALLES = "\U0001F3F4\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F"
+
+
+@pytest.mark.parametrize("nom", ["Café ☕\ufe0f", "Note ✍\ufe0e", "Avant \ufdff",
+                                 "Après \ufe10", "Angleterre " + DRAPEAU_ANGLETERRE,
+                                 "Écosse " + DRAPEAU_ECOSSE, "Galles " + DRAPEAU_GALLES])
 def test_les_selecteurs_texte_et_emoji_restent_admis(seams, nom):
     """U+FE0F (rendu emoji) et U+FE0E (rendu texte) choisissent l'affichage d'un
-    caractère visible : un nom qui les porte est écrit tel quel."""
+    caractère visible ; U+FDFF et U+FE10 bordent la plage refusée ; les trois drapeaux à
+    étiquettes restent gardés : un nom qui les porte est écrit tel quel."""
     P._project(CTX, P.ProjectInput(op="create", name=nom))
     assert seams["create"][0][2] == nom
     assert texte_tiers.une_ligne(nom) == nom
