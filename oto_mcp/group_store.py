@@ -25,6 +25,7 @@ from typing import Optional
 from . import providers, credentials_store
 from .db import _connect
 from .db.lecture_d_appel import lecture_d_appel
+from .texte_tiers import tient_sur_une_ligne
 
 GROUP_ROLES = ("group_admin", "group_member")
 
@@ -36,6 +37,8 @@ def create_group(org_id: int, name: str, description: str = "",
     name = (name or "").strip()
     if not name:
         raise ValueError("nom de groupe requis")
+    if not tient_sur_une_ligne(name):
+        raise ValueError("nom de groupe hors d'une ligne (texte_tiers.tient_sur_une_ligne)")
     with _connect() as conn:
         row = conn.execute(
             "INSERT INTO org_groups (org_id, name, description, created_by) "
@@ -86,6 +89,8 @@ def update_group(group_id: int, name: Optional[str] = None,
         n = name.strip()
         if not n:
             raise ValueError("nom de groupe vide")
+        if not tient_sur_une_ligne(n):
+            raise ValueError("nom de groupe hors d'une ligne (texte_tiers.tient_sur_une_ligne)")
         sets.append("name = %s")
         params.append(n)
     if description is not None:

@@ -2052,8 +2052,12 @@ CAPABILITIES += [
                               "rien n'a été modifié"),
                 DeclaredError(400, "name_not_single_line",
                               "op=create, update ou copy avec un `name` qui ne tient pas "
-                              "sur une ligne (saut de ligne, tabulation, autre caractère "
-                              "de contrôle) — rien n'a été modifié"),
+                              "sur une ligne (saut de ligne, tabulation, caractère de "
+                              "contrôle ou invisible) — rien n'a été modifié"),
+                DeclaredError(400, "icon_not_single_line",
+                              "op=create ou update avec une `icon` qui porte un saut de "
+                              "ligne, un caractère de contrôle ou invisible — rien n'a "
+                              "été modifié"),
                 DeclaredError(400, "icon_too_long",
                               f"op=create ou update avec une `icon` de plus de "
                               f"{ICON_MAX} points de code — un emoji ou un nom d'icône court ; "

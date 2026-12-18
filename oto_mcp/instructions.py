@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 
 from . import deprecations, outils_retires, ownership, providers, run_status, tool_alias
-from .texte_tiers import cite, une_ligne
+from .texte_tiers import cite, noms_de_projets, une_ligne
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +214,8 @@ def _apply_vars(body: str, ctx: dict, *, personnel: bool = True) -> str:
     reçoit les siennes, et aucune valeur ne vaudrait pour tous."""
     from datetime import date
     # Un nom substitué dans la prose du readme y entre sur une ligne (`une_ligne`) ; la
-    # liste des projets, faite de noms de plusieurs auteurs, en cite chacun (`cite`).
+    # liste des projets, faite de noms de plusieurs auteurs, part dans le bloc de
+    # `texte_tiers.noms_de_projets` (chacun cité, provenance et lecture dites).
     equipe = une_ligne(ctx["group_name"]) or "—"
     repl = {
         "{{org}}": une_ligne(ctx["org_name"]),
@@ -223,7 +224,7 @@ def _apply_vars(body: str, ctx: dict, *, personnel: bool = True) -> str:
         "{{date}}": date.today().isoformat(),         # date du jour (session)
     }
     if personnel:
-        projets = " · ".join(cite(p) for p in ctx.get("projects") or []) or "—"
+        projets = noms_de_projets(ctx.get("projects")) or "—"
         role = ctx.get("role") or "—"
         repl.update({
             "{{user}}": une_ligne(ctx["user_name"]) or "—",
@@ -243,7 +244,9 @@ def _format_context(ctx: dict) -> str:
 
     Les noms d'org, d'équipe et de projets sont écrits par leurs propriétaires — un
     projet partagé, l'org, l'équipe : pas la personne servie. Chacun est cité sur une
-    ligne (`texte_tiers.cite`), et la ligne des projets dit qu'elle liste des noms."""
+    ligne (`texte_tiers.cite`) ; la ligne des projets les sert dans le bloc de
+    `texte_tiers.noms_de_projets`, qui dit leur provenance et qu'ils se lisent comme des
+    libellés."""
     lines = [_CONTEXT_HEADER, ""]
     role = f" (your role: {ctx['role']})" if ctx["role"] else ""
     lines.append(f"- Organization: {cite(ctx['org_name'])}{role}")
@@ -254,7 +257,7 @@ def _format_context(ctx: dict) -> str:
     from .connectors.api_operations import context_line
     lines += [context_line(c) for c in ctx.get("custom_connectors") or []]
     if ctx["projects"]:
-        lines.append(f"- Recent projects (names): {' · '.join(cite(p) for p in ctx['projects'])}")
+        lines.append(f"- Recent projects (names):{noms_de_projets(ctx['projects'])}")
     if ctx["runs"]:
         bits = []
         for r in ctx["runs"]:
@@ -610,7 +613,12 @@ def skills_index_md(sub: str | None = None, org_id: int | None = None) -> str:
     lines = ["Procedures you can load (pass the `slug` to load the body) — "
              "`[personal]` = yours alone, `[team]` = your team's, no tag = your org's:"]
     for palier, r in entrees:
-        desc = (r.get("description") or "").strip()
-        lines.append(f"- {r['slug']} — {r['title']}"
+        # Une procédure d'équipe ou personnelle : son titre et sa description entrent
+        # dans l'index sur une ligne (`une_ligne` ; la description garde sa longueur,
+        # que l'index sert entière). Celles de l'org restent telles qu'écrites.
+        titre, desc = r["title"], (r.get("description") or "").strip()
+        if palier in ("group", "user"):
+            titre, desc = une_ligne(titre), une_ligne(desc, None)
+        lines.append(f"- {r['slug']} — {titre}"
                      + (f" : {desc}" if desc else "") + _TAG_PALIER.get(palier, ""))
     return "\n".join(lines)

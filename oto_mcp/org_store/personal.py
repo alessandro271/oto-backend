@@ -30,6 +30,7 @@ from typing import Optional
 from . import members
 from . import orgs
 from ..db import _connect
+from ..texte_tiers import une_ligne
 
 _log = logging.getLogger(__name__)
 
@@ -76,13 +77,15 @@ def is_auto_created(org_id: int) -> bool:
 
 def _home_label(email: Optional[str], name: Optional[str]) -> str:
     """Nom de l'org posée à l'inscription : le domaine d'un email PRO (« Acme » pour
-    …@acme.io), sinon le nom de la personne, sinon le début de son email."""
+    …@acme.io), sinon le nom de la personne, sinon le début de son email — mis sur une
+    ligne (`texte_tiers.une_ligne`) : le nom vient de l'annuaire, et `create_org` refuse
+    un nom hors d'une ligne ; l'inscription ne doit pas échouer pour autant."""
     domaine = (email or "").rsplit("@", 1)[-1].strip().lower() if email and "@" in email else ""
     if domaine and domaine not in _DOMAINES_PUBLICS:
         racine = domaine.split(".")[0]
         if racine:
             return racine.capitalize()
-    return (name or (email.split("@")[0] if email else None) or "Mon org").strip() or "Mon org"
+    return une_ligne(name or (email.split("@")[0] if email else None) or "Mon org") or "Mon org"
 
 
 def _create_home_org(sub: str, email: Optional[str], name: Optional[str]) -> int:

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from ... import org_store, session_org
 from ...db import users as db_users
+from .._bornes_projet import une_ligne_exigee
 from .._authz import ORG_ADMIN_OF, ORG_ADMIN_OF_LIVE
 from .._session_exigee import exiger_session
 from .._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
@@ -87,6 +88,8 @@ def _update_org(ctx: ResolvedCtx, inp: UpdateOrgInput) -> dict:
         raise AuthzDenied(404, "unknown_org", f"Org #{inp.org_id} inconnue.")
     if inp.name is not None and not inp.name.strip():
         raise AuthzDenied(400, "invalid_name", "Nom d'org vide.")
+    if inp.name is not None:
+        une_ligne_exigee("name", inp.name.strip())
     try:
         org_store.update_org(inp.org_id, name=inp.name, description=inp.description,
                              domain=inp.domain, industry=inp.industry,

@@ -29,8 +29,8 @@ Bornes (l'issue) :
   appel, pur coût de fenêtre ;
 - coût : une requête (index d'identité + `idx_tool_call_log_tool`) par `(compte, org)`
   et par `TTL_S` au plus, toujours HORS de la boucle (`middleware/rappel_contexte.py`) ;
-- taille : une ligne, au plus `MAX_LIGNE` caractères (le nom d'org mis sur une ligne et
-  coupé à `MAX_NOM`, `texte_tiers.une_ligne`), servie tant que le contexte n'est pas lu — jamais le README lui-même.
+- taille : une ligne, au plus `MAX_LIGNE` caractères (le nom d'org cité sur une ligne et
+  coupé à `MAX_NOM`, `texte_tiers.cite`), servie tant que le contexte n'est pas lu — jamais le README lui-même.
 
 ⚠️ Canal texte seulement : un outil qui garde un canal STRUCTURÉ (schéma de sortie
 déclaré, app) est lu par certains clients sur ce canal-là (`middleware/un_seul_canal`),
@@ -42,7 +42,7 @@ import threading
 import time
 from typing import Optional
 
-from .texte_tiers import une_ligne
+from .texte_tiers import cite
 
 # L'outil qui LIT le contexte : sa réussite éteint le rappel.
 OUTIL_CONTEXTE = "oto_context"
@@ -63,9 +63,8 @@ _verrou = threading.Lock()
 def ligne(nom_org: str, org_id: int) -> str:
     """La ligne servie — courte, actionnable, bornée (`MAX_LIGNE`). `_org=` y est écrit
     pour que la lecture atterrisse sous l'org de l'appel, qui peut ne pas être la maison."""
-    nom = une_ligne(nom_org, MAX_NOM)
-    return (f"⚠️ oto — the context of org “{nom}” is unread, or changed since you last "
-            f"read it: call `{OUTIL_CONTEXTE}` (`_org={org_id}`) before going on, it "
+    return (f"⚠️ oto — the context of org {cite(nom_org, MAX_NOM)} is unread, or changed "
+            f"since you last read it: call `{OUTIL_CONTEXTE}` (`_org={org_id}`) before going on, it "
             "carries the org's working rules.")
 
 

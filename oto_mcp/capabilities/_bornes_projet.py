@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..texte_tiers import caractere_hors_ligne
+from ..texte_tiers import tient_sur_une_ligne
 from ._types import AuthzDenied
 
 # Un nom, pas un paragraphe.
@@ -21,15 +21,28 @@ NAME_MAX = 200
 ICON_MAX = 32
 
 
+_UNE_LIGNE = ("tient sur une ligne : ni saut de ligne, ni tabulation, ni caractère de "
+              "contrôle ou invisible, et rien n'a été modifié.")
+
+
+def une_ligne_exigee(champ: str, valeur: Optional[str]) -> None:
+    """Refus `400 name_not_single_line` si `valeur` ne tient pas sur une ligne : saut de
+    ligne, tabulation, autre caractère de contrôle, séparateur Unicode, caractère de format
+    invisible (`texte_tiers.tient_sur_une_ligne`). Un libellé se lit dans une liste,
+    une barre de titre, une ligne du contexte d'un agent. Le prédicat des noms de projet,
+    d'org et d'équipe ; l'icône d'un projet a le sien (`icon_not_single_line`)."""
+    if valeur and not tient_sur_une_ligne(valeur):
+        raise AuthzDenied(400, "name_not_single_line", f"`{champ}` {_UNE_LIGNE}")
+
+
 def nom_valide(name: Optional[str]) -> Optional[str]:
     """Le nom à écrire : `None` = champ non fourni ; sinon le nom rogné.
 
     Refus nommés AVANT toute écriture : `name_empty` pour un nom fait seulement de
     blancs (il effaçait le nom), `name_too_long` au-delà de `NAME_MAX` caractères après
-    rognage, `name_not_single_line` pour un nom qui ne tient pas sur une ligne (saut de
-    ligne, caractère de contrôle, séparateur Unicode — `texte_tiers.caractere_hors_ligne`) :
-    un nom se lit dans une liste, une barre de titre, une ligne du contexte d'un agent. `""` reste « non fourni » à op=update, comme il l'a toujours été ; à create
-    et copy, l'absence de nom est le refus `missing_name` de l'appelant."""
+    rognage, `name_not_single_line` pour un nom qui ne tient pas sur une ligne
+    (`une_ligne_exigee`). `""` reste « non fourni » à op=update, comme il l'a toujours
+    été ; à create et copy, l'absence de nom est le refus `missing_name` de l'appelant."""
     if name is None:
         return None
     nom = name.strip()
@@ -41,10 +54,7 @@ def nom_valide(name: Optional[str]) -> Optional[str]:
         raise AuthzDenied(400, "name_too_long",
                           f"`name` est un nom d'au plus {NAME_MAX} caractères, et rien "
                           "n'a été modifié.")
-    if any(caractere_hors_ligne(c) for c in nom):
-        raise AuthzDenied(400, "name_not_single_line",
-                          "`name` tient sur une ligne : ni saut de ligne, ni tabulation, ni "
-                          "autre caractère de contrôle, et rien n'a été modifié.")
+    une_ligne_exigee("name", nom)
     return nom
 
 
@@ -52,8 +62,11 @@ def icone_valide(icon: Optional[str]) -> Optional[str]:
     """L'icône à écrire, telle que reçue : `None` = champ non fourni, `""` = retirer
     l'icône (la couche db la stocke NULL).
 
-    Refus nommé `icon_too_long` au-delà de `ICON_MAX` points de code, AVANT toute
-    écriture."""
+    Refus nommés `icon_too_long` au-delà de `ICON_MAX` points de code et
+    `icon_not_single_line` hors d'une ligne (`texte_tiers.tient_sur_une_ligne`), AVANT
+    toute écriture."""
+    if icon and not tient_sur_une_ligne(icon):
+        raise AuthzDenied(400, "icon_not_single_line", f"`icon` {_UNE_LIGNE}")
     if icon is not None and len(icon) > ICON_MAX:
         raise AuthzDenied(400, "icon_too_long",
                           f"`icon` est un emoji ou un nom d'icône court, au plus {ICON_MAX} "

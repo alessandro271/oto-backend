@@ -18,6 +18,7 @@ from .. import logodev
 from ..db import _connect
 from ..db.tenants import TenantDesactive, tenant_desactive_de_l_org
 from ..tenancy import primary_slug
+from ..texte_tiers import tient_sur_une_ligne
 from .. import org_created_hook
 
 _log = logging.getLogger(__name__)
@@ -52,6 +53,8 @@ def create_org(name: str, created_by: Optional[str] = None,
     name = (name or "").strip()
     if not name:
         raise ValueError("nom d'org requis")
+    if not tient_sur_une_ligne(name):
+        raise ValueError("nom d'org hors d'une ligne (texte_tiers.tient_sur_une_ligne)")
     if front_base_url is None and front_brand is None:
         front_base_url, front_brand = config.front_for(front_of or created_by)
     # Le RATTACHEMENT de l'org à son tenant, posé au même INSERT que la marque et
@@ -208,6 +211,8 @@ def update_org(org_id: int, name: Optional[str] = None,
         n = name.strip()
         if not n:
             raise ValueError("nom d'org vide")
+        if not tient_sur_une_ligne(n):
+            raise ValueError("nom d'org hors d'une ligne (texte_tiers.tient_sur_une_ligne)")
         sets.append("name = %s")
         params.append(n)
     if description is not None:

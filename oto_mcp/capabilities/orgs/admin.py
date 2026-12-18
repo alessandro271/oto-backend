@@ -13,6 +13,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 from ... import org_store
+from .._bornes_projet import une_ligne_exigee
 from .._authz import SUPER_ADMIN
 from .._session_exigee import exiger_session
 from .._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
@@ -62,6 +63,7 @@ def _create_org(ctx: ResolvedCtx, inp: CreateOrgInput) -> dict:
     name = (inp.name or "").strip()
     if not name:
         raise AuthzDenied(400, "missing_name", "Nom d'org requis.")
+    une_ligne_exigee("name", name)
     target = (inp.admin or "").strip()
     admin_sub = ctx.sub if target.lower() in ("", _SELF) else _resolve_target(target)
     # Le front suit le RESPONSABLE, pas l'opérateur : provisionner une org d'un

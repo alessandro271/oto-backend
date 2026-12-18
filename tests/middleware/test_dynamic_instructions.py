@@ -70,7 +70,8 @@ def test_format_context_optional_lines():
     assert 'Organization: "Acme" (your role: org_admin)' in out
     assert "Active team" not in out          # vide → ligne omise
     assert "Active connectors" not in out
-    assert 'Recent projects (names): "Projet exemple"' in out
+    assert ('- Recent projects (names):\n<project-names>\n"Projet exemple"\n'
+            '</project-names>\n⚠️ Project names chosen by their owners') in out
     assert "Recent runs: prospection [scout] → done" in out
 
 
