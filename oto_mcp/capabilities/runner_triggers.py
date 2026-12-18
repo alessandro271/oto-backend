@@ -1617,7 +1617,7 @@ def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     """`op=create` avec `recipe` : un agent SANS modèle qui joue une recette publiée de
     l'org (`_declencheur_recette`). Mêmes horaire, porte et
     adresse privée qu'un agent ; ni modèle, ni clé, ni abonnement — un worker
-    `recette` vivant suffit (`exige_servi`)."""
+    `recette` vivant suffit (`exige_servi`), exigé seulement s'il naît ALLUMÉ."""
     _refuser_les_champs_d_agent(inp)
     webhook = (inp.kind or "schedule") == "webhook"
     if webhook:
@@ -1645,7 +1645,12 @@ def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     # le crée (`tools_human_only`) : la liste de son travail, c'est ce que cite la
     # recette.
     exiger_aucun_outil_hors_du_travail(_declencheur_recette.outils(ctx.org_id, recette))
-    _declencheur_recette.exiger_un_worker(ctx.org_id)
+    # Né ÉTEINT, il ne promet rien : ni horloge ni porte ne l'enfilent.
+    # La garde du worker ne mord qu'à une pose ALLUMÉE — le rallumage (`update
+    # enabled=true`) et `run_now` la rejouent.
+    allume = inp.enabled is not False
+    if allume:
+        _declencheur_recette.exiger_un_worker(ctx.org_id)
     genre = "webhook" if webhook else "schedule"
     secret = hache = None
     if webhook:
@@ -1658,7 +1663,7 @@ def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         project_id=inp.project_id, label=inp.label, model=None, kind=genre,
         payload_mode=runner_hook.IGNORE, max_per_hour=inp.max_per_hour,
         fraicheur_s=inp.freshness_seconds, max_per_day=inp.max_per_day or None,
-        enabled=inp.enabled is not False, recipe=recette)
+        enabled=allume, recipe=recette)
     t = _acces_agent.avec_visibilites(ctx.org_id, [t])[0]
     if webhook:
         adresse = runner_hook.nouvelle_adresse()
@@ -3488,7 +3493,7 @@ CAPABILITIES += [
                           "`update recipe=…` (recette, version, params, tableau) par un "
                           "autre que le propriétaire de l'agent ou un admin d'org"),
             DeclaredError(409, "recipe_worker_unavailable",
-                          "agent-recette créé, rallumé ou lancé alors que l'exécution "
+                          "agent-recette créé allumé, rallumé ou lancé alors que l'exécution "
                           "des recettes n'est pas assurée pour l'org en ce moment"),
             DeclaredError(409, "trigger_recipe_unavailable",
                           "`run_now` d'un agent-recette dont la recette épinglée ne peut "
