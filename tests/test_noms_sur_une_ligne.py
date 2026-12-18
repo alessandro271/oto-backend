@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 
 import pytest
 from starlette.requests import Request
@@ -425,3 +426,38 @@ def test_index_des_procedures_equipe_et_perso_sur_une_ligne(monkeypatch):
     assert "- a — Moi # T : d1 d2 'x' [personal]" in out
     assert "- b — Org `t` : garde `x`" in out          # celles de l'org, telles qu'écrites
     assert "- c — Éq : e - f [team]" in out
+
+
+# ── La table des ignorables suit Unicode ──────────────────────────────────────
+
+#: Other_Default_Ignorable_Code_Point et Prepended_Concatenation_Mark (PropList.txt), que
+#: `unicodedata` n'expose pas : le reste de la dérivation s'y lit.
+_AUTRES_IGNORABLES = [(0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                      (0x2065, 0x2065), (0x3164, 0x3164), (0xFFA0, 0xFFA0),
+                      (0xFFF0, 0xFFF8), (0xE0000, 0xE0000), (0xE0002, 0xE001F),
+                      (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF)]
+_MARQUES_PREPOSEES = [(0x0600, 0x0605), (0x06DD, 0x06DD), (0x070F, 0x070F),
+                      (0x0890, 0x0891), (0x08E2, 0x08E2), (0x110BD, 0x110BD),
+                      (0x110CD, 0x110CD)]
+
+
+def _points(plages):
+    return {o for a, b in plages for o in range(a, b + 1)}
+
+
+def test_la_table_suit_default_ignorable_code_point():
+    """La dérivation de DerivedCoreProperties.txt, sur le `unicodedata` du Python qui
+    tourne : Other_Default_Ignorable_Code_Point + Cf + Variation_Selector − White_Space
+    − U+FFF9–U+FFFB − U+13430–U+13440 − Prepended_Concatenation_Mark. Une version
+    d'Unicode qui ajoute un caractère de format ou un sélecteur fait rougir ce test :
+    `texte_tiers.IGNORABLES` et `FORMAT_HORS_IGNORABLES` sont alors à reprendre."""
+    tous = [chr(o) for o in range(0x110000)]
+    cf = {ord(c) for c in tous if unicodedata.category(c) == "Cf"}
+    selecteurs = {ord(c) for c in tous if unicodedata.category(c) == "Mn"
+                  and "VARIATION SELECTOR" in unicodedata.name(c, "")}
+    candidats = _points(_AUTRES_IGNORABLES) | cf | selecteurs
+    ignorables = (candidats - {o for o in candidats if chr(o).isspace()}
+                  - _points([(0xFFF9, 0xFFFB), (0x13430, 0x13440)])
+                  - _points(_MARQUES_PREPOSEES))
+    assert _points(texte_tiers.IGNORABLES) == ignorables
+    assert _points(texte_tiers.FORMAT_HORS_IGNORABLES) == cf - ignorables
