@@ -318,3 +318,43 @@ CREATE TABLE IF NOT EXISTS images_connues_orgs (
 );
 CREATE INDEX IF NOT EXISTS images_connues_orgs_org_idx ON images_connues_orgs (org_id);
 """
+
+ARBRES = """
+-- Une app en PLUSIEURS FICHIERS (`docs/apps.md` § Une app en plusieurs fichiers) : un
+-- ARBRE ordonné de fichiers texte, que le serveur assemble bout à bout en un HTML. Le
+-- HTML assemblé reste dans `apps.html` / `apps.draft_html` (ce que l'app sert, ce que
+-- chaque crochet lit) ; l'arbre dit de quels fichiers il est fait.
+-- Un CONTENU de fichier, adressé par son sha256, une fois par app : deux versions qui
+-- gardent le même fichier ne le stockent qu'une fois — l'historique ne paie que ce qui
+-- change. Ramassé sous le verrou de l'app quand plus aucun arbre ne le cite.
+-- `app_id` SANS clé étrangère (ici et dans `app_trees`) : lien logique, comme le
+-- classement de l'export le déclare (`Via("apps", fk=False)`) — une app ne se supprime
+-- que par une purge de périmètre, qui retire ces lignes avant elle ; et une révision
+-- descendue sous la naissance des apps n'a pas à connaître ces tables.
+CREATE TABLE IF NOT EXISTS app_blobs (
+    app_id BIGINT NOT NULL,
+    sha256 TEXT NOT NULL,
+    content TEXT NOT NULL,
+    -- Octets UTF-8 : ce que le budget des révisions compte.
+    size INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (app_id, sha256)
+);
+-- Un ARBRE : les chemins, dans l'ordre d'assemblage, et l'empreinte de chaque contenu.
+-- Immuable, adressé par son empreinte (unique par app) ; ramassé comme un contenu.
+CREATE TABLE IF NOT EXISTS app_trees (
+    id BIGSERIAL PRIMARY KEY,
+    app_id BIGINT NOT NULL,
+    sha256 TEXT NOT NULL,
+    paths TEXT[] NOT NULL,
+    blobs TEXT[] NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (app_id, sha256)
+);
+-- L'arbre de l'état vivant, du brouillon, d'une révision. NULL = une app d'un seul
+-- fichier (l'état de toutes les apps d'avant) : rien ne change pour elle. Sans clé
+-- étrangère : l'arbre et l'app se citent l'un l'autre, le ramassage tient le lien.
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS tree_id BIGINT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_tree_id BIGINT;
+ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS tree_id BIGINT;
+"""
