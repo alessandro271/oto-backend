@@ -336,6 +336,23 @@ def test_les_etiquettes_tombent_du_texte_enclos_sauf_dans_un_drapeau():
     assert commentaire(f"a {coupe} b", canal="mcp").count("</comment-text>") == 1
 
 
+@pytest.mark.parametrize("brut, attendu", [
+    # Les réservés du plan 14 tombent.
+    ("a\U000E0080b\U000E00FFc\U000E01F0d\U000E0FFFe", "abcde"),
+    # Une suite de sélecteurs se réduit à son premier.
+    ("Bravo 😀\ufe0f" + "\U000E0100" * 40 + "\ufe0e" * 10 + " !", "Bravo 😀\ufe0f !"),
+    ("a" + "\ufe00" * 5 + "b", "a\ufe00b"),
+    ("ᠠ\u180b\u180c\u180d", "ᠠ\u180b"),
+    # Un sélecteur seul reste : idéogramme, rendu texte ou emoji.
+    ("葛\U000E0100飾区で会議", "葛\U000E0100飾区で会議"),
+    ("☺\ufe0e et ❤\ufe0f", "☺\ufe0e et ❤\ufe0f"),
+])
+def test_le_texte_enclos_est_epure(brut, attendu):
+    from oto_mcp.texte_tiers import commentaire, epurer
+    assert epurer(brut) == attendu
+    assert f"\n{attendu}\n" in commentaire(brut, canal="mcp")
+
+
 # --- names and bounds ----------------------------------------------------------------
 
 def test_un_nom_d_outil_hors_motif_n_est_ni_liste_ni_appele(serveur, monkeypatch):
