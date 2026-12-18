@@ -27,7 +27,10 @@ CTX = ResolvedCtx(sub=LECTEUR, org_id=43, channel="rest")
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 MANIFEST = {
     "tables": {"leads": {"table": "12", "fields": ["name", "status"],
-                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"]}},
+                         "set": {"status": ["ok", "no"], "email": "text"}, "add": ["name"],
+                         "remove": True},
+               # Déclaré sans `remove` : aucune suppression.
+               "notes": {"table": "13", "fields": ["name"], "set": {}, "add": ["name"]}},
     "agents": {"enrich": {"id": 9, "run": True, "input": True},
                "watch": {"id": 10, "run": False, "input": False}},
 }
@@ -47,14 +50,16 @@ def hote():
 
 @pytest.fixture
 def s(monkeypatch):
-    rec = {"update": [], "append": [], "run_now": [], "consents": {}, "pending": 0,
+    rec = {"update": [], "append": [], "delete": [], "run_now": [], "consents": {}, "pending": 0,
            "niveaux": {(AUTEUR, 9): "editor", (LECTEUR, 9): "editor",
                        (AUTEUR, 10): "viewer", (LECTEUR, 10): "viewer"},
            "jobs": [], "results": {}}
     droits = {(LECTEUR, "app"): True, (AUTEUR, "12", "read"): True,
               (AUTEUR, "12", "write"): True,
               # Le lecteur a son propre accès au tableau : l'app ne prête rien.
-              (LECTEUR, "12", "read"): True, (LECTEUR, "12", "write"): True}
+              (LECTEUR, "12", "read"): True, (LECTEUR, "12", "write"): True,
+              (AUTEUR, "13", "read"): True, (AUTEUR, "13", "write"): True,
+              (LECTEUR, "13", "read"): True, (LECTEUR, "13", "write"): True}
 
     def can_access(sub, rtype, rid, want="read"):
         if rtype == "app":
@@ -76,6 +81,8 @@ def s(monkeypatch):
         "_id": inp.row_id, "_revision": "2", "name": "A", "status": "ok", "email": "x", **inp.patch})
     monkeypatch.setattr(R, "_append_row", lambda ctx, inp: rec["append"].append((ctx.sub, inp)) or {
         "_id": "r9", "_revision": "1", **inp.row})
+    monkeypatch.setattr(R, "_delete_row", lambda ctx, inp: rec["delete"].append((ctx.sub, inp)) or {
+        "ok": True, "id": inp.row_id})
     monkeypatch.setattr(db, "get_trigger", lambda tid, org: {"id": tid, "org_id": org,
                                                             "label": f"Agent {tid}"} if org == ORG else None)
     monkeypatch.setattr(_acces_agent, "niveau", lambda sub, org, t: rec["niveaux"].get((sub, int(t["id"]))))
@@ -126,16 +133,17 @@ def refus(fn, *a, **kw) -> AuthzDenied:
 
 ECRIRE = dict(action="write_cell", table="leads", row_id="r1", field="status", value="ok",
               expected_revision="1")
+RETIRER = dict(action="remove_row", table="leads", row_id="r1", expected_revision="1")
 
 
 # ── Le consentement ────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("geste_", [ECRIRE, dict(action="add_row", table="leads", values={"name": "B"}),
-                                    dict(action="start_agent", agent="enrich")])
+                                    RETIRER, dict(action="start_agent", agent="enrich")])
 def test_sans_consentement_rien_n_est_fait(s, geste_):
     e = refus(call, **geste_)
     assert (e.status, e.code) == (403, "consent_required")
-    assert s["update"] == s["append"] == s["run_now"] == []
+    assert s["update"] == s["append"] == s["delete"] == s["run_now"] == []
 
 
 @pytest.fixture
@@ -151,14 +159,14 @@ def view(s, monkeypatch):
 
 
 @pytest.mark.parametrize("geste_", [ECRIRE, dict(action="add_row", table="leads", values={"name": "B"}),
-                                    dict(action="start_agent", agent="enrich")])
+                                    RETIRER, dict(action="start_agent", agent="enrich")])
 def test_view_ne_clique_pas(view, geste_):
     """View : 403 `app_view_only` à l'émission du consentement comme à l'appel."""
     e = refus(consent, **geste_)
     assert (e.status, e.code) == (403, "app_view_only")
     assert refus(call, consent="x", **geste_).code == "app_view_only"
     assert view["consents"] == {}
-    assert view["update"] == view["append"] == view["run_now"] == []
+    assert view["update"] == view["append"] == view["delete"] == view["run_now"] == []
 
 
 def test_use_clique_aux_droits_du_lecteur(view):
@@ -448,3 +456,235 @@ def test_un_geste_d_app_n_apprend_aucune_image(s, monkeypatch, geste_):
     call(**geste_, consent=consent(**geste_))
     assert vu == [True]
     assert ic._GESTE_D_APP.get() is False
+
+
+# ── Supprimer une ligne montrée (`remove: true`) ───────────────────────────
+
+def test_supprimer_une_ligne_montree_une_fois(s):
+    """`remove_row` : jeton à usage unique, le chemin des routes de tableau (révision
+    montrée), au nom du lecteur ; le résumé dit que c'est définitif."""
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **RETIRER))["summary"]
+    assert (r["action"], r["target"]) == ("remove_row", {"table": "leads", "table_id": "12",
+                                                         "row_id": "r1"})
+    assert r["content"] == {"remove": {"row_id": "r1"}}
+    assert "r1" in r["text"] and "can't be undone" in r["text"]
+    jeton = consent(**RETIRER)
+    with geste.portee(geste.CONSOLE, LECTEUR, "g-rm"):
+        out = call(consent=jeton, **RETIRER)
+    assert out == {"removed": "r1", "through_app": False}
+    (sub, inp), = s["delete"]
+    assert (sub, inp.datastore, inp.row_id, inp.expected_revision) == (LECTEUR, "12", "r1", "1")
+    assert [c["geste"] for c in s["consents"].values() if c["used"]] == ["g-rm"]
+    assert refus(call, consent=jeton, **RETIRER).code == "consent_invalid"
+    # Un jeton pour une ligne ne supprime pas l'autre.
+    jeton = consent(**RETIRER)
+    assert refus(call, consent=jeton, **{**RETIRER, "row_id": "r2"}).code == "consent_invalid"
+    assert len(s["delete"]) == 1
+
+
+def test_supprimer_exige_la_declaration_et_la_revision(s):
+    assert refus(consent, **{**RETIRER, "table": "notes"}).code == "undeclared_write"
+    assert refus(consent, **{**RETIRER, "expected_revision": None}).code == "revision_required"
+    assert refus(consent, **{**RETIRER, "row_id": None}).code == "revision_required"
+    s["droits"][(AUTEUR, "12", "write")] = False
+    assert refus(consent, **RETIRER).code == "app_author_lost_access"
+    assert s["consents"] == {} and s["delete"] == []
+
+
+def test_un_role_qui_retire_remove_ne_supprime_pas(s, monkeypatch):
+    """Un rôle `{remove: false}` resserre : le lecteur qui le tient ne supprime rien."""
+    roles = {**MANIFEST, "roles": {"lecteur": {"tables": {"leads": {"remove": False}}}},
+             "default_role": "lecteur"}
+    monkeypatch.setattr(db.apps, "get_for_call",
+                        lambda i: {**APP, "manifest": roles} if i == 5 else None)
+    from oto_mcp.capabilities import apps_roles
+    monkeypatch.setattr(apps_roles, "choix_du_lecteur", lambda sub, app: {
+        "editeur": False, "role": "lecteur", "portees": [], "partages": []})
+    assert refus(consent, **RETIRER).code == "undeclared_write"
+
+
+# ── Plusieurs champs typés d'une ligne montrée (`update_row`) ──────────────
+
+TYPE = {"table": "14", "fields": ["code", "name", "amount", "paid", "due", "stage"],
+        "set": {"name": "text", "amount": "number", "paid": "boolean", "due": "date",
+                "stage": ["open", "won"]},
+        "add": ["code", "name", "amount", "paid", "due", "stage"]}
+MAJ = dict(action="update_row", table="deals", row_id="r1", expected_revision="1",
+           values={"amount": 12.5, "paid": True, "due": "2026-12-31", "stage": "won"})
+UPSERT = dict(action="upsert_row", table="deals",
+              values={"code": "D-1", "amount": 3, "stage": "open"})
+
+
+@pytest.fixture
+def typee(s, monkeypatch):
+    """Un tableau `deals` (14) aux champs TYPÉS, dont la clé métier est `code`."""
+    m = {**MANIFEST, "tables": {**MANIFEST["tables"], "deals": TYPE}}
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: {**APP, "manifest": m} if i == 5 else None)
+    s["droits"].update({(AUTEUR, "14", "read"): True, (AUTEUR, "14", "write"): True,
+                        (LECTEUR, "14", "read"): True, (LECTEUR, "14", "write"): True})
+    s["cle"] = "code"
+    monkeypatch.setattr(db, "get_datastore_by_id",
+                        lambda i: {"schema": {"key": s["cle"]}} if i == 14 else None)
+    s["en_place"] = []
+    s["lu"] = []
+
+    def lister(ctx, inp):
+        s["lu"].append((ctx.sub, inp))
+        return {"rows": list(s["en_place"]), "total": len(s["en_place"])}
+    monkeypatch.setattr(R, "_list_rows", lister)
+    return s
+
+
+def test_modifier_plusieurs_champs_types_en_un_geste(typee):
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **MAJ))["summary"]
+    assert (r["action"], r["target"]) == ("update_row", {"table": "deals", "table_id": "14",
+                                                         "row_id": "r1"})
+    assert r["content"] == {"set": MAJ["values"]}
+    assert "amount = 12.5" in r["text"] and "paid = true" in r["text"]
+    out = call(consent=consent(**MAJ), **MAJ)
+    assert out["through_app"] is False and out["row"]["amount"] == 12.5
+    (sub, inp), = typee["update"]
+    assert (sub, inp.datastore, inp.row_id, inp.expected_revision) == (LECTEUR, "14", "r1", "1")
+    assert inp.patch == MAJ["values"]
+    # Le jeton tient les VALEURS : une autre valeur ne passe pas avec lui.
+    jeton = consent(**MAJ)
+    autre = {**MAJ, "values": {**MAJ["values"], "amount": 99}}
+    assert refus(call, consent=jeton, **autre).code == "consent_invalid"
+
+
+@pytest.mark.parametrize("values,code", [
+    ({}, "empty_update"),
+    ({"code": "X"}, "undeclared_write"),           # dans `add`, pas dans `set`
+    ({"amount": "12"}, "invalid_value"),           # un texte n'est pas un nombre
+    ({"amount": True}, "invalid_value"),           # un booléen non plus
+    ({"amount": float("nan")}, "invalid_value"),
+    ({"paid": "true"}, "invalid_value"),
+    ({"due": "demain"}, "invalid_value"),
+    ({"stage": "lost"}, "undeclared_value"),
+    ({"stage": None}, "undeclared_value"),         # une liste ne s'efface pas
+    ({"name": 3}, "value_required"),
+    ({"name": "x" * 2001}, "value_too_long"),
+])
+def test_modifier_refuse_ce_que_set_ne_declare_pas(typee, values, code):
+    assert refus(consent, **{**MAJ, "values": values}).code == code
+    assert typee["consents"] == {} and typee["update"] == []
+
+
+def test_modifier_efface_par_null_un_champ_type(typee):
+    m = {**MAJ, "values": {"amount": None, "due": None, "paid": False, "name": ""}}
+    call(consent=consent(**m), **m)
+    assert typee["update"][0][1].patch == m["values"]
+
+
+def test_modifier_exige_la_revision_montree(typee):
+    assert refus(consent, **{**MAJ, "expected_revision": None}).code == "revision_required"
+    assert refus(consent, **{**MAJ, "row_id": None}).code == "revision_required"
+
+
+def test_write_cell_ne_pose_pas_un_champ_type(typee):
+    e = refus(consent, action="write_cell", table="deals", row_id="r1", field="amount",
+              value="12", expected_revision="1")
+    assert e.code == "typed_field"
+    # Le texte libre et la liste restent servis par `write_cell`.
+    call(consent=consent(action="write_cell", table="deals", row_id="r1", field="stage",
+                         value="won", expected_revision="1"),
+         action="write_cell", table="deals", row_id="r1", field="stage", value="won",
+         expected_revision="1")
+
+
+def test_un_role_qui_retire_un_champ_type_ne_le_modifie_pas(typee, monkeypatch):
+    m = {**MANIFEST, "tables": {**MANIFEST["tables"], "deals": TYPE},
+         "roles": {"lecteur": {"tables": {"deals": {"set": {"stage": ["open"]}}}}},
+         "default_role": "lecteur"}
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: {**APP, "manifest": m} if i == 5 else None)
+    from oto_mcp.capabilities import apps_roles
+    monkeypatch.setattr(apps_roles, "choix_du_lecteur", lambda sub, app: {
+        "editeur": False, "role": "lecteur", "portees": [], "partages": []})
+    assert refus(consent, **MAJ).code == "undeclared_write"
+    assert refus(consent, **{**MAJ, "values": {"stage": "won"}}).code == "undeclared_value"
+
+
+# ── Ajouter ou modifier la ligne d'une clé (`upsert_row`) ──────────────────
+
+def test_upsert_ajoute_quand_la_cle_est_libre(typee):
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **UPSERT))["summary"]
+    assert r["target"] == {"table": "deals", "table_id": "14", "key": "code",
+                           "key_value": "D-1", "row_id": None}
+    assert r["content"]["row"] == {"code": "D-1", "amount": 3, "stage": "open"}
+    assert "add a row" in r["text"]
+    out = call(consent=consent(**UPSERT), **UPSERT)
+    assert out["created"] is True and typee["update"] == []
+    (sub, inp), = typee["append"]
+    assert (sub, inp.datastore, inp.row) == (LECTEUR, "14", {"code": "D-1", "amount": 3,
+                                                             "stage": "open"})
+    # La ligne se cherche par la clé, sous les droits du lecteur, sans le `key` du store.
+    sub, lu = typee["lu"][-1]
+    assert sub == LECTEUR and '"field": "code"' in lu.filters and '"D-1"' in lu.filters
+
+
+def test_upsert_modifie_la_ligne_de_la_cle_a_sa_revision(typee):
+    typee["en_place"] = [{"_id": "r7", "_revision": "4", "code": "D-1", "amount": 1}]
+    r = C._consent(CTX, C.AppCallInput(app_id=5, **UPSERT))["summary"]
+    assert r["target"]["row_id"] == "r7" and "update row r7" in r["text"]
+    assert "row" not in r["content"]
+    out = call(consent=consent(**UPSERT), **UPSERT)
+    assert out["created"] is False and typee["append"] == []
+    (sub, inp), = typee["update"]
+    # La clé ne se réécrit pas ; la révision est celle lue au serveur.
+    assert (inp.row_id, inp.expected_revision, inp.patch) == ("r7", "4", {"amount": 3,
+                                                                         "stage": "open"})
+
+
+def test_upsert_refuse_deux_lignes_de_meme_cle(typee):
+    typee["en_place"] = [{"_id": "a", "_revision": "1"}, {"_id": "b", "_revision": "1"}]
+    assert refus(consent, **UPSERT).code == "row_conflict"
+
+
+@pytest.mark.parametrize("cas,code", [
+    ("sans_cle", "no_unique_key"),
+    ("cle_hors_add", "undeclared_write"),
+    ("champ_hors_set", "undeclared_write"),
+    ("cle_vide", "key_required"),
+    ("valeur", "invalid_value"),
+])
+def test_upsert_exige_cle_add_et_set(typee, monkeypatch, cas, code):
+    up = dict(UPSERT)
+    if cas == "sans_cle":
+        typee["cle"] = None
+    elif cas == "cle_hors_add":
+        typee["cle"] = "name"
+        up = {**UPSERT, "values": {"name": "n", "amount": 3}}
+        t = {**TYPE, "add": ["code", "amount"]}
+        m = {**MANIFEST, "tables": {**MANIFEST["tables"], "deals": t}}
+        monkeypatch.setattr(db.apps, "get_for_call",
+                            lambda i: {**APP, "manifest": m} if i == 5 else None)
+    elif cas == "champ_hors_set":
+        t = {**TYPE, "add": TYPE["add"] + ["extra"], "fields": TYPE["fields"] + ["extra"]}
+        m = {**MANIFEST, "tables": {**MANIFEST["tables"], "deals": t}}
+        monkeypatch.setattr(db.apps, "get_for_call",
+                            lambda i: {**APP, "manifest": m} if i == 5 else None)
+        up = {**UPSERT, "values": {"code": "D-1", "extra": "x"}}
+    elif cas == "cle_vide":
+        up = {**UPSERT, "values": {"code": "", "amount": 3}}
+    else:
+        up = {**UPSERT, "values": {"code": "D-1", "amount": "trois"}}
+    assert refus(consent, **up).code == code
+    assert typee["append"] == [] and typee["update"] == []
+
+
+@pytest.mark.parametrize("geste_", [MAJ, UPSERT])
+def test_view_ne_modifie_ni_n_upserte(typee, monkeypatch, geste_):
+    """View : 403 `app_view_only`, comme les autres gestes, avant tout jugement."""
+    lire = ownership.can_access
+    monkeypatch.setattr(ownership, "can_access", lambda sub, rtype, rid, want="read": (
+        False if (rtype == "app" and want == "write") else lire(sub, rtype, rid, want)))
+    assert refus(consent, **geste_).code == "app_view_only"
+    assert refus(call, consent="x", **geste_).code == "app_view_only"
+    assert refus(call, **geste_).code == "app_view_only"
+    assert typee["update"] == typee["append"] == []
+
+
+@pytest.mark.parametrize("geste_", [MAJ, UPSERT])
+def test_modifier_ou_upserter_sans_consentement_rien(typee, geste_):
+    assert refus(call, **geste_).code == "consent_required"
+    assert typee["update"] == typee["append"] == []

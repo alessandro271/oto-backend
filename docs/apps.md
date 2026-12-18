@@ -8,8 +8,9 @@ qui lance un agent. Capacité `me.app` : outil MCP `oto_apps`, REST `POST /api/m
 ## Ce qu'est une app
 
 - **Un manifeste** (JSONB) : les tableaux et champs qu'elle lit, les valeurs qu'elle
-  peut poser sur un champ (`set` : la liste de ses valeurs, ou `"text"` pour un texte
-  libre — email, téléphone, poste…), les colonnes qu'un formulaire peut remplir (`add`),
+  peut poser sur un champ (`set` : la liste de ses valeurs, `"text"` pour un texte
+  libre — email, téléphone, poste…, ou un type : `"number"`, `"boolean"`, `"date"`), les colonnes qu'un formulaire peut remplir (`add`),
+  la suppression d'une ligne montrée (`remove: true`),
   les agents qu'elle lit — ou lance, avec `run: true` (et `input: true` pour leur
   passer un texte) —, `files: true` pour déposer des fichiers dans l'app.
 - **Du HTML**, exécuté par le front dans un cadre isolé (origine opaque, sans réseau,
@@ -87,8 +88,9 @@ des rôles (`roles: {admin: {…}, user: {…}}`) et un `default_role`, OBLIGATO
 qu'un rôle existe. Chaque rôle **resserre** le manifeste, jamais plus :
 
 - `tables` absent = tous les tableaux déclarés ; présent = ceux-là seuls, chacun `true`
-  ou `{fields?, set?, add?}` — une clé absente hérite du manifeste, une clé présente
-  en est un sous-ensemble (`set: {}`, `add: []` : aucune écriture). Jugé à l'écriture
+  ou `{fields?, set?, add?, remove?}` — une clé absente hérite du manifeste, une clé
+  présente en est un sous-ensemble (`set: {}`, `add: []`, `remove: false` : aucune
+  écriture). Jugé à l'écriture
   (`apps_manifeste.forme`) : un rôle qui nomme ce que le manifeste n'ouvre pas est
   refusé, 400 `invalid_manifest` ; ses champs sont jugés contre le schéma comme ceux
   du manifeste.
@@ -202,7 +204,7 @@ par défaut tous ceux que l'app déclare), `op=revoke_through_app` pour le retir
   ensemble. Un membre d'une org qui tient l'app par un partage d'org (accès par l'app,
   périmètre) ET par un partage nominatif (sans l'un ni l'autre) ne lit rien par l'app :
   c'est le partage nominatif qui dit ce qu'il voit, et il n'ouvre aucun tableau.
-- **Droit** : `write` si l'app écrit dans ce tableau (`set` ou `add`), sinon `read` ; à
+- **Droit** : `write` si l'app écrit dans ce tableau (`set`, `add` ou `remove`), sinon `read` ; à
   l'appel, `write` retombe à `read` si le manifeste resserré au rôle n'y écrit plus.
 - **Ne vaut que dans l'appel de CETTE app** : `apps_appel._par_l_app` ouvre une portée
   (`ContextVar`) le temps de l'appel, pour les seuls tableaux du manifeste resserré ;
@@ -300,6 +302,13 @@ partage d'org qui en porte un : c'est le partage le plus précis qui dit ce qu'i
   périmètre ne se change pas (403 `row_scope_field`). La révision attendue couvre la
   course : une ligne sortie du périmètre entre le contrôle et l'écriture a changé de
   révision.
+- `remove_row`, `update_row` : même relecture que `write_cell` — hors du périmètre, 404
+  `row_not_found`, rien n'est supprimé ni écrit ; aucun des champs d'un `update_row` ne
+  peut être un champ du périmètre (403 `row_scope_field`).
+- `upsert_row` : un lecteur au périmètre ne choisit pas la clé métier (403
+  `row_scope_key`, comme `add_row`) — il ne fait donc jamais d'upsert ; sinon la ligne
+  de la clé se cherche dans le périmètre (mêmes clauses), jamais par la désignation
+  par clé du store.
 - `add_row` : les champs du périmètre sont IMPOSÉS — la valeur du lecteur remplace la
   sienne, qu'ils soient dans `add` ou non ; le résumé du consentement montre la valeur
   imposée ; périmètre non résolu → 403 `row_scope_unresolved`.
@@ -373,7 +382,7 @@ qui contient le champ du périmètre, ou aucune.
   false` lit le vivant ; un lecteur ne lit que le vivant. Lecture : ni bêta ni écriture.
 - **Chaque tableau déclaré est rangé par son NUMÉRO** (résolu à l'écriture pour
   l'auteur) : un nom résoudrait dans l'org active de qui le lit.
-- **`set`, `add`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
+- **`set`, `add`, `remove`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
 
 ## Qui écrit une app
 
@@ -415,8 +424,8 @@ qui contient le champ du périmètre, ou aucune.
 
 Une app ouverte ne parle qu'à `POST /api/me/apps/{app_id}/call` (face REST seule, pas
 d'outil MCP : un agent n'est jamais le lecteur d'une app). **Actions servies :**
-`read_rows`, `read_aggregate` (lire), `write_cell`, `add_row`, `start_agent`,
-`upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result` —
+`read_rows`, `read_aggregate` (lire), `write_cell`, `update_row`, `add_row`, `upsert_row`,
+`remove_row`, `start_agent`, `upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result` —
 et `batch`, un lot de lectures (plus bas).
 
 - **Droits d'une app = droits de son auteur ∩ droits de son lecteur.** L'auteur est
@@ -649,7 +658,8 @@ ne rien dire de son existence. View reçoit 403 `app_view_only`.
 **Le clic dans l'app VAUT accord, jugé par l'hôte** (décision du 31/10/2026, qui remplace
 celle du 29/10). Le serveur ne distingue pas un clic du lecteur d'un appel que l'app fait
 seule : c'est l'écran hôte qui en juge, sur l'activation navigateur. Un geste qui écrit ou
-lance (`write_cell`, `add_row`, `start_agent`, `upload_file`) exige toujours un **jeton de
+lance (`write_cell`, `update_row`, `add_row`, `upsert_row`, `remove_row`, `start_agent`,
+`upload_file`) exige toujours un **jeton de
 consentement**, que seul l'écran hôte obtient :
 
 1. l'app DEMANDE le geste à l'écran hôte (`postMessage`) ;
@@ -660,7 +670,7 @@ consentement**, que seul l'écran hôte obtient :
    `gestures` (toujours 1) et **`summary`**, construit par le serveur à partir des
    arguments jugés : `action`, `app_id`, `app_title`, `target` (tableau et ligne,
    agent, ou l'app), `content` (ce qui est ÉCRIT ou remis : `{set: {champ: valeur}}`,
-   `{row: {colonne: valeur…}}`, `{input, files: [{id, name, media_type, size}]}`,
+   `{row: {colonne: valeur…}}`, `{remove: {row_id}}`, `{input, files: [{id, name, media_type, size}]}`,
    `{file: {name, media_type, size}}`) et `text`, les mêmes faits en une phrase ;
 3. sur un clic récent dans l'app, l'hôte utilise le jeton aussitôt ; sinon il AFFICHE ce
    résumé dans son propre chrome et attend un clic de confirmation. Puis il exécute
@@ -740,7 +750,29 @@ s'engage à avoir montré le résumé.
   Un champ déclaré `"text"` prend toute chaîne d'au plus `MAX_TEXTE_LIBRE` (2 000)
   caractères (sinon 400 `value_too_long`), le vide efface ; le format déclaré du champ
   (email, url…) reste jugé par l'écriture. Même jeton, même résumé (la valeur entière).
+  Un champ déclaré d'un TYPE (`"number"`, `"boolean"`, `"date"`) ne s'écrit pas par
+  `write_cell` (400 `typed_field`) : par `update_row`.
+- `update_row` : PLUSIEURS champs d'une ligne montrée en une écriture (`values`), chacun
+  déclaré dans `set` et jugé comme `write_cell` le juge — une valeur de la liste, un
+  texte libre, ou une valeur JSON du type déclaré (`number` : un nombre fini, jamais un
+  booléen ni un texte ; `boolean` ; `date` : `AAAA`, `AAAA-MM`, `AAAA-MM-JJ` ou un instant
+  ISO ; `null` efface un champ typé — 400 `invalid_value` sinon). Même `_revision`
+  montrée, même chemin (`me.datastore.update_row`), un jeton pour toute la ligne.
+- `upsert_row` : la ligne dont la CLÉ MÉTIER du tableau (`schema.key`, lue sur le
+  schéma vivant ; 400 `no_unique_key` sans elle) porte la valeur de `values` est
+  modifiée, sinon une ligne est ajoutée. La clé doit être dans `add` et lisible par
+  l'app ; chaque autre champ dans `add` ET dans `set`, sa valeur jugée par `set`. Pas
+  de révision montrée : la ligne se cherche au serveur (une lecture de l'app, sous les
+  droits de l'écriture, dans le périmètre), modifiée à la révision lue là (409 si elle
+  change entre-temps), ajoutée sinon (409 neutre si la clé est prise hors de vue). Le
+  résumé dit lequel des deux à l'émission ; la réponse porte `created`.
 - `add_row` : colonnes déclarées (`add`) seules.
+- `remove_row` : un tableau déclaré `remove: true`, une ligne avec la `_revision`
+  montrée (sinon 400 `revision_required` ; changée depuis, 409 `revision_conflict`,
+  rien n'est supprimé) ; l'auteur doit pouvoir ÉCRIRE le tableau. Le chemin des routes
+  de tableau (`me.datastore.delete_row` : verrou, bail, journal) — la suppression est
+  définitive, l'hôte demande donc toujours la confirmation du lecteur dans son chrome,
+  même sur un clic.
 - `start_agent` : un agent déclaré `run: true`, dans l'org du PROJET de l'app, au nom
   du lecteur par `run_now` (accès en écriture du lecteur, abonnement, modèle, clé) ;
   l'auteur doit pouvoir écrire l'agent. L'entrée (`input: true`, ≤ 300 caractères)

@@ -7,9 +7,9 @@ colonnes ajoutables, agents, fichiers). Il peut en plus déclarer des **rôles**
 manifeste pour qui le tient, jamais plus :
 
 - `tables` : absent = tous les tableaux du manifeste ; présent = ceux-là SEULS, chacun
-  `true` (tel que déclaré) ou `{fields?, set?, add?}`, dont chaque clé ABSENTE hérite du
-  manifeste et chaque clé PRÉSENTE en est un sous-ensemble (`set: {}` et `add: []` :
-  aucune écriture) ;
+  `true` (tel que déclaré) ou `{fields?, set?, add?, remove?}`, dont chaque clé ABSENTE
+  hérite du manifeste et chaque clé PRÉSENTE en est un sous-ensemble (`set: {}`,
+  `add: []`, `remove: false` : aucune écriture) ;
 - `agents` : absent = ceux du manifeste ; présent = une liste de noms, ou
   `{nom: true | {run?, input?}}` (`run: false` : lire ses runs sans le lancer) ;
 - `files` : absent = comme le manifeste ; `false` = ni dépôt ni liste de fichiers ;
@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .apps_manifeste import TEXTE_LIBRE
+from .apps_manifeste import GENRES_LIBRES, TEXTE_LIBRE
 
 MAX_ROLES = 20
 MAX_SECTIONS = 50
@@ -67,12 +67,19 @@ def _noms(v: Any) -> Optional[list[str]]:
     return v
 
 
+def _genre(permis: Any) -> str:
+    """Ce qu'un champ de `set` déclare, dit dans un refus."""
+    if permis == TEXTE_LIBRE:
+        return "free text"
+    return f"“{permis}”" if isinstance(permis, str) else "a list"
+
+
 def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optional[dict]:
     """La spécification d'un tableau dans un rôle, normalisée (clés présentes seules)."""
     if spec is True:
         return {}
     if not isinstance(spec, dict):
-        problems.append(f"{where} must be true or an object with fields / set / add.")
+        problems.append(f"{where} must be true or an object with fields / set / add / remove.")
         return None
     out: dict = {}
     if "fields" in spec:
@@ -93,17 +100,20 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
             for champ, vals in spec["set"].items():
                 ok = _noms(vals)
                 permis = (t.get("set") or {}).get(champ)
-                if permis == TEXTE_LIBRE or vals == TEXTE_LIBRE:
-                    # Un texte libre se garde tel quel ou se retire (champ absent) :
-                    # jamais une liste sur un texte libre, ni l'inverse.
+                libre = (isinstance(permis, str) and permis in GENRES_LIBRES) or (
+                    isinstance(vals, str) and vals in GENRES_LIBRES)
+                if libre:
+                    # Un texte libre ou un type (`number`, `boolean`, `date`) se garde tel
+                    # quel ou se retire (champ absent) : jamais une liste à sa place, ni
+                    # l'inverse, ni un autre type.
                     if permis is None:
                         problems.append(f"{where}.set.{champ}: the app can't set this field.")
                     elif vals != permis:
                         problems.append(f"{where}.set.{champ}: the app declares this field as "
-                                        f"{'free text' if permis == TEXTE_LIBRE else 'a list'}"
-                                        "; the role keeps it as declared or leaves it out.")
+                                        f"{_genre(permis)}; the role keeps it as declared or "
+                                        "leaves it out.")
                     else:
-                        sets[champ] = TEXTE_LIBRE
+                        sets[champ] = permis
                 elif ok is None:
                     problems.append(f"{where}.set.{champ} must be a list of values.")
                 elif permis is None:
@@ -123,7 +133,15 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
             if trop:
                 problems.append(f"{where}.add: columns the app can't fill: {', '.join(trop)}.")
             out["add"] = a
-    inconnues = sorted(set(spec) - {"fields", "set", "add"})
+    if "remove" in spec:
+        if not isinstance(spec["remove"], bool):
+            problems.append(f"{where}.remove must be true or false.")
+        elif spec["remove"] and not t.get("remove"):
+            # `resserrer` fusionne la spec sur le tableau : un `true` ici ÉLARGIRAIT.
+            problems.append(f"{where}.remove: the app can't remove rows from this table.")
+        else:
+            out["remove"] = spec["remove"]
+    inconnues = sorted(set(spec) - {"fields", "set", "add", "remove"})
     if inconnues:
         problems.append(f"{where}: unknown keys: {', '.join(inconnues)}.")
     return out

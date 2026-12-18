@@ -17,10 +17,13 @@ le `ns_id`) : un nom résout dans l'org active de qui le lit, et à l'APPEL l'ap
 un lecteur qui n'est pas l'auteur — le même nom y désignerait un autre tableau. À
 l'appel (`apps_appel.py`), la règle « droits = auteur ∩ lecteur » juge ce numéro.
 
-**`set`, `add` et `agents` bornent les gestes** de l'appel d'une app (`write_cell`,
-`add_row`, `start_agent`, `agent_runs`, `run_result`), chacun servi avec le
-consentement du lecteur (`apps_appel.py`, oto-backend#1386). Un champ de `set` porte
-la liste de ses valeurs, ou `"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`).
+**`set`, `add`, `remove` et `agents` bornent les gestes** de l'appel d'une app
+(`write_cell`, `update_row`, `add_row`, `upsert_row`, `remove_row`, `start_agent`,
+`agent_runs`, `run_result`), chacun servi avec le consentement du lecteur
+(`apps_appel.py`, oto-backend#1386). Un champ de `set` porte la liste de ses valeurs,
+`"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`), ou un TYPE (`"number"`,
+`"boolean"`, `"date"`) : toute valeur de ce type, posée par `update_row` / `upsert_row`. `remove: true` laisse l'app supprimer une ligne qu'elle a montrée ;
+rangé seulement quand il est vrai — un manifeste sans suppression garde sa forme.
 """
 from __future__ import annotations
 
@@ -41,6 +44,13 @@ DATES = frozenset({"_created_at", "_updated_at"})
 # au plus `MAX_TEXTE_LIBRE` caractères ; le vide efface. Même geste, même jeton.
 TEXTE_LIBRE = "text"
 MAX_TEXTE_LIBRE = 2000
+# `set: {champ: "number" | "boolean" | "date"}` : le champ prend toute valeur de ce
+# TYPE (un nombre, un booléen, une date ISO) — ou `null`, qui l'efface. Posé par
+# `update_row` / `upsert_row` (une valeur JSON typée) ; `write_cell` ne porte qu'un
+# texte et les refuse. Un manifeste sans eux garde sa forme.
+TYPES_LIBRES = frozenset({"number", "boolean", "date"})
+# Ce qu'un champ de `set` peut déclarer au lieu d'une liste de valeurs.
+GENRES_LIBRES = TYPES_LIBRES | {TEXTE_LIBRE}
 
 
 def _liste_de_noms(v: Any) -> Optional[list[str]]:
@@ -87,13 +97,14 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
                 problems.append(f"{where}.set must map a field to its allowed values.")
             else:
                 for f, vals in t["set"].items():
-                    if vals == TEXTE_LIBRE:
-                        sets[f] = TEXTE_LIBRE
+                    if isinstance(vals, str) and vals in GENRES_LIBRES:
+                        sets[f] = vals
                         continue
                     ok = _liste_de_noms(vals)
                     if ok is None:
                         problems.append(f"{where}.set.{f} must be a list of values, "
-                                        f"or \"{TEXTE_LIBRE}\" for free text.")
+                                        f"\"{TEXTE_LIBRE}\" for free text, or one of "
+                                        "\"number\", \"boolean\", \"date\".")
                     else:
                         sets[f] = ok
         add: list[str] = []
@@ -102,6 +113,11 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
             if not add and t["add"]:
                 problems.append(f"{where}.add must be a list of names.")
         tables[alias] = {"table": ref.strip(), "fields": fields, "set": sets, "add": add}
+        if t.get("remove") is not None:
+            if not isinstance(t["remove"], bool):
+                problems.append(f"{where}.remove must be true or false.")
+            elif t["remove"]:
+                tables[alias]["remove"] = True
     agents: dict[str, dict] = {}
     raw_agents = raw.get("agents") or {}
     if not isinstance(raw_agents, dict):

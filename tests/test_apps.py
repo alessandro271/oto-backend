@@ -644,6 +644,16 @@ def test_forme_set_texte_libre():
     assert problems and "free text" in problems[0]
 
 
+def test_forme_set_types():
+    """`number`, `boolean`, `date` : un champ typé, posé par `update_row` / `upsert_row`."""
+    raw = {"tables": {"c": {"table": "7", "set": {"n": "number", "b": "boolean",
+                                                  "d": "date", "t": "text"}}}}
+    clean, problems = M.forme(raw)
+    assert problems == [] and clean["tables"]["c"]["set"] == raw["tables"]["c"]["set"]
+    _, problems = M.forme({"tables": {"c": {"table": "7", "set": {"n": "money"}}}})
+    assert problems and "\"number\", \"boolean\", \"date\"" in problems[0]
+
+
 # ── Un éditeur sans les tableaux de l'app : il écrit, l'auteur reste ─────────
 
 class _StoreAuteur(_Store):
