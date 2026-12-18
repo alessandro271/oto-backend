@@ -68,11 +68,13 @@ def _conflit(e: db.app_versions.DraftConflict) -> AuthzDenied:
 
 def ecrire(ctx: ResolvedCtx, row: dict, *, expected_rev: Optional[str],
            manifest: Optional[dict] = None, html: Optional[str] = None,
-           auteur_ou_refus, auteur: Optional[str] = None) -> dict:
+           auteur_ou_refus, auteur: Optional[str] = None, fichiers: Any = ...) -> dict:
     """Écrit le brouillon. `manifest`, s'il est donné, est déjà jugé par l'appelant, qui
     nomme son `auteur` ; sinon l'auteur se juge sur le manifeste du brouillon
     (`auteur_ou_refus`, la règle d'une écriture de l'app) : l'appelant s'il atteint
-    tout ce qu'il déclare, sinon l'auteur d'avant s'il l'atteint encore."""
+    tout ce qu'il déclare, sinon l'auteur d'avant s'il l'atteint encore. `fichiers` :
+    l'arbre d'une app en plusieurs fichiers dont `html` est l'assemblage (`None` = un
+    seul fichier ; omis, un `html` sans arbre en fait un seul fichier)."""
     if manifest is None:
         courant = db.app_versions.draft(row["id"])
         base = ({"manifest": courant["manifest"], "updated_by": courant["by"]} if courant
@@ -81,7 +83,8 @@ def ecrire(ctx: ResolvedCtx, row: dict, *, expected_rev: Optional[str],
     try:
         out = db.app_versions.write_draft(row["id"], by=auteur or ctx.sub, edited_by=ctx.sub,
                                           expected_rev=expected_rev,
-                                          manifest=manifest, html=html)
+                                          manifest=manifest, html=html,
+                                          **({} if fichiers is ... else {"fichiers": fichiers}))
     except db.app_versions.DraftConflict as e:
         raise _conflit(e) from None
     except db.app_versions.DraftsOff:
@@ -166,7 +169,13 @@ def version(row: dict, revision_id: Optional[int]) -> dict[str, Any]:
     _require(revision_id is not None, "missing_revision", "`revision_id` is required.")
     old = db.apps.revision(row["id"], int(revision_id))
     _require(old is not None, "unknown_revision", "No such revision of this app.", 404)
-    return {k: old.get(k) for k in ("id", "title", "manifest", "html", "thumbnail",
-                                    "edited_by", "author", "created_at", "saved_at",
-                                    "published_at",
-                                    "note")}
+    out = {k: old.get(k) for k in ("id", "title", "manifest", "html", "thumbnail",
+                                   "edited_by", "author", "created_at", "saved_at",
+                                   "published_at",
+                                   "note")}
+    if old.get("files"):
+        # Une version d'une app en plusieurs fichiers : son HTML réassemblé, et la liste
+        # de ses fichiers (`apps_arbre.resume`) — leur contenu se lit dans `html`.
+        from .apps_arbre import resume as resume_des_fichiers
+        out["files"] = resume_des_fichiers(old["files"])
+    return out

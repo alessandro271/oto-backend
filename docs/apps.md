@@ -8,8 +8,9 @@ qui lance un agent. Capacité `me.app` : outil MCP `oto_apps`, REST `POST /api/m
 ## Ce qu'est une app
 
 - **Un manifeste** (JSONB) : les tableaux et champs qu'elle lit, les valeurs qu'elle
-  peut poser sur un champ (`set` : la liste de ses valeurs, ou `"text"` pour un texte
-  libre — email, téléphone, poste…), les colonnes qu'un formulaire peut remplir (`add`),
+  peut poser sur un champ (`set` : la liste de ses valeurs, `"text"` pour un texte
+  libre — email, téléphone, poste…, ou un type : `"number"`, `"boolean"`, `"date"`), les colonnes qu'un formulaire peut remplir (`add`),
+  la suppression d'une ligne montrée (`remove: true`),
   les agents qu'elle lit — ou lance, avec `run: true` (et `input: true` pour leur
   passer un texte) —, `files: true` pour déposer des fichiers dans l'app.
 - **Du HTML**, exécuté par le front dans un cadre isolé (origine opaque, sans réseau,
@@ -87,8 +88,9 @@ des rôles (`roles: {admin: {…}, user: {…}}`) et un `default_role`, OBLIGATO
 qu'un rôle existe. Chaque rôle **resserre** le manifeste, jamais plus :
 
 - `tables` absent = tous les tableaux déclarés ; présent = ceux-là seuls, chacun `true`
-  ou `{fields?, set?, add?}` — une clé absente hérite du manifeste, une clé présente
-  en est un sous-ensemble (`set: {}`, `add: []` : aucune écriture). Jugé à l'écriture
+  ou `{fields?, set?, add?, remove?}` — une clé absente hérite du manifeste, une clé
+  présente en est un sous-ensemble (`set: {}`, `add: []`, `remove: false` : aucune
+  écriture). Jugé à l'écriture
   (`apps_manifeste.forme`) : un rôle qui nomme ce que le manifeste n'ouvre pas est
   refusé, 400 `invalid_manifest` ; ses champs sont jugés contre le schéma comme ceux
   du manifeste.
@@ -202,7 +204,7 @@ par défaut tous ceux que l'app déclare), `op=revoke_through_app` pour le retir
   ensemble. Un membre d'une org qui tient l'app par un partage d'org (accès par l'app,
   périmètre) ET par un partage nominatif (sans l'un ni l'autre) ne lit rien par l'app :
   c'est le partage nominatif qui dit ce qu'il voit, et il n'ouvre aucun tableau.
-- **Droit** : `write` si l'app écrit dans ce tableau (`set` ou `add`), sinon `read` ; à
+- **Droit** : `write` si l'app écrit dans ce tableau (`set`, `add` ou `remove`), sinon `read` ; à
   l'appel, `write` retombe à `read` si le manifeste resserré au rôle n'y écrit plus.
 - **Ne vaut que dans l'appel de CETTE app** : `apps_appel._par_l_app` ouvre une portée
   (`ContextVar`) le temps de l'appel, pour les seuls tableaux du manifeste resserré ;
@@ -300,6 +302,13 @@ partage d'org qui en porte un : c'est le partage le plus précis qui dit ce qu'i
   périmètre ne se change pas (403 `row_scope_field`). La révision attendue couvre la
   course : une ligne sortie du périmètre entre le contrôle et l'écriture a changé de
   révision.
+- `remove_row`, `update_row` : même relecture que `write_cell` — hors du périmètre, 404
+  `row_not_found`, rien n'est supprimé ni écrit ; aucun des champs d'un `update_row` ne
+  peut être un champ du périmètre (403 `row_scope_field`).
+- `upsert_row` : un lecteur au périmètre ne choisit pas la clé métier (403
+  `row_scope_key`, comme `add_row`) — il ne fait donc jamais d'upsert ; sinon la ligne
+  de la clé se cherche dans le périmètre (mêmes clauses), jamais par la désignation
+  par clé du store.
 - `add_row` : les champs du périmètre sont IMPOSÉS — la valeur du lecteur remplace la
   sienne, qu'ils soient dans `add` ou non ; le résumé du consentement montre la valeur
   imposée ; périmètre non résolu → 403 `row_scope_unresolved`.
@@ -320,14 +329,35 @@ qui contient le champ du périmètre, ou aucune.
 ## Ce que le serveur juge
 
 - **À l'écriture** (`capabilities/apps_manifeste.py`) — `create`, `update` ET
-  `restore` : la forme du manifeste (mêmes règles que le front, au plus 32 000
-  caractères de JSON), puis que chaque tableau déclaré se résout **pour l'auteur**,
+  `restore` : la forme du manifeste (mêmes règles que le front, au plus 300 tableaux,
+  100 agents et 400 000 caractères de JSON — un ERP migré, un tableau par table
+  métier, avec ses champs et ses rôles), puis que chaque tableau déclaré se résout **pour l'auteur**,
   que chaque champ déclaré existe dans son schéma, et que chaque tableau et chaque
   agent **vivent dans l'org de l'app** (`org_de_l_app`) — jamais dans l'org active de
   l'auteur ni du lecteur. Un manifeste qui nomme ce que l'auteur ne voit pas,
   ou ce qui vit ailleurs, est refusé, 400 `invalid_manifest`, chaque problème listé ;
   `op=validate` (`app_id`, sinon l'org active ; `html` optionnel) rend la liste sans
   rien écrire.
+  **Ce jugement ne coûte pas une requête par tableau.** Les tableaux se résolvent pour
+  l'auteur en une requête groupée (`DatastorePg.trouver_plusieurs`, même prédicat de
+  visibilité que la résolution d'un tableau, `db.resolve_datastore_ns_many`) et leur
+  org se juge d'un coup (`ownership.orgs_ou_vivent_les_tableaux`). Une adresse que la
+  requête groupée ne tranche pas sans hésiter — homonyme en chiffres, forme non
+  canonique, `slot:`, adresse sans ligne visible pendant un run (qui peut la tenir) —
+  et tout le lot sous la vue bornée, un store d'org ou d'endpoint, ou dans la portée
+  d'un appel d'app, repassent tableau par tableau, par la résolution même
+  (`_resolve`). Les agents restent jugés un par un (au plus 100). De même, l'ouverture
+  par un éditeur d'une app qui prête juge le prêt de tous ses tableaux d'un coup
+  (`apps_appel._preteurs`, la règle de `_preteur`), et `op=reads` la gouvernance de
+  tous les tableaux nommés (`can_govern_many`). Les verdicts sont ceux du jugement
+  tableau par tableau, cellule par cellule (`tests/test_apps_acces_equivalence_db.py`),
+  et le nombre de requêtes est le même à 3 et à 300 tableaux
+  (`tests/test_apps_acces_groupe_db.py`).
+  **Le jugement se refait à CHAQUE écriture, même d'un manifeste inchangé** : il ne
+  garde pas seulement l'appel — qui rejuge de toute façon l'auteur sur chaque tableau
+  (`app_author_lost_access`) —, il désigne aussi QUI devient l'auteur (`updated_by`,
+  `_auteur_garde`), refuse une écriture que personne n'atteint plus, et juge champs,
+  périmètres et clé métier contre le schéma d'aujourd'hui.
 - **Le HTML se LIT à l'écriture, sans refuser** (`capabilities/apps_html.py`) —
   `create`, `update`, `patch`, `restore` et `validate` (qui prend aussi `html`) rendent
   `warnings` : chaque appel `oto.rows` / `oto.aggregate` écrit en clair (le pont
@@ -373,7 +403,7 @@ qui contient le champ du périmètre, ou aucune.
   false` lit le vivant ; un lecteur ne lit que le vivant. Lecture : ni bêta ni écriture.
 - **Chaque tableau déclaré est rangé par son NUMÉRO** (résolu à l'écriture pour
   l'auteur) : un nom résoudrait dans l'org active de qui le lit.
-- **`set`, `add`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
+- **`set`, `add`, `remove`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
 
 ## Qui écrit une app
 
@@ -415,8 +445,8 @@ qui contient le champ du périmètre, ou aucune.
 
 Une app ouverte ne parle qu'à `POST /api/me/apps/{app_id}/call` (face REST seule, pas
 d'outil MCP : un agent n'est jamais le lecteur d'une app). **Actions servies :**
-`read_rows`, `read_aggregate` (lire), `write_cell`, `add_row`, `start_agent`,
-`upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result` —
+`read_rows`, `read_aggregate` (lire), `write_cell`, `update_row`, `add_row`, `upsert_row`,
+`remove_row`, `start_agent`, `upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result` —
 et `batch`, un lot de lectures (plus bas).
 
 - **Droits d'une app = droits de son auteur ∩ droits de son lecteur.** L'auteur est
@@ -623,7 +653,10 @@ l'app, puis le prêt.
 **Ce que voient les éditeurs** : `op=get` (et la réponse d'`op=act_as`) porte
 `acts_as` = `{sub, email, at, current, tables: {alias: null | pourquoi pas}}` — le
 jugement même de l'appel, tableau par tableau ; chaque carte d'`op=list` porte `lends`
-= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien.
+= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien — et
+n'en paie pas le jugement : `_pret_vu` ne tourne que pour un éditeur, et ce qui ne
+dépend pas du tableau (`_pret_de_l_app` : org, appartenance, gestion de l'app) se juge
+une fois, pas une fois par tableau déclaré.
 
 **Qui décide de qui voit** : la personne nommée prête SES droits, et le prêt suit
 l'audience de l'app. Quiconque peut repartager l'app (un autre gérant, le partage par
@@ -649,7 +682,8 @@ ne rien dire de son existence. View reçoit 403 `app_view_only`.
 **Le clic dans l'app VAUT accord, jugé par l'hôte** (décision du 31/10/2026, qui remplace
 celle du 29/10). Le serveur ne distingue pas un clic du lecteur d'un appel que l'app fait
 seule : c'est l'écran hôte qui en juge, sur l'activation navigateur. Un geste qui écrit ou
-lance (`write_cell`, `add_row`, `start_agent`, `upload_file`) exige toujours un **jeton de
+lance (`write_cell`, `update_row`, `add_row`, `upsert_row`, `remove_row`, `start_agent`,
+`upload_file`) exige toujours un **jeton de
 consentement**, que seul l'écran hôte obtient :
 
 1. l'app DEMANDE le geste à l'écran hôte (`postMessage`) ;
@@ -660,7 +694,7 @@ consentement**, que seul l'écran hôte obtient :
    `gestures` (toujours 1) et **`summary`**, construit par le serveur à partir des
    arguments jugés : `action`, `app_id`, `app_title`, `target` (tableau et ligne,
    agent, ou l'app), `content` (ce qui est ÉCRIT ou remis : `{set: {champ: valeur}}`,
-   `{row: {colonne: valeur…}}`, `{input, files: [{id, name, media_type, size}]}`,
+   `{row: {colonne: valeur…}}`, `{remove: {row_id}}`, `{input, files: [{id, name, media_type, size}]}`,
    `{file: {name, media_type, size}}`) et `text`, les mêmes faits en une phrase ;
 3. sur un clic récent dans l'app, l'hôte utilise le jeton aussitôt ; sinon il AFFICHE ce
    résumé dans son propre chrome et attend un clic de confirmation. Puis il exécute
@@ -740,7 +774,29 @@ s'engage à avoir montré le résumé.
   Un champ déclaré `"text"` prend toute chaîne d'au plus `MAX_TEXTE_LIBRE` (2 000)
   caractères (sinon 400 `value_too_long`), le vide efface ; le format déclaré du champ
   (email, url…) reste jugé par l'écriture. Même jeton, même résumé (la valeur entière).
+  Un champ déclaré d'un TYPE (`"number"`, `"boolean"`, `"date"`) ne s'écrit pas par
+  `write_cell` (400 `typed_field`) : par `update_row`.
+- `update_row` : PLUSIEURS champs d'une ligne montrée en une écriture (`values`), chacun
+  déclaré dans `set` et jugé comme `write_cell` le juge — une valeur de la liste, un
+  texte libre, ou une valeur JSON du type déclaré (`number` : un nombre fini, jamais un
+  booléen ni un texte ; `boolean` ; `date` : `AAAA`, `AAAA-MM`, `AAAA-MM-JJ` ou un instant
+  ISO ; `null` efface un champ typé — 400 `invalid_value` sinon). Même `_revision`
+  montrée, même chemin (`me.datastore.update_row`), un jeton pour toute la ligne.
+- `upsert_row` : la ligne dont la CLÉ MÉTIER du tableau (`schema.key`, lue sur le
+  schéma vivant ; 400 `no_unique_key` sans elle) porte la valeur de `values` est
+  modifiée, sinon une ligne est ajoutée. La clé doit être dans `add` et lisible par
+  l'app ; chaque autre champ dans `add` ET dans `set`, sa valeur jugée par `set`. Pas
+  de révision montrée : la ligne se cherche au serveur (une lecture de l'app, sous les
+  droits de l'écriture, dans le périmètre), modifiée à la révision lue là (409 si elle
+  change entre-temps), ajoutée sinon (409 neutre si la clé est prise hors de vue). Le
+  résumé dit lequel des deux à l'émission ; la réponse porte `created`.
 - `add_row` : colonnes déclarées (`add`) seules.
+- `remove_row` : un tableau déclaré `remove: true`, une ligne avec la `_revision`
+  montrée (sinon 400 `revision_required` ; changée depuis, 409 `revision_conflict`,
+  rien n'est supprimé) ; l'auteur doit pouvoir ÉCRIRE le tableau. Le chemin des routes
+  de tableau (`me.datastore.delete_row` : verrou, bail, journal) — la suppression est
+  définitive, l'hôte demande donc toujours la confirmation du lecteur dans son chrome,
+  même sur un clic.
 - `start_agent` : un agent déclaré `run: true`, dans l'org du PROJET de l'app, au nom
   du lecteur par `run_now` (accès en écriture du lecteur, abonnement, modèle, clé) ;
   l'auteur doit pouvoir écrire l'agent. L'entrée (`input: true`, ≤ 300 caractères)
@@ -1018,6 +1074,71 @@ une branche avant d'arriver sur sa branche principale (`db/app_versions.py`,
 ⚠️ **Base partagée** : tant que la prod tourne un code d'avant ce lot, elle écrit l'état
 vivant en direct et purge les révisions sans voir les versions publiées — n'activer le
 brouillon d'une app qu'une fois le tag en prod.
+
+## Une app en plusieurs fichiers (`capabilities/apps_arbre.py`, `db/app_arbres.py`)
+
+Décidé le 17/12/2026, phase 1. Une grosse app écrite par des agents bute sur le plafond
+du HTML (`MAX_HTML`), et chaque écriture en gardait une copie ENTIÈRE dans
+`app_revisions` : à un million de caractères, le budget de 100 Mo ne garde qu'une
+centaine de versions, puis une vingtaine quand le plafond monte. Une app peut désormais
+être un **arbre** : une liste ORDONNÉE de fichiers texte, stockés chez nous (pas de
+dépôt), que le serveur assemble en UN HTML — celui que le cadre d'aujourd'hui sert. Rien
+de neuf à l'ouverture : ni hébergement, ni module ES, ni chargement paresseux (phase 2).
+
+- **Assemblage = concaténation, octet pour octet**, dans l'ordre de l'arbre. Aucun
+  gabarit ni marqueur : un fichier est une TRANCHE du HTML (un `.js` peut porter le
+  milieu d'un `<script>` ouvert par le fichier d'avant ; l'extension n'est qu'une
+  indication). C'est ce qui rend `split` exact par construction — `split` puis
+  assemblage rend le HTML de départ à l'octet près —, et ce qui permet de couper par
+  onglet un script de plusieurs centaines de Ko. Les lignes se coupent sur `\n` seul
+  (jamais `splitlines()`, qui coupe aussi sur `\r` et U+2028, présents dans du JS
+  minifié).
+- **Le HTML assemblé reste dans `apps.html` / `apps.draft_html`** : chaque crochet lit
+  ce qu'il lisait — manifeste et avertissements, mode strict et retrait des sections
+  par rôle, registre d'images, prêt (`act_as`), ouverture, aperçu du brouillon. Une app
+  à sections découpée retire, rôle par rôle, exactement ce que retire sa jumelle d'un
+  seul fichier (`tests/test_apps_arbre_db.py`). L'arbre dit seulement de quels fichiers
+  ce HTML est fait (`apps.tree_id`, `apps.draft_tree_id`, `app_revisions.tree_id`).
+  **Invariant tenu par la base** : un HTML écrit avec son arbre doit en être
+  l'assemblage (sinon refus) ; un HTML écrit SANS arbre fait de l'app (ou du brouillon)
+  une app d'un seul fichier.
+- **Stockage dédupliqué** : un contenu de fichier est stocké une fois par app
+  (`app_blobs`, clé = sha256), un arbre est la liste `(chemin, empreinte)`, immuable
+  (`app_trees`, unique par empreinte). Une révision d'une app découpée garde son arbre
+  et un `html` VIDE : une version qui ne change qu'un fichier ne coûte que ce fichier.
+  `op=revision` la rend RÉASSEMBLÉE, avec la liste de ses fichiers. Ce que plus rien ne
+  cite (vivant, brouillon, révision gardée) est ramassé sous le verrou de l'app, dans la
+  transaction de l'écriture. `app_id` sans clé étrangère vers `apps` : lien logique,
+  déclaré tel au classement de l'export (`Via("apps", fk=False)`).
+- **Budget** : une révision découpée pèse les contenus qu'elle est la plus RÉCENTE à
+  citer — ce que la base garde de plus pour elle —, pas sa taille assemblée : sinon une
+  app découpée perdrait son historique aussi vite qu'avant pour des versions qui ne
+  coûtent presque rien. Une révision d'un seul fichier pèse son HTML, comme avant.
+- **`rev`** : pour une app découpée, l'empreinte de l'arbre entre dans le `rev` (et dans
+  celui du brouillon) — renommer ou recouper ne change pas le HTML servi, mais change
+  l'app. Sans arbre, le `rev` est celui d'avant, à l'octet près.
+- **Gestes** (`oto_apps`, éditeurs seuls — un fichier porte ce que les sections
+  retirent à un lecteur) : `files` (la liste, dans l'ordre, et la ligne de l'assemblé
+  où chacun commence) ; `split` (`parts` = `[{path, from_line}]`, sinon une coupe
+  avant et après chaque `<style>` / `<script>`) ; `join` (un seul fichier à nouveau) ;
+  `put_source` (`path`, `content`, `after` / `before` pour un fichier neuf) ;
+  `delete_source` ; `move_source` (`new_path` et/ou `after` / `before`) ; `source` et
+  `patch` avec `path` (dans ce fichier seul). **Sans `path`, `source` et `patch` font ce
+  qu'ils faisaient**, sur le HTML assemblé : le patch est jugé par les règles d'un HTML
+  d'un seul tenant, puis chaque occurrence est rendue au fichier qui la porte ; un
+  `find` à cheval sur deux fichiers est refusé (`invalid_edits`). `update html=` sur une
+  app découpée est refusé (`multifile_app`). Chaque geste passe par le chemin d'un
+  `patch` : brouillon s'il y en a un, `expected_rev` du texte LU, auteur, suspension du
+  prêt, auteur prévenu. Les noms `put_file` / `read_file` / `files` du manifeste
+  désignaient déjà les fichiers DÉPOSÉS par un lecteur : les fichiers source ont leurs
+  propres ops (`*_source`).
+- **Bornes** : `MAX_FICHIER` (500 000 caractères par fichier), `MAX_FICHIERS` (200), un
+  chemin relatif simple (segments `[A-Za-z0-9_][A-Za-z0-9._-]*`, 6 au plus, 200
+  caractères, une extension texte connue, unique sans tenir compte de la casse), et le
+  HTML ASSEMBLÉ sous `MAX_HTML`.
+- **Les apps d'un seul fichier ne changent pas** : `tree_id` NULL, même `rev`, mêmes
+  révisions, mêmes réponses. `restore` d'une révision d'avant le découpage revient à un
+  seul fichier (le chemin de retour arrière).
 
 ## Liste
 

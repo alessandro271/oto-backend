@@ -154,6 +154,10 @@ CLASSEMENT: dict[str, Table] = {
     "app_projects": indirecte(_APPS),
     "app_files": indirecte(_APPS, hors_base=("s3_key",), comptes=("sub",)),
     "app_revisions": indirecte(_APPS),
+    # Les arbres d'une app en plusieurs fichiers et leurs contenus : un lien LOGIQUE à
+    # l'app (`app_id` sans clé étrangère, `db/schema/apps.py::ARBRES`).
+    "app_trees": indirecte(Via("apps", ("app_id",), fk=False)),
+    "app_blobs": indirecte(Via("apps", ("app_id",), fk=False)),
     "app_consents": indirecte(_APPS, "le journal des gestes d'app part avec son app",
                               comptes=("sub",)),
     "app_table_access": indirecte(_APPS, "l'accès par l'app part avec son app, si son "

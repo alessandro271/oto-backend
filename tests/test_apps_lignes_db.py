@@ -89,7 +89,7 @@ MANIFESTE = {
     # Le tableau ENTIER (sans liste de champs) : la recherche `q` est permise, et un
     # agent en hériterait sans le périmètre.
     "tables": {"fiches": {"table": None, "set": {"status": ["won", "lost"]},
-                          "add": ["name", "status"]}},
+                          "add": ["name", "status"], "remove": True}},
     "roles": {"partner": {"rows": {"fiches": {"partner_id": "$share"}}},
               "contact": {"rows": {"fiches": {"contact_email": "$email"}}},
               "free": {},
@@ -270,6 +270,52 @@ def test_ecrire_sa_fiche_passe(monde):
     out = _geste(m, m["p1"], action="write_cell", table="fiches", row_id=a["_id"],
                  field="status", value="won", expected_revision=a["_revision"])
     assert out["row"]["status"] == "won"
+
+
+def test_supprimer_la_fiche_du_voisin_est_refuse_comme_une_ligne_absente(monde):
+    m = monde
+    b = m["lignes"]["Beta"]
+    corps = dict(action="remove_row", table="fiches", row_id=b["_id"],
+                 expected_revision=b["_revision"])
+    e = _refus(_consentir, m, m["p1"], **corps)
+    assert (e.status, e.code) == (404, "row_not_found")
+    # L'appel rejuge, même avec un jeton obtenu sur sa propre fiche.
+    a = m["lignes"]["Alpha"]
+    accord = _consentir(m, m["p1"], **{**corps, "row_id": a["_id"],
+                                       "expected_revision": a["_revision"]})
+    e = _refus(_appel, m, m["p1"], consent=accord["consent"], **corps)
+    assert e.code == "row_not_found"
+    assert _noms(m, m["auteur"]) == ["Alpha", "Beta", "Gamma"]
+
+
+def test_supprimer_sa_fiche_passe_et_une_revision_perimee_ne_supprime_rien(monde):
+    m = monde
+    a = m["lignes"]["Alpha"]
+    corps = dict(action="remove_row", table="fiches", row_id=a["_id"])
+    e = _refus(_geste, m, m["p1"], expected_revision="999", **corps)
+    assert e.status == 409
+    assert _noms(m, m["auteur"]) == ["Alpha", "Beta", "Gamma"]
+    out = _geste(m, m["p1"], expected_revision=a["_revision"], **corps)
+    assert out["removed"] == a["_id"]
+    # Le tableau par l'app SEULE : servi par elle, l'hôte ne propose rien par les routes.
+    assert out["through_app"] is True
+    assert _noms(m, m["auteur"]) == ["Beta", "Gamma"]
+    assert _noms(m, m["p1"]) == []
+
+
+def test_un_tableau_qui_ne_fait_que_supprimer_s_ouvre_en_ecriture_par_l_app(monde):
+    """Sans `set` ni `add`, `remove: true` suffit : l'accès par l'app reste `write`."""
+    from oto_mcp import db
+    m = monde
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET manifest = jsonb_set(jsonb_set(manifest, "
+                     "'{tables,fiches,set}', '{}'::jsonb), '{tables,fiches,add}', "
+                     "'[]'::jsonb) WHERE id = %s", (m["app"],))
+    a = m["lignes"]["Alpha"]
+    out = _geste(m, m["p1"], action="remove_row", table="fiches", row_id=a["_id"],
+                 expected_revision=a["_revision"])
+    assert out["removed"] == a["_id"]
+    assert _noms(m, m["auteur"]) == ["Beta", "Gamma"]
 
 
 def test_l_ajout_nait_dans_le_perimetre(monde):
@@ -682,3 +728,82 @@ def test_le_pret_ne_lit_jamais_plus_de_lignes_que_le_perimetre(monde):
     _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
           role="free")
     assert _noms(m, m["p3"]) == ["Alpha", "Beta", "Delta", "Gamma"]
+
+
+# ── Plusieurs champs typés (`update_row`) et clé métier (`upsert_row`) ──────────
+
+def _manifeste_type(m):
+    """`since` (date) et `name` (texte libre) en plus de `status` (liste) dans `set`."""
+    from oto_mcp import db
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET manifest = jsonb_set(manifest, '{tables,fiches,set}', "
+                     "'{\"status\": [\"won\", \"lost\"], \"since\": \"date\", "
+                     "\"name\": \"text\"}'::jsonb) WHERE id = %s", (m["app"],))
+
+
+def test_modifier_la_fiche_du_voisin_est_refuse_comme_une_ligne_absente(monde):
+    m = monde
+    _manifeste_type(m)
+    b = m["lignes"]["Beta"]
+    corps = dict(action="update_row", table="fiches", row_id=b["_id"],
+                 expected_revision=b["_revision"], values={"status": "won", "since": "2026-12"})
+    e = _refus(_consentir, m, m["p1"], **corps)
+    assert (e.status, e.code) == (404, "row_not_found")
+    a = m["lignes"]["Alpha"]
+    accord = _consentir(m, m["p1"], **{**corps, "row_id": a["_id"],
+                                       "expected_revision": a["_revision"]})
+    e = _refus(_appel, m, m["p1"], consent=accord["consent"], **corps)
+    assert e.code == "row_not_found"
+    assert _lire(m, m["auteur"], options={"filter": {"name": "Beta"}})["rows"][0]["status"] == "open"
+
+
+def test_modifier_sa_fiche_ecrit_tous_les_champs_a_la_revision_montree(monde):
+    m = monde
+    _manifeste_type(m)
+    a = m["lignes"]["Alpha"]
+    corps = dict(action="update_row", table="fiches", row_id=a["_id"],
+                 values={"status": "won", "since": "2026-12-01", "name": "Alpha SA"})
+    e = _refus(_geste, m, m["p1"], expected_revision="999", **corps)
+    assert e.status == 409
+    out = _geste(m, m["p1"], expected_revision=a["_revision"], **corps)
+    assert (out["row"]["status"], out["row"]["name"]) == ("won", "Alpha SA")
+    assert str(out["row"]["since"]).startswith("2026-12-01")
+    assert out["through_app"] is True
+    assert _noms(m, m["p1"]) == ["Alpha SA"]
+
+
+def test_upsert_d_un_lecteur_a_perimetre_ne_choisit_pas_la_cle(monde):
+    """Un lecteur au périmètre de lignes ne choisit pas la clé métier : ni celle du
+    voisin, ni une libre — le même refus, Beta reste intacte."""
+    m = monde
+    _cle(m, "name")
+    for nom in ("Beta", "Libre-7"):
+        e = _refus(_consentir, m, m["p1"], action="upsert_row", table="fiches",
+                   values={"name": nom, "status": "won"})
+        assert (e.status, e.code) == (403, "row_scope_key")
+    assert _lire(m, m["auteur"], options={"filter": {"name": "Beta"}})["rows"][0]["status"] == "open"
+
+
+def test_upsert_ajoute_puis_modifie_la_ligne_de_la_cle(monde):
+    m = monde
+    _cle(m, "name")
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
+          role="free")
+    corps = dict(action="upsert_row", table="fiches", values={"name": "Delta", "status": "won"})
+    accord = _consentir(m, m["p3"], **corps)
+    assert accord["summary"]["target"]["row_id"] is None
+    out = _geste(m, m["p3"], **corps)
+    assert out["created"] is True and out["row"]["status"] == "won"
+    delta = out["row"]["_id"]
+    accord = _consentir(m, m["p3"], **{**corps, "values": {"name": "Delta", "status": "lost"}})
+    assert accord["summary"]["target"]["row_id"] == delta
+    out = _geste(m, m["p3"], **{**corps, "values": {"name": "Delta", "status": "lost"}})
+    assert (out["created"], out["row"]["_id"], out["row"]["status"]) == (False, delta, "lost")
+    assert _noms(m, m["auteur"]) == ["Alpha", "Beta", "Delta", "Gamma"]
+
+
+def test_upsert_sans_cle_declaree_est_refuse(monde):
+    m = monde
+    e = _refus(_consentir, m, m["auteur"], action="upsert_row", table="fiches",
+               values={"name": "Delta", "status": "won"})
+    assert (e.status, e.code) == (400, "no_unique_key")

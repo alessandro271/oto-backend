@@ -176,12 +176,23 @@ def test_manifeste_trop_lourd():
     assert problems and "characters" in problems[0]
 
 
-def test_une_app_porte_jusqu_a_100_tableaux_et_100_agents():
-    """Une seule app qui couvre tous les cas d'usage d'une org : 100 tableaux et
-    100 agents passent, le 101ᵉ est refusé."""
+def test_manifeste_juste_au_plafond_passe():
+    """Le plafond est inclusif : `MAX_MANIFEST` caractères de JSON passent, un de plus
+    est refusé."""
+    import json
+    vide = len(json.dumps({"title": ""}, ensure_ascii=False))
+    _, problems = M.forme({"title": "x" * (M.MAX_MANIFEST - vide)})
+    assert not [p for p in problems if "characters" in p]
+    _, problems = M.forme({"title": "x" * (M.MAX_MANIFEST - vide + 1)})
+    assert problems and "characters" in problems[0]
+
+
+def test_une_app_porte_jusqu_a_300_tableaux_et_100_agents():
+    """Une seule app qui couvre tout un ERP migré (un tableau par table métier) :
+    300 tableaux et 100 agents passent, le 301ᵉ tableau et le 101ᵉ agent sont refusés."""
     tables = {f"t{i}": {"table": str(i)} for i in range(M.MAX_TABLES)}
     agents = {f"a{i}": i + 1 for i in range(M.MAX_AGENTS)}
-    assert M.MAX_TABLES == 100 and M.MAX_AGENTS == 100
+    assert M.MAX_TABLES == 300 and M.MAX_AGENTS == 100
     _, problems = M.forme({"tables": tables, "agents": agents})
     assert not [p for p in problems if p.startswith("At most")]
     tables["trop"] = {"table": "999"}
@@ -189,6 +200,40 @@ def test_une_app_porte_jusqu_a_100_tableaux_et_100_agents():
     _, problems = M.forme({"tables": tables, "agents": agents})
     assert f"At most {M.MAX_TABLES} tables." in problems
     assert f"At most {M.MAX_AGENTS} agents." in problems
+
+
+def _erp(n_tables: int, n_champs: int) -> dict:
+    """Un manifeste d'ERP : `n_tables` tableaux de `n_champs` champs aux noms
+    réalistes, chacun écrit (`set`, `add`), et six rôles par pôle qui resserrent chacun
+    cinquante tableaux à dix champs."""
+    mots = ("client fournisseur commande facture ligne article stock entrepot devis "
+            "contrat paiement echeance reglement adresse contact salarie planning "
+            "chantier livraison reception avoir remise tarif montant quantite").split()
+    tables = {}
+    for i in range(n_tables):
+        champs = [f"{mots[(i + j) % len(mots)]}_{mots[(i * 7 + j) % len(mots)]}_{j}"
+                  for j in range(n_champs)]
+        tables[f"{mots[i % len(mots)]}_{i:03d}"] = {
+            "table": str(10_000 + i), "fields": champs,
+            "set": {champs[0]: ["a_faire", "en_cours", "termine"]}, "add": champs[:5]}
+    noms = list(tables)
+    roles = {f"pole_{r}": {"tables": {a: {"fields": tables[a]["fields"][:10]}
+                                      for a in noms[r * 50:(r + 1) * 50]}}
+             for r in range(6)}
+    return {"title": "ERP", "tables": tables, "roles": roles, "default_role": "pole_0"}
+
+
+def test_un_erp_de_300_tableaux_tient_sous_le_plafond_et_se_juge_vite():
+    """300 tableaux × 25 champs, écrits, et six rôles : sous `MAX_MANIFEST`, valide, et
+    la forme (sans base) se juge en bien moins d'une seconde."""
+    import json
+    import time
+    m = _erp(M.MAX_TABLES, 25)
+    assert len(json.dumps(m, ensure_ascii=False)) <= M.MAX_MANIFEST
+    t0 = time.perf_counter()
+    clean, problems = M.forme(m)
+    assert problems == [] and len(clean["tables"]) == M.MAX_TABLES
+    assert time.perf_counter() - t0 < 1
 
 
 # ── La capacité ─────────────────────────────────────────────────────────────
@@ -642,6 +687,16 @@ def test_forme_set_texte_libre():
     assert clean["tables"]["c"]["set"] == {"email": "text", "etat": ["a"]}
     _, problems = M.forme({"tables": {"c": {"table": "7", "set": {"email": "texte"}}}})
     assert problems and "free text" in problems[0]
+
+
+def test_forme_set_types():
+    """`number`, `boolean`, `date` : un champ typé, posé par `update_row` / `upsert_row`."""
+    raw = {"tables": {"c": {"table": "7", "set": {"n": "number", "b": "boolean",
+                                                  "d": "date", "t": "text"}}}}
+    clean, problems = M.forme(raw)
+    assert problems == [] and clean["tables"]["c"]["set"] == raw["tables"]["c"]["set"]
+    _, problems = M.forme({"tables": {"c": {"table": "7", "set": {"n": "money"}}}})
+    assert problems and "\"number\", \"boolean\", \"date\"" in problems[0]
 
 
 # ── Un éditeur sans les tableaux de l'app : il écrit, l'auteur reste ─────────

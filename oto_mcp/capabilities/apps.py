@@ -59,6 +59,7 @@ from .. import db, interrupteurs, org_suspension, ownership
 from ._authz import SUB_ONLY
 from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .apps_html import MAX_WARNINGS, avertissements
+from . import apps_arbre
 from . import apps_auteur_prevenu
 from . import apps_source
 from . import apps_versions as V
@@ -79,7 +80,10 @@ _ROLES_EDITEURS = frozenset({"editor", "manager"})
 _ECRITURES = frozenset({"create", "update", "patch", "archive", "unarchive", "restore",
                         "file", "unfile", "publish", "delete_draft", "set_drafts",
                         "act_as", "set_role", "set_scope", "grant_through_app",
-                        "revoke_through_app"})
+                        "revoke_through_app", "put_source", "delete_source",
+                        "move_source", "split", "join"})
+# Les gestes sur les FICHIERS d'une app en plusieurs fichiers (`apps_arbre.py`).
+_GESTES_D_ARBRE = frozenset({"put_source", "delete_source", "move_source", "split", "join"})
 
 
 class AppInput(BaseModel):
@@ -87,7 +91,8 @@ class AppInput(BaseModel):
                 "revisions", "revision", "restore", "validate", "file", "unfile",
                 "read_file", "put_file", "publish", "delete_draft", "set_drafts",
                 "act_as", "roles", "set_role", "set_scope", "grant_through_app",
-                "revoke_through_app", "reads", "source"]
+                "revoke_through_app", "reads", "source", "files", "put_source",
+                "delete_source", "move_source", "split", "join"]
     project_id: Optional[int] = Field(
         default=None, description="create: also file the new app in this project. "
         "file / unfile: the project. list: only the apps filed in it.")
@@ -139,7 +144,8 @@ class AppInput(BaseModel):
         "(`summary.csv`, `report.docx`).")
     content: Optional[str] = Field(
         default=None, description="put_file: the file's TEXT (CSV, Markdown, text, JSON). "
-        "Exactly one of `content` or `content_base64`.")
+        "Exactly one of `content` or `content_base64`. put_source: the source file's "
+        "whole new text.")
     content_base64: Optional[str] = Field(
         default=None, description="put_file: the file's bytes in base64 (PDF, Word, Excel).")
     media_type: Optional[str] = Field(
@@ -168,6 +174,23 @@ class AppInput(BaseModel):
     scope: Optional[dict] = Field(
         default=None, description="set_scope: the rows they see in the app, per table — "
         "`{table: {field: value}}`; omit it to remove their scope.")
+    path: Optional[str] = Field(
+        default=None, description="An app in several files: the source file — source "
+        "(outline / search / lines of that file), patch (edits within it), put_source, "
+        "delete_source, move_source.")
+    new_path: Optional[str] = Field(
+        default=None, description="move_source: the file's new path.")
+    after: Optional[str] = Field(
+        default=None, description="put_source (a new file) / move_source: place the file "
+        "right after this one.")
+    before: Optional[str] = Field(
+        default=None, description="put_source (a new file) / move_source: place the file "
+        "right before this one.")
+    parts: Optional[list[dict]] = Field(
+        default=None, description="split: where to cut the HTML — `[{\"path\": \"…\", "
+        "\"from_line\": n}]`, the first at line 1, lines in increasing order (as op=source "
+        "numbers them); each file runs to the line before the next. Omitted: a cut before "
+        "and after each <style> and <script>.")
 
 
 class AppCard(BaseModel):
@@ -267,6 +290,9 @@ class AppOut(BaseModel):
     # source : le HTML par morceaux (`apps_source.py`) — plan, recherche ou lignes ;
     # avec `rev` et `target`, le texte qu'un `patch` écrirait.
     source: Optional[dict] = None
+    # files, et chaque geste sur les fichiers : l'arbre d'une app en plusieurs fichiers,
+    # dans l'ordre d'assemblage (`apps_arbre.resume`) — `None` = un seul fichier.
+    files: Optional[list[dict]] = None
     # patch : un reçu, jamais le HTML — l'op existe pour ne pas le faire transiter.
     rev: Optional[str] = None
     replaced: Optional[int] = None
@@ -467,8 +493,10 @@ def _cards(sub: str, rows: list[dict], writable: Optional[set[int]] = None) -> l
 
 def _view(sub: str, row: dict, as_role: Optional[str] = None) -> dict:
     from . import apps_appel, apps_roles, apps_sections
-    pret = _pret_vu(row)
     row = _cards(sub, [row])[0]
+    # Le prêt tableau par tableau ne se dit qu'aux éditeurs : un lecteur n'en paie
+    # pas le jugement (deux lectures par tableau déclaré) à chaque ouverture.
+    pret = _pret_vu(row) if row.get("can_edit") else None
     row["can_use"] = bool(row.get("can_edit")) or apps_appel.peut_cliquer(sub, int(row["id"]))
     if "manifest" in row:
         # Un lecteur reçoit le manifeste de SON rôle, sans la définition des rôles ;
@@ -511,11 +539,14 @@ def _pret_vu(row: dict) -> Optional[dict]:
     qui = row.get("acts_as")
     if not qui:
         return None
-    tables = {}
-    for alias, t in ((row.get("manifest") or {}).get("tables") or {}).items():
-        if isinstance(t, dict) and str(t.get("table") or "").isdigit():
-            _, raison = apps_appel._preteur(row, str(t["table"]), t, "read")
-            tables[alias] = raison or None
+    # Ce qui ne dépend pas du tableau (org, appartenance, gestion de l'app) : une fois ;
+    # ce qui en dépend, d'un coup pour tous (`_preteurs`).
+    de_l_app = apps_appel._pret_de_l_app(row)
+    declares = {alias: t for alias, t in
+                ((row.get("manifest") or {}).get("tables") or {}).items()
+                if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
+    tables = {alias: raison or None for alias, (_, raison) in
+              apps_appel._preteurs(row, declares, "read", de_l_app).items()}
     return {"sub": qui, "email": db.emails_by_subs([qui]).get(qui),
             "at": row.get("acts_as_at"),
             "current": bool(row.get("acts_as_current")),
@@ -756,8 +787,11 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
                                            "act_as", "source")
                       else "write")
     # L'org de l'APP, en plus de celle de l'appel (gardée par l'adaptateur) : l'app d'une
-    # org suspendue se ferme à tous, invités d'une autre org compris.
+    # org suspendue se ferme à tous, invités d'une autre org compris — gestes sur ses
+    # fichiers compris.
     org_suspension.exiger(org_de_l_app(row))
+    if inp.op in _GESTES_D_ARBRE or inp.op == "files":
+        return _arbre(ctx, row, inp)
 
     if inp.op in ("roles", "set_role", "set_scope", "grant_through_app", "revoke_through_app"):
         return _roles(sub, row, inp)
@@ -785,25 +819,47 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         # les mêmes refus (`_view`, mode strict compris) — sinon `source` rendrait ce que
         # `get` lui retire.
         editeur = _can(sub, row["id"], "write")
+        arbre = None
         if inp.draft:
-            lu, _ = V.lire(row, editeur)
-            html, rev, cible = lu["html"], lu["rev"], "draft"
+            lu, courant = V.lire(row, editeur)
+            html, rev, cible, arbre = lu["html"], lu["rev"], "draft", courant.get("tree_id")
         else:
             courant = (db.app_versions.draft(row["id"])
                        if inp.draft is None and row.get("drafts_enabled") and editeur
                        else None)
             if courant is not None:
                 html, rev, cible = courant["html"], courant["rev"], "draft"
+                arbre = courant.get("tree_id")
             elif editeur:
                 html, rev, cible = row.get("html") or "", row["rev"], "live"
+                arbre = row.get("tree_id")
             else:
+                # Un lecteur ne lit que le HTML que `get` lui sert : jamais un fichier
+                # (`path`), qui porterait ce que ses sections lui retirent.
+                _require(inp.path is None, "files_editors_only",
+                         "Only the app's editors read it file by file.", 403)
                 html, rev, cible = _view(sub, row).get("html") or "", row["rev"], "live"
+        fichiers = db.app_arbres.fichiers(arbre) if arbre else None
+        if inp.path is not None:
+            _require(fichiers is not None, "single_file_app",
+                     "This app is a single file: leave `path` out (or cut it into files "
+                     "with op=split).")
+            texte = next((c for p, c in fichiers if p == inp.path), None)
+            _require(texte is not None, "unknown_file",
+                     f"This app has no file `{inp.path}` (op=files lists them).", 404)
+            html = texte
         try:
             morceau = apps_source.lire(html, lines=inp.lines, search=inp.search,
                                        context=inp.context)
         except apps_source.SourceRefusee as e:
             raise AuthzDenied(400, "invalid_source", str(e)) from None
-        return {"source": morceau, "rev": rev, "target": cible}
+        if inp.path is not None:
+            morceau = {"path": inp.path, **morceau}
+        out: dict = {"source": morceau, "rev": rev, "target": cible}
+        if fichiers is not None and inp.path is None and inp.lines is None \
+                and inp.search is None:
+            out["files"] = apps_arbre.resume(fichiers)
+        return out
 
     if inp.op == "revision":
         return {"revision": V.version(row, inp.revision_id)}
@@ -895,16 +951,21 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             # Vers le brouillon : l'essayer avant de la rendre vivante. Le titre et la
             # vignette, la carte, n'en font pas partie.
             V.ecrire(ctx, row, expected_rev=inp.expected_rev, manifest=manifest,
-                     html=old["html"], auteur_ou_refus=_devenir_auteur_ou_refus, auteur=a)
+                     html=old["html"], auteur_ou_refus=_devenir_auteur_ou_refus, auteur=a,
+                     **({"fichiers": old["files"]} if old.get("files") else {}))
             return {"app": _view(sub, row), "target": "draft",
                     "draft": V.resume(db.app_versions.draft(row["id"])), **extra}
         # Une restauration est une version PUBLIÉE : un retour en arrière délibéré, gardé
         # dans l'historique hors de la purge des révisions ordinaires.
         changed = _update(sub, row, inp.expected_rev, auteur=a, title=old["title"],
                           manifest=manifest, html=old["html"], thumbnail=old["thumbnail"],
-                          published=True, note=V._note(inp.note))
+                          published=True, note=V._note(inp.note),
+                          **({"fichiers": old["files"]} if old.get("files") else {}))
         return {"app": _view(sub, changed), "target": "live",
                 **_avec(extra, _avertir_pret(row, changed))}
+
+    if inp.op == "patch" and (inp.path is not None or _base(row)["tree_id"]):
+        return _patcher_l_arbre(ctx, row, inp)
 
     if inp.op == "patch" and row.get("drafts_enabled"):
         # Une app à brouillon : le patch s'applique au BROUILLON (ou, sans lui, à l'état
@@ -940,6 +1001,9 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
 
     # update
     _content(inp, creating=False)
+    _require(inp.html is None or not _base(row)["tree_id"], "multifile_app",
+             "This app is in several files: change it with op=patch (with or without "
+             "`path`) or op=put_source, or make it one file again with op=join.")
     au_brouillon = bool(row.get("drafts_enabled")) and (inp.manifest is not None
                                                          or inp.html is not None)
     a: Optional[str] = None
@@ -969,6 +1033,34 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             **_avec(extra, _avertir_pret(row, changed))}
 
 
+class _gouverne_les_tableaux:
+    """`ownership.can_govern(sub, tableau, ns)`, jugé d'un coup pour une liste
+    (`juger` : propriétaires en une requête, puis `can_govern_many`) et retenu le temps
+    de CE geste — un numéro jugé ne se relit pas. Un numéro non jugé d'avance l'est seul,
+    par `can_govern` même."""
+
+    def __init__(self, sub: str):
+        self.sub, self.vus = sub, {}
+
+    def juger(self, ns_ids) -> None:
+        neufs = sorted({int(n) for n in ns_ids} - set(self.vus))
+        if not neufs:
+            return
+        lus = db.datastore_owners(neufs)
+        owners = {str(n): ownership.proprietaire_de_ligne(lus[n]) if n in lus else None
+                  for n in neufs}
+        verdicts = ownership.can_govern_many(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                             owners)
+        self.vus.update({n: verdicts[str(n)] for n in neufs})
+
+    def __call__(self, ns) -> bool:
+        n = int(ns)
+        if n not in self.vus:
+            self.vus[n] = ownership.can_govern(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                               str(n))
+        return self.vus[n]
+
+
 def _lectures(sub: str, inp: AppInput) -> dict:
     """Le journal des lectures d'app (`app_reads`, `docs/apps.md` § Journal des
     lectures), à qui gouverne ce qu'il concerne — et rien d'autre :
@@ -978,11 +1070,12 @@ def _lectures(sub: str, inp: AppInput) -> dict:
     - sans `app_id`, `tables` = des NUMÉROS de tableaux qu'on gouverne : leurs lectures,
       par toutes les apps."""
     jours = int(inp.days or 30)
-    gere = lambda ns: ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, str(ns))
+    gere = _gouverne_les_tableaux(sub)
     if inp.app_id is None:
         _require(bool(inp.tables) and all(str(t).isdigit() for t in inp.tables),
                  "missing_tables", "Name an app (`app_id`), or tables by number in `tables`.")
         ns_ids = sorted({int(t) for t in inp.tables})
+        gere.juger(ns_ids)
         _require(all(gere(n) for n in ns_ids), "forbidden",
                  "Only who can share these tables reads who read them.", 403)
         lignes = db.apps.reads_of_tables(ns_ids, jours)
@@ -1007,6 +1100,7 @@ def _lectures(sub: str, inp: AppInput) -> dict:
         if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
     if inp.tables:
         candidats &= {int(t) for t in inp.tables if str(t).isdigit()}
+    gere.juger(candidats)
     gouvernes = {n for n in candidats if gere(n)}
     if not gouvernes:
         _require(_can(sub, int(app["id"]), "read"), "unknown_app",
@@ -1230,6 +1324,117 @@ def _poser_perimetre(sub: str, row: dict, inp: AppInput) -> None:
              "not_shared", "This app isn't shared with them: share it first.", 404)
 
 
+# ── Une app en plusieurs fichiers (`apps_arbre.py`, `docs/apps.md`) ─────────────────
+
+def _base(row: dict, draft: Optional[bool] = None) -> dict:
+    """Ce qu'une écriture remplace — le brouillon d'une app à brouillon s'il y en a un,
+    sinon l'état vivant dont il naîtra (`V.base_du_patch`) — avec son arbre :
+    `{html, manifest, rev, tree_id, draft}`. `draft=False` : l'état vivant."""
+    if row.get("drafts_enabled") and draft is not False:
+        courant = db.app_versions.draft(row["id"])
+        if courant is not None:
+            return {"html": courant["html"], "manifest": courant["manifest"],
+                    "rev": courant["rev"], "tree_id": courant.get("tree_id"), "draft": True}
+        return {"html": row.get("html") or "", "manifest": row.get("manifest") or {},
+                "rev": row["rev"], "tree_id": row.get("tree_id"), "draft": True}
+    return {"html": row.get("html") or "", "manifest": row.get("manifest") or {},
+            "rev": row["rev"], "tree_id": row.get("tree_id"), "draft": False}
+
+
+def _fichiers(base: dict) -> Optional[list[tuple[str, str]]]:
+    return db.app_arbres.fichiers(base["tree_id"]) if base["tree_id"] else None
+
+
+def _refus_d_arbre(e: apps_arbre.ArbreRefuse) -> AuthzDenied:
+    return AuthzDenied(404 if e.code == "unknown_file" else 400, e.code, str(e))
+
+
+def _ecrire_l_arbre(ctx: ResolvedCtx, row: dict, base: dict, expected_rev: Optional[str],
+                    html: str, fichiers: Optional[list[tuple[str, str]]]) -> dict:
+    """L'écriture de tout geste sur les fichiers : le chemin d'un `patch`, à l'identique
+    (lecture du HTML et du manifeste, auteur, brouillon, `expected_rev` du texte LU,
+    suspension du prêt, auteur prévenu) — avec l'arbre dont `html` est l'assemblage
+    (`None` = un seul fichier)."""
+    if base["draft"]:
+        extra = _avertir(base["manifest"], html)
+        out = V.ecrire(ctx, row, expected_rev=expected_rev or base["rev"], html=html,
+                       fichiers=fichiers, auteur_ou_refus=_devenir_auteur_ou_refus)
+        return {"rev": out["rev"], "target": "draft", **extra}
+    a = _devenir_auteur_ou_refus(ctx, row)
+    extra = _avertir(row.get("manifest"), html)
+    changed = _update(ctx.sub, row, expected_rev or row["rev"], auteur=a, html=html,
+                      fichiers=fichiers)
+    return {"rev": changed["rev"], "target": "live", **_avec(extra, _avertir_pret(row, changed))}
+
+
+def _patcher_l_arbre(ctx: ResolvedCtx, row: dict, inp: AppInput) -> dict:
+    """`op=patch` sur une app en plusieurs fichiers, ou avec `path` : dans CE fichier,
+    ou sans `path` sur le HTML assemblé, chaque occurrence rendue à son fichier."""
+    base = _base(row)
+    fichiers = _fichiers(base)
+    _require(fichiers is not None, "single_file_app",
+             "This app is a single file: leave `path` out (or cut it into files with "
+             "op=split).")
+    try:
+        if inp.path is not None:
+            fichiers, n = apps_arbre.patcher_fichier(fichiers, inp.path, inp.edits,
+                                                     max_html=MAX_HTML)
+        else:
+            fichiers, n = apps_arbre.patcher_assemble(fichiers, inp.edits, max_html=MAX_HTML)
+    except RemplacementRefuse as e:
+        raise AuthzDenied(400, "invalid_edits", str(e)) from None
+    except apps_arbre.ArbreRefuse as e:
+        raise _refus_d_arbre(e) from None
+    out = _ecrire_l_arbre(ctx, row, base, inp.expected_rev, apps_arbre.assembler(fichiers),
+                          fichiers)
+    return {**out, "replaced": n}
+
+
+def _arbre(ctx: ResolvedCtx, row: dict, inp: AppInput) -> dict:
+    """`op=files` et les gestes sur les fichiers d'une app : `split` (un seul fichier →
+    plusieurs, à l'octet près), `join` (l'inverse), `put_source`, `delete_source`,
+    `move_source`. Éditeurs seuls (`_app_or_404` en écriture) : un fichier porte ce que
+    les sections retirent à un lecteur. Chaque geste écrit le texte qu'un `patch`
+    écrirait (le brouillon s'il y en a un), contre son `rev`."""
+    base = _base(row, inp.draft if inp.op == "files" else None)
+    fichiers = _fichiers(base)
+    if inp.op == "files":
+        out: dict = {"files": apps_arbre.resume(fichiers) if fichiers else None,
+                     "rev": base["rev"], "target": "draft" if base["draft"] else "live"}
+        if fichiers is None:
+            out["warnings"] = ["This app is a single file. op=split cuts it into files."]
+        return out
+    try:
+        if inp.op == "split":
+            _require(fichiers is None, "already_multifile",
+                     "This app is already in several files (op=files lists them).", 409)
+            parts = inp.parts if inp.parts is not None else apps_arbre.decoupe_auto(base["html"])
+            neufs: Optional[list] = apps_arbre.decouper(base["html"], parts, max_html=MAX_HTML)
+        else:
+            _require(fichiers is not None, "single_file_app",
+                     "This app is a single file: cut it into files first (op=split).")
+            if inp.op == "join":
+                neufs = None
+            elif inp.op == "put_source":
+                neufs, _ = apps_arbre.poser(fichiers, inp.path, inp.content, after=inp.after,
+                                            before=inp.before, max_html=MAX_HTML)
+            elif inp.op == "delete_source":
+                neufs = apps_arbre.retirer(fichiers, apps_arbre.valider_chemin(inp.path),
+                                           max_html=MAX_HTML)
+            else:
+                neufs = apps_arbre.deplacer(fichiers, apps_arbre.valider_chemin(inp.path),
+                                            new_path=inp.new_path, after=inp.after,
+                                            before=inp.before, max_html=MAX_HTML)
+    except apps_arbre.ArbreRefuse as e:
+        if inp.op == "split" and inp.parts is None and e.code == "file_too_large":
+            raise AuthzDenied(400, e.code, str(e) + " Give `parts` to cut that block where "
+                              "you choose (op=source shows its lines).") from None
+        raise _refus_d_arbre(e) from None
+    html = apps_arbre.assembler(neufs) if neufs is not None else base["html"]
+    out = _ecrire_l_arbre(ctx, row, base, inp.expected_rev, html, neufs)
+    return {**out, "files": apps_arbre.resume(neufs) if neufs is not None else None}
+
+
 def _thumb_of(inp: AppInput) -> Any:
     if inp.clear_thumbnail:
         return None
@@ -1400,6 +1605,22 @@ def description_app(liens: bool) -> str:
             "op=publish (`expected_rev` = the draft's rev, optional `note`) makes the draft "
             "live for everyone and you its author (unless you can't reach its tables: "
             "then its author stays); op=delete_draft drops it.\n"
+            "Several files: a large app can be an ORDERED list of text files that the "
+            "server joins end to end, byte for byte, into the HTML it serves — no template, "
+            "no include tag: each file is a slice of that HTML (a .js file may hold the "
+            "middle of a <script> the file before it opens; the extension is a hint). "
+            "op=split (`app_id`, optional `parts` [{path, from_line}]) cuts a single-file "
+            "app without changing a byte; op=join makes it one file again; op=files lists "
+            "them in order, each with the line of the assembled HTML where it starts. "
+            "source and patch take `path` to work in one file; without `path` they work on "
+            "the assembled HTML as before (a patch `find` running across two files is "
+            "refused). op=put_source (`path`, `content`; a new file goes `after` / "
+            "`before` another, else last) / delete_source (`path`) / move_source (`path`, "
+            "`new_path` and/or `after` / `before`). All take `expected_rev` and write to "
+            "the draft when drafts are on; editors only. At most "
+            f"{apps_arbre.MAX_FICHIER:,} characters a file, {apps_arbre.MAX_FICHIERS} "
+            "files, and the assembled HTML stays under the app's limit. op=update `html` "
+            "is refused on such an app.\n"
             "Lending: an open app reads with its viewer's OWN access — someone it's shared "
             "with who can't read its tables gets an error. op=act_as (`app_id`, `enabled`, "
             "and `expected_rev` from get to lend) "
@@ -1422,7 +1643,11 @@ def description_app(liens: bool) -> str:
             "stays who it was.\n"
             "In the HTML, `window.oto`: rows(table, {filter, orderBy, limit}) / "
             "aggregate(table, {groupBy, metrics, filter}) / set(table, rowId, field, value) / "
-            "add(table, values) / upload(file) → {id, name, mediaType, size} (manifest "
+            "update(table, rowId, {field: value}) (each field in `set`; `set` may declare "
+            "\"number\", \"boolean\", \"date\" for typed values) / "
+            "add(table, values) / upsert(table, values) (add or update the row of the "
+            "table's unique key; key in `add`, other fields in `add` and `set`) / "
+            "upload(file) → {id, name, mediaType, size} (manifest "
             "`files: true`; PDF, Word, Excel, text, CSV, JSON; 20 MB a file, 1 GB per "
             "viewer per app, kept 30 days) / files() → each with origin upload or agent / "
             "download(fileId) (opens the viewer's own file) / "
@@ -1430,7 +1655,7 @@ def description_app(liens: bool) -> str:
             "text and reads it in full with op=read_file / job(jobId) / runs(agent) / "
             "go(route)"
             + (_PONT_LIENS_EXTERIEURS if liens else ".") + " "
-            "A click in the app does NOT approve anything: every set, add, "
+            "A click in the app does NOT approve anything: every set, update, add, upsert, "
             "upload and runAgent is shown by the HOST screen (outside the app) with what "
             "it writes, and runs only once the viewer confirms there — cancelled, it "
             "rejects. Ask for one gesture at a time, from a click. One run of "

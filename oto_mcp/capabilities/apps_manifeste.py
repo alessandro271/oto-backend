@@ -17,10 +17,13 @@ le `ns_id`) : un nom résout dans l'org active de qui le lit, et à l'APPEL l'ap
 un lecteur qui n'est pas l'auteur — le même nom y désignerait un autre tableau. À
 l'appel (`apps_appel.py`), la règle « droits = auteur ∩ lecteur » juge ce numéro.
 
-**`set`, `add` et `agents` bornent les gestes** de l'appel d'une app (`write_cell`,
-`add_row`, `start_agent`, `agent_runs`, `run_result`), chacun servi avec le
-consentement du lecteur (`apps_appel.py`, oto-backend#1386). Un champ de `set` porte
-la liste de ses valeurs, ou `"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`).
+**`set`, `add`, `remove` et `agents` bornent les gestes** de l'appel d'une app
+(`write_cell`, `update_row`, `add_row`, `upsert_row`, `remove_row`, `start_agent`,
+`agent_runs`, `run_result`), chacun servi avec le consentement du lecteur
+(`apps_appel.py`, oto-backend#1386). Un champ de `set` porte la liste de ses valeurs,
+`"text"` : un texte libre borné (`MAX_TEXTE_LIBRE`), ou un TYPE (`"number"`,
+`"boolean"`, `"date"`) : toute valeur de ce type, posée par `update_row` / `upsert_row`. `remove: true` laisse l'app supprimer une ligne qu'elle a montrée ;
+rangé seulement quand il est vrai — un manifeste sans suppression garde sa forme.
 """
 from __future__ import annotations
 
@@ -31,16 +34,32 @@ from typing import Any, Optional
 ALIAS = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 MAX_HEIGHT = 4000
 DEFAULT_HEIGHT = 480
-MAX_TABLES = 100
+# Un ERP migré déclare un tableau par table métier (≈ 150) : 300 laisse le double.
+# Rien ne grandit avec ce nombre en requêtes : l'appel ne touche que l'alias qu'il nomme ;
+# l'écriture résout tous les tableaux d'un coup (`auteur`), l'ouverture par un éditeur
+# d'une app qui prête juge leur prêt d'un coup (`apps._pret_vu`) — même nombre de
+# requêtes à 3 et à 300 (`tests/test_apps_acces_groupe_db.py`). Les agents restent à
+# 100 : rien ne le demande.
+MAX_TABLES = 300
 MAX_AGENTS = 100
-# Le manifeste sérialisé, en caractères : il est relu à CHAQUE appel d'une app ouverte.
-MAX_MANIFEST = 32_000
+# Le manifeste sérialisé, en caractères : il est relu à CHAQUE appel d'une app ouverte
+# (`db.apps.get_for_call`, une ligne, sans le HTML). 300 tableaux × 25 champs avec `set`
+# et `add` font ≈ 210 000 caractères ; la marge tient des rôles qui resserrent les
+# champs. Reste sous le HTML (`apps.MAX_HTML`, 1 000 000), servi à l'ouverture.
+MAX_MANIFEST = 400_000
 # Ce qu'une app trie et filtre toujours, déclaré ou non.
 DATES = frozenset({"_created_at", "_updated_at"})
 # `set: {champ: "text"}` : le champ prend un texte LIBRE (email, téléphone, poste…),
 # au plus `MAX_TEXTE_LIBRE` caractères ; le vide efface. Même geste, même jeton.
 TEXTE_LIBRE = "text"
 MAX_TEXTE_LIBRE = 2000
+# `set: {champ: "number" | "boolean" | "date"}` : le champ prend toute valeur de ce
+# TYPE (un nombre, un booléen, une date ISO) — ou `null`, qui l'efface. Posé par
+# `update_row` / `upsert_row` (une valeur JSON typée) ; `write_cell` ne porte qu'un
+# texte et les refuse. Un manifeste sans eux garde sa forme.
+TYPES_LIBRES = frozenset({"number", "boolean", "date"})
+# Ce qu'un champ de `set` peut déclarer au lieu d'une liste de valeurs.
+GENRES_LIBRES = TYPES_LIBRES | {TEXTE_LIBRE}
 
 
 def _liste_de_noms(v: Any) -> Optional[list[str]]:
@@ -87,13 +106,14 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
                 problems.append(f"{where}.set must map a field to its allowed values.")
             else:
                 for f, vals in t["set"].items():
-                    if vals == TEXTE_LIBRE:
-                        sets[f] = TEXTE_LIBRE
+                    if isinstance(vals, str) and vals in GENRES_LIBRES:
+                        sets[f] = vals
                         continue
                     ok = _liste_de_noms(vals)
                     if ok is None:
                         problems.append(f"{where}.set.{f} must be a list of values, "
-                                        f"or \"{TEXTE_LIBRE}\" for free text.")
+                                        f"\"{TEXTE_LIBRE}\" for free text, or one of "
+                                        "\"number\", \"boolean\", \"date\".")
                     else:
                         sets[f] = ok
         add: list[str] = []
@@ -102,6 +122,11 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
             if not add and t["add"]:
                 problems.append(f"{where}.add must be a list of names.")
         tables[alias] = {"table": ref.strip(), "fields": fields, "set": sets, "add": add}
+        if t.get("remove") is not None:
+            if not isinstance(t["remove"], bool):
+                problems.append(f"{where}.remove must be true or false.")
+            elif t["remove"]:
+                tables[alias]["remove"] = True
     agents: dict[str, dict] = {}
     raw_agents = raw.get("agents") or {}
     if not isinstance(raw_agents, dict):
@@ -202,7 +227,7 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     """Ce que l'AUTEUR ne peut pas toucher parmi ce que le manifeste déclare, et ce qui
     ne vit pas dans l'org de l'app (`project_org`, `org_de_l_app`). Range au passage le numéro de
     chaque tableau résolu dans `clean` (`table`)."""
-    from .. import db
+    from .. import db, ownership
     from ..datastore.core import DatastoreAmbigu, DatastoreNotFound, make_store
     from ..datastore.errors import TableauParNom
 
@@ -212,18 +237,40 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     roles_nomment = champs_nommes(clean)
     perimetres = champs_de_perimetre(clean)
     store = make_store(sub)
+    # Les tableaux que la résolution groupée tranche sans hésiter (`trouver_plusieurs`) :
+    # une requête pour tous, leur org jugée d'un coup. Les autres — et tout le lot sous
+    # un store qui ne l'offre pas — passent tableau par tableau, comme avant.
+    trouver = getattr(store, "trouver_plusieurs", None)
+    trouves = trouver([t["table"] for t in clean["tables"].values()]) if trouver else {}
+    origines = ownership.orgs_ou_vivent_les_tableaux(
+        {str(l["id"]): l for l in trouves.values() if l is not None}) if trouves else {}
+    from ..datastore import acces_agent as aga
     for alias, t in clean["tables"].items():
-        try:
-            ns_id = store._resolve(t["table"])
-            schema = store.get_schema(t["table"])
-        except TableauParNom as e:
-            problems.append(f"tables.{alias}: {e.indice}")
-            continue
-        except (DatastoreNotFound, DatastoreAmbigu):
-            # Même phrase qu'un tableau absent ou invisible : rien ne dit lequel.
+        ligne = trouves.get(str(t["table"]))
+        if str(t["table"]) in trouves and ligne is None:
+            # Introuvable pour l'auteur : le refus de `DatastoreNotFound` ci-dessous.
             problems.append(f"tables.{alias}: table `{t['table']}` isn't one you can read here.")
             continue
-        if not tableau_de_l_org(str(ns_id), project_org):
+        if ligne is not None:
+            # Ce que `_resolve` puis `get_schema` auraient rendu et retenu.
+            ns_id = store.retenir(ligne)
+            schema = aga.schema_servi(ligne.get("schema"))
+            org, connue = origines[str(ns_id)]
+            dans_l_org = (project_org is not None and connue and org is not None
+                          and int(org) == int(project_org))
+        else:
+            try:
+                ns_id = store._resolve(t["table"])
+                schema = store.get_schema(t["table"])
+            except TableauParNom as e:
+                problems.append(f"tables.{alias}: {e.indice}")
+                continue
+            except (DatastoreNotFound, DatastoreAmbigu):
+                # Même phrase qu'un tableau absent ou invisible : rien ne dit lequel.
+                problems.append(f"tables.{alias}: table `{t['table']}` isn't one you can read here.")
+                continue
+            dans_l_org = tableau_de_l_org(str(ns_id), project_org)
+        if not dans_l_org:
             problems.append(f"tables.{alias}: table `{t['table']}` isn't in this app's "
                             "organization.")
             continue
@@ -264,8 +311,12 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
         unknown = sorted(n for n in named if n not in declared)
         if unknown:
             problems.append(f"tables.{alias}: no such field: {', '.join(unknown)}.")
+    # Un même agent déclaré sous deux noms ne se relit pas (mémoire de ce seul jugement).
+    agents_vus: dict[int, bool] = {}
     for alias, a in clean["agents"].items():
-        if project_org is None or db.get_trigger(a["id"], int(project_org)) is None:
+        if project_org is not None and a["id"] not in agents_vus:
+            agents_vus[a["id"]] = db.get_trigger(a["id"], int(project_org)) is not None
+        if project_org is None or not agents_vus[a["id"]]:
             problems.append(f"agents.{alias}: agent {a['id']} isn't one of this app's "
                             "organization.")
     return problems
