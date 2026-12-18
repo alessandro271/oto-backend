@@ -621,11 +621,43 @@ def _preter(ctx: ResolvedCtx, row: dict, enabled: Optional[bool],
     return out
 
 
-def _avertir(manifest: Optional[dict], html: Optional[str]) -> dict:
-    """`{"warnings": […]}` quand le HTML demande hors du manifeste, sinon `{}`.
+def _partagee_au_dela(row: dict) -> bool:
+    """L'app a un partage VIVANT qui ne modifie pas (Voir, Utiliser) : quelqu'un la lit
+    sans pouvoir réécrire son manifeste, donc borné par lui seul. Un partage à qui la
+    POSSÈDE ne compte pas : l'org ou l'équipe propriétaire la modifie déjà
+    (`ownership._owner_match_content` donne lecture ET écriture à ses membres)."""
+    proprietaire = (row.get("owner_type"), str(row.get("owner_id")))
+    for g in ownership.list_grants(APP_RTYPE, str(row["id"])):
+        if g.get("expired"):
+            continue
+        role = g.get("role") or ("editor" if g.get("permission") == "write" else "viewer")
+        if role in ("editor", "manager"):
+            continue
+        if (g.get("principal_type"), str(g.get("principal_id"))) == proprietaire:
+            continue
+        return True
+    return False
+
+
+def _avertir_ouverte(row: Optional[dict], manifest: Optional[dict]) -> list[str]:
+    """Garde-fou (`apps_garde_fous.sans_roles`) : une app partagée au-delà de ses
+    éditeurs ou qui prête un accès, qui écrit sans `roles`. Ne lit les partages que si
+    le manifeste écrit sans rôles."""
+    from . import apps_garde_fous
+    m = manifest or {}
+    if row is None or m.get("roles") or not apps_garde_fous.ecrit(m):
+        return []
+    return apps_garde_fous.sans_roles(m, _partagee_au_dela(row), bool(row.get("acts_as")))
+
+
+def _avertir(manifest: Optional[dict], html: Optional[str],
+             row: Optional[dict] = None) -> dict:
+    """`{"warnings": […]}` quand le HTML demande hors du manifeste, ou quand le
+    manifeste ouvre l'identité ou les droits à qui ne modifie pas l'app
+    (`apps_garde_fous`, `row` = l'app écrite, pour ses partages), sinon `{}`.
     Appelé AVANT l'écriture : un défaut du lecteur de HTML refuse sans rien écrire,
     plutôt qu'un 500 après une création commitée qu'un agent rejouerait en doublon."""
-    from . import apps_sections
+    from . import apps_garde_fous, apps_sections
     m = manifest or {}
     # Le mode strict des sections REFUSE (la seule exception à « le HTML avertit, ne
     # refuse jamais ») : un script, une feuille ou un gestionnaire non classé partirait
@@ -639,7 +671,9 @@ def _avertir(manifest: Optional[dict], html: Optional[str]) -> dict:
                               "handler must be marked with a section, or with "
                               "data-oto-section=\"*\" when every role may read it (or set "
                               "`strict_sections: false`). " + " ".join(nc))
-    w = (avertissements(m, html) + apps_sections.avertissements(m, html)
+    # Les garde-fous EN TÊTE : la borne ne coupe que les avertissements du HTML.
+    w = (_avertir_ouverte(row, m) + apps_garde_fous.sensibles(m)
+         + avertissements(m, html) + apps_sections.avertissements(m, html)
          + apps_sections.noms_dans_le_commun(m, html))[:MAX_WARNINGS]
     return {"warnings": w} if w else {}
 
@@ -737,7 +771,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             manifeste = app["manifest"] if inp.manifest is None and app is not None else clean
             html = inp.html if inp.html is not None else (app or {}).get("html")
             try:
-                out.update(_avertir(manifeste, html))
+                out.update(_avertir(manifeste, html, row=app))
             except AuthzDenied as e:
                 if e.code != "sections_not_classified":
                     raise
@@ -763,6 +797,11 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         if role:
             ownership.grant(APP_RTYPE, str(row["id"]), "org", str(ctx.org_id), role=role,
                             granted_by=db.MARQUE_PARTAGE_PAR_DEFAUT)
+        # Partagée dès sa naissance (partage par défaut de l'org) : le garde-fou d'une
+        # app ouverte sans rôles, EN TÊTE comme dans `_avertir`.
+        ouverte = _avertir_ouverte(row, manifest) if role else []
+        if ouverte:
+            extra = {**extra, "warnings": [*ouverte, *extra.get("warnings", [])][:MAX_WARNINGS]}
         return {"app": _view(sub, row), **extra}
 
     if inp.op == "act_as" and inp.enabled is False and inp.app_id is not None:
@@ -865,7 +904,8 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         return {"revision": V.version(row, inp.revision_id)}
 
     if inp.op == "publish":
-        out, extra = V.publier(ctx, row, inp.expected_rev, inp.note, _checked_manifest, _avertir)
+        out, extra = V.publier(ctx, row, inp.expected_rev, inp.note, _checked_manifest,
+                               lambda m, h: _avertir(m, h, row=row))
         apps_auteur_prevenu.prevenir(row, out)
         return {"app": _view(sub, out), "target": "live",
                 **_avec(extra, _avertir_pret(row, out))}
@@ -946,7 +986,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         manifest, a = _checked_manifest(ctx, org_de_l_app(row), old["manifest"],
                                         base=_base_brouillon(row) if inp.to_draft else row,
                                         en_ligne=row["manifest"])
-        extra = _avertir(manifest, old["html"])
+        extra = _avertir(manifest, old["html"], row=row)
         if inp.to_draft:
             # Vers le brouillon : l'essayer avant de la rendre vivante. Le titre et la
             # vignette, la carte, n'en font pas partie.
@@ -976,7 +1016,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             html, n = appliquer(base_html, inp.edits, max_len=MAX_HTML)
         except RemplacementRefuse as e:
             raise AuthzDenied(400, "invalid_edits", str(e)) from None
-        extra = _avertir(base_manifest, html)
+        extra = _avertir(base_manifest, html, row=row)
         out = V.ecrire(ctx, row, expected_rev=inp.expected_rev or base_rev, html=html,
                        auteur_ou_refus=_devenir_auteur_ou_refus)
         return {"rev": out["rev"], "replaced": n, "target": "draft", **extra}
@@ -992,7 +1032,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             raise AuthzDenied(400, "invalid_edits", str(e)) from None
         a = _devenir_auteur_ou_refus(ctx, row)
         # Le manifeste, un patch n'y touche pas : celui de l'app lue.
-        extra = _avertir(row.get("manifest"), html)
+        extra = _avertir(row.get("manifest"), html, row=row)
         # Le HTML est calculé sur la révision LUE : sans `expected_rev`, on écrit contre
         # elle, sinon une écriture concurrente serait écrasée sans un mot.
         changed = _update(sub, row, inp.expected_rev or row["rev"], auteur=a, html=html)
@@ -1025,7 +1065,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
     elif inp.thumbnail is not None:
         thumb = _thumbnail(inp.thumbnail)
     extra = _avertir(manifest if manifest is not None else row["manifest"],
-                     inp.html if inp.html is not None else row["html"])
+                     inp.html if inp.html is not None else row["html"], row=row)
     changed = _update(sub, row, inp.expected_rev, auteur=a,
                       title=inp.title.strip() if inp.title else None,
                       manifest=manifest, html=inp.html, thumbnail=thumb)
@@ -1356,12 +1396,12 @@ def _ecrire_l_arbre(ctx: ResolvedCtx, row: dict, base: dict, expected_rev: Optio
     suspension du prêt, auteur prévenu) — avec l'arbre dont `html` est l'assemblage
     (`None` = un seul fichier)."""
     if base["draft"]:
-        extra = _avertir(base["manifest"], html)
+        extra = _avertir(base["manifest"], html, row=row)
         out = V.ecrire(ctx, row, expected_rev=expected_rev or base["rev"], html=html,
                        fichiers=fichiers, auteur_ou_refus=_devenir_auteur_ou_refus)
         return {"rev": out["rev"], "target": "draft", **extra}
     a = _devenir_auteur_ou_refus(ctx, row)
-    extra = _avertir(row.get("manifest"), html)
+    extra = _avertir(row.get("manifest"), html, row=row)
     changed = _update(ctx.sub, row, expected_rev or row["rev"], auteur=a, html=html,
                       fichiers=fichiers)
     return {"rev": changed["rev"], "target": "live", **_avec(extra, _avertir_pret(row, changed))}
@@ -1460,7 +1500,7 @@ def _update_brouillon(ctx: ResolvedCtx, row: dict, inp: AppInput,
     base_manifest = courant["manifest"] if courant else row["manifest"]
     base_html = courant["html"] if courant else row["html"]
     extra = _avertir(manifest if manifest is not None else base_manifest,
-                     inp.html if inp.html is not None else base_html)
+                     inp.html if inp.html is not None else base_html, row=row)
     # La carte se juge AVANT d'écrire quoi que ce soit : une vignette refusée ou un
     # auteur qui casserait l'app publiée ne laisse pas un brouillon écrit à moitié.
     thumb = _thumb_of(inp)
@@ -1634,7 +1674,10 @@ def description_app(liens: bool) -> str:
             "oto.rows / oto.aggregate calls that sort, filter, group or measure on a "
             "field the manifest doesn't declare (`_created_at` / `_updated_at` are "
             "always sortable and filterable) — the open app would refuse them, so fix "
-            "them first. Every declared "
+            "them first; and, first in the list, security guardrails: an app shared "
+            "beyond its editors (or lending access) that writes without `roles`, a "
+            "default role that writes identity / role / permission / session / token "
+            "tables or fields, an `add` without row scope on such tables. Every declared "
             "table and agent must be within YOUR reach and in the app's organization: "
             "otherwise 400 invalid_manifest, each problem listed. An editor who can't "
             "reach an existing app's tables can still change its HTML, title, thumbnail "

@@ -68,6 +68,9 @@ def seams(monkeypatch):
     monkeypatch.setattr(db.apps, "unfile", lambda a, p: rec["filed"].get(a, []).remove(p) or True)
     rec["grants"] = []
     monkeypatch.setattr(ownership, "grant", lambda *a, **k: rec["grants"].append((a, k)))
+    # Les partages de l'app (garde-fou d'une app ouverte sans rôles) : aucun par défaut.
+    rec["partages"] = []
+    monkeypatch.setattr(ownership, "list_grants", lambda t, rid: rec["partages"])
     rec["defaut"] = None
     from oto_mcp.capabilities.orgs import partage_par_defaut
     monkeypatch.setattr(partage_par_defaut, "role_a_la_naissance", lambda org, t: rec["defaut"])
@@ -620,6 +623,76 @@ def test_validate_ne_juge_pas_le_html_d_un_manifeste_a_corriger(seams):
     out = A._app(CTX, A.AppInput(op="validate", manifest={"tables": "leads"}, html=_TRI))
     assert out["ok"] is False and "warnings" not in out
 
+
+# ── Garde-fous : identité et droits ouverts à qui ne modifie pas l'app ──────
+
+def test_app_partagee_qui_ecrit_sans_roles_est_avertie_en_tete(seams):
+    """Un partage Voir vivant + un manifeste qui écrit sans rôles : l'avertissement
+    arrive EN TÊTE, avant ceux du HTML ; un partage Modifier ou échu n'ouvre rien."""
+    seams["partages"] = [{"principal_type": "user", "principal_id": "u2", "role": "viewer",
+                          "expired": False}]
+    out = A._app(CTX, A.AppInput(op="patch", app_id=5, edits=[{"find": "x", "replace": "y"}]))
+    assert "warnings" not in out  # l'app lue n'écrit rien (manifeste vide)
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD, html=_TRI))
+    assert "without `roles`" in out["warnings"][0] and "shared beyond" in out["warnings"][0]
+    assert any('"score"' in w for w in out["warnings"][1:])
+    for g in ({"role": "editor", "expired": False}, {"role": "viewer", "expired": True}):
+        seams["partages"] = [{"principal_type": "user", "principal_id": "u2", **g}]
+        out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
+        assert not any("without `roles`" in w for w in out.get("warnings", []))
+
+
+def test_app_qui_prete_et_ecrit_sans_roles_est_avertie(seams, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, acts_as="u1") if i == 5 else None)
+    out = A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=GOOD))
+    assert out["ok"] and "lends access" in out["warnings"][0]
+
+
+def test_partage_par_defaut_a_la_naissance_est_averti(seams):
+    seams["defaut"] = "viewer"
+    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",
+                          "expired": False}]
+    out = A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
+    assert "without `roles`" in out["warnings"][0]
+    seams["defaut"] = None
+    assert "warnings" not in A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
+
+
+def test_le_partage_a_qui_possede_l_app_ne_compte_pas(seams, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, owner_type="org",
+                                                       owner_id="42") if i == 5 else None)
+    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",
+                          "expired": False}]
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
+    assert "warnings" not in out
+
+
+def test_les_garde_fous_passent_avant_la_borne_des_avertissements(seams):
+    """Vingt appels hors manifeste ne coupent pas le garde-fou."""
+    seams["partages"] = [{"principal_type": "team", "principal_id": "3", "role": "contributor",
+                          "expired": False}]
+    html = "<script>" + ";".join(f'oto.rows("leads", {{orderBy: "f{i}"}})'
+                                 for i in range(40)) + "</script>"
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD, html=html))
+    assert len(out["warnings"]) == A.MAX_WARNINGS
+    assert "without `roles`" in out["warnings"][0]
+
+
+
+def test_ecrire_les_fichiers_d_une_app_en_arbre_juge_ses_partages(seams, monkeypatch):
+    """Une app en arbre (brouillon comme vivante) : l'écriture de ses fichiers lit ses
+    partages, comme un `patch` — l'avertissement d'une app ouverte sans rôles y sort."""
+    monkeypatch.setattr(A.V, "ecrire", lambda ctx, row, **k: {"rev": "r2"})
+    monkeypatch.setattr(A, "_devenir_auteur_ou_refus", lambda ctx, row: "u1")
+    monkeypatch.setattr(A, "_update", lambda *a, **k: {**ROW, "rev": "r2"})
+    seams["partages"] = [{"principal_type": "user", "principal_id": "u2", "role": "viewer",
+                          "expired": False}]
+    clean, _ = M.forme(GOOD)
+    row = dict(ROW, manifest=clean)
+    for draft in (True, False):
+        out = A._ecrire_l_arbre(CTX, row, {"draft": draft, "manifest": clean, "rev": "abc"},
+                                None, "<p>y</p>", None)
+        assert "without `roles`" in out["warnings"][0], draft
 
 # ── op=patch : changer une ligne sans renvoyer le HTML ──────────────────────
 
