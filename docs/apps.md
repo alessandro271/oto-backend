@@ -329,14 +329,35 @@ qui contient le champ du périmètre, ou aucune.
 ## Ce que le serveur juge
 
 - **À l'écriture** (`capabilities/apps_manifeste.py`) — `create`, `update` ET
-  `restore` : la forme du manifeste (mêmes règles que le front, au plus 32 000
-  caractères de JSON), puis que chaque tableau déclaré se résout **pour l'auteur**,
+  `restore` : la forme du manifeste (mêmes règles que le front, au plus 300 tableaux,
+  100 agents et 400 000 caractères de JSON — un ERP migré, un tableau par table
+  métier, avec ses champs et ses rôles), puis que chaque tableau déclaré se résout **pour l'auteur**,
   que chaque champ déclaré existe dans son schéma, et que chaque tableau et chaque
   agent **vivent dans l'org de l'app** (`org_de_l_app`) — jamais dans l'org active de
   l'auteur ni du lecteur. Un manifeste qui nomme ce que l'auteur ne voit pas,
   ou ce qui vit ailleurs, est refusé, 400 `invalid_manifest`, chaque problème listé ;
   `op=validate` (`app_id`, sinon l'org active ; `html` optionnel) rend la liste sans
   rien écrire.
+  **Ce jugement ne coûte pas une requête par tableau.** Les tableaux se résolvent pour
+  l'auteur en une requête groupée (`DatastorePg.trouver_plusieurs`, même prédicat de
+  visibilité que la résolution d'un tableau, `db.resolve_datastore_ns_many`) et leur
+  org se juge d'un coup (`ownership.orgs_ou_vivent_les_tableaux`). Une adresse que la
+  requête groupée ne tranche pas sans hésiter — homonyme en chiffres, forme non
+  canonique, `slot:`, adresse sans ligne visible pendant un run (qui peut la tenir) —
+  et tout le lot sous la vue bornée, un store d'org ou d'endpoint, ou dans la portée
+  d'un appel d'app, repassent tableau par tableau, par la résolution même
+  (`_resolve`). Les agents restent jugés un par un (au plus 100). De même, l'ouverture
+  par un éditeur d'une app qui prête juge le prêt de tous ses tableaux d'un coup
+  (`apps_appel._preteurs`, la règle de `_preteur`), et `op=reads` la gouvernance de
+  tous les tableaux nommés (`can_govern_many`). Les verdicts sont ceux du jugement
+  tableau par tableau, cellule par cellule (`tests/test_apps_acces_equivalence_db.py`),
+  et le nombre de requêtes est le même à 3 et à 300 tableaux
+  (`tests/test_apps_acces_groupe_db.py`).
+  **Le jugement se refait à CHAQUE écriture, même d'un manifeste inchangé** : il ne
+  garde pas seulement l'appel — qui rejuge de toute façon l'auteur sur chaque tableau
+  (`app_author_lost_access`) —, il désigne aussi QUI devient l'auteur (`updated_by`,
+  `_auteur_garde`), refuse une écriture que personne n'atteint plus, et juge champs,
+  périmètres et clé métier contre le schéma d'aujourd'hui.
 - **Le HTML se LIT à l'écriture, sans refuser** (`capabilities/apps_html.py`) —
   `create`, `update`, `patch`, `restore` et `validate` (qui prend aussi `html`) rendent
   `warnings` : chaque appel `oto.rows` / `oto.aggregate` écrit en clair (le pont
@@ -632,7 +653,10 @@ l'app, puis le prêt.
 **Ce que voient les éditeurs** : `op=get` (et la réponse d'`op=act_as`) porte
 `acts_as` = `{sub, email, at, current, tables: {alias: null | pourquoi pas}}` — le
 jugement même de l'appel, tableau par tableau ; chaque carte d'`op=list` porte `lends`
-= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien.
+= `{sub, email, current}` (l'écran Apps › Settings) ; un lecteur n'en voit rien — et
+n'en paie pas le jugement : `_pret_vu` ne tourne que pour un éditeur, et ce qui ne
+dépend pas du tableau (`_pret_de_l_app` : org, appartenance, gestion de l'app) se juge
+une fois, pas une fois par tableau déclaré.
 
 **Qui décide de qui voit** : la personne nommée prête SES droits, et le prêt suit
 l'audience de l'app. Quiconque peut repartager l'app (un autre gérant, le partage par

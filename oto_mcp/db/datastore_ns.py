@@ -234,6 +234,71 @@ def resolve_datastore_ns(
     return premier
 
 
+def resolve_datastore_ns_many(
+    refs: list[str], *, sub: str, org_ids: list[int], group_ids: list[int],
+) -> dict[str, list[dict]]:
+    """`resolve_datastore_ns` pour une LISTE d'adresses en chiffres, en UNE requête : pour
+    chaque adresse, TOUTES les lignes visibles qu'elle désigne (par identifiant ou par
+    nom), sous le même prédicat de visibilité. Ne tranche rien : l'appelant ne prend
+    une adresse que si elle désigne une seule ligne, dont c'est l'identifiant — le cas
+    où `resolve_datastore_ns` rendrait cette ligne-là sans hésiter ; tout autre cas
+    (absent, homonyme en chiffres, plusieurs) repasse par la résolution d'un tableau.
+
+    Rend aussi `context_org_id` (l'org de rangement d'un tableau perso), que la
+    résolution d'un tableau relit à part (`get_datastore_by_id`)."""
+    refs = [str(r) for r in refs]
+    ids = sorted({int(r) for r in refs if r.isascii() and r.isdigit()})
+    if not refs:
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT d.id, d.owner_type, d.owner_id, d.namespace AS datastore, d.schema, "
+            "       d.created_at, d.context_org_id "
+            "FROM user_datastores d "
+            "WHERE (d.namespace = ANY(%(refs)s) OR d.id = ANY(%(ids)s)) AND ("
+            # ⚠️ Le prédicat de `resolve_datastore_ns`, recopié À L'IDENTIQUE (la garde
+            # des partages échus lit chaque requête dans sa fonction) : l'équivalence
+            # des deux est jouée cas par cas, `tests/test_apps_acces_equivalence_db.py`.
+            "     (d.owner_type = 'user' AND d.owner_id = %(sub)s)"
+            "  OR (d.owner_type = 'org'  AND d.owner_id = ANY(%(org)s))"
+            # ADR 0049 (cadrage 10/07) : team-owned = visible dans le contexte de l'org
+            # parente (le caller passe mes équipes — ou toutes celles de l'org si admin).
+            "  OR (d.owner_type = 'group' AND d.owner_id = ANY(%(grp)s))"
+            "  OR EXISTS ("
+            "       SELECT 1 FROM resource_grants g"
+            "        WHERE g.resource_type = 'datastore_namespace' AND g.resource_id = d.id::text"
+            f"          AND {PARTAGE_VIVANT_G}"
+            "          AND ( (g.principal_type = 'user'  AND g.principal_id = %(sub)s)"
+            "             OR (g.principal_type = 'org'   AND g.principal_id = ANY(%(org)s))"
+            "             OR (g.principal_type = 'group' AND g.principal_id = ANY(%(grp)s)) ))"
+            ")",
+            {"refs": refs, "ids": ids, "sub": sub,
+             "org": [str(o) for o in org_ids], "grp": [str(g) for g in group_ids]},
+        ).fetchall()
+    out: dict[str, list[dict]] = {r: [] for r in refs}
+    for row in rows:
+        row = dict(row)
+        for r in {str(row["id"]), str(row["datastore"])}:
+            if r in out:
+                out[r].append(row)
+    return out
+
+
+def datastore_owners(ns_ids: list[int]) -> dict[int, dict]:
+    """`get_datastore_owner` pour une LISTE, en une requête : `{ns_id: {owner_type,
+    owner_id}}` ; un tableau qui n'existe pas n'a pas d'entrée."""
+    ids = sorted({int(i) for i in ns_ids})
+    if not ids:
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, owner_type, owner_id FROM user_datastores WHERE id = ANY(%s)",
+            (ids,),
+        ).fetchall()
+    return {int(r["id"]): {"owner_type": r["owner_type"], "owner_id": r["owner_id"]}
+            for r in rows}
+
+
 def resolve_datastore_ids_by_name(
     names: list[str], *, sub: str, org_ids: list[int], group_ids: list[int],
 ) -> tuple[dict[str, int], set[str]]:

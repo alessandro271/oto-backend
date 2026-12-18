@@ -533,7 +533,8 @@ def prets_permis(org_id: Optional[int]) -> bool:
     return apps_act_as.permis(org_id)
 
 
-def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str]:
+def _preteur(app: dict, ns: str, t: dict, want: str,
+             de_l_app: Optional[tuple[Optional[str], str]] = None) -> tuple[Optional[str], str]:
     """`(qui, "")` quand l'app PRÊTE l'accès de `qui` à ce tableau pour `want`, sinon
     `(None, pourquoi)`. Les gardes, toutes requises (`docs/apps.md` § Une app qui prête
     l'accès de quelqu'un) :
@@ -554,7 +555,63 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
       elle-même.
 
     Les agents ne se prêtent pas : un lancement reste au nom du lecteur, avec ses
-    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre."""
+    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre.
+
+    `de_l_app` : ce que `_pret_de_l_app(app)` a déjà rendu — ce qui ne dépend pas du
+    tableau, jugé une fois quand on juge chaque tableau déclaré (`apps._pret_vu`)."""
+    qui, raison = de_l_app if de_l_app is not None else _pret_de_l_app(app)
+    if qui is None:
+        return None, raison
+    if not isinstance(t.get("fields"), list):
+        return None, "the table is declared without a list of fields"
+    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
+        return None, "the person who lent their access can't share this table"
+    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+        return None, f"the person who lent their access can't {want} this table"
+    return str(qui), ""
+
+
+def _preteurs(app: dict, tables: dict[str, dict], want: str,
+              de_l_app: tuple[Optional[str], str]) -> dict[str, tuple[Optional[str], str]]:
+    """`_preteur` pour CHAQUE tableau déclaré `{alias: t}` (numéro dans `t["table"]`) :
+    `{alias: (qui, pourquoi)}`, sous les mêmes gardes, dans le même ordre (liste de
+    champs, puis partager, puis `want`). Ce qui dépend du tableau se lit d'un coup :
+    les propriétaires en une requête (`db.datastore_owners`), puis `can_govern_many` et
+    `can_access_many` — la règle de `can_govern` et `can_access`, écrite une fois.
+
+    ⚠️ Pourquoi elle existe : l'ouverture d'une app qui prête par un éditeur
+    (`apps._pret_vu`) jugeait chaque tableau à part, ~7 requêtes chacun (2 113 à 300).
+    L'appel, lui, ne juge qu'un tableau : il garde `_preteur`."""
+    qui, raison = de_l_app
+    if qui is None:
+        return {a: (None, raison) for a in tables}
+    out: dict[str, tuple[Optional[str], str]] = {}
+    bornes: dict[str, str] = {}
+    for alias, t in tables.items():
+        if not isinstance(t.get("fields"), list):
+            out[alias] = (None, "the table is declared without a list of fields")
+        else:
+            bornes[alias] = str(t["table"])
+    lus = db.datastore_owners([int(ns) for ns in set(bornes.values())])
+    owners = {ns: ownership.proprietaire_de_ligne(lus[int(ns)]) if int(ns) in lus else None
+              for ns in set(bornes.values())}
+    gouverne = ownership.can_govern_many(qui, ownership.TYPE_RESSOURCE_DATASTORE, owners)
+    a_juger = {ns: o for ns, o in owners.items() if gouverne[ns] and o is not None}
+    acces = (ownership.can_access_many(qui, ownership.TYPE_RESSOURCE_DATASTORE, a_juger, want)
+             if a_juger else {})
+    for alias, ns in bornes.items():
+        if not gouverne[ns]:
+            out[alias] = (None, "the person who lent their access can't share this table")
+        elif not acces.get(ns, False):
+            out[alias] = (None, f"the person who lent their access can't {want} this table")
+        else:
+            out[alias] = (str(qui), "")
+    return {a: out[a] for a in tables}
+
+
+def _pret_de_l_app(app: dict) -> tuple[Optional[str], str]:
+    """Les gardes du prêt qui ne dépendent pas du tableau (`_preteur`) : `(qui, "")`
+    quand l'app prête encore l'accès de `qui`, sinon `(None, pourquoi)`."""
     qui = app.get("acts_as")
     if app.get("_brouillon"):
         return None, "a draft preview never lends access"
@@ -574,12 +631,6 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
         # écriture de l'état vivant le suspend. Elle le retire par `op=act_as
         # enabled=false`. Qu'elle ne gère plus l'app, et le prêt tombe.
         return None, "the person who lent their access no longer manages this app"
-    if not isinstance(t.get("fields"), list):
-        return None, "the table is declared without a list of fields"
-    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
-        return None, "the person who lent their access can't share this table"
-    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
-        return None, f"the person who lent their access can't {want} this table"
     return str(qui), ""
 
 
