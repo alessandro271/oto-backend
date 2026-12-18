@@ -214,6 +214,27 @@ def test_le_filtre_de_l_app_ne_l_elargit_pas(monde):
     assert _noms(m, m["p1"], options={"filter": {"partner_id": "P-1"}}) == ["Alpha"]
 
 
+def test_un_groupe_ou_de_l_app_ne_sort_pas_du_perimetre(monde):
+    """Le groupe OU de l'app est une clause À CÔTÉ du périmètre, en ET : une branche
+    qui vaudrait pour la fiche d'un voisin (ou pour toutes) ne la rend pas."""
+    m = monde
+    ou = [{"any": [{"name": "Beta"}, {"partner_id": "P-2"}, {"status": "open"}]}]
+    assert _noms(m, m["p1"], options={"filter": ou}) == ["Alpha"]
+    assert _noms(m, m["p1"], options={"filter": [{"any": [{"name": "Beta"}]}]}) == []
+    # Plusieurs opérateurs sur un champ, et le tri à plusieurs clés, dans le périmètre.
+    assert _noms(m, m["p1"], options={"filter": {"name": {"gte": "A", "lte": "Z"}},
+                                      "order_by": ["status", "-name"]}) == ["Alpha"]
+    # Sans périmètre (l'auteur), le même groupe sert les lignes de chaque branche.
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p3"],
+          role="free")
+    assert _noms(m, m["p3"], options={"filter": [{"any": [{"name": "Beta"},
+                                                          {"partner_id": "P-1"}]}]}) \
+        == ["Alpha", "Beta"]
+    groupes = _appel(m, m["p1"], action="read_aggregate", table="fiches",
+                     options={"filter": ou})["groups"]
+    assert sum(g.get("count", 0) for g in groupes) == 1
+
+
 # ── Un périmètre qui ne se résout pas : rien ─────────────────────────────────────
 
 def test_share_sans_valeur_posee_rien_et_aucun_ajout(monde):

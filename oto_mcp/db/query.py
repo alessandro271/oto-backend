@@ -205,6 +205,58 @@ def _ds_filter_targets(f: dict) -> list[str]:
     return [field]
 
 
+# Un GROUPE OU : `{"any": [[clauses…], [clauses…], …]}` — chaque branche est une liste
+# de clauses en ET, le groupe vaut si UNE branche vaut, et il se croise en ET avec les
+# autres clauses comme n'importe lequel (une clause parenthésée). Imbriquable
+# (`_DS_MAX_PROFONDEUR`), compté feuille par feuille dans `_DS_MAX_FILTERS`. Une branche
+# vide est refusée : elle vaudrait pour toutes les lignes, et le groupe avec elle.
+_DS_GROUPE = "any"
+_DS_MAX_BRANCHES = 20
+_DS_MAX_PROFONDEUR = 3
+
+
+def ds_est_un_groupe(f: Any) -> bool:
+    """Une clause qui est un groupe OU (`{"any": [...]}`), pas un filtre de colonne."""
+    return isinstance(f, dict) and _DS_GROUPE in f and "field" not in f and "fields" not in f
+
+
+def ds_feuilles(filters: Optional[list], _profondeur: int = 0):
+    """Les clauses de COLONNE d'une liste, à travers les groupes OU — ce que lisent les
+    gardes qui ne regardent que des colonnes (amincissement, colonnes composites,
+    dates). Valide la forme des groupes en passant : ValueError nommée."""
+    for f in filters or []:
+        if not ds_est_un_groupe(f):
+            yield f
+            continue
+        if _profondeur >= _DS_MAX_PROFONDEUR:
+            raise ValueError(f"filtre : des groupes `any` imbriqués sur plus de "
+                             f"{_DS_MAX_PROFONDEUR} niveaux")
+        if set(f) != {_DS_GROUPE}:
+            raise ValueError("filtre : un groupe `any` ne porte que `any`, la liste de "
+                             "ses branches")
+        branches = f[_DS_GROUPE]
+        if not isinstance(branches, list) or not branches:
+            raise ValueError("filtre : `any` est une liste NON VIDE de branches — vide, "
+                             "le groupe ne porterait sur rien")
+        if len(branches) > _DS_MAX_BRANCHES:
+            raise ValueError(f"filtre : `any` porte au plus {_DS_MAX_BRANCHES} branches")
+        for b in branches:
+            if not isinstance(b, list) or not b:
+                raise ValueError("filtre : chaque branche de `any` est une liste NON VIDE "
+                                 "de clauses (en ET) — vide, elle vaudrait pour toutes "
+                                 "les lignes")
+            yield from ds_feuilles(b, _profondeur + 1)
+
+
+def ds_clauses_typees(filters: Optional[list], typer) -> Optional[list]:
+    """`filters` où chaque clause de COLONNE passe par `typer` (une clause → une
+    clause), à travers les groupes OU, la forme gardée."""
+    if filters is None:
+        return None
+    return [{_DS_GROUPE: [ds_clauses_typees(b, typer) for b in f[_DS_GROUPE]]}
+            if ds_est_un_groupe(f) else typer(f) for f in filters]
+
+
 def _ds_filter_joiner(f: dict) -> str:
     """`any` (défaut) : une colonne qui satisfait suffit. `all` : toutes.
 
@@ -239,11 +291,26 @@ def _ds_filter_clauses(filters: Optional[list]) -> tuple[list[str], list]:
     params: list = []
     if not filters:
         return clauses, params
-    if len(filters) > _DS_MAX_FILTERS:
+    if len(filters) > _DS_MAX_FILTERS or sum(1 for _ in ds_feuilles(filters)) > _DS_MAX_FILTERS:
         raise ValueError("too many filters")
     for f in filters:
         if not isinstance(f, dict):
             raise ValueError("invalid filter")
+        if ds_est_un_groupe(f):
+            # Un groupe OU (`ds_feuilles` en a déjà validé la forme) : chaque branche en
+            # ET, les branches en OU, le tout parenthésé — UNE clause pour le reste.
+            ou: list[str] = []
+            for b in f[_DS_GROUPE]:
+                bs, bp = _ds_filter_clauses(b)
+                if not bs:
+                    # Une branche sans clause vaudrait pour TOUTES les lignes, et le
+                    # groupe avec elle : jamais un `TRUE` de repli dans un OU.
+                    raise ValueError("filtre : une branche de `any` ne produit aucune "
+                                     "clause — elle vaudrait pour toutes les lignes")
+                ou.append("(" + " AND ".join(bs) + ")")
+                params.extend(bp)
+            clauses.append("(" + " OR ".join(ou) + ")")
+            continue
         targets = _ds_filter_targets(f)
         op, val = f.get("op"), f.get("value")
         if op not in _DS_FILTER_OPS:
@@ -535,22 +602,32 @@ def _order_guards(value_sql: str, value_params: list, order_type: str,
     return vide, vide_p, conforme, conforme_p, typed, typed_p
 
 
-def typed_order_sql(value_sql: str, value_params: list, order_type: str,
-                    options, direction: str) -> tuple[str, list]:
-    """L'ORDER BY d'un tri typé (#336) : trois blocs, dans cet ordre quel que
-    soit le sens — conformes (triés selon le type, ASC/DESC demandé), puis non
-    conformes (bloc alphabétique : une valeur qu'on ne sait pas ranger ne
-    s'intercale pas et ne prend jamais la tête), puis vides (une absence n'est
-    pas une donnée mal rangée)."""
+def typed_order_keys_sql(value_sql: str, value_params: list, order_type: str,
+                         options, direction: str) -> tuple[str, list]:
+    """Les clés d'un tri typé (#336), SANS départage : trois blocs, dans cet ordre
+    quel que soit le sens — conformes (triés selon le type, ASC/DESC demandé), puis
+    non conformes (bloc alphabétique : une valeur qu'on ne sait pas ranger ne
+    s'intercale pas et ne prend jamais la tête), puis vides (une absence n'est pas
+    une donnée mal rangée). Un tri à plusieurs clés les enchaîne, puis départage une
+    seule fois (`datastore_list_rows`)."""
     vide, vide_p, conforme, conforme_p, typed, typed_p = _order_guards(
         value_sql, value_params, order_type, options)
     sql = (f"CASE WHEN {vide} THEN 2 WHEN {conforme} THEN 0 ELSE 1 END, "
            f"CASE WHEN NOT {vide} AND {conforme} THEN {typed} END {direction}, "
-           f"{value_sql} ASC, row_id {direction}")
+           f"{value_sql} ASC")
     params = (vide_p + conforme_p                      # bloc sélecteur
               + vide_p + conforme_p + typed_p          # valeur typée
               + list(value_params))                    # bloc alphabétique
     return sql, params
+
+
+def typed_order_sql(value_sql: str, value_params: list, order_type: str,
+                    options, direction: str) -> tuple[str, list]:
+    """L'ORDER BY d'un tri typé (#336) : ses clés (`typed_order_keys_sql`), puis le
+    départage par `row_id` dans le sens demandé."""
+    sql, params = typed_order_keys_sql(value_sql, value_params, order_type, options,
+                                       direction)
+    return f"{sql}, row_id {direction}", params
 
 
 def order_health_sql(value_sql: str, value_params: list, order_type: str,
@@ -591,7 +668,7 @@ def thinnable_read_keys(order_by: Optional[str],
         if k is None:
             return None
         keys.add(k)
-    for f in (filters or []):
+    for f in ds_feuilles(filters):
         for field in _ds_filter_targets(f):
             if field in _DS_META_TS_COLS or field in _DS_META_TEXT_COLS:
                 continue

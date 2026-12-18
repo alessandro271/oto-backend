@@ -366,29 +366,31 @@ def typer_les_clauses(clauses: list, schema_of: Callable[[], Optional[dict]]) ->
 
     Premier niveau seulement : une colonne nommée par son nom nu, seule ou dans
     `fields`. Un attribut d'élément de liste (`col[].sous`) reste textuel. Le schéma
-    n'est lu que si une clause compare."""
-    if not any(isinstance(c, dict) and c.get("op") in OPS_DATES for c in clauses or []):
+    n'est lu que si une clause compare. Les clauses d'un groupe OU (`{"any": [...]}`,
+    `db.query.ds_feuilles`) sont typées comme les autres."""
+    from ..db.query import ds_clauses_typees, ds_feuilles
+
+    if not any(isinstance(c, dict) and c.get("op") in OPS_DATES
+               for c in ds_feuilles(clauses or [])):
         return clauses
     schema = schema_of()
-    out = []
-    for c in clauses:
+
+    def typer(c):
         if not isinstance(c, dict) or c.get("op") not in OPS_DATES:
-            out.append(c)
-            continue
+            return c
         cibles = c.get("fields") if c.get("fields") is not None else [c.get("field")]
         dates = [k for k in (cibles if isinstance(cibles, (list, tuple)) else [])
                  if isinstance(k, str)
                  and (champ_declare(schema, k) or {}).get("type") in TYPES_DATES]
         if not dates:
-            out.append(c)
-            continue
+            return c
         valeurs = c.get("value") if c["op"] == "in" else [c.get("value")]
         if not isinstance(valeurs, list):
             valeurs = [valeurs]
         valeurs = [v for v in valeurs if v is not None and str(v) != ""]
         if c["op"] != "in" and not valeurs:
-            out.append(c)   # `eq null` : le refus existant (`_ds_text`) parle
-            continue
-        out.append({**c, "dates": dates,
-                    "bornes": [bornes_du_filtre(v, dates[0]) for v in valeurs]})
-    return out
+            return c   # `eq null` : le refus existant (`_ds_text`) parle
+        return {**c, "dates": dates,
+                "bornes": [bornes_du_filtre(v, dates[0]) for v in valeurs]}
+
+    return ds_clauses_typees(clauses, typer)

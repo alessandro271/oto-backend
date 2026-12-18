@@ -55,6 +55,9 @@ EXEMPLES: dict[tuple[str, str], str] = {
     # pour exercer la reconnaissance du suffixe (`champ.origine`) dans la projection
     # en amont de `flat_layers`, pas juste une liste de noms de colonnes plates.
     ("me.datastore.list_rows", "fields"): "email,email.origine",
+    # Les clés SECONDAIRES du tri : une croissante, une décroissante (`-`) — l'URL d'un
+    # tri « par statut, puis par montant décroissant ».
+    ("me.datastore.list_rows", "then_by"): "statut,-montant",
     # Les compteurs de plusieurs colonnes en un appel — l'URL d'une barre de filtres
     # qui compte ses colonnes au-dessus de la vue.
     ("me.datastore.counts", "fields"): "statut,ville",

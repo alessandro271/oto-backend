@@ -200,8 +200,9 @@ class AppCallInput(BaseModel):
     app_id: int
     action: Action
     table: Optional[str] = Field(default=None, description="The table's name in the manifest.")
-    # read_rows : limit, offset, order_by, order_dir, filter, q — read_aggregate :
-    # group_by, metrics, filter — agent_runs : limit.
+    # read_rows : limit, offset, order_by (un champ, ou une liste de clés), order_dir,
+    # filter (un objet, ou une liste avec des groupes `{any: [...]}`), q —
+    # read_aggregate : group_by, metrics, filter — agent_runs : limit.
     options: dict = Field(default_factory=dict)
     agent: Optional[str] = Field(default=None, description="The agent's name in the manifest.")
     row_id: Optional[str] = None
@@ -666,16 +667,97 @@ def _sous(ctx: ResolvedCtx, app: dict, preteur: Optional[str]) -> Iterator[Resol
         session_org.reset_call_org(jeton)
 
 
-def _filtre(t: dict, raw: Any) -> Optional[str]:
+# Le filtre d'une app (`options.filter`) :
+# - un OBJET `{champ: valeur | {op: valeur, op2: valeur…}}` — chaque entrée en ET ; une
+#   valeur nue est une égalité, un objet un ou PLUSIEURS opérateurs du store sur ce champ
+#   (`gte` et `lte` ensemble : un intervalle) ;
+# - une LISTE de tels objets, en ET, où un élément `{"any": [filtre, filtre…]}` est un
+#   groupe OU (chaque branche un objet ou une liste, `_MAX_PROFONDEUR_FILTRE` niveaux).
+# Traduit ICI en clauses du store (`filters`, la forme riche) : le périmètre de lignes
+# du lecteur s'y ajoute en ET, en clauses à part — aucun groupe OU de l'app ne l'englobe.
+# Seuls les champs déclarés (et les dates de la ligne) se filtrent, à toute profondeur.
+_MAX_PROFONDEUR_FILTRE = 3
+_OU = "any"
+
+
+def _clauses_de_l_app(t: dict, raw: Any, profondeur: int = 0) -> list[dict]:
     if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise _refus(400, "invalid_filter", "A filter is an object of field → value.")
-    caches = sorted(k for k in raw if k not in DATES and not lisible(t, k))
-    if caches:
-        raise _refus(403, "undeclared_field",
-                     f"An app can only filter on the fields it declares (not {', '.join(caches)}).")
-    return json.dumps(raw) if raw else None
+        return []
+    if isinstance(raw, dict):
+        clauses = []
+        caches = sorted(k for k in raw if k not in DATES and not lisible(t, k))
+        if caches:
+            raise _refus(403, "undeclared_field",
+                         f"An app can only filter on the fields it declares (not {', '.join(caches)}).")
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                if not v:
+                    raise _refus(400, "invalid_filter", f"`{k}`: give at least one operator.")
+                clauses += [{"field": k, "op": str(op), "value": val} for op, val in v.items()]
+            else:
+                clauses.append({"field": k, "op": "eq", "value": v})
+        return clauses
+    if isinstance(raw, list):
+        clauses = []
+        for e in raw:
+            if isinstance(e, dict) and set(e) == {_OU} and isinstance(e[_OU], list):
+                if profondeur + 1 > _MAX_PROFONDEUR_FILTRE:
+                    raise _refus(400, "invalid_filter",
+                                 f"`any` groups nest at most {_MAX_PROFONDEUR_FILTRE} levels.")
+                if not e[_OU]:
+                    raise _refus(400, "invalid_filter", "`any` needs at least one branch.")
+                branches = [_clauses_de_l_app(t, b, profondeur + 1) for b in e[_OU]]
+                if any(not b for b in branches):
+                    # Une branche vide vaudrait pour toutes les lignes.
+                    raise _refus(400, "invalid_filter", "Each `any` branch needs a condition.")
+                clauses.append({_OU: branches})
+            elif isinstance(e, dict):
+                clauses += _clauses_de_l_app(t, e, profondeur)
+            else:
+                raise _refus(400, "invalid_filter",
+                             "A filter list holds objects of field → value, or {any: [...]}.")
+        return clauses
+    raise _refus(400, "invalid_filter",
+                 "A filter is an object of field → value, or a list of them.")
+
+
+def _filtres(t: dict, raw: Any, portee: Optional[list]) -> Optional[str]:
+    """Les clauses que le store reçoit (`filters`) : celles de l'app, puis le périmètre
+    du lecteur, en ET. None quand il n'y en a aucune."""
+    clauses = _clauses_de_l_app(t, raw) + list(portee or [])
+    return json.dumps(clauses) if clauses else None
+
+
+# Le tri d'une app (`options.order_by`) : un champ (avec `order_dir`, « desc » par
+# défaut, comme toujours), ou une LISTE de clés — `"champ"` / `"-champ"`, ou
+# `{field, dir}` (`asc` par défaut) — la première triant, les suivantes départageant.
+_MAX_CLES_DE_TRI = 5
+
+
+def _tri(t: dict, o: dict) -> tuple[Optional[str], str, Optional[list[str]]]:
+    order_by = o.get("order_by")
+    sens = "asc" if o.get("order_dir") == "asc" else "desc"
+    if order_by is None or isinstance(order_by, str):
+        if order_by is not None and order_by not in DATES and not lisible(t, order_by):
+            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        return order_by, sens, None
+    if not isinstance(order_by, list) or not order_by or len(order_by) > _MAX_CLES_DE_TRI:
+        raise _refus(400, "invalid_options",
+                     f"`options.order_by` is a field, or a list of 1 to {_MAX_CLES_DE_TRI} keys.")
+    cles = []
+    for k in order_by:
+        if isinstance(k, str):
+            champ, desc = (k[1:], True) if k.startswith("-") else (k, False)
+        elif isinstance(k, dict) and isinstance(k.get("field"), str):
+            champ, desc = k["field"], k.get("dir") == "desc"
+        else:
+            raise _refus(400, "invalid_options",
+                         "A sort key is \"field\", \"-field\" or {field, dir}.")
+        if not champ or (champ not in DATES and not lisible(t, champ)):
+            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        cles.append((champ, desc))
+    (premier, desc), suite = cles[0], cles[1:]
+    return premier, "desc" if desc else "asc", [("-" if d else "") + c for c, d in suite] or None
 
 
 def _entier(o: dict, cle: str, defaut: int) -> int:
@@ -1880,13 +1962,10 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
     # LECTEUR (`_au_role`), et vaut aussi quand l'app lit avec les droits qu'elle prête
     # (`_sous`) : le prêt change qui lit, jamais quelles lignes.
     p = _perimetre(app, ns)
-    portee = json.dumps(p[0]) if p is not None else None
+    portee = p[0] if p is not None else None
 
     if action == "read_rows":
-        order_by = o.get("order_by")
-        if order_by is not None and (not isinstance(order_by, str)
-                                     or (order_by not in DATES and not lisible(t, order_by))):
-            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        order_by, order_dir, then_by = _tri(t, o)
         q = o.get("q")
         if q and t.get("fields") is not None:
             raise _refus(403, "search_needs_all_fields",
@@ -1904,10 +1983,9 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
             datastore=ns, limit=limit,
             fields=(None if champs is None
                     else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
-            offset=offset, order_by=order_by,
-            order_dir="asc" if o.get("order_dir") == "asc" else "desc",
-            q=q, filter=_filtre(t, o.get("filter")),
-            filters=portee, total_max=max(borne, offset + limit + 1))
+            offset=offset, order_by=order_by, order_dir=order_dir, then_by=then_by,
+            q=q, filters=_filtres(t, o.get("filter"), portee),
+            total_max=max(borne, offset + limit + 1))
         with _sous(ctx, app, preteur) as qui:
             page = R._list_rows(qui, entree)
         return {"rows": [_projeter(t, r) for r in page.get("rows") or []],
@@ -1932,7 +2010,7 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         propres.append({"op": m["op"], **({"field": m["field"]} if m.get("field") else {}),
                         "label": m.get("label") if isinstance(m.get("label"), str) else f"m{i}"})
     entree = R.AggregateInput(datastore=ns, group_by=group_by, metrics=json.dumps(propres),
-                              filter=_filtre(t, o.get("filter")), filters=portee)
+                              filters=_filtres(t, o.get("filter"), portee))
     with _sous(ctx, app, preteur) as qui:
         out = R._aggregate(qui, entree)
     return {"groups": out.get("groups") or []}

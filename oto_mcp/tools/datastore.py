@@ -485,7 +485,12 @@ def _targeted_columns(filter: Optional[dict], filters: Optional[list]) -> set[st
     system columns are set aside: they never appear in `data`, announcing them as
     unknown would point to a wrong cause."""
     vise = set(filter or {})
-    for f in (filters or []):
+    from ..db.query import ds_feuilles
+    try:
+        feuilles = list(ds_feuilles(filters or []))
+    except ValueError:
+        feuilles = []   # la forme refusée parle ailleurs (`_ds_filter_clauses`)
+    for f in feuilles:
         if not isinstance(f, dict):
             continue
         cibles = f.get("fields") if f.get("fields") is not None else [f.get("field")]
