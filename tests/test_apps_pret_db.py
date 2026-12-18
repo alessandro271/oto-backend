@@ -17,6 +17,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from _apps_standard import conforme, membre
+
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 SCHEMA = {"fields": [{"key": "name", "type": "text"}, {"key": "status", "type": "text"},
                      {"key": "secret", "type": "text"}]}
@@ -49,8 +51,8 @@ def monde(live, monkeypatch):
         ligne = st.append_row(str(ns_id), {"name": "Acme", "status": "open", "secret": "x"})
     finally:
         session_org.reset_call_org(jeton)
-    manifest = {"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
-                                     "set": {"status": ["won", "lost"]}, "add": []}}}
+    manifest = conforme({"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
+                                              "set": {"status": ["won", "lost"]}, "add": []}}})
     app = db.apps.create(("user", auteur), org, title=f"Desk {u}", manifest=manifest,
                          html="", thumbnail=None, by=auteur)
     db.apps.poser_apps_act_as(org, True)
@@ -65,11 +67,16 @@ def _partager_app(m, role, email=None):
     from oto_mcp.capabilities import resources as R
     from oto_mcp.capabilities._types import ResolvedCtx
     from oto_mcp.capabilities.resources_v2 import ResourceInputV2
-    return R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
+    out = R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
                         ResourceInputV2(op="share", resource_type="app",
                                         resource_id=str(m["app"]), audience="person",
                                         role=role,
                                         email=email or f"{m['lecteur']}@example.test"))
+    if role == "contributor":
+        # Écrire par l'app : le rôle `member` du manifeste au standard (`_apps_standard`).
+        membre(lambda **k: _app_op(m, m["auteur"], m["org"], **k), "user",
+               (email or f"{m['lecteur']}@example.test").split("@")[0])
+    return out
 
 
 @contextmanager
@@ -107,6 +114,8 @@ def _refus_de_lecture(m, **kw):
 def _app_op(m, sub, org, **kw):
     from oto_mcp.capabilities import apps as A
     from oto_mcp.capabilities._types import ResolvedCtx
+    if "manifest" in kw:
+        kw["manifest"] = conforme(kw["manifest"])
     return A._app(ResolvedCtx(sub=sub, org_id=org), A.AppInput(app_id=m["app"], **kw))
 
 

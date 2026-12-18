@@ -20,6 +20,8 @@ from contextlib import contextmanager
 import psycopg
 import pytest
 
+from _apps_standard import conforme
+
 from oto_mcp.capabilities import apps_manifeste as M
 
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
@@ -66,7 +68,8 @@ def erp(live):
     finally:
         session_org.reset_call_org(jeton)
     return {"auteur": auteur, "lecteur": lecteur, "org": org,
-            "manifest": {"title": "ERP", "tables": tables}}
+            # Au standard de sécurité : l'app se prête (`act_as`), donc rôles déclarés.
+            "manifest": conforme({"title": "ERP", "tables": tables})}
 
 
 def _app(m, sub, **kw):

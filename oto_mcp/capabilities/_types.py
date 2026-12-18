@@ -76,9 +76,10 @@ class AuthzDenied(Exception):
     recomposer en parsant une phrase française serait un contrat déguisé.
 
     Rendu par la face REST dans l'enveloppe d'erreur (`{"error", "detail",
-    "details"}`), en plus du message, jamais à sa place. La face MCP ne rend que le
-    message : son protocole n'a pas d'enveloppe d'erreur structurée, et les seules
-    capacités qui posent `details` aujourd'hui sont REST-only (billing).
+    "details"}`), en plus du message, jamais à sa place. La face MCP rend le message
+    (ce qu'un modèle lit) et pose `details` dans les données de l'erreur, à côté de
+    `code` et `status` : un refus à `details` dit donc tout aussi dans son message
+    (`app_security_standard`, `apps_garde_fous.message`).
 
     `retry_after` = les secondes à attendre avant de réessayer, sur un refus qui passe
     (429 `sandbox_busy`) : la face REST le pose en en-tête `Retry-After`, la face MCP

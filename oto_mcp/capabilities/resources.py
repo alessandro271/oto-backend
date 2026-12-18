@@ -549,6 +549,26 @@ def _share_credentials(sub: str, inp: ResourceInput, rid: str) -> Optional[str]:
     return inp.credentials
 
 
+def _standard_d_app(inp: ResourceInput, rid: str, role: str,
+                    principal: Optional[tuple[str, str]]) -> None:
+    """Partager une app en Utiliser l'EXPOSE (on écrit par elle sans la modifier) : son
+    manifeste en ligne doit respecter le standard de sécurité des apps
+    (`apps.exiger_le_standard_de_l_app`, `docs/apps.md` § App security standard), sinon
+    400 `app_security_standard`, avant tout partage ou invitation. Voir n'écrit rien
+    par l'app (`app_view_only`) ; Modifier / Gérer réécrit le manifeste, aucun rôle ne
+    le borne ; un partage à qui possède déjà l'app n'expose rien de plus."""
+    from . import apps
+    if inp.resource_type != "app" or role not in apps.ROLES_QUI_ECRIVENT_PAR_L_APP:
+        return
+    row = db.apps.get(int(rid))
+    if row is None:
+        return
+    if principal is not None and principal == (row.get("owner_type"), str(row.get("owner_id"))):
+        return
+    apps.exiger_le_standard_de_l_app(row, "op=share",
+                                     f"would be shared as Use ({role})")
+
+
 def _share_pending(ctx: ResolvedCtx, inp: ResourceInput, rid: str, kind: str,
                    role: str, perm: str) -> dict:
     """Partage vers une adresse SANS COMPTE : un partage EN ATTENTE (29/09/2026).
@@ -882,7 +902,9 @@ def _gouverner(ctx: ResolvedCtx, inp: ResourceInput) -> dict:
         except AuthzDenied as e:
             if e.code != "unknown_user" or not inp.email or inp.sub:
                 raise
+            _standard_d_app(inp, rid, role, None)
             return _share_pending(ctx, inp, rid, kind, role, perm)
+        _standard_d_app(inp, rid, role, (ptype, str(pid)))
         creds = _share_credentials(ctx.sub, inp, rid)
         expires_at = ownership.grant(kind, rid, ptype, pid, role=role, granted_by=ctx.sub,
                                      ttl_days=inp.ttl_days)

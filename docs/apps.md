@@ -372,23 +372,8 @@ qui contient le champ du périmètre, ou aucune.
   une exécution. Les avertissements se calculent AVANT l'écriture (un défaut du lecteur
   refuse sans rien écrire, jamais après une création commitée), et la lecture est
   bornée (`MAX_APPELS` appels examinés, `MAX_ARGS` caractères d'arguments par appel).
-- **Garde-fous d'identité et de droits, en avertissements** (`capabilities/apps_garde_fous.py`)
-  — mêmes écritures (`create`, `update`, `patch`, `restore`, `publish`, `validate`),
-  EN TÊTE de `warnings` (la borne `MAX_WARNINGS` ne coupe que ceux du HTML), une ligne
-  par tableau, jamais un refus (en faire un refus est une décision à part) :
-  - une app **partagée au-delà de ses éditeurs** (un partage Voir ou Utiliser vivant ;
-    celui à l'org qui la possède ne compte pas) **ou qui prête un accès** (`acts_as`), dont
-    le manifeste écrit (`set`, `add`, `remove` ; `update` et `upsert` passent par `set`
-    et `add`) **sans `roles`** : chaque lecteur écrit tout ;
-  - le **rôle par défaut** (`resserrer` sur `default_role`, le manifeste entier sans
-    rôles) qui écrit (pose, ajoute ou supprime) dans un tableau dont le NOM ressemble à des comptes, profils, rôles,
-    permissions, accès, sessions, jetons, nonces, invitations ou clés, ou des champs qui
-    décident d'un accès (`role`, `is_admin`, `permissions`…) ou sont un secret
-    (`password`, `*_token`, `nonce`, `api_key`…) ;
-  - un `add` **sans périmètre de lignes** (`rows`) sur un tel tableau, par un autre rôle
-    que le défaut, hors des rôles nommés comme un administrateur (`admin`, `owner`…).
-  Lecture des NOMS (alias, champs), pas du contenu : un faux positif coûte une ligne,
-  un faux négatif une élévation de droits.
+- **Le standard de sécurité REFUSE l'app exposée qui ne le respecte pas, sur une
+  instance qui l'exige** (sinon il avertit) — § App security standard, juste en dessous.
 - **`op=patch` édite le HTML sans le réémettre** (`capabilities/remplacements.py`,
   moteur partagé) : `edits = [{find, replace, all?}]`, appliqués dans l'ordre, tout ou
   rien ; chaque `find` exact et unique (deux occurrences qui se chevauchent sont
@@ -422,6 +407,99 @@ qui contient le champ du périmètre, ou aucune.
 - **Chaque tableau déclaré est rangé par son NUMÉRO** (résolu à l'écriture pour
   l'auteur) : un nom résoudrait dans l'org active de qui le lit.
 - **`set`, `add`, `remove`, `agents` bornent les gestes** de l'appel d'une app (plus bas).
+
+## App security standard (`capabilities/apps_garde_fous.py`)
+
+Un **préalable**, pas un conseil, sur une instance qui l'exige : une app que quelqu'un
+d'autre que ses éditeurs atteint ne s'écrit que si son manifeste respecte ce standard.
+Avant, ces règles n'étaient que des avertissements, et des apps partagées en lecture
+laissaient chaque lecteur écrire les droits de tous.
+
+**Un réglage d'instance, éteint par défaut** : `OTO_APPS_STANDARD_SECURITE_EXIGE`
+(`apps.standard_exige`, grammaire d'`interrupteurs.oui_non` : `1`, `true`, `yes`, `on`
+l'allument ; absente, vide ou un non l'éteignent ; toute autre valeur refuse le
+démarrage, car la description d'`oto_apps` le lit à sa construction). Aucun réglage par
+org. **Éteint**, rien n'est refusé : les mêmes violations, jugées aux mêmes gestes,
+partent en UN avertissement EN TÊTE de `warnings` (« This app is shared as Use …, and
+its manifest does not meet the app security standard (warned, not refused, on this
+instance …) », leur compte et leurs règles) ; `act_as`, `set_role`,
+`grant_through_app`, `set_scope` et le partage en Utiliser passent sans rien dire ; la
+description d'`oto_apps` dit « warned, not refused, on this instance ». **Allumé**, tout
+ce qui suit refuse. L'allumer sur une instance se décide après le comptage des apps
+exposées hors standard : celles-là cessent de s'écrire au premier geste.
+
+**Exposée** = quelqu'un ÉCRIT par l'app sans pouvoir la modifier : un partage Utiliser
+(`contributor`) vivant, un prêt d'accès (`acts_as`), ou le partage par défaut de l'org en
+Utiliser à la naissance (`partage_par_defaut`). Un partage Voir n'expose pas : il ne
+fait rien par l'app (403 `app_view_only`). Un partage Modifier / Gérer non plus : son
+titulaire réécrit le manifeste et aucun rôle ne le borne — c'est une limite connue du
+standard (les membres d'une org qui possède l'app, ou qu'un partage par défaut fait
+éditeurs, écrivent tout ce qu'elle déclare). Un partage à qui possède l'app, ou échu,
+n'expose rien. Une app n'est jamais
+publique (seuls les projets le sont).
+
+**Les règles** (`violations`, sur le manifeste normalisé, rôles résolus par
+`apps_roles.resserrer` — une clé absente d'un rôle hérite du manifeste) :
+
+| règle | quand |
+|---|---|
+| `writes_without_roles` | le manifeste écrit (`set`, `add`, `remove`, ou `files: true`) sans `roles` |
+| `default_role_writes` | le rôle par défaut écrit un tableau sans périmètre de lignes (`rows`, `$email` / `$share`) : lecture seule, ou les lignes du lecteur seules |
+| `access_table_write` | un tableau qui donne des droits (nom : rôles, permissions, accès, `acces`, droits, habilitations, `user_roles`, memberships…) écrit par le rôle par défaut ou un rôle non administrateur, **périmètre ou pas** (ajouter « moi, admin » dans sa propre ligne est une élévation) |
+| `access_field_write` | un champ qui décide d'un accès (`is_admin`, `permissions`, `access_level`, `user_role`…) posable ou ajoutable par ces mêmes rôles ; un nom qui est aussi une donnée ordinaire (`role`, `roles`, `admin`, `access`, `scope`, `grants`) seulement sur un tableau de comptes ou de profils (`users`, `profiles`, `accounts`…) — le `role` d'un contact dans un CRM est son poste, et l'app ne tire aucun droit d'une ligne (ses rôles viennent des partages) |
+| `scope_field_write` | une colonne qui sert de périmètre de lignes à un rôle, posable ou ajoutable par un rôle non administrateur SANS périmètre sur ce tableau (il déplacerait des lignes chez un autre) |
+
+Un rôle d'**administration** se reconnaît à son NOM (`admin`, `administrator`,
+`superadmin`, `owner`…), comme dans `tools/migrate` (front), et jamais s'il est le
+`default_role`. Les noms suivent `tools/migrate/src/security/sensitive.ts` : un manifeste
+que son générateur produit (rôle par défaut `viewer` sans écriture, `member` donné par
+partage, identité et droits à `admin` seul) est au standard ; son `audit` est plus
+strict sur deux points (il ne demande pas un rôle par défaut en lecture seule, mais il
+refuse aussi une écriture à périmètre d'un tableau d'identité par un non-admin).
+
+**Où il se juge** — toujours sur l'état que le geste LAISSE (le manifeste écrit, ou
+celui en place ; le brouillon pour une écriture au brouillon et une publication), jamais
+un avant / après :
+
+- `create` (avec le partage par défaut de l'org), `update` (direct et au brouillon),
+  `patch` (un fichier ou l'arbre), `restore`, `publish` : refusés AVANT d'écrire ;
+- `oto_apps op=act_as enabled=true`, `op=set_role` (sur le brouillon s'il y en a un : on y
+  prépare les rôles avant de publier la version qui corrige), `op=grant_through_app`, `op=set_scope`
+  qui LÈVE un périmètre, et `oto_resource op=share` d'une app en Utiliser (partage
+  en attente d'une adresse sans compte compris) : jugés sur l'app EN LIGNE ;
+- `op=validate` rend les violations dans `problems` (`ok: false`) et
+  `security_violations` quand le geste serait refusé ; sinon (app privée, ou instance qui
+  n'exige pas le standard) `ok: true`, l'avertissement en tête de `warnings` et chaque
+  violation avec sa correction dans `security_violations` (et `roles_example`) — sans
+  rien écrire.
+
+Ce qui ne se bloque **jamais** : retirer une exposition (retirer un partage, `act_as
+enabled=false`, `revoke_through_app`, poser un périmètre), archiver, ranger, brouillons
+(`set_drafts`, `delete_draft`), `put_file`, et **l'appel de l'app** (`apps_appel`).
+
+**Les apps d'avant le standard continuent de servir** : rien ne change pour leurs
+lecteurs. Toute écriture qui les laisse hors du standard est refusée — même un titre ou
+un `patch` du HTML ; l'écriture qui les y fait entrer passe. Pour en sortir : écrire le
+manifeste corrigé (`update` avec `manifest`), ou cesser de l'exposer.
+
+**Le refus EST l'alerte** : 400 `app_security_standard`, message qui commence par
+`APP_SECURITY_STANDARD:`, nomme le geste, l'exposition, et chaque violation `[règle]
+tableau, champ, op, rôle. Fix: …` avec la correction exacte à écrire dans le manifeste
+(au plus 12 dans le message) ; sans `roles`, les rôles à ajouter (`roles_example`, qui
+nomme chaque tableau) une seule fois, pas dans chaque violation ; tout dans `details =
+{code, exposure, violations: [{rule, table, op, role, field?, fix}], roles_example?}`, que la face REST rend dans l'enveloppe d'erreur
+et la face MCP dans les données de l'erreur, à côté de `code` et `status`.
+
+**Une app que personne d'autre n'atteint** (un brouillon privé de son auteur) n'est pas
+bloquée : ses violations reviennent en UN avertissement EN TÊTE de `warnings` (« Not
+exposed yet, but … », leur compte et leurs règles ; `op=validate` les détaille), avant
+ceux du HTML. Restent aussi des
+**avertissements**, jamais des refus (`a_surveiller`) : les tableaux dont le nom
+ressemble à des comptes, profils, sessions, jetons, invitations ou clés, et les champs
+secrets (`password`, `*_token`…), écrits par un rôle non administrateur — un nom ne dit
+pas assez (« sessions » de formation, « accounts » d'un CRM) pour refuser.
+
+Lecture des NOMS (alias, champs), pas du contenu. Aucune exception par org.
 
 ## Qui écrit une app
 

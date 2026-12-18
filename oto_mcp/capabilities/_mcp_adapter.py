@@ -131,6 +131,11 @@ def _make_tool(cap: Capability):
             # l'équivalent MCP de l'en-tête `Retry-After` de la face REST.
             if d.retry_after is not None:
                 donnees["retry_after_seconds"] = d.retry_after
+            # Un refus STRUCTURÉ (`details`) le porte aussi en données : le message reste
+            # ce qu'un modèle lit, les données ce qu'un client outillé exploite
+            # (`app_security_standard` : chaque violation et sa correction).
+            if d.details:
+                donnees["details"] = d.details
             raise RefusDeCapacite(ErrorData(code=INVALID_PARAMS,
                                             message=d.message or d.code, data=donnees))
         if isinstance(result, NotModified):
