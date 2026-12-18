@@ -22,6 +22,7 @@ import requests
 from .. import (credentials_store, custom_ops, custom_ops_definition, custom_ops_openapi,
                egress, egress_transport, providers)
 from ..db import connector_instances
+from ..texte_tiers import cite
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +199,9 @@ def for_context(org_id: int, sub: Optional[str], connectors: list[str]) -> list[
 
 def context_line(c: dict) -> str:
     """One line of the agent's context per custom connector — the caller's own key
-    says so: it is theirs alone, and the one used before the org's."""
+    says so: it is theirs alone, and the one used before the org's. The label and the
+    account are written by whoever set the connector up: quoted, on one line
+    (`texte_tiers.cite`)."""
     whose = (" (your personal key, used before the org's)"
              if c.get("scope") == SCOPE_MEMBER else "")
     if c.get("scope") == SCOPE_APP and c.get("masked_by"):
@@ -206,8 +209,8 @@ def context_line(c: dict) -> str:
                  "before the app, is used instead)")
     elif c.get("scope") == SCOPE_APP and c.get("access") is None:
         whose = " (app of the org — no key of yours, your team's or the org's yet)"
-    return (f"- Custom connector{whose}: {c['label']} — "
-            f"`api(op=\"list\", _account=\"{c['account']}\")`")
+    return (f"- Custom connector{whose}: {cite(c['label'])} — "
+            f"`api(op=\"list\", _account={cite(c['account'])})`")
 
 
 def match_org_connector(org_id: int, sub: Optional[str], name: str) -> Optional[dict]:

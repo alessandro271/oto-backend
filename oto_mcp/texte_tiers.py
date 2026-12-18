@@ -16,7 +16,9 @@ the agent and for the connectors' own tests, and works the same for every caller
 """
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
 from functools import lru_cache
 
 #: What may sit between the `<` and the letters of a tag, or between its letters, and
@@ -69,3 +71,52 @@ def citation(texte, *, canal):
     personne, il se sert comme le corps."""
     return saisi("quoted-text", texte, canal=canal,
                  origine="The passage a person quoted in a comment")
+
+
+# ── Un libellé repris dans une ligne du contexte servi ────────────────────────
+# Le nom d'un projet, d'une org, d'une équipe, d'un connecteur personnalisé : écrit par
+# celui qui possède l'objet, qui n'est pas toujours la personne servie (un projet partagé,
+# l'org, l'équipe). Le contexte le reprend DANS une ligne : il y entre sur une ligne,
+# borné, sans syntaxe Markdown qui agisse, et cité — une donnée, pas de la mise en forme.
+# Les noms se refusent sur plusieurs lignes à l'écriture (`caractere_hors_ligne`) ; la
+# mise en forme ici sert aussi ceux que la base porte déjà.
+
+#: Borne d'un libellé repris : celle du nom d'un projet (`capabilities/_bornes_projet`).
+LIBELLE_MAX = 200
+
+#: Les contrôles de direction du texte (enchâssements, forçages, isolats) : invisibles,
+#: ils réordonnent l'affichage de ce qui les suit, jusqu'au bout de la ligne.
+_DIRECTION = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+_LIEN = re.compile(r"!?\[([^\]]*)\]\(([^)]*)\)")
+_BALISE = re.compile(f"{_CHEVRONS}(?=[A-Za-z/!?])")
+_TETE = re.compile(r"^(?:(?:#{1,6}|[>*+\-]|\d{1,9}[.)])\s+)+")
+
+
+def caractere_hors_ligne(c: str) -> bool:
+    """`c` n'a pas sa place dans un libellé d'une ligne : caractère de contrôle (sauts
+    de ligne et tabulation compris), séparateur de ligne ou de paragraphe Unicode
+    (U+2028, U+2029), contrôle de direction du texte."""
+    return unicodedata.category(c) in ("Cc", "Zl", "Zp") or c in _DIRECTION
+
+
+def une_ligne(texte, borne: int = LIBELLE_MAX) -> str:
+    """`texte` mis sur une ligne pour être repris tel quel dans une phrase : tout blanc
+    ou caractère hors ligne devient une espace simple ; un lien Markdown se lit
+    `texte (adresse)` ; l'accent grave devient une apostrophe (il ouvrirait un code) ;
+    le `<` d'une balise devient `‹` ; un marqueur de titre, de citation ou de puce en
+    tête tombe ; au-delà de `borne` caractères, coupé et terminé par `…`."""
+    t = "".join(" " if caractere_hors_ligne(c) else c for c in str(texte or ""))
+    t = " ".join(t.split())
+    t = _LIEN.sub(lambda m: f"{m.group(1)} ({m.group(2)})" if m.group(2) else m.group(1), t)
+    t = _BALISE.sub("‹", t.replace("`", "'"))
+    t = _TETE.sub("", t.strip())
+    if len(t) > borne:
+        t = t[:borne - 1].rstrip() + "…"
+    return t
+
+
+def cite(texte, borne: int = LIBELLE_MAX) -> str:
+    """`une_ligne(texte)` entre guillemets droits, un guillemet ou une barre oblique
+    inverse du texte échappé (`\\"`, `\\\\`) : où finit le libellé ne fait pas doute."""
+    return json.dumps(une_ligne(texte, borne), ensure_ascii=False)

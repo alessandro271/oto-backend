@@ -25,8 +25,8 @@ def test_full_cumulates_scopes_in_order(monkeypatch):
     i_plat = out.index("SAUCE")
     i_cat = out.index("ns_a")
     i_ctx = out.index("## Your oto context")
-    i_org = out.index("## Your organization's README (Acme)")
-    i_grp = out.index("## Your team's README (Sales)")
+    i_org = out.index('## Your organization\'s README ("Acme")')
+    i_grp = out.index('## Your team\'s README ("Sales")')
     i_usr = out.index("## Your user's README")
     assert i_plat < i_cat < i_ctx < i_org < i_grp < i_usr
     assert "ORG Acme" in out            # {{org}} substitué dans le corps org

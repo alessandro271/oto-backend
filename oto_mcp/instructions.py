@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 
 from . import deprecations, outils_retires, ownership, providers, run_status, tool_alias
+from .texte_tiers import cite, une_ligne
 
 logger = logging.getLogger(__name__)
 
@@ -212,17 +213,20 @@ def _apply_vars(body: str, ctx: dict, *, personnel: bool = True) -> str:
     `{{projets_récents}}` — ses projets perso) restent telles quelles : chaque membre
     reçoit les siennes, et aucune valeur ne vaudrait pour tous."""
     from datetime import date
+    # Un nom substitué dans la prose du readme y entre sur une ligne (`une_ligne`) ; la
+    # liste des projets, faite de noms de plusieurs auteurs, en cite chacun (`cite`).
+    equipe = une_ligne(ctx["group_name"]) or "—"
     repl = {
-        "{{org}}": ctx["org_name"],
-        "{{équipe}}": ctx["group_name"] or "—",
-        "{{equipe}}": ctx["group_name"] or "—",
+        "{{org}}": une_ligne(ctx["org_name"]),
+        "{{équipe}}": equipe,
+        "{{equipe}}": equipe,
         "{{date}}": date.today().isoformat(),         # date du jour (session)
     }
     if personnel:
-        projets = " · ".join(ctx.get("projects") or []) or "—"
+        projets = " · ".join(cite(p) for p in ctx.get("projects") or []) or "—"
         role = ctx.get("role") or "—"
         repl.update({
-            "{{user}}": ctx["user_name"] or "—",
+            "{{user}}": une_ligne(ctx["user_name"]) or "—",
             "{{connecteurs_actifs}}": ", ".join(ctx["connectors"]) or "—",
             "{{rôle}}": role, "{{role}}": role,      # rôle de l'user dans l'org (#6 C)
             "{{projets_récents}}": projets, "{{projets_recents}}": projets,
@@ -235,18 +239,22 @@ def _apply_vars(body: str, ctx: dict, *, personnel: bool = True) -> str:
 
 def _format_context(ctx: dict) -> str:
     """La section « ## Your oto context » — auto-contexte + anticipation (projets,
-    déroulés). Lignes optionnelles : seules celles avec de la donnée sont rendues."""
+    déroulés). Lignes optionnelles : seules celles avec de la donnée sont rendues.
+
+    Les noms d'org, d'équipe et de projets sont écrits par leurs propriétaires — un
+    projet partagé, l'org, l'équipe : pas la personne servie. Chacun est cité sur une
+    ligne (`texte_tiers.cite`), et la ligne des projets dit qu'elle liste des noms."""
     lines = [_CONTEXT_HEADER, ""]
     role = f" (your role: {ctx['role']})" if ctx["role"] else ""
-    lines.append(f"- Organization: {ctx['org_name']}{role}")
+    lines.append(f"- Organization: {cite(ctx['org_name'])}{role}")
     if ctx["group_name"]:
-        lines.append(f"- Active team: {ctx['group_name']}")
+        lines.append(f"- Active team: {cite(ctx['group_name'])}")
     if ctx["connectors"]:
         lines.append(f"- Active connectors: {', '.join(ctx['connectors'])}")
     from .connectors.api_operations import context_line
     lines += [context_line(c) for c in ctx.get("custom_connectors") or []]
     if ctx["projects"]:
-        lines.append(f"- Recent projects: {' · '.join(ctx['projects'])}")
+        lines.append(f"- Recent projects (names): {' · '.join(cite(p) for p in ctx['projects'])}")
     if ctx["runs"]:
         bits = []
         for r in ctx["runs"]:
@@ -331,12 +339,12 @@ def _block_c(sub: str | None, org_id: int | None) -> str:
 
 
 def _org_readme_header(ctx: dict) -> str:
-    return f"{_README_ORG_HEADER} ({ctx['org_name']})"
+    return f"{_README_ORG_HEADER} ({cite(ctx['org_name'])})"
 
 
 def _group_readme_header(ctx: dict) -> str:
     """En-tête du readme d'équipe — suffixé du nom d'équipe s'il est connu."""
-    name = f" ({ctx['group_name']})" if ctx.get("group_name") else ""
+    name = f" ({cite(ctx['group_name'])})" if ctx.get("group_name") else ""
     return f"{_README_GROUP_HEADER}{name}"
 
 
@@ -373,7 +381,7 @@ def _org_readme_only(org_id: int) -> str:
     # noqa: SILENT — nom d'org non lisible ⇒ « #id », le README reste servi
     except Exception:
         name = f"#{org_id}"
-    return f"{_README_ORG_HEADER} ({name})\n\n{body}"
+    return f"{_README_ORG_HEADER} ({cite(name)})\n\n{body}"
 
 
 # --- Composition ------------------------------------------------------------
@@ -532,7 +540,7 @@ def compose_published_project(project_id: int) -> str | None:
         return None
     if not row:
         return None
-    name = (row.get("name") or "").strip()
+    name = une_ligne(row.get("name"))
     header = f"# {name}\n\n" if name else ""
     body = (row.get("mcp_instructions_md") or "").strip()
     if body:

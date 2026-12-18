@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ..texte_tiers import caractere_hors_ligne
 from ._types import AuthzDenied
 
 # Un nom, pas un paragraphe.
@@ -25,7 +26,9 @@ def nom_valide(name: Optional[str]) -> Optional[str]:
 
     Refus nommés AVANT toute écriture : `name_empty` pour un nom fait seulement de
     blancs (il effaçait le nom), `name_too_long` au-delà de `NAME_MAX` caractères après
-    rognage. `""` reste « non fourni » à op=update, comme il l'a toujours été ; à create
+    rognage, `name_not_single_line` pour un nom qui ne tient pas sur une ligne (saut de
+    ligne, caractère de contrôle, séparateur Unicode — `texte_tiers.caractere_hors_ligne`) :
+    un nom se lit dans une liste, une barre de titre, une ligne du contexte d'un agent. `""` reste « non fourni » à op=update, comme il l'a toujours été ; à create
     et copy, l'absence de nom est le refus `missing_name` de l'appelant."""
     if name is None:
         return None
@@ -38,6 +41,10 @@ def nom_valide(name: Optional[str]) -> Optional[str]:
         raise AuthzDenied(400, "name_too_long",
                           f"`name` est un nom d'au plus {NAME_MAX} caractères, et rien "
                           "n'a été modifié.")
+    if any(caractere_hors_ligne(c) for c in nom):
+        raise AuthzDenied(400, "name_not_single_line",
+                          "`name` tient sur une ligne : ni saut de ligne, ni tabulation, ni "
+                          "autre caractère de contrôle, et rien n'a été modifié.")
     return nom
 
 

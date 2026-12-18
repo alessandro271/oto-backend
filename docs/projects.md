@@ -809,6 +809,28 @@ Seule la valeur ÉCRITE se juge : un projet déjà hors borne reste lisible, et 
 tant qu'on ne repasse pas le champ fautif. Les noms posés par le serveur (« Découverte »,
 « Knowledge base ») sont des constantes courtes, hors de ce chemin.
 
+**Un nom tient sur une ligne (2026-12-18).** Un nom se lit aussi dans le contexte servi
+à chaque session (« Recent projects », les en-têtes des README, le texte « reprendre dans
+Claude ») : sur plusieurs lignes, il y ajoutait des lignes de mise en forme. Deux moitiés :
+
+- **à l'écriture**, `create`, `update` et `copy` refusent un nom qui porte un saut de
+  ligne, une tabulation, un autre caractère de contrôle, un séparateur de ligne ou de
+  paragraphe Unicode (U+2028, U+2029) ou un contrôle de direction du texte
+  (`400 name_not_single_line`, déclaré, rien n'est modifié ; un blanc EN BORD reste
+  rogné comme avant). Prédicat unique : `texte_tiers.caractere_hors_ligne` ;
+- **à la reprise**, parce que la base porte des noms d'avant la règle, tout libellé écrit
+  par le propriétaire d'un objet et repris dans le contexte passe par
+  `texte_tiers.une_ligne` (une ligne, 200 caractères, lien Markdown lu `texte (adresse)`,
+  accent grave en apostrophe, `<` de balise en `‹`, marqueur de titre, de citation ou de
+  puce en tête retiré) et, dans les lignes du contexte, `texte_tiers.cite` (entre
+  guillemets droits) : nom de projet (« Recent projects (names) », `{{projets_récents}}`,
+  « reprendre dans Claude », titre d'un projet publié), nom d'org et d'équipe (lignes du
+  contexte, en-têtes des README, `{{org}}`, `{{équipe}}`, rappel de contexte), libellé et
+  compte d'un connecteur personnalisé.
+
+Un projet dont le nom en base est sur plusieurs lignes reste lisible et modifiable ; le
+renommer demande un nom sur une ligne.
+
 ## Dossier d'affichage d'un projet — `folder` (2026-10-16)
 
 **Le besoin.** Une org de conseil tient un projet par client ; à quinze projets, la
