@@ -278,9 +278,13 @@ celle du voisin. Deux façons de le dire, cumulables :
   type comparable.
 
 **Ce qui s'applique, une fois, à l'entrée de l'appel** (`apps_appel._au_role` →
-`apps_roles.lignes_du_lecteur`, rangé dans `app["row_scope"]`) : par tableau du manifeste
-resserré, chaque contrainte RESTREINT (ET) — la valeur du rôle et chaque valeur posée
-sur un partage retenu ; deux valeurs différentes pour un champ = aucune ligne.
+`apps_roles.lignes_du_lecteur`, rangé dans `app["row_scope"]`) : UN périmètre par
+NUMÉRO de tableau, quel que soit l'alias qui le déclare — les `rows` du rôle sous tous
+les alias de ce tableau et chaque valeur posée sur un partage retenu se combinent en ET
+dans un même jeu de contraintes ; deux valeurs différentes pour un champ = aucune ligne.
+Le résultat ne dépend ni de l'alias par lequel l'app lit ou écrit, ni de l'ordre des
+clés du manifeste : une colonne qui borne un alias ne s'écrit par aucun autre alias du
+même tableau (403 `row_scope_field`).
 **Fail-closed** : `$share` sans valeur posée, `$email` sans adresse vérifiée (jeton API,
 « voir en tant que », claim absent) = le tableau ne sert AUCUNE ligne et refuse tout
 geste. L'égalité est exacte ; pour `$email`, l'adresse telle que l'annuaire la tient
