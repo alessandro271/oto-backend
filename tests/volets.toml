@@ -658,6 +658,7 @@ sources = [
   "oto_mcp/capabilities/apps_manifeste.py",
   "oto_mcp/capabilities/apps_appel.py",
   "oto_mcp/capabilities/apps_roles.py",
+  "oto_mcp/capabilities/apps_garde_fous.py",
   "oto_mcp/capabilities/apps_sections.py",
   "oto_mcp/capabilities/apps_auteur_prevenu.py",
   "oto_mcp/capabilities/apps_html.py",

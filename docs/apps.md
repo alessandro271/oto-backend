@@ -371,6 +371,23 @@ qui contient le champ du périmètre, ou aucune.
   une exécution. Les avertissements se calculent AVANT l'écriture (un défaut du lecteur
   refuse sans rien écrire, jamais après une création commitée), et la lecture est
   bornée (`MAX_APPELS` appels examinés, `MAX_ARGS` caractères d'arguments par appel).
+- **Garde-fous d'identité et de droits, en avertissements** (`capabilities/apps_garde_fous.py`)
+  — mêmes écritures (`create`, `update`, `patch`, `restore`, `publish`, `validate`),
+  EN TÊTE de `warnings` (la borne `MAX_WARNINGS` ne coupe que ceux du HTML), une ligne
+  par tableau, jamais un refus (en faire un refus est une décision à part) :
+  - une app **partagée au-delà de ses éditeurs** (un partage Voir ou Utiliser vivant ;
+    celui à l'org qui la possède ne compte pas) **ou qui prête un accès** (`acts_as`), dont
+    le manifeste écrit (`set`, `add`, `remove` ; `update` et `upsert` passent par `set`
+    et `add`) **sans `roles`** : chaque lecteur écrit tout ;
+  - le **rôle par défaut** (`resserrer` sur `default_role`, le manifeste entier sans
+    rôles) qui écrit (pose, ajoute ou supprime) dans un tableau dont le NOM ressemble à des comptes, profils, rôles,
+    permissions, accès, sessions, jetons, nonces, invitations ou clés, ou des champs qui
+    décident d'un accès (`role`, `is_admin`, `permissions`…) ou sont un secret
+    (`password`, `*_token`, `nonce`, `api_key`…) ;
+  - un `add` **sans périmètre de lignes** (`rows`) sur un tel tableau, par un autre rôle
+    que le défaut, hors des rôles nommés comme un administrateur (`admin`, `owner`…).
+  Lecture des NOMS (alias, champs), pas du contenu : un faux positif coûte une ligne,
+  un faux négatif une élévation de droits.
 - **`op=patch` édite le HTML sans le réémettre** (`capabilities/remplacements.py`,
   moteur partagé) : `edits = [{find, replace, all?}]`, appliqués dans l'ordre, tout ou
   rien ; chaque `find` exact et unique (deux occurrences qui se chevauchent sont
