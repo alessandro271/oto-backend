@@ -688,3 +688,56 @@ def test_view_ne_modifie_ni_n_upserte(typee, monkeypatch, geste_):
 def test_modifier_ou_upserter_sans_consentement_rien(typee, geste_):
     assert refus(call, **geste_).code == "consent_required"
     assert typee["update"] == typee["append"] == []
+
+
+# ── Qui ouvre l'app (`me`, manifeste `me: true`) ──────────────────────────────
+
+@pytest.fixture
+def ident(s, monkeypatch):
+    m = {**MANIFEST, "me": True}
+    s["manifest"] = m
+    monkeypatch.setattr(db.apps, "get_for_call",
+                        lambda i: {**APP, "manifest": s["manifest"]} if i == 5 else None)
+    monkeypatch.setattr(db, "get_user", lambda sub: {"sub": sub, "name": f" Nom {sub} ",
+                                                     "email": f"{sub}@x.test"})
+    monkeypatch.setattr(C, "_email_verifie", lambda sub: f"{sub}@x.test")
+    return s
+
+
+def test_me_rend_le_lecteur_lui_seul(ident):
+    out = call(action="me")
+    assert out == {"me": {"id": LECTEUR, "email": f"{LECTEUR}@x.test", "name": f"Nom {LECTEUR}",
+                          "role": None}}
+    # Ni consentement, ni écriture, ni lecture de tableau.
+    assert ident["consents"] == {} and ident["update"] == ident["append"] == []
+
+
+def test_me_sans_adresse_verifiee_rend_null(ident, monkeypatch):
+    monkeypatch.setattr(C, "_email_verifie", lambda sub: None)
+    assert call(action="me")["me"]["email"] is None
+
+
+def test_me_exige_la_declaration(ident):
+    ident["manifest"] = MANIFEST
+    e = refus(call, action="me")
+    assert (e.status, e.code) == (403, "identity_not_declared")
+
+
+def test_me_n_est_ni_un_geste_ni_une_lecture_de_lot(ident):
+    assert refus(consent, action="me").code == "consent_not_needed"
+    out = call(action="batch", reads=[{"id": "a", "action": "me"}])
+    assert out["results"][0]["code"] == "batch_reads_only"
+
+
+def test_me_se_lit_en_view(ident, monkeypatch):
+    """View lit l'app, donc qui il est : `me` n'est pas un geste."""
+    lire = ownership.can_access
+    monkeypatch.setattr(ownership, "can_access", lambda sub, rtype, rid, want="read": (
+        False if (rtype == "app" and want == "write") else lire(sub, rtype, rid, want)))
+    assert call(action="me")["me"]["id"] == LECTEUR
+
+
+def test_me_dit_le_role_essaye(ident):
+    ident["manifest"] = {**MANIFEST, "me": True, "roles": {"vendeur": {}},
+                         "default_role": "vendeur"}
+    assert call(action="me", as_role="vendeur")["me"]["role"] == "vendeur"

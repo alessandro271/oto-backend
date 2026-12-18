@@ -681,6 +681,17 @@ def test_patch_sans_lire_ce_que_l_app_declare_est_refuse(seams, monkeypatch):
     assert (e.status, e.code) == (403, "would_break_app") and seams["update"] == []
 
 
+def test_forme_me_range_seulement_quand_vrai():
+    clean, problems = M.forme({"me": True})
+    assert problems == [] and clean["me"] is True
+    clean, problems = M.forme({"me": False})
+    assert problems == [] and "me" not in clean
+    clean, _ = M.forme({})
+    assert "me" not in clean
+    _, problems = M.forme({"me": "yes"})
+    assert problems == ["`me` must be true or false."]
+
+
 def test_forme_set_texte_libre():
     clean, problems = M.forme({"tables": {"c": {"table": "7", "set": {"email": "text", "etat": ["a"]}}}})
     assert problems == []
@@ -775,6 +786,8 @@ def test_le_manifeste_resolu_par_l_auteur_est_celui_ecrit(editeur):
     {**SANS, "agents": {"a": 9}},
     # Le dépôt de fichiers ouvert.
     {**SANS, "files": True},
+    # L'identité du lecteur ouverte à l'app (`oto.me()`).
+    {**SANS, "me": True},
 ])
 def test_un_editeur_sans_les_tableaux_ne_change_pas_ce_que_l_app_declare(editeur, manifest):
     e = _refus(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=manifest)))

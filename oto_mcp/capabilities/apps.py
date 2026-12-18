@@ -374,12 +374,12 @@ def _problemes(sub: str, org_id: Optional[int], raw: Optional[dict]) -> tuple[di
 
 
 # Ce qui, dans un manifeste normalisé, OUVRE quelque chose à ses lecteurs : les tableaux
-# (numéro, champs, `set`, `add`), les agents, le dépôt de fichiers (`files`) — et, dès
-# qu'une app déclare des rôles,
+# (numéro, champs, `set`, `add`), les agents, le dépôt de fichiers (`files`), l'identité
+# du lecteur (`me`) — et, dès qu'une app déclare des rôles,
 # leur définition, leur ordre et le rôle par défaut (`apps_roles.py`) : élargir un rôle
 # ouvre à ceux qui le tiennent ce que l'auteur n'a pas choisi de leur montrer. Une clé
 # que le manifeste ne porte pas se compare comme absente des deux côtés.
-_CE_QUI_OUVRE = ("tables", "agents", "files", "roles", "role_order", "default_role")
+_CE_QUI_OUVRE = ("tables", "agents", "files", "me", "roles", "role_order", "default_role")
 
 
 def _ouvre(clean: dict) -> dict:
@@ -1653,6 +1653,7 @@ def description_app(liens: bool) -> str:
             "download(fileId) (opens the viewer's own file) / "
             "runAgent(agent, {input, files: [ids]}) → {jobId} — the run gets each file's "
             "text and reads it in full with op=read_file / job(jobId) / runs(agent) / "
+            "me() → {id, email, name, role} of the viewer only (manifest `me: true`) / "
             "go(route)"
             + (_PONT_LIENS_EXTERIEURS if liens else ".") + " "
             "A click in the app does NOT approve anything: every set, update, add, upsert, "
