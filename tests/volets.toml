@@ -413,8 +413,11 @@ tests = []
 
 [[volet]]
 nom = "déploiement"
-sources = ["deploy/**", "tests/deploy/**"]
-tests = ["tests/deploy/test_*.py"]
+# `secret_du_runner` : la commande que joue la montée d'une cible pour la clé de son
+# runner (#2269).
+sources = ["deploy/**", "tests/deploy/**", "oto_mcp/secret_du_runner.py",
+           "tests/test_secret_du_runner.py"]
+tests = ["tests/deploy/test_*.py", "tests/test_secret_du_runner.py"]
 
 [[volet]]
 nom = "contrats figés"

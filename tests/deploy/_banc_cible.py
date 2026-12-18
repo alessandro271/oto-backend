@@ -48,6 +48,20 @@ fi''',
     "git": r'''
 if [ "$1" = clone ]; then mkdir -p "${!#}/.git"; echo "$3" > "${!#}/.git/origine"; exit 0; fi
 if [ "$1" = -C ] && [ "$3" = remote ]; then cat "$2/.git/origine"; exit 0; fi
+# L'arbre du RUNNER (#2269) a sa tête à lui (`.git/tete`, absente au clone) : `reset --hard`
+# la pose et apporte le projet et le verrou du runner ; `BANC_RUNNER_FETCH_KO` : son fetch échoue.
+case "${2:-}" in
+  *-runner)
+    if [ "$1" = -C ]; then
+      case "$3" in
+        fetch) [ -n "${BANC_RUNNER_FETCH_KO:-}" ] && { echo "git : fetch du runner en échec" >&2; exit 1; }; exit 0 ;;
+        # le projet du tag tient lieu de celui du runner : le banc au vrai uv
+        # (`test_plancher_python_cible_uv_reel.py`) y installe un projet minimal, hors réseau
+        reset) echo "${!#}" > "$2/.git/tete"; cp "$BANC_TAG/pyproject.toml" "$BANC_TAG/uv.lock" "$2/"; exit 0 ;;
+        rev-parse) [ -f "$2/.git/tete" ] && { cat "$2/.git/tete"; exit 0; }; exit 128 ;;
+      esac
+    fi ;;
+esac
 # `BANC_GIT_FETCH_KO` : le fetch de l'installation échoue (réseau, dépôt).
 if [ "$1" = fetch ] && [ -n "${BANC_GIT_FETCH_KO:-}" ]; then echo "git : fetch en échec" >&2; exit 1; fi
 # `BANC_GIT_TETES` : chaque arbre a sa tête (`.git/tete`), que `reset --hard <réf>` déplace
@@ -102,6 +116,13 @@ esac''',
     # lui-même, et la migration, sont jugés à part, sur le script.
     "systemd-run": r'''
 case " $* " in
+  # Le secret de machine du runner (#2269) : la commande l'écrit dans le fichier qu'on lui
+  # nomme (0600) ; `BANC_RUNNER_SECRET_KO` : elle refuse.
+  *" runner secret "*)
+    [ -n "${BANC_RUNNER_SECRET_KO:-}" ] && { echo "runner secret : REFUS — base injoignable" >&2; exit 1; }
+    prec=""; for a in "$@"; do [ "$prec" = --fichier ] && fichier=$a; prec=$a; done
+    (umask 077; echo "OTO_WORKER_SECRET=otow_${BANC_RUNNER_SECRET:-banc}" > "$fichier")
+    exit 0 ;;
   *" --script deploy/cible/migrations_a_jour.py --retour "*)
     [ -n "${BANC_RETOUR_DIT:-}" ] && echo "$BANC_RETOUR_DIT" >&2
     exit "${BANC_RETOUR_CODE:-0}" ;;
@@ -110,7 +131,13 @@ case " $* " in
     exit "${BANC_MIGRATIONS_CODE:-0}" ;;
 esac
 exit 0''',
-    "journalctl": "exit 0",
+    # Le runner (#2269) s'arme : sa ligne de démarrage est au journal, sauf
+    # `BANC_RUNNER_MUET` (un runner qui ne s'arme jamais).
+    "journalctl": r'''
+case " $* " in
+  *"-runner.service "*) [ -z "${BANC_RUNNER_MUET:-}" ] && echo "worker de recettes armé — file du banc" ;;
+esac
+exit 0''',
     "sleep": "exit 0",
     "python3": r'''
 if [ "${2:-}" = variables ]; then
