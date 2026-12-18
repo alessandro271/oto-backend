@@ -157,6 +157,14 @@ def forme(raw: Any) -> tuple[dict, list[str]]:
         "agents": agents,
         "files": raw.get("files") is True,
     }
+    # `me: true` : l'app lit QUI l'ouvre (`oto.me()` — l'identifiant, l'adresse vérifiée,
+    # le nom et le rôle d'app du lecteur, lui seul). Rangé seulement quand il est vrai :
+    # un manifeste sans lui garde sa forme.
+    if raw.get("me") is not None:
+        if not isinstance(raw["me"], bool):
+            problems.append("`me` must be true or false.")
+        elif raw["me"]:
+            clean["me"] = True
     # Le mode strict des sections (`apps_sections.strict`) : seul un `false` explicite
     # l'éteint ; absent, il suit les rôles.
     if raw.get("strict_sections") is not None:

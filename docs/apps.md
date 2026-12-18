@@ -11,6 +11,7 @@ qui lance un agent. Capacité `me.app` : outil MCP `oto_apps`, REST `POST /api/m
   peut poser sur un champ (`set` : la liste de ses valeurs, `"text"` pour un texte
   libre — email, téléphone, poste…, ou un type : `"number"`, `"boolean"`, `"date"`), les colonnes qu'un formulaire peut remplir (`add`),
   la suppression d'une ligne montrée (`remove: true`),
+  `me: true` pour lire qui l'ouvre (`oto.me()`),
   les agents qu'elle lit — ou lance, avec `run: true` (et `input: true` pour leur
   passer un texte) —, `files: true` pour déposer des fichiers dans l'app.
 - **Du HTML**, exécuté par le front dans un cadre isolé (origine opaque, sans réseau,
@@ -446,8 +447,16 @@ qui contient le champ du périmètre, ou aucune.
 Une app ouverte ne parle qu'à `POST /api/me/apps/{app_id}/call` (face REST seule, pas
 d'outil MCP : un agent n'est jamais le lecteur d'une app). **Actions servies :**
 `read_rows`, `read_aggregate` (lire), `write_cell`, `update_row`, `add_row`, `upsert_row`,
-`remove_row`, `start_agent`, `upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result` —
-et `batch`, un lot de lectures (plus bas).
+`remove_row`, `start_agent`, `upload_file` (gestes, avec consentement), `list_files`, `agent_runs`, `run_result`,
+`me` — et `batch`, un lot de lectures (plus bas).
+
+- **`me` : qui ouvre l'app** (`oto.me()`), pour une app qui le DÉCLARE (`me: true` au
+  manifeste, rangé seulement quand il est vrai ; 403 `identity_not_declared` sinon) :
+  `{id, email, name, role}` du LECTEUR LUI-MÊME — son identifiant, son adresse VÉRIFIÉE
+  (celle que `$email` compare ; null sans le claim), son nom, son rôle d'app (celui
+  qu'essaie un éditeur par `as_role` ; null pour qui modifie l'app ou une app sans
+  rôle). Jamais un autre utilisateur, rien d'écrit ; une lecture sans consentement,
+  hors d'un lot. L'app n'en tire aucun droit : le serveur juge chaque appel au lecteur.
 
 - **Droits d'une app = droits de son auteur ∩ droits de son lecteur.** L'auteur est
   `updated_by` ; il est jugé par l'ownership SEUL (numéro du tableau), jamais par sa

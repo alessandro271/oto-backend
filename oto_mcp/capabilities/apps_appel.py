@@ -9,7 +9,8 @@ déclarée (`write_cell`), plusieurs valeurs typées d'une ligne montrée (`upda
 ajouter une ligne (`add_row`), ajouter ou modifier la ligne d'une clé métier
 (`upsert_row`, tableau à clé, champs dans `add` ET `set`), supprimer une ligne montrée
 (`remove_row`, tableau déclaré `remove: true`), lancer un agent
-(`start_agent`), suivre ses runs (`agent_runs`, `run_result`). Et un LOT de lectures
+(`start_agent`), suivre ses runs (`agent_runs`, `run_result`), dire qui l'ouvre (`me`,
+manifeste `me: true` : le lecteur lui-même). Et un LOT de lectures
 (`batch`, au plus `MAX_LECTURES_PAR_LOT`) : l'écran d'une app s'ouvre sur huit à quinze
 lectures, qui prenaient chacune une place des routes lourdes (8 en cours pour tout le
 processus) et rejouaient chacune l'authentification, l'app, son partage et ses tableaux.
@@ -192,7 +193,7 @@ READ_TIMEOUT = "read_timeout"
 
 Action = Literal["read_rows", "read_aggregate", "write_cell", "update_row", "add_row",
                  "upsert_row", "remove_row", "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
-                 "file_url", "batch"]
+                 "file_url", "batch", "me"]
 
 
 class AppCallInput(BaseModel):
@@ -283,6 +284,17 @@ class AppFile(BaseModel):
     created_at: Optional[Any] = None
 
 
+class AppViewer(BaseModel):
+    """Qui ouvre l'app (`me`, manifeste `me: true`) : le lecteur LUI-MÊME, jamais un
+    autre. `email` : son adresse VÉRIFIÉE (celle que `$email` compare), sinon null.
+    `role` : son rôle d'app (celui qu'un éditeur essaie par `as_role`), null pour qui
+    modifie l'app ou une app sans rôle — son libellé et ses sections : `oto.access()`."""
+    id: str
+    email: Optional[str] = None
+    name: Optional[str] = None
+    role: Optional[str] = None
+
+
 class AppCallOut(BaseModel):
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
@@ -311,6 +323,8 @@ class AppCallOut(BaseModel):
     expires_in: Optional[int] = None
     # batch : une réponse par lecture, dans l'ordre du lot.
     results: Optional[list[AppBatchResult]] = None
+    # me : le LECTEUR, lui seul (`AppViewer`).
+    me: Optional[AppViewer] = None
 
 
 class AppGestureSummary(BaseModel):
@@ -1759,6 +1773,21 @@ def _droit_du_run(sub: str, ns: str) -> Optional[str]:
     return "read" if d else None
 
 
+def _lecteur(ctx: ResolvedCtx, app: dict) -> dict:
+    """`me` : le lecteur, à une app qui le DÉCLARE (`me: true`) — son identifiant, son
+    adresse vérifiée (la même que `$email`, null sans le claim), son nom et son rôle
+    d'app. Rien d'un autre, rien d'écrit ; une lecture, sans consentement, ni dans un
+    lot. Le rôle est celui que `_au_role` a résolu : sous `as_role`, celui qu'essaie
+    l'éditeur."""
+    if app["manifest"].get("me") is not True:
+        raise _refus(403, "identity_not_declared",
+                     "This app doesn't declare `me: true`: it can't read who opens it.")
+    nom = (db.get_user(ctx.sub) or {}).get("name")
+    return {"id": str(ctx.sub), "email": _email_verifie(ctx.sub),
+            "name": nom.strip() if isinstance(nom, str) and nom.strip() else None,
+            "role": app.get("app_role")}
+
+
 def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
     o = inp.options or {}
 
@@ -1783,6 +1812,9 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
             raise _refus(403, "consent_invalid",
                          "This consent is used, expired, or for another gesture: ask again.")
         return faire(consent_id)
+
+    if inp.action == "me":
+        return {"me": _lecteur(ctx, app)}
 
     if inp.action == "list_files":
         # Les SIENS : un fichier déposé n'est lisible que par qui l'a déposé.
