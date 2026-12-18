@@ -110,10 +110,14 @@ def _saut(c: str) -> bool:
 
 def _invisible(c: str) -> bool:
     """Caractère de format invisible (catégorie Cf : espaces sans chasse, marques et
-    contrôles de direction, U+FEFF, U+2060…) hors `_FORMAT_GARDES`, et tout le bloc
-    des étiquettes (U+E0000–U+E007F)."""
+    contrôles de direction, U+FEFF, U+2060…) hors `_FORMAT_GARDES`, les sélecteurs de
+    variante autres que texte / emoji (U+FE00–U+FE0D : catégorie Mn, sans rendu propre),
+    et tout le plan 14 des ignorables (U+E0000–U+E0FFF : étiquettes, sélecteurs de
+    variante supplémentaires, réservés)."""
+    o = ord(c)
     return ((unicodedata.category(c) == "Cf" and c not in _FORMAT_GARDES)
-            or 0xE0000 <= ord(c) <= 0xE007F)
+            or 0xFE00 <= o <= 0xFE0D
+            or 0xE0000 <= o <= 0xE0FFF)
 
 
 def tient_sur_une_ligne(texte: str) -> bool:
