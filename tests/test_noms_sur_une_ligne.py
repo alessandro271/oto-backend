@@ -174,6 +174,29 @@ def test_les_selecteurs_texte_et_emoji_restent_admis(seams, nom):
     assert texte_tiers.une_ligne(nom) == nom
 
 
+#: Les familles d'ignorables (`texte_tiers.IGNORABLES`) hors catégorie Cf.
+IGNORABLES_HORS_CF = {
+    "liant graphémique": [0x034F],
+    "sélecteurs de variante mongols": [0x180B, 0x180C, 0x180D, 0x180F],
+    "voyelles inhérentes khmères": [0x17B4, 0x17B5],
+    "remplisseurs hangul": [0x115F, 0x1160, 0x3164, 0xFFA0],
+    "plan 14": [0xE0000, 0xE0080, 0xE0FFF],
+}
+
+
+@pytest.mark.parametrize("code", [c for cs in IGNORABLES_HORS_CF.values() for c in cs],
+                         ids=lambda c: f"U+{c:04X}")
+def test_un_ignorable_est_refuse_nomme_et_retire(seams, code):
+    nom = f"Projet{chr(code)}B"
+    assert not texte_tiers.tient_sur_une_ligne(nom)
+    assert texte_tiers.une_ligne(nom) == "ProjetB"
+    with pytest.raises(AuthzDenied) as e:
+        P._project(CTX, P.ProjectInput(op="create", name=nom))
+    assert (e.value.status, e.value.code) == (400, "name_not_single_line")
+    assert f"U+{code:04X}" in e.value.message
+    assert seams["create"] == []
+
+
 def test_les_blancs_autour_restent_rognes(seams):
     """Un saut de ligne EN BORD est un blanc autour, rogné comme avant : le nom posé
     tient sur une ligne."""
