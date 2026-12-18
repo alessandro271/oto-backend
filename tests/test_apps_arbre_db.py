@@ -140,14 +140,22 @@ def test_poser_retirer_deplacer(app_id):
     assert [f["path"] for f in out["files"]][3] == "tabs/g2-reviews.js"
     out = _app(app_id, op="delete_source", path="tabs/g2-reviews.js")
     assert _app(app_id, op="get")["app"]["html"] == HTML
-    moitie = "y" * (A.MAX_HTML // 2 - len(HTML))
-    _app(app_id, op="put_source", path="pad1.js", content=moitie)
-    _app(app_id, op="put_source", path="pad2.js", content=moitie)
+    # Le plafond de l'app porte sur le HTML ASSEMBLÉ : des fichiers chacun sous
+    # `MAX_FICHIER` le remplissent jusqu'à `MAX_HTML` pile, un caractère de plus est refusé.
+    reste, pads = A.MAX_HTML - len(HTML), []
+    while reste:
+        taille = min(reste, A.apps_arbre.MAX_FICHIER)
+        pads.append(f"pad{len(pads) + 1}.js")
+        _app(app_id, op="put_source", path=pads[-1], content="y" * taille)
+        reste -= taille
+    assert len(pads) > 1
+    assert len(_app(app_id, op="get")["app"]["html"]) == A.MAX_HTML
     with pytest.raises(AuthzDenied) as e:
-        _app(app_id, op="put_source", path="pad3.js", content=moitie)
+        _app(app_id, op="put_source", path="trop.js", content="y")
     assert e.value.code == "html_too_large"
-    _app(app_id, op="delete_source", path="pad1.js")
-    _app(app_id, op="delete_source", path="pad2.js")
+    for pad in pads:
+        _app(app_id, op="delete_source", path=pad)
+    assert _app(app_id, op="get")["app"]["html"] == HTML
     for kw, code in (({"op": "put_source", "path": "../x.js", "content": "x"}, "invalid_path"),
                      ({"op": "put_source", "path": "big.js",
                        "content": "x" * (A.apps_arbre.MAX_FICHIER + 1)}, "file_too_large"),
