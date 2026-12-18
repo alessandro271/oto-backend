@@ -809,6 +809,39 @@ Seule la valeur ÉCRITE se juge : un projet déjà hors borne reste lisible, et 
 tant qu'on ne repasse pas le champ fautif. Les noms posés par le serveur (« Découverte »,
 « Knowledge base ») sont des constantes courtes, hors de ce chemin.
 
+**Un nom tient sur une ligne (2026-12-18).** Un nom se lit aussi dans le contexte servi
+à chaque session (« Recent projects », les en-têtes des README, le texte « reprendre dans
+Claude ») : sur plusieurs lignes, il y ajoutait des lignes de mise en forme. Deux moitiés :
+
+- **à l'écriture**, un nom de projet (`create`, `update`, `copy`), d'org (création
+  libre-service, création par l'opérateur, `update`) ou d'équipe (`create`, `update`) qui
+  porte un saut de ligne, une tabulation, un autre caractère de contrôle, un séparateur
+  Unicode (U+2028, U+2029), un caractère de format invisible (catégorie Cf : U+200B,
+  U+200E/F, U+061C, U+FEFF, U+2060, contrôles de direction…) ou une étiquette
+  (U+E0000–U+E007F) est refusé : `400 name_not_single_line`, rien n'est modifié ; l'icône
+  d'un projet de même (`icon_not_single_line`). Gardés : le liant des emoji composés
+  (U+200D), les sélecteurs U+FE0E/FE0F, et les trois drapeaux de sous-division de la liste
+  d'emoji recommandée (Angleterre, Écosse, pays de Galles) — des icônes déjà acceptées.
+  Prédicat unique : `texte_tiers.tient_sur_une_ligne`, appelé par les capacités
+  (`_bornes_projet.une_ligne_exigee`) et, pour les orgs et les équipes, par les magasins
+  eux-mêmes. L'org posée à l'inscription prend le nom de l'annuaire mis sur une ligne ;
+- **à la reprise**, parce que la base porte des noms d'avant la règle, tout libellé écrit
+  par le propriétaire d'un objet et repris dans le contexte passe par
+  `texte_tiers.une_ligne` (invisibles retirés, une ligne, 200 caractères, lien Markdown lu
+  `texte (adresse)`, accent grave en apostrophe, `<` de balise en `‹`, marqueur de titre,
+  de citation ou de puce en tête retiré) et, dans les lignes du contexte, `texte_tiers.cite`
+  (entre guillemets droits) : noms d'org et d'équipe (lignes du contexte, en-têtes des
+  README, `{{org}}`, `{{équipe}}`, rappel de contexte), libellé et compte d'un connecteur
+  personnalisé, titre d'un projet publié, texte « reprendre dans Claude ». Les noms des
+  projets récents (ligne « Recent projects (names) » et `{{projets_récents}}`) partent dans
+  le bloc de `texte_tiers.noms_de_projets` : la clôture de `texte_tiers.cloture`, qui dit
+  que ce sont des noms choisis par leurs propriétaires, à lire comme des libellés. Les
+  titres et descriptions des procédures d'équipe et personnelles de l'index servi dans la
+  description d'`oto_procedure` passent par `une_ligne` (description non bornée).
+
+Un projet, une org ou une équipe dont le nom en base est hors d'une ligne reste lisible et
+modifiable ; le renommer demande un nom sur une ligne.
+
 ## Dossier d'affichage d'un projet — `folder` (2026-10-16)
 
 **Le besoin.** Une org de conseil tient un projet par client ; à quinze projets, la

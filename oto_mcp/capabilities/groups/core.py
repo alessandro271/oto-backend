@@ -14,6 +14,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 from ... import access, group_store, org_store, session_org
+from .._bornes_projet import une_ligne_exigee
 from .._authz import GROUP_ADMIN_OF, GROUP_MEMBER_OF, ORG_ADMIN_OF, ORG_MEMBER_OF, SUB_ONLY
 from .._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from ..orgs.core import refuser_maison_sous_verrou
@@ -300,6 +301,7 @@ def _create_group(ctx: ResolvedCtx, inp: CreateGroupInput) -> dict:
     if not org_store.get_org(inp.org_id):
         raise AuthzDenied(404, "unknown_org", f"Org #{inp.org_id} inconnue.")
     name = inp.name.strip()
+    une_ligne_exigee("name", name)
     # Collision de nom (l'index UNIQUE (org_id, name) la rejetterait aussi, mais on
     # lève une erreur actionnable plutôt qu'une IntegrityError opaque).
     if any(g["name"].lower() == name.lower() for g in group_store.list_groups(inp.org_id)):
@@ -430,6 +432,7 @@ def _update_group(ctx: ResolvedCtx, inp: UpdateGroupInput) -> dict:
     # lui-même : se renommer en son propre nom n'est pas un conflit.
     if inp.name is not None:
         name = inp.name.strip()
+        une_ligne_exigee("name", name)
         grp = group_store.get_group(inp.group_id)
         if grp and any(g["name"].lower() == name.lower() and g["id"] != inp.group_id
                        for g in group_store.list_groups(grp["org_id"])):
@@ -444,12 +447,18 @@ def _delete_group(ctx: ResolvedCtx, inp: GroupIdInput) -> dict:
     return {"ok": True, "group_id": inp.group_id, "deleted": deleted}
 
 
+_REFUS_NOM_HORS_LIGNE = DeclaredError(
+    400, "name_not_single_line",
+    "`name` ne tient pas sur une ligne (saut de ligne, tabulation, caractère de contrôle "
+    "ou invisible) — rien n'a été modifié")
+
 CAPABILITIES += [
     Capability(
         key="group.create", handler=_create_group, Input=CreateGroupInput,
         authz=ORG_ADMIN_OF("org_id"), Output=GroupCreated,
         errors=(DeclaredError(409, "group_exists",
-                              "un groupe de ce nom existe déjà dans l'org (casse ignorée)"),),
+                              "un groupe de ce nom existe déjà dans l'org (casse ignorée)"),
+                _REFUS_NOM_HORS_LIGNE),
         description=("Create a group (department/team) inside an org you administer. "
                      "You become its team lead (group_admin)."),
         rest=RestBinding("POST", "/api/orgs/{id}/groups", _OID),
@@ -506,7 +515,8 @@ CAPABILITIES += [
         key="group.update", handler=_update_group, Input=UpdateGroupInput,
         authz=GROUP_ADMIN_OF("group_id"), Output=GroupUpdated,
         errors=(DeclaredError(409, "group_exists",
-                              "le nouveau nom est déjà pris dans l'org (casse ignorée)"),),
+                              "le nouveau nom est déjà pris dans l'org (casse ignorée)"),
+                _REFUS_NOM_HORS_LIGNE),
         description="Rename / re-describe a group you lead.",
         rest=RestBinding("PATCH", "/api/groups/{id}", _GID),
     ),

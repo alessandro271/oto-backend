@@ -119,7 +119,7 @@ def test_le_contexte_de_l_agent_nomme_les_connecteurs_personnalises(org_paie):
            "custom_connectors": [{"label": "Acme Payroll", "account": "paie"}],
            "projects": [], "runs": []}
     texte = instructions._format_context(ctx)
-    assert '- Custom connector: Acme Payroll — `api(op="list", _account="paie")`' \
+    assert '- Custom connector: "Acme Payroll" — `api(op="list", _account="paie")`' \
         in texte
 
 
@@ -142,11 +142,12 @@ def test_le_roster_des_instances_porte_la_carte_du_connecteur(monkeypatch):
 
 def test_la_ligne_de_contexte_d_un_connecteur_d_org_ne_change_pas():
     """Figé : la ligne d'un connecteur de l'ORG reste mot pour mot celle d'avant la clé
-    perso ; seule une clé perso de l'appelant porte la mention."""
+    perso ; seule une clé perso de l'appelant porte la mention. Le libellé est cité
+    (`texte_tiers.cite`) : écrit par qui a posé le connecteur, il entre sur une ligne."""
     from oto_mcp.connectors.api_operations import context_line
     org = {"label": "Acme Payroll", "account": "paie", "scope": "org"}
     assert context_line(org) == \
-        '- Custom connector: Acme Payroll — `api(op="list", _account="paie")`'
+        '- Custom connector: "Acme Payroll" — `api(op="list", _account="paie")`'
     assert context_line({**org, "scope": "member"}) == (
-        "- Custom connector (your personal key, used before the org's): Acme Payroll"
+        "- Custom connector (your personal key, used before the org's): \"Acme Payroll\""
         ' — `api(op="list", _account="paie")`')

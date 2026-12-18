@@ -31,6 +31,7 @@ from ._dossier import FOLDER_MAX, dossier_valide
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .registry import CAPABILITIES
 from ..journal_erreurs import type_de
+from ..texte_tiers import cite
 
 logger = logging.getLogger(__name__)
 
@@ -227,10 +228,11 @@ def _handoff_md(row: dict) -> str:
     SÉCURITÉ — n'embarque PAS le `brief_md` : un projet partagé/modèle peut porter un
     brief à contenu hostile (injection de prompt) qui, collé dans Claude, s'exécuterait
     comme une consigne. Le blob ne porte que l'instruction de CHARGEMENT (id + nom) ;
-    l'agent lit le brief via `oto_project(op=get)` — donnée d'outil, pas texte pré-collé."""
+    l'agent lit le brief via `oto_project(op=get)` — donnée d'outil, pas texte pré-collé.
+    Le nom y est cité sur une ligne (`texte_tiers.cite`), comme dans le contexte servi."""
     pid, name = row["id"], row.get("name") or f"#{row['id']}"
     return (
-        f"Charge le projet Oto #{pid} « {name} » : appelle `oto_project(op=get, "
+        f"Charge le projet Oto #{pid} {cite(name)} : appelle `oto_project(op=get, "
         f"project_id={pid})` pour son brief, ses pages et ses entités liées, puis "
         f"passe `project={pid}` sur CHAQUE appel de travail fait pour ce projet "
         f"(ses connecteurs préconfigurés, ses slots et ses tableaux en découlent — "
@@ -2048,6 +2050,14 @@ CAPABILITIES += [
                 DeclaredError(400, "name_empty",
                               "op=update avec un `name` fait seulement d'espaces — "
                               "rien n'a été modifié"),
+                DeclaredError(400, "name_not_single_line",
+                              "op=create, update ou copy avec un `name` qui ne tient pas "
+                              "sur une ligne (saut de ligne, tabulation, caractère de "
+                              "contrôle ou invisible) — rien n'a été modifié"),
+                DeclaredError(400, "icon_not_single_line",
+                              "op=create ou update avec une `icon` qui porte un saut de "
+                              "ligne, un caractère de contrôle ou invisible — rien n'a "
+                              "été modifié"),
                 DeclaredError(400, "icon_too_long",
                               f"op=create ou update avec une `icon` de plus de "
                               f"{ICON_MAX} points de code — un emoji ou un nom d'icône court ; "

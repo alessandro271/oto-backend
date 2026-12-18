@@ -228,7 +228,7 @@ def _par_nom(sub: str, org: int, nom: str):
 
 def _ligne(scope: str = "") -> str:
     whose = " (your personal key, used before the org's)" if scope == "member" else ""
-    return f'- Custom connector{whose}: {COMPTE} — `api(op="list", _account="{COMPTE}")`'
+    return f'- Custom connector{whose}: "{COMPTE}" — `api(op="list", _account="{COMPTE}")`'
 
 
 _SECRETS = ("CLE-DE-A", "CLE-ORG", "token")

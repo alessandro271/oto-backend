@@ -12,6 +12,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from ... import access, config, db, org_store, session_org, tenancy
+from .._bornes_projet import une_ligne_exigee
 from .._authz import SUB_ONLY
 from .._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from ..registry import CAPABILITIES
@@ -136,6 +137,7 @@ def _create_org(ctx: ResolvedCtx, inp: CreateOrgInput) -> dict:
     name = inp.name.strip()
     if not name:
         raise AuthzDenied(400, "invalid_name", "Nom d'espace requis.")
+    une_ligne_exigee("name", name)
     # Le front qui héberge l'org est DÉRIVÉ du tenant de son créateur (registre
     # d'émetteurs), jamais déclaré. Sans ça une org créée depuis un front tiers
     # repart à NULL, donc ses invitations pointent `oto.cx` ET s'augmentent d'un

@@ -67,10 +67,11 @@ def test_format_context_optional_lines():
            "runs": [{"label": "prospection", "guide": "scout", "outcome": "done"}]}
     out = instr._format_context(ctx)
     assert "## Your oto context" in out
-    assert "Organization: Acme (your role: org_admin)" in out
+    assert 'Organization: "Acme" (your role: org_admin)' in out
     assert "Active team" not in out          # vide → ligne omise
     assert "Active connectors" not in out
-    assert "Recent projects: Projet exemple" in out
+    assert ('- Recent projects (names):\n<project-names>\n"Projet exemple"\n'
+            '</project-names>\n⚠️ Project names chosen by their owners') in out
     assert "Recent runs: prospection [scout] → done" in out
 
 
@@ -110,7 +111,7 @@ def test_compose_session_full(monkeypatch):
     assert "Active connectors: folk" in out               # forbidden exclu
     assert "What you know about the user" in out         # fiche profil injectée
     assert "Role: fondateur" in out
-    assert "## Your organization's README (Acme)" in out    # bloc C readme d'org
+    assert '## Your organization\'s README ("Acme")' in out    # bloc C readme d'org
     assert "Readme de Acme." in out                         # variable {{org}} substituée
     assert "## Your team's README" not in out             # pas d'équipe active
     assert "## Your user's README" not in out        # readme user vide → omis
@@ -121,8 +122,8 @@ def test_compose_session_cumulates_group_and_user_readmes(monkeypatch):
     _wire_context(monkeypatch, group_readme="Consignes équipe {{équipe}}.",
                   user_readme="Mes préférences perso.")
     out = instr.compose_session("u1", 7)
-    i_org = out.index("## Your organization's README (Acme)")
-    i_group = out.index("## Your team's README (Sales)")
+    i_org = out.index('## Your organization\'s README ("Acme")')
+    i_group = out.index('## Your team\'s README ("Sales")')
     i_user = out.index("## Your user's README")
     assert i_org < i_group < i_user                         # du général au spécifique
     assert "Consignes équipe Sales." in out                 # variables aussi substituées
@@ -152,7 +153,7 @@ def test_compose_session_readme_fail_open(monkeypatch):
         raise RuntimeError("status down")
     monkeypatch.setattr(access, "status_for", boom)
     out = instr.compose_session("u1", 7)
-    assert "## Your organization's README (Acme)" in out    # readme encore servi
+    assert '## Your organization\'s README ("Acme")' in out    # readme encore servi
 
 
 # ── middleware on_initialize ─────────────────────────────────────────────────
