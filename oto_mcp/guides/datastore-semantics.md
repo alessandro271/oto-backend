@@ -417,6 +417,14 @@ the SAME object as `data_set_schema` — same keys, same closed vocabulary, same
 validation, business key and top-level setting included. The table is born with it; if the schema
 is refused, the table is NOT created (nothing to clean up, the same name stays free).
 
+The same call decides **who owns** the table and **where it goes**: `owner={"type": "org",
+"id": N}` (or `"group"`) makes it the org's (team's) table instead of a private one, and
+`project_id=P` links it to the project — no `oto_resource op=transfer`, no `oto_project
+op=link` afterwards. For many tables at once, pass `datastores=[{"datastore": …, "schema":
+{…}}, …]` (up to 200) with the same `owner` and `project_id`: one call, one result per
+table; a result with `ok: false` AND an `ns_id` was created but not linked — it exists,
+do not recreate it.
+
 `oto_import` itself declares the new columns of a file (CSV headers, NDJSON keys).
 
 ## 4 sexies ter. The declared format is a contract — no more settings

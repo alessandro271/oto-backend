@@ -1134,10 +1134,13 @@ défaut, sans quoi il sortirait à chaque création et ne serait plus lu.
 
 Le propriétaire se décide **à la création** — c'est le geste normal, et le seul qui
 n'exige rien d'autre. Il se change ensuite par TRANSFERT (`oto_resource op=transfer`,
-réservé au propriétaire ou à un admin). ⚠️ Cette ligne disait « ne se change pas après
-coup » : c'était faux, et l'avertissement servi le répétait — sur la face agent, où
-`owner` n'existe pas, le transfert est même le SEUL geste disponible, et c'est donc lui
-que le message y nomme désormais (08/09/2026).
+réservé au propriétaire ou à un admin, et à une session de connexion : un jeton `oto_`
+ne transfère pas). ⚠️ Cette ligne disait « ne se change pas après coup » : c'était
+faux. La face agent n'avait pas `owner` jusqu'au 17/12/2026 ; elle le prend désormais
+(`data_create_datastore(owner=…, project_id=…, datastores=[…])`, même garde que cette
+route), et l'avertissement de la face agent nomme ce geste en premier, le transfert ne
+restant que pour le tableau déjà créé (`docs/datastore.md` §« Créer au nom d'un
+propriétaire »).
 
 Côté oto-core : `DatastoreClient.create_datastore(datastore, owner=None)` (v1.115.0 —
 avant, la lib ne permettait pas de créer un tableau d'org).

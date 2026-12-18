@@ -9,6 +9,9 @@ migration de plomberie ; le dashboard ne doit rien voir.
 `mcp=None` sur les cinq, opt-out explicite : les tools `data_*` existent déjà et ne
 bougent pas (ce lot ne migre que la face REST). Le jour où une divergence apparaît
 entre les deux faces, c'est une ligne `mcp=` ici, pas une seconde implémentation.
+La création en est une, assumée : la face agent prend en plus `project_id` et un lot
+(`creation.py`) ; ce qu'elles partagent — la garde d'`owner` — vit UNE fois,
+`common.proprietaire_demande`.
 
 Autz `SUB_ONLY` au seuil ; le vrai gate reste **dans le handler**, où il était :
 - lecture/écriture d'un tableau → résolue par le store (org active + ownership), un
@@ -34,14 +37,15 @@ from ...datastore import identite
 from ...datastore.identite import Adresse
 from ...datastore.outils import adresse_servie
 
-from ... import db, roles
+from ... import db
 from ...auth import token_scopes
 from ...datastore import colonnes_non_declarees
 from ...datastore.core import DatastoreExists, DatastoreForbidden, DatastoreNotFound, make_store
 from ...datastore.errors import SchemaDefinitionError
 from .._authz import SUB_ONLY
 from .._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .common import EntreeDatastore, HORODATAGE, govern_ns, ns_not_found
+from .common import (EntreeDatastore, HORODATAGE, govern_ns, ns_not_found,
+                     proprietaire_demande)
 from ..registry import CAPABILITIES
 
 
@@ -251,27 +255,9 @@ def _create_datastore(ctx: ResolvedCtx, inp: CreateDatastoreInput) -> dict:
     # surtout privait le store de la seule chose que la ROUTE sache : l'appelant
     # a-t-il NOMMÉ un propriétaire ? C'est ce fait-là qui décide de l'avertissement,
     # pas la valeur du propriétaire.
-    owner = inp.owner or {}
-    owner_type = ((owner.get("type") or "").strip() or None)
-    owner_id = ctx.sub
-    if owner_type == "org":
-        try:
-            org_id = int(owner.get("id"))
-        except (TypeError, ValueError):
-            raise AuthzDenied(400, "invalid_owner_id")
-        if not roles.is_org_member(ctx.sub, org_id):
-            raise AuthzDenied(403, "not_org_member")
-        owner_id = str(org_id)
-    elif owner_type == "group":
-        try:
-            group_id = int(owner.get("id"))
-        except (TypeError, ValueError):
-            raise AuthzDenied(400, "invalid_owner_id")
-        if not roles.can_read_group(ctx.sub, group_id):
-            raise AuthzDenied(403, "not_group_member")
-        owner_id = str(group_id)
-    elif owner_type is not None and owner_type != "user":
-        raise AuthzDenied(400, "invalid_owner_type")
+    # La garde d'appartenance vit dans `common.proprietaire_demande`, partagée avec la
+    # face agent (`data_create_datastore(owner=…)`) : mêmes codes, une seule règle.
+    owner_type, owner_id = proprietaire_demande(ctx.sub, inp.owner)
     try:
         # Le propriétaire, son identifiant, `is_personal` et l'`avertissement` sont
         # posés par le STORE et relayés tels quels — c'est ce qui interdit aux deux
@@ -395,7 +381,8 @@ CAPABILITIES += [
                      "il décide sous quelle org on lit et écrit, jamais à qui appartient "
                      "ce qu'on crée — seul `owner` le fait à la création. Ensuite, le "
                      "propriétaire se change par TRANSFERT (`oto_resource op=transfer`, "
-                     "`POST /api/resources`, réservé au propriétaire ou à un admin). "
+                     "`POST /api/resources`, réservé au propriétaire ou à un admin, "
+                     "en session de connexion — un jeton ne transfère pas). "
                      "Créé sous cet en-tête sans `owner`, le tableau naît personnel "
                      "et tout continue de fonctionner pour TOI : c'est au second agent, "
                      "ou au collègue qui ne le trouve pas, que ça se voit. La réponse "

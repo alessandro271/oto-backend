@@ -18,12 +18,19 @@ from . import identite
 from .errors import DatastoreExists, DatastoreForbidden, DatastoreNotFound
 from .outils import _ns_url
 
+#: Le plus grand LOT de tableaux qu'un appel crée (`data_create_datastore(datastores=…)`).
+#: Un lot d'une centaine de tableaux tient en UN appel, avec de la marge ; mesure et
+#: borne d'un appel d'outil (`OTO_BORNE_OUTIL_S`, 120 s) dans `docs/datastore.md`
+#: §« Créer au nom d'un propriétaire ». Ici, au cœur, parce que les deux adaptateurs
+#: le lisent.
+MAX_LOT_DE_CREATION = 200
+
 # Sentinelle du mémo d'org des liens : `None` est une réponse légitime (aucune org
 # à porter), il ne peut donc pas signifier « pas encore calculée ».
 _PAS_CALCULE = object()
 
 
-def _avertissement_de_portee(ns_id: int, owner_type: str, *,
+def _avertissement_de_portee(ns_id: Optional[int], owner_type: str, *,
                              explicite: bool) -> Optional[str]:
     """« Tu as posé un contexte d'org, et le tableau naît quand même personnel. »
 
@@ -39,11 +46,18 @@ def _avertissement_de_portee(ns_id: int, owner_type: str, *,
     compris quand personne n'a rien demandé, et un avertissement qui se déclenche
     toujours ne se lit plus.
 
-    ⚠️ **Le remède dépend de la FACE, parce que les deux faces n'ont pas le même
-    geste.** `owner` est un paramètre de la route REST ; le tool MCP ne l'a pas.
-    Prescrire `owner` à un agent, c'est lui faire dépenser un appel pour un refus —
-    le défaut même que cette phrase répare, retourné. Ce qu'un agent PEUT faire, lui,
-    c'est transférer après coup (`oto_resource op=transfer`).
+    ⚠️ **Le remède nomme d'abord le geste de CRÉATION, sur les deux faces.** La face
+    agent n'avait pas `owner` : son message prescrivait donc le seul geste possible, le
+    transfert après coup — et un tableau d'org coûtait trois appels (créer, transférer,
+    lier au projet). `data_create_datastore` prend désormais `owner` et `project_id` :
+    c'est le chemin à suivre pour les SUIVANTS. Le transfert reste nommé, pour CE
+    tableau-ci qui existe déjà (il demande une session de connexion, pas un jeton).
+
+    La face agent parle anglais (`docs/conventions.md`, « ce que lit un agent hébergé
+    s'écrit en anglais ») ; la face REST garde la phrase que le tableau de bord affiche.
+
+    `ns_id=None` : l'avertissement d'un LOT (`data_create_datastore(datastores=…)`),
+    dit une fois pour tous ses tableaux au lieu de cent fois.
     """
     if explicite or owner_type != "user":
         return None
@@ -55,16 +69,32 @@ def _avertissement_de_portee(ns_id: int, owner_type: str, *,
     # Décisions des 29/09 et 07/10/2026 : le perso se LISTE, pour son seul propriétaire,
     # dans l'org où il a été créé et là seulement — la phrase dit que les autres membres
     # ne le voient pas.
+    if aga.appel_d_agent():
+        seul = ns_id is not None
+        quoi, le = ("Table", "it") if seul else ("Tables", "them")
+        cible = f"'{ns_id}'" if seul else "<each ns_id>"
+        return (f"{quoi} created PERSONAL: only you see {le} — listed for you in "
+                f"organization {demandee}, where you created {le}, and there only; the "
+                f"other members do not see {le}. The org context does not decide the "
+                f"owner — you ask for it. To create tables owned by the organization, "
+                f"pass `owner={{\"type\": \"org\", \"id\": {demandee}}}` to "
+                f"`data_create_datastore` (add `project_id` to link them in the same "
+                f"call). For what is already created: "
+                f"`oto_resource(op='transfer', resource_id={cible}, "
+                f"new_owner_org={demandee})` — a transfer needs a logged-in session, "
+                f"not an API token.")
     tete = (f"Tableau créé PERSONNEL : toi seul le vois — il se liste pour toi dans "
             f"l'organisation {demandee}, où tu l'as créé, et là seulement ; "
             f"les autres membres ne le voient pas. Le contexte d'org ne décide pas du "
             f"propriétaire — il se demande.")
-    if aga.appel_d_agent():
-        return (f"{tete} Pour qu'il appartienne à l'organisation : "
-                f"`oto_resource(op='transfer', resource_id='{ns_id}', "
-                f"new_owner_org={demandee})`.")
     return (f"{tete} Pour qu'il appartienne à l'organisation : "
             f"`owner: {{\"type\": \"org\", \"id\": {demandee}}}` à la création.")
+
+
+def avertissement_de_lot() -> Optional[str]:
+    """L'avertissement de portée d'un LOT de tableaux personnels créés sous une org
+    demandée (`data_create_datastore(datastores=…)`) — dit une fois, sans numéro."""
+    return _avertissement_de_portee(None, "user", explicite=False)
 
 
 class RegistreMixin:

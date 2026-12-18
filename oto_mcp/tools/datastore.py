@@ -12,6 +12,7 @@ destructive ones (delete_datastore, delete_row) and creation stay separate.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Annotated, Optional
 
@@ -37,6 +38,7 @@ from ..datastore.outils import _current_run, adresse_servie
 from ..datastore import schema as dsv2
 from ..datastore.errors import CODE_TABLEAU_PAR_NOM, RevisionConflict, TableauParNom
 from ..datastore.precondition import revision_attendue
+from ..datastore.registre import MAX_LOT_DE_CREATION
 from ..datastore.core import (
     indice_de_liberation,
     InvalidCursor,
@@ -61,11 +63,116 @@ _MARQUE_CLE_METIER = "<<cle_metier>>"
 _MARQUE_COLONNES = "<<colonnes_non_declarees>>"
 _MARQUE_Q = "<<recherche_q>>"
 _MARQUE_Q_SCOPE = "<<recherche_q_scope>>"
+_MARQUE_MAX_LOT = "<<max_lot>>"
+
+logger = logging.getLogger(__name__)
 
 #: Le paramètre `schema` porte sa FORME (cas du 14/10/2026) : le client passe au modèle les
 #: clés admises nommées — `options` sur une colonne, jamais dans `meta`. Décrit, pas
 #: analysé : le handler reçoit le même `dict`, `validate_schema_def` reste le seul juge.
 _SchemaDeclare = Annotated[dict, WithJsonSchema(forme_schema())]
+
+
+#: `owner` à la création : la forme de la route REST (`POST /api/datastores`), jugée par
+#: la même garde (`capabilities/datastore/common.proprietaire_demande`).
+_Proprietaire = Annotated[dict, WithJsonSchema({
+    "type": "object",
+    "properties": {"type": {"type": "string", "enum": ["org", "group", "user"]},
+                   "id": {"type": "integer"}},
+    "required": ["type"]})]
+
+#: Un LOT de tableaux à créer d'un appel. Le schéma d'un élément n'est pas redécrit :
+#: c'est l'objet de `schema` (sa forme est déjà servie une fois, sur ce paramètre).
+_LotDeTableaux = Annotated[list[dict], WithJsonSchema({
+    "type": "array", "minItems": 1, "maxItems": MAX_LOT_DE_CREATION,
+    "items": {"type": "object",
+              "properties": {"datastore": {"type": "string"},
+                             "schema": {"type": "object",
+                                        "description": "same object as `schema`"}},
+              "required": ["datastore"]}})]
+
+_CLES_D_ELEMENT = frozenset({"datastore", "schema"})
+
+
+def _nom_de_creation(nom) -> str:
+    """Le nom d'un tableau à créer, nettoyé — ou le refus nommé. Le même pour un
+    tableau seul et pour chaque élément d'un lot."""
+    nom = str(nom).strip() if isinstance(nom, (str, int)) else ""
+    if not nom:
+        raise McpError(ErrorData(code=INVALID_PARAMS, message="datastore required"))
+    if nom.lower().startswith(access.SLOT_PREFIX):
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message=("a slot binds an EXISTING table — create the datastore under its "
+                     "real name, then bind it to the project "
+                     "(`oto_project op=link target_type=tableau … slot='<name>'`).")))
+    return nom
+
+
+def _lot_valide(lot) -> list[dict]:
+    """Le lot, vérifié EN ENTIER avant la première création : taille, forme de chaque
+    élément, noms, doublons DANS la liste. Un nom déjà pris en base, lui, n'est connu
+    qu'à la création — il se dit dans le résultat de son tableau, sans arrêter le lot."""
+    if not isinstance(lot, list) or not lot:
+        raise McpError(ErrorData(code=INVALID_PARAMS,
+                                 message="`datastores` must be a non-empty list"))
+    if len(lot) > MAX_LOT_DE_CREATION:
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message=(f"`datastores` holds {len(lot)} tables, at most "
+                     f"{MAX_LOT_DE_CREATION} per call: split it. Nothing was created."),
+            data={"code": "batch_too_large", "max": MAX_LOT_DE_CREATION}))
+    elements, vus = [], set()
+    for i, el in enumerate(lot):
+        if not isinstance(el, dict):
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=f"`datastores[{i}]` must be an object {{datastore, schema?}}"))
+        inconnues = sorted(set(el) - _CLES_D_ELEMENT)
+        if inconnues:
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=(f"`datastores[{i}]` has unknown keys {inconnues}: an item is "
+                         "`{\"datastore\": name, \"schema\": {…}}`. Nothing was created.")))
+        nom = _nom_de_creation(el.get("datastore"))
+        if nom in vus:
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=f"`{nom}` appears twice in `datastores`. Nothing was created.",
+                data={"code": "duplicate_in_batch", "datastore": nom}))
+        if el.get("schema") is not None and not isinstance(el["schema"], dict):
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=f"`datastores[{i}].schema` must be an object. Nothing was created."))
+        vus.add(nom)
+        elements.append({"datastore": nom, "schema": el.get("schema")})
+    return elements
+
+
+def _exiger_le_lien_dans_le_travail() -> None:
+    """`project_id` links each table through `oto_project op=link`, called here in the
+    server — past the hosted job's tool list, which the middleware only holds for the
+    tool CALLED (`outils_du_travail`). The list is held here, before anything is created:
+    a job that does not list `oto_project` does not write to a project through this
+    tool either. Not a composite step (`ouvrir_composite`): the model names the project.
+    Outside a hosted job, nothing changes (`refus` returns None)."""
+    from .. import outils_du_travail
+    message = outils_du_travail.refus("oto_project")
+    if message is not None:
+        raise McpError(ErrorData(
+            code=INVALID_PARAMS,
+            message=(f"Refusal `{outils_du_travail.CODE}`: `project_id` links the tables "
+                     f"through `oto_project` (op=link). {message} Nothing was created; "
+                     "without `project_id` the tables are created unlinked."),
+            data={"code": outils_du_travail.CODE, "retryable": False,
+                  "tool": "oto_project"}))
+
+
+def _refus_nomme(d) -> McpError:
+    """Un `AuthzDenied` de capacité, tel que l'adaptateur MCP des capacités le rend :
+    le message, et le code + le statut EN DONNÉES (le journal d'appels garde le code)."""
+    return McpError(ErrorData(code=INVALID_PARAMS, message=d.message or d.code,
+                              data={"code": d.code, "status": d.status}))
 
 
 def _inserer(fn, phrases: dict):
@@ -113,8 +220,10 @@ def _avec_la_recherche(fn):
 
 def _avec_la_creation(fn):
     """What creation says about the birth schema (oto#124) — the same sentence as the
-    REST face (`POST /api/datastores`)."""
-    return _inserer(fn, {_MARQUE_COLONNES: colonnes_non_declarees.description_creation()})
+    REST face (`POST /api/datastores`) —, and the batch cap, read from the constant the
+    code enforces (a number copied into prose drifts)."""
+    return _inserer(fn, {_MARQUE_COLONNES: colonnes_non_declarees.description_creation(),
+                         _MARQUE_MAX_LOT: str(MAX_LOT_DE_CREATION)})
 
 
 def _store_for(sub: str):
@@ -215,7 +324,8 @@ def _project_hint(datastore: str) -> Optional[str]:
         return (f"this table `{datastore}` is not linked to the active project (#{pid}) — "
                 f"if it is an output of the project, link it: `oto_project op=link "
                 f"project_id={pid} target_type=tableau target_ref=<datastore id> "
-                "(+ slot='<name>' if it fulfils a procedure slot)`.")
+                "(+ slot='<name>' if it fulfils a procedure slot)`. A table created "
+                f"with `data_create_datastore(project_id={pid})` is born linked.")
     # noqa: SILENT — declared debt: the project hint disappears silently (#424, verdict C)
     except Exception:  # noqa: BLE001
         return None
@@ -652,9 +762,13 @@ def register(mcp: FastMCP) -> None:
     # refused to turn green when the default changed, before this text moved.
     @mcp.tool()
     @_avec_la_creation
-    def data_create_datastore(datastore: Adresse,
-                              schema: Optional[_SchemaDeclare] = None) -> dict:
-        """Create a new datastore (PG-backed), optionally WITH its typed schema.
+    def data_create_datastore(datastore: Optional[Adresse] = None,
+                              schema: Optional[_SchemaDeclare] = None,
+                              owner: Optional[_Proprietaire] = None,
+                              project_id: Optional[int] = None,
+                              datastores: Optional[_LotDeTableaux] = None) -> dict:
+        """Create a new datastore (PG-backed), optionally WITH its typed schema — or a
+        whole batch of them in ONE call (`datastores`).
 
         <<colonnes_non_declarees>>
 
@@ -663,9 +777,9 @@ def register(mcp: FastMCP) -> None:
         never implicit (ADR 0068).
 
         ⚠️ It used to be owned by your ACTIVE ORG, readable by every member. To share
-        a table with your org or a team, say so: the REST route takes
-        `owner: {type: "org"|"group", id: N}`. Tables created before 2026-09-04 keep
-        the owner they have.
+        a table with your org or a team, say so at creation:
+        `owner: {type: "org"|"group", id: N}` (you must be a member). Tables created
+        before 2026-09-04 keep the owner they have.
 
         ⚠️ **`_org=` does NOT change the owner.** It decides which org you read and
         write under — never who owns what you create. Create a table under `_org=N`
@@ -674,27 +788,65 @@ def register(mcp: FastMCP) -> None:
         colleague who cannot find the table and concludes it does not exist. The
         reply tells you the owner, and warns you in exactly that case.
 
+        `project_id` links each new table to that project (as `oto_project op=link`,
+        same checks), in the same call. Owner and project are checked BEFORE anything
+        is created; the project must be able to hold the tables (same org).
+
         A personal table is LISTED in your PERSONAL org, whatever org you create it
         under — `data_list_datastores` from any other org does not show it. Its number
         (`ns_id`) opens it from anywhere.
 
         Args:
             datastore: kebab-case identifier, unique per owner (e.g. `timetrack`).
+                Give `datastore` OR `datastores`, not both.
             schema: optional — the table's schema, the SAME object as
                 `data_set_schema(schema=…)`. Omitted (or null) = a free table.
+            owner: optional — `{"type": "org"|"group", "id": N}`: the org or team that
+                owns the new table(s). Omitted = you (private).
+            project_id: optional — link the new table(s) to this project.
+            datastores: BATCH mode — a list of `{"datastore": name, "schema": {…}}`
+                (≤ <<max_lot>>), created with the same `owner` and `project_id`. One table
+                failing (name taken, schema refused) does not stop the others. Reply:
+                `{results: [{datastore, ok, ns_id, owner_type, owner_id, link_status,
+                code?, error?}], created, linked, failed}` — `ok: false` WITH an `ns_id`
+                = created but not linked: it exists, do not recreate it.
         """
         sub = access.current_user_sub_or_raise()
-        if not datastore or not datastore.strip():
-            raise McpError(ErrorData(code=INVALID_PARAMS, message="datastore required"))
-        if datastore.strip().lower().startswith(access.SLOT_PREFIX):
+        if (datastore is None) == (datastores is None):
             raise McpError(ErrorData(
                 code=INVALID_PARAMS,
-                message=("a slot binds an EXISTING table — create the datastore under its "
-                         "real name, then bind it to the project "
-                         "(`oto_project op=link target_type=tableau … slot='<name>'`).")))
+                message=("give `datastore` (one table) OR `datastores` (a batch), "
+                         "not both and not neither")))
+        if datastores is not None and schema is not None:
+            raise McpError(ErrorData(
+                code=INVALID_PARAMS,
+                message=("in batch mode each table carries its own schema: put "
+                         "`schema` inside each item of `datastores`. Nothing was created.")))
+        elements = (_lot_valide(datastores) if datastores is not None
+                    else [{"datastore": _nom_de_creation(datastore), "schema": schema}])
+        from ..capabilities._types import AuthzDenied
+        from ..capabilities.datastore import creation as dsc
+        from ..capabilities.datastore.common import proprietaire_demande
         store = _store_for(sub)
+        ctx = None
+        if project_id is not None:
+            _exiger_le_lien_dans_le_travail()
         try:
-            return store.create_datastore(datastore.strip(), schema=schema)
+            owner_type, owner_id = proprietaire_demande(sub, owner)
+            if owner_type is not None or project_id is not None:
+                ctx = dsc.contexte_agent(sub)
+            if project_id is not None:
+                dsc.projet_cible(ctx, project_id, owner_type, owner_id,
+                                 context_org=store._org_de_l_appel())
+        except AuthzDenied as d:
+            raise _refus_nomme(d) from None
+        if datastores is not None:
+            return dsc.creer_le_lot(ctx, store, elements, owner_type=owner_type,
+                                    owner_id=owner_id, project_id=project_id)
+        nom = elements[0]["datastore"]
+        try:
+            out = dsc.creer(ctx, store, nom, schema=schema,
+                            owner_type=owner_type, owner_id=owner_id)
         except DatastoreExists:
             raise McpError(ErrorData(
                 code=INVALID_PARAMS,
@@ -704,7 +856,27 @@ def register(mcp: FastMCP) -> None:
             # The birth schema was refused (oto#124): the table was not created.
             raise McpError(ErrorData(
                 code=INVALID_PARAMS,
-                message=f"{e} — the table `{datastore.strip()}` was NOT created."))
+                message=f"{e} — the table `{nom}` was NOT created."))
+        # The single reply is the store's, unchanged (the copilot's undo reads its
+        # `ns_id`); a link only ADDS its outcome, and only when one was asked for.
+        if project_id is not None:
+            out["project_id"] = int(project_id)
+            try:
+                dsc.lier(ctx, project_id, out["ns_id"])
+                out["link_status"] = "linked"
+            except AuthzDenied as d:
+                lien = dsc.lien_refuse(project_id, out["ns_id"], d)
+                out.update(link_status="failed",
+                           link_error={"code": lien["code"], "message": lien["error"]})
+            except Exception:  # noqa: BLE001 — logged; the created table must be said
+                # Raised as is, the failure would read "nothing happened": the retry
+                # would then hit `datastore_exists` on a table nobody knows exists.
+                logger.exception("data_create_datastore: link failed after creation")
+                lien = dsc.lien_refuse(project_id, out["ns_id"],
+                                       AuthzDenied(500, "internal_error"))
+                out.update(link_status="failed",
+                           link_error={"code": lien["code"], "message": lien["error"]})
+        return out
 
     @mcp.tool()
     def data_delete_datastore(datastore: Adresse) -> dict:

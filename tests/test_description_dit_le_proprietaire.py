@@ -75,6 +75,32 @@ def test_le_texte_dit_aussi_comment_PARTAGER():
     assert 'owner: {type: "org"|"group", id: N}' in d
 
 
+def test_le_texte_dit_que_owner_et_project_id_se_passent_A_LA_CREATION():
+    """Le geste qui partage est un paramètre du TOOL, plus seulement de la route REST
+    (avant : « the REST route takes `owner` », donc trois appels côté agent — créer,
+    transférer, lier). Le texte nomme le paramètre et le rangement dans le projet, et
+    le lot, qui en fait UN appel pour cent tableaux."""
+    d = _descriptions_servies()["data_create_datastore"]
+    assert "the REST route takes" not in d
+    assert "say so at creation" in d
+    assert "`project_id` links each new table" in d
+    assert "`datastores`" in d
+
+
+def test_le_plafond_du_lot_servi_est_celui_que_le_code_applique():
+    """Le nombre lu par l'agent (description du paramètre, `maxItems`) est la constante
+    que `_lot_valide` applique — jamais un nombre recopié dans la prose."""
+    from oto_mcp.datastore.registre import MAX_LOT_DE_CREATION
+    from oto_mcp.tools import datastore as surface
+
+    mcp = FastMCP("sonde")
+    surface.register(mcp)
+    p = asyncio.run(mcp.get_tool("data_create_datastore")).parameters["properties"]
+    lot = p["datastores"]
+    assert f"≤ {MAX_LOT_DE_CREATION}" in lot["description"]
+    assert lot["anyOf"][0]["maxItems"] == MAX_LOT_DE_CREATION
+
+
 def test_le_texte_dit_que_l_EXISTANT_ne_bouge_pas():
     """La bascule se voit le jour même. Un agent qui lit « privé » et retrouve un
     tableau d'org conclurait à un bug, ou pire, croirait privé ce qui ne l'est pas."""

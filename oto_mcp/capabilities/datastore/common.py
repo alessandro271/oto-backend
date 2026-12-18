@@ -20,7 +20,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, model_validator
 
-from ... import deprecations, ownership
+from ... import deprecations, ownership, roles
 from ...datastore import hors_org
 from ...datastore.core import DatastoreNotFound, make_store
 from ...datastore.errors import est_un_nom_de_tableau, refus_tableau_par_nom
@@ -98,6 +98,48 @@ def govern_ns(sub: Optional[str], datastore: str) -> int:
     if not ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, str(ns_id)):
         raise AuthzDenied(403, "forbidden")
     return ns_id
+
+
+def proprietaire_demande(sub: str, owner: Optional[dict]) -> tuple[Optional[str], str]:
+    """Le propriétaire DEMANDÉ à la création d'un tableau, vérifié : `(owner_type,
+    owner_id)`, avec `owner_type=None` quand l'appelant n'en a nommé aucun.
+
+    UNE garde pour les deux faces — `POST /api/datastores` et `data_create_datastore` —,
+    mêmes codes : un tableau d'org exige d'être membre de cette org (`not_org_member`),
+    un tableau d'équipe de pouvoir lire l'équipe (`not_group_member`). Le jour où la face
+    agent a reçu `owner`, recopier ces trois branches aurait fait deux règles pour un
+    geste ; c'est la face REST qui les portait, elles vivent ici désormais.
+
+    ⚠️ Le défaut n'est PAS restitué : `None` laisse le store appliquer `_default_owner`
+    (ADR 0068), et dit au store que l'appelant n'a rien nommé — c'est ce fait-là, pas la
+    valeur, qui décide de l'avertissement de portée. Le contexte d'org de l'appel
+    (`_org=`, `X-Oto-Org`) n'entre jamais ici : le propriétaire se DEMANDE.
+
+    Aucune garde de session : la création, même au nom d'une org, reste ouverte à un
+    jeton `oto_` non porté sur les deux faces (le TRANSFERT d'un objet existant, lui, en
+    exige une — `_session_exigee`). Un jeton de délégation y est borné par le verrou
+    d'org de son travail, que `roles` applique."""
+    owner = owner or {}
+    owner_type = ((owner.get("type") or "").strip() or None)
+    if owner_type == "org":
+        try:
+            org_id = int(owner.get("id"))
+        except (TypeError, ValueError):
+            raise AuthzDenied(400, "invalid_owner_id")
+        if not roles.is_org_member(sub, org_id):
+            raise AuthzDenied(403, "not_org_member")
+        return "org", str(org_id)
+    if owner_type == "group":
+        try:
+            group_id = int(owner.get("id"))
+        except (TypeError, ValueError):
+            raise AuthzDenied(400, "invalid_owner_id")
+        if not roles.can_read_group(sub, group_id):
+            raise AuthzDenied(403, "not_group_member")
+        return "group", str(group_id)
+    if owner_type is not None and owner_type != "user":
+        raise AuthzDenied(400, "invalid_owner_type")
+    return owner_type, sub
 
 
 # ── `namespace` a été renommé `datastore` (09/09/2026) ───────────────────────

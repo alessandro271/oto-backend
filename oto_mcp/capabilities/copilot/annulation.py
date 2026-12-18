@@ -51,9 +51,12 @@ ANNULABLES = frozenset({"data_create_datastore", "data_patch_schema", "data_writ
 SANS_ANNULATION = "This can't be undone from here."
 
 
-def annulable(target: str) -> bool:
+def annulable(target: str, args: Optional[dict] = None) -> bool:
     """Whether a write to `target` may be offered an Undo. A promise of at most: a bulk
-    change (`MAX_REVISIONS`) or a journal switched off still gets none."""
+    change (`MAX_REVISIONS`) or a journal switched off still gets none. A BATCH creation
+    (`data_create_datastore(datastores=…)`) gets none (`offre`): its card says so."""
+    if target == "data_create_datastore" and isinstance((args or {}).get("datastores"), list):
+        return False
     return target in ANNULABLES
 
 
@@ -73,6 +76,10 @@ def preparer(sub: str, target: str, args: dict, geste_id: str) -> Optional[Prepa
     if not annulable(target):
         return None
     prep = Preparation(target, geste_id, repere=historique.dernier_id())
+    if target == "data_create_datastore":
+        # Who asked: an org or team table is undone only by who may DELETE it
+        # (`can_govern`) — a plain member who created one for the org may not.
+        prep.extra["sub"] = sub
     if target == "data_patch_schema" and args.get("datastore") is not None:
         try:
             with auth_hooks.sub_override(sub):
@@ -90,8 +97,24 @@ def offre(prep: Optional[Preparation], resultat) -> Optional[tuple[str, dict]]:
     if prep is None:
         return None
     if prep.target == "data_create_datastore":
+        # ONE table: its `ns_id` at the top of the reply. A BATCH reply
+        # (`datastores=…`) has none there — each table sits in `results` — and gets no
+        # Undo: deleting a hundred tables in one click is not an undo. A table created
+        # with `project_id` keeps its Undo; the link then points at nothing — a dead
+        # link, as for any linked table deleted later.
         ns = (resultat or {}).get("ns_id") if isinstance(resultat, dict) else None
-        return ("table", {"ns_id": int(ns)}) if isinstance(ns, int) else None
+        if not isinstance(ns, int):
+            return None
+        # An org or team table the person may not delete (`delete_datastore` asks
+        # `can_govern`: owner, org admin, team lead, manager grant) gets no Undo — offered,
+        # it would only be refused.
+        if resultat.get("owner_type") in ("org", "group"):
+            from ... import ownership
+            sub = prep.extra.get("sub")
+            if not sub or not ownership.can_govern(
+                    sub, ownership.TYPE_RESSOURCE_DATASTORE, str(ns)):
+                return None
+        return ("table", {"ns_id": int(ns)})
     if prep.target == "data_patch_schema":
         if prep.ns_id is None or prep.schema_avant is None:
             return None

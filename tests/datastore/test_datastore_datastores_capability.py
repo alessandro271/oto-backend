@@ -15,7 +15,7 @@ import pytest
 
 from _datastore_rest import Boom, call as _call, cap as _cap, stub_authz
 
-from oto_mcp.capabilities.datastore import datastores as dsn
+from oto_mcp.capabilities.datastore import common, datastores as dsn
 from oto_mcp.datastore import registre
 from oto_mcp.capabilities.registry import CAPABILITIES
 from oto_mcp.datastore.core import DatastoreExists, DatastoreForbidden, DatastoreNotFound
@@ -154,7 +154,7 @@ def test_sous_un_contexte_d_org_sans_owner_la_reponse_AVERTIT(store, org_demande
 
 def test_avec_un_owner_explicite_aucun_avertissement(store, org_demandee, monkeypatch):
     """Rien à signaler quand l'appelant a dit ce qu'il voulait."""
-    monkeypatch.setattr(dsn.roles, "is_org_member", lambda sub, org: True)
+    monkeypatch.setattr(common.roles, "is_org_member", lambda sub, org: True)
     code, corps = _call("me.datastore.create_datastore",
                         body={"datastore": "vivier", "owner": {"type": "org", "id": 7}})
     assert code == 201
@@ -180,7 +180,7 @@ def test_un_nom_vide_est_un_refus_nomme(store):
 
 
 def test_un_classeur_dorg_exige_lappartenance(store, monkeypatch):
-    monkeypatch.setattr(dsn.roles, "is_org_member", lambda sub, org: False)
+    monkeypatch.setattr(common.roles, "is_org_member", lambda sub, org: False)
     code, corps = _call("me.datastore.create_datastore",
                         body={"datastore": "v", "owner": {"type": "org", "id": 81}})
     assert (code, corps["error"]) == (403, "not_org_member")
@@ -188,7 +188,7 @@ def test_un_classeur_dorg_exige_lappartenance(store, monkeypatch):
 
 
 def test_un_classeur_dequipe_exige_la_lecture_de_lequipe(store, monkeypatch):
-    monkeypatch.setattr(dsn.roles, "can_read_group", lambda sub, gid: True)
+    monkeypatch.setattr(common.roles, "can_read_group", lambda sub, gid: True)
     code, _ = _call("me.datastore.create_datastore",
                     body={"datastore": "v", "owner": {"type": "group", "id": 7}})
     assert code == 201
