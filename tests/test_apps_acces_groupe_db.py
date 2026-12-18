@@ -22,6 +22,8 @@ import uuid
 import psycopg
 import pytest
 
+from _apps_standard import conforme
+
 from oto_mcp.capabilities import apps_manifeste as M
 
 TAILLES = (3, 144, M.MAX_TABLES)
@@ -89,7 +91,8 @@ def test_les_trois_chemins_ne_grandissent_pas_avec_les_tableaux(erp, requetes, m
     # Un premier passage à blanc : ce qu'un processus lit une fois pour toutes ne se
     # compte pas dans la première taille.
     for n in (TAILLES[0], *TAILLES):
-        man = _manifeste(erp["ids"][:n])
+        # Au standard de sécurité : l'app se prête (`act_as`), donc rôles déclarés.
+        man = conforme(_manifeste(erp["ids"][:n]))
         out, valider, t_valider = _mesure(requetes, lambda: _app(erp, op="validate",
                                                                 manifest=man))
         assert not out.get("problems"), out

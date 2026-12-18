@@ -322,3 +322,26 @@ def test_un_refus_nomme_429_sans_delai_ne_se_lit_pas_reessayable(monkeypatch):
                           "The daily spend limit of this org is reached.")
     info = error_taxonomy.classify(erreur)
     assert info.code != "rate_limited" and info.retryable is False
+
+
+def test_un_refus_structure_porte_ses_details_en_donnees(monkeypatch):
+    """`details` (le standard de sécurité d'une app : chaque violation et sa correction)
+    part aussi dans les données de l'erreur MCP ; le message reste celui de la capacité."""
+    monkeypatch.setattr(_mcp_adapter, "current_user_sub_from_token", lambda: "u")
+    details = {"code": "app_security_standard",
+               "violations": [{"rule": "writes_without_roles", "table": "t", "op": "set",
+                               "role": None, "fix": "Declare `roles`."}]}
+
+    def _handler(ctx, inp):
+        raise AuthzDenied(400, "app_security_standard", "APP_SECURITY_STANDARD: …",
+                          details=details)
+
+    outil = _mcp_adapter._make_tool(Capability(
+        key="t.app", Input=_In, handler=_handler,
+        authz=lambda raw, inp=None: ResolvedCtx(sub=raw.sub, org_id=None),
+        mcp="t_app"))
+    with pytest.raises(McpError) as e:
+        asyncio.run(outil(op="run"))
+    assert e.value.error.data == {"code": "app_security_standard", "status": 400,
+                                  "details": details}
+    assert e.value.error.message == "APP_SECURITY_STANDARD: …"

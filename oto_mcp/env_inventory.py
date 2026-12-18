@@ -445,6 +445,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = l'hôte ne le gère pas. Toute autre valeur lève "
              "au démarrage.",
              ("oto_mcp/capabilities/apps.py:505",)),
+    Variable("OTO_APPS_STANDARD_SECURITE_EXIGE", Classe.REGLAGE, "",
+             "Le standard de sécurité des apps REFUSE sur CETTE instance (`docs/apps.md` "
+             "§ App security standard) : une app exposée (partage Utiliser, prêt act_as, "
+             "partage par défaut en Utiliser) dont le manifeste ne le respecte pas ne "
+             "s'écrit, ne se partage, ne se prête et ne change de rôles qu'une fois "
+             "corrigée (400 `app_security_standard`). `1`, `true`, `yes`, `on` "
+             "l'allument ; absente, vide ou un non = les violations partent en "
+             "avertissements, rien n'est refusé. Toute autre valeur lève au démarrage. "
+             "Aucun réglage par org.",
+             ("oto_mcp/capabilities/apps.py:678",)),
     Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
              "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
              "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "

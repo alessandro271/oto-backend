@@ -9,6 +9,8 @@ import uuid
 
 import pytest
 
+from _apps_standard import conforme, membre
+
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 SCHEMA = {"fields": [{"key": "name", "type": "text"}, {"key": "status", "type": "text"}]}
 
@@ -30,8 +32,8 @@ def monde(live, monkeypatch):
     st = make_store(auteur)
     st.set_schema(str(ns_id), SCHEMA)
     ligne = st.append_row(str(ns_id), {"name": "Acme", "status": "open"})
-    manifest = {"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
-                                     "set": {"status": ["won", "lost"]}, "add": []}}}
+    manifest = conforme({"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
+                                              "set": {"status": ["won", "lost"]}, "add": []}}})
     app = db.apps.create(("user", auteur), org, title=f"Desk {u}", manifest=manifest,
                          html="", thumbnail=None, by=auteur)
     return {"auteur": auteur, "lecteur": lecteur, "org": org, "ns_id": ns_id,
@@ -45,10 +47,19 @@ def _partager_app(m, role, **principal):
     audience = ("org" if "org_id" in principal else "team" if "group_id" in principal
                 else "person")
     principal = principal or {"email": f"{m['lecteur']}@example.test"}
-    return R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
-                        ResourceInputV2(op="share", resource_type="app",
-                                        resource_id=str(m["app"]), audience=audience,
-                                        role=role, **principal))
+    out = R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
+                       ResourceInputV2(op="share", resource_type="app",
+                                       resource_id=str(m["app"]), audience=audience,
+                                       role=role, **principal))
+    if role == "contributor":
+        # Écrire par l'app : le rôle `member` du manifeste au standard (`_apps_standard`).
+        from oto_mcp.capabilities import apps as A
+        qui = (("org", principal["org_id"]) if "org_id" in principal else
+               ("group", principal["group_id"]) if "group_id" in principal else
+               ("user", m["lecteur"]))
+        membre(lambda **k: A._app(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
+                                  A.AppInput(app_id=m["app"], **k)), *qui)
+    return out
 
 
 def _tableau_au_lecteur(m, role):
@@ -205,3 +216,38 @@ def test_l_org_de_l_app_suspendue_ferme_l_app_et_n_ouvre_rien(monde):
         org_store.resume_org(maison)
         org_store.resume_org(m["org"])
         org_suspension.invalider()
+
+
+def test_une_app_d_avant_le_standard_sert_et_ne_s_ecrit_que_pour_se_corriger(monde,
+                                                                              monkeypatch):
+    """Une app d'avant le standard de sécurité (sans rôles, elle écrit), partagée en
+    Utiliser — posée en base comme la prod les a : son lecteur y clique toujours ; un
+    `patch` qui ne la corrige pas est refusé (`app_security_standard`), rien d'écrit ;
+    la mise à jour qui la met au standard passe."""
+    from oto_mcp import db
+    from oto_mcp.capabilities import apps as A
+    from oto_mcp.capabilities._types import AuthzDenied
+    monkeypatch.setenv(A.ENV_STANDARD_EXIGE, "1")  # l'instance exige le standard
+    m = monde
+    vieux = {"tables": {"leads": {"table": str(m["ns_id"]), "fields": ["name", "status"],
+                                  "set": {"status": ["won", "lost"]}, "add": []}}}
+    app = db.apps.create(("user", m["auteur"]), m["org"], title="Old desk", manifest=vieux,
+                         html="<p>v1</p>", thumbnail=None, by=m["auteur"])
+    db.grant_resource("app", str(app["id"]), "user", m["lecteur"], role="contributor",
+                      granted_by=m["auteur"])
+    _tableau_au_lecteur(m, "editor")
+    m = {**m, "app": int(app["id"])}
+    with _comme(m["lecteur"]):
+        accord = _accord(m, m["lecteur"], **_ecrire(m))
+        out = _appel(m, m["lecteur"], consent=accord["consent"], **_ecrire(m))
+    assert out["row"]["status"] == "won"
+
+    def ecrire(**kw):
+        return A._app(_ctx(m, m["auteur"]), A.AppInput(app_id=m["app"], **kw))
+    with pytest.raises(AuthzDenied) as e:
+        ecrire(op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    assert e.value.code == "app_security_standard"
+    assert db.apps.get(m["app"])["html"] == "<p>v1</p>"
+    out = ecrire(op="update", manifest=conforme(vieux), html="<p>v2</p>")
+    assert out["app"]["manifest"]["default_role"] == "viewer"
+    assert db.apps.get(m["app"])["html"] == "<p>v2</p>"

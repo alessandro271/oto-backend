@@ -82,10 +82,14 @@ def monde(live, monkeypatch):
     clean, problems = forme({
         "tables": {"fiches": {"table": str(ns_id), "fields": ["name", "status", "notes"],
                               "set": {"status": ["won", "lost"]}, "add": ["name"]}},
+        # Au standard de sécurité (`apps_garde_fous`) : le rôle par défaut lit, `partner`
+        # (posé sur le partage du partenaire) écrit.
         "roles": {"partner": {"tables": {"fiches": {"fields": ["name", "status"]}}},
                   "reader": {"tables": {"fiches": {"fields": ["name"], "set": {},
+                                                   "add": []}}},
+                  "viewer": {"tables": {"fiches": {"fields": ["name", "status"], "set": {},
                                                    "add": []}}}},
-        "default_role": "partner"})
+        "default_role": "viewer"})
     assert problems == []
     clean["tables"]["fiches"]["table"] = str(ns_id)
     app = db.apps.create(("user", auteur), org, title=f"Desk {u}", manifest=clean,
@@ -105,6 +109,8 @@ def _partages(monde):
         R._resources(_ctx(m, m["auteur"]), ResourceInputV2(
             op="share", resource_type="app", resource_id=str(m["app"]), audience="person",
             email=f"{s}@example.test", role=role))
+    _apps(m, m["auteur"], op="set_role", principal_type="user",
+          principal_id=m["partenaire"], role="partner")
 
 
 def _ouvrir(m, by=None, **kw):

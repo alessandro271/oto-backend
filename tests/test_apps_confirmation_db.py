@@ -14,6 +14,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from _apps_standard import conforme
+
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 SCHEMA = {"fields": [{"key": "name", "type": "text"}, {"key": "status", "type": "text"}]}
 
@@ -36,13 +38,15 @@ def monde(live, monkeypatch):
     st = make_store(auteur)
     st.set_schema(str(ns_id), SCHEMA)
     st.append_row(str(ns_id), {"name": "Acme", "status": "open"})
-    manifest = {"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
-                                     "add": ["name", "status"]}}}
+    manifest = conforme({"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
+                                              "add": ["name", "status"]}}})
     app = db.apps.create(("user", auteur), org, title=f"Desk {u}", manifest=manifest,
                          html="<p>v1</p>", thumbnail=None, by=auteur)
     rid = str(app["id"])
     for sub, role in ((editeur, "editor"), (plein, "editor"), (lecteur, "contributor")):
         db.grant_resource("app", rid, "user", sub, role=role, granted_by=auteur)
+    # Qui clique écrit par l'app : le rôle `member` du manifeste au standard.
+    db.apps.set_app_role(rid, "user", lecteur, "member")
     for sub in (lecteur, plein):
         db.grant_resource("datastore_namespace", str(ns_id), "user", sub, role="editor",
                           granted_by=auteur)
