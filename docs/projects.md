@@ -817,10 +817,13 @@ Claude ») : sur plusieurs lignes, il y ajoutait des lignes de mise en forme. De
   libre-service, création par l'opérateur, `update`) ou d'équipe (`create`, `update`) qui
   porte un saut de ligne, une tabulation, un autre caractère de contrôle, un séparateur
   Unicode (U+2028, U+2029), un caractère de format invisible (catégorie Cf : U+200B,
-  U+200E/F, U+061C, U+FEFF, U+2060, contrôles de direction…), un sélecteur de variante
-  autre que texte / emoji (U+FE00–U+FE0D) ou un caractère du plan 14 des ignorables
-  (U+E0000–U+E0FFF : étiquettes, sélecteurs supplémentaires, réservés) est refusé : `400 name_not_single_line`, rien n'est modifié ; l'icône
-  d'un projet de même (`icon_not_single_line`). Gardés : le liant des emoji composés
+  U+200E/F, U+061C, U+FEFF, U+2060, contrôles de direction…) ou ignorable
+  (`texte_tiers.IGNORABLES`, la propriété Unicode Default_Ignorable_Code_Point : U+034F,
+  sélecteurs de variante autres que texte / emoji, U+180B–U+180F, U+17B4–U+17B5,
+  remplisseurs hangul U+115F, U+1160, U+3164, U+FFA0, tout le plan 14 U+E0000–U+E0FFF…)
+  est refusé : `400 name_not_single_line`, dont le message nomme le premier caractère
+  fautif (`U+XXXX`), rien n'est modifié ; l'icône d'un projet de même
+  (`icon_not_single_line`). Gardés : le liant des emoji composés
   (U+200D), les sélecteurs U+FE0E/FE0F, et les trois drapeaux de sous-division de la liste
   d'emoji recommandée (Angleterre, Écosse, pays de Galles) — des icônes déjà acceptées.
   Prédicat unique : `texte_tiers.tient_sur_une_ligne`, appelé par les capacités

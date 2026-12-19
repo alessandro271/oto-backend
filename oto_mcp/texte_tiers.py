@@ -22,10 +22,38 @@ import unicodedata
 from functools import lru_cache
 from typing import Optional
 
+#: Les points de code ignorables par défaut, la propriété Unicode
+#: Default_Ignorable_Code_Point (DerivedCoreProperties.txt, Unicode 16.0), réservés
+#: compris : sans rendu propre, ils se glissent dans un texte sans s'y voir. Une seule
+#: table, d'où dérivent ce qui peut séparer les lettres d'une balise (`_ENTRE`) et les
+#: caractères invisibles d'un libellé (`_invisible`, qui en garde `_FORMAT_GARDES`).
+IGNORABLES = (
+    (0x00AD, 0x00AD),    # trait d'union conditionnel
+    (0x034F, 0x034F),    # liant graphémique
+    (0x061C, 0x061C),    # marque de lettre arabe
+    (0x115F, 0x1160),    # remplisseurs hangul (jamo)
+    (0x17B4, 0x17B5),    # voyelles inhérentes khmères
+    (0x180B, 0x180F),    # sélecteurs de variante et séparateur mongols
+    (0x200B, 0x200F),    # sans chasse, liants, marques de direction
+    (0x202A, 0x202E),    # enchâssements et forçages de direction
+    (0x2060, 0x206F),    # gluon, opérateurs invisibles, isolats de direction
+    (0x3164, 0x3164),    # remplisseur hangul
+    (0xFE00, 0xFE0F),    # sélecteurs de variante
+    (0xFEFF, 0xFEFF),    # gluon sans chasse (BOM)
+    (0xFFA0, 0xFFA0),    # remplisseur hangul demi-chasse
+    (0xFFF0, 0xFFF8),    # réservés
+    (0x1BCA0, 0x1BCA3),  # contrôles de format sténographiques
+    (0x1D173, 0x1D17A),  # contrôles de format musicaux
+    (0xE0000, 0xE0FFF),  # plan 14 : étiquettes, sélecteurs supplémentaires, réservés
+)
+_CLASSE_IGNORABLES = "".join(chr(a) if a == b else f"{chr(a)}-{chr(b)}"
+                             for a, b in IGNORABLES)
+_IGNORABLE = re.compile(f"[{_CLASSE_IGNORABLES}]")
+
 #: What may sit between the `<` and the letters of a tag, or between its letters, and
-#: still be read as that tag: spaces, `/`, and the invisible format characters.
-_ENTRE = ("[\\s/­͏؜ᅟᅠ឴឵᠋-᠏​-‏"
-          "‪-‮⁠-⁯ㅤ︀-️﻿]*")
+#: still be read as that tag: spaces, `/`, and every ignorable — the kept format
+#: characters included, which hide between letters as well as any other.
+_ENTRE = f"[\\s/{_CLASSE_IGNORABLES}]*"
 _CHEVRONS = "[<＜﹤]"
 
 
@@ -109,20 +137,22 @@ def _saut(c: str) -> bool:
 
 
 def _invisible(c: str) -> bool:
-    """Caractère de format invisible (catégorie Cf : espaces sans chasse, marques et
-    contrôles de direction, U+FEFF, U+2060…) hors `_FORMAT_GARDES`, les sélecteurs de
-    variante autres que texte / emoji (U+FE00–U+FE0D : catégorie Mn, sans rendu propre),
-    et tout le plan 14 des ignorables (U+E0000–U+E0FFF : étiquettes, sélecteurs de
-    variante supplémentaires, réservés)."""
-    o = ord(c)
-    return ((unicodedata.category(c) == "Cf" and c not in _FORMAT_GARDES)
-            or 0xFE00 <= o <= 0xFE0D
-            or 0xE0000 <= o <= 0xE0FFF)
+    """Caractère ignorable (`IGNORABLES`) ou de format (catégorie Cf) hors
+    `_FORMAT_GARDES` : espaces sans chasse, marques et contrôles de direction, U+FEFF,
+    sélecteurs de variante autres que texte / emoji, remplisseurs hangul, tout le plan 14…"""
+    return c not in _FORMAT_GARDES and (unicodedata.category(c) == "Cf"
+                                        or _IGNORABLE.match(c) is not None)
+
+
+def hors_ligne(texte: str) -> Optional[str]:
+    """Le premier `_saut` ou `_invisible` de `texte`, hors des drapeaux gardés
+    (`_DRAPEAUX`) ; `None` si `texte` tient sur une ligne."""
+    return next((c for c in _DRAPEAUX.sub("", texte) if _saut(c) or _invisible(c)), None)
 
 
 def tient_sur_une_ligne(texte: str) -> bool:
     """`texte` n'a ni `_saut` ni `_invisible`, hors des drapeaux gardés (`_DRAPEAUX`)."""
-    return not any(_saut(c) or _invisible(c) for c in _DRAPEAUX.sub("", texte))
+    return hors_ligne(texte) is None
 
 
 def une_ligne(texte, borne: Optional[int] = LIBELLE_MAX) -> str:

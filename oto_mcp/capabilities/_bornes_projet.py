@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..texte_tiers import tient_sur_une_ligne
+from ..texte_tiers import hors_ligne, tient_sur_une_ligne
 from ._types import AuthzDenied
 
 # Un nom, pas un paragraphe.
@@ -28,11 +28,12 @@ _UNE_LIGNE = ("tient sur une ligne : ni saut de ligne, ni tabulation, ni caract�
 def une_ligne_exigee(champ: str, valeur: Optional[str]) -> None:
     """Refus `400 name_not_single_line` si `valeur` ne tient pas sur une ligne : saut de
     ligne, tabulation, autre caractère de contrôle, séparateur Unicode, caractère de format
-    invisible (`texte_tiers.tient_sur_une_ligne`). Un libellé se lit dans une liste,
-    une barre de titre, une ligne du contexte d'un agent. Le prédicat des noms de projet,
-    d'org et d'équipe ; l'icône d'un projet a le sien (`icon_not_single_line`)."""
-    if valeur and not tient_sur_une_ligne(valeur):
-        raise AuthzDenied(400, "name_not_single_line", f"`{champ}` {_UNE_LIGNE}")
+    invisible (`texte_tiers.hors_ligne`), nommé par son code. Un libellé se lit dans une
+    liste, une barre de titre, une ligne du contexte d'un agent. Le prédicat des noms de
+    projet, d'org et d'équipe ; l'icône d'un projet a le sien (`icon_not_single_line`)."""
+    if valeur and (c := hors_ligne(valeur)) is not None:
+        raise AuthzDenied(400, "name_not_single_line",
+                          f"`{champ}` {_UNE_LIGNE} Caractère refusé : U+{ord(c):04X}.")
 
 
 def nom_valide(name: Optional[str]) -> Optional[str]:
