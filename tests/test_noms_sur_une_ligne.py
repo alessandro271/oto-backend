@@ -450,7 +450,9 @@ def test_la_table_suit_default_ignorable_code_point():
     tourne : Other_Default_Ignorable_Code_Point + Cf + Variation_Selector − White_Space
     − U+FFF9–U+FFFB − U+13430–U+13440 − Prepended_Concatenation_Mark. Une version
     d'Unicode qui ajoute un caractère de format ou un sélecteur fait rougir ce test :
-    `texte_tiers.IGNORABLES` et `FORMAT_HORS_IGNORABLES` sont alors à reprendre."""
+    `texte_tiers.IGNORABLES` et `FORMAT_HORS_IGNORABLES` sont alors à reprendre.
+    Les deux listes ci-dessus suivent PropList 16.0 : à reprendre à chaque montée
+    d'Unicode, que ce test ne voit pas seul (la CI tourne sous Python 3.12, Unicode 15.0)."""
     tous = [chr(o) for o in range(0x110000)]
     cf = {ord(c) for c in tous if unicodedata.category(c) == "Cf"}
     selecteurs = {ord(c) for c in tous if unicodedata.category(c) == "Mn"

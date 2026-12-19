@@ -336,6 +336,56 @@ def test_les_etiquettes_tombent_du_texte_enclos_sauf_dans_un_drapeau():
     assert commentaire(f"a {coupe} b", canal="mcp").count("</comment-text>") == 1
 
 
+@pytest.mark.parametrize("brut, attendu", [
+    # Les réservés du plan 14 tombent.
+    ("a\U000E0080b\U000E00FFc\U000E01F0d\U000E0FFFe", "abcde"),
+    # Une suite de sélecteurs se réduit à son premier.
+    ("Bravo 😀\ufe0f" + "\U000E0100" * 40 + "\ufe0e" * 10 + " !", "Bravo 😀\ufe0f !"),
+    ("a" + "\ufe00" * 5 + "b", "a\ufe00b"),
+    ("ᠠ\u180b\u180c\u180d", "ᠠ\u180b"),
+    # Un sélecteur seul reste : idéogramme, rendu texte ou emoji.
+    ("葛\U000E0100飾区で会議", "葛\U000E0100飾区で会議"),
+    ("☺\ufe0e et ❤\ufe0f", "☺\ufe0e et ❤\ufe0f"),
+    # Un sélecteur n'est gardé que derrière un caractère porteur : une alternance avec un
+    # liant, un invisible ou une espace ne fait passer que le premier.
+    ("a" + "\ufe0f\u200d" * 20 + "b", "a\ufe0f" + "\u200d" * 20 + "b"),
+    ("a" + "\U000E0100\u200b" * 20 + "b", "a\U000E0100" + "\u200b" * 20 + "b"),
+    ("a" + "\ufe0e " * 20 + "b", "a\ufe0e" + " " * 20 + "b"),
+    ("a" + "\ufe0f\u00ad\ufe0f\u2060\ufe0f\u034f\ufe0f" + "b",
+     "a\ufe0f\u00ad\u2060\u034fb"),
+    ("\ufe0f\ufe0f début", " début"),
+])
+def test_le_texte_enclos_est_epure(brut, attendu):
+    from oto_mcp.texte_tiers import commentaire, epurer
+    assert epurer(brut) == attendu
+    assert f"\n{attendu}\n" in commentaire(brut, canal="mcp")
+
+
+@pytest.mark.parametrize("texte", [
+    "🏳\ufe0f\u200d🌈",        # drapeau arc-en-ciel
+    "1\ufe0f\u20e3",            # touche 1
+    "👩🏽\u200d💻",             # emoji composé, teinte de peau
+    "❤\ufe0f\u200d🔥",          # emoji avec liant et sélecteur
+    "🧑\u200d🤝\u200d🧑",       # emoji avec liants seuls
+    "葛\U000E0100",              # idéogramme et son sélecteur
+    "ᠠ\u180b ᠡ\u180c",          # mongol avec sélecteurs libres
+])
+def test_les_sequences_ordinaires_restent_intactes(texte):
+    from oto_mcp.texte_tiers import epurer
+    assert epurer(f"x {texte} y") == f"x {texte} y"
+
+
+def test_epurer_reste_lineaire():
+    import time
+
+    from oto_mcp.texte_tiers import epurer
+    for motif in ("a\ufe0f\u200d", "\ufe0f", "\U000E0100 ", "\U000E0041\ufe0f"):
+        texte = (motif * 100_000)[:100_000]
+        debut = time.perf_counter()
+        epurer(texte)
+        assert time.perf_counter() - debut < 1.0, motif
+
+
 # --- names and bounds ----------------------------------------------------------------
 
 def test_un_nom_d_outil_hors_motif_n_est_ni_liste_ni_appele(serveur, monkeypatch):
