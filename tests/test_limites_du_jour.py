@@ -13,6 +13,8 @@ de blocages que pousse le commerce, il ne compte rien.
 from __future__ import annotations
 
 import pathlib
+import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -27,14 +29,36 @@ from oto_mcp.db import spend_blocks
 from oto_mcp.mcp_errors import McpError
 from mcp.types import INVALID_PARAMS, ErrorData
 
-MAINTENANT = datetime.now(timezone.utc)
-DEMAIN = (MAINTENANT + timedelta(days=1)).replace(hour=0, minute=0, second=0,
-                                                 microsecond=0)
+# MAINTENANT et DEMAIN se posent à CHAQUE test (fixture `horloge`), jamais à l'import :
+# lus à l'import, un import à 23:59 et des tests après minuit voyaient un blocage « jusqu'à
+# demain » déjà fini — échec, puis succès à la relance. La fixture donne aussi
+# `MAINTENANT` au code par `limite_du_jour._maintenant`.
+MARGE_MINUIT_S = 5
+MAINTENANT = DEMAIN = None  # posés par `horloge`
 
 
-def _bloc(org_id, sub="", scope="org", group_id=None, until=DEMAIN, cause="daily_limit"):
+def _instants_du_test(reel: datetime, dormir=time.sleep):
+    """(MAINTENANT, DEMAIN) pour un test lancé à `reel`. À moins de MARGE_MINUIT_S de minuit
+    UTC, on attend que minuit soit passé : le test a alors tout le jour devant lui."""
+    demain = (reel + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    reste = (demain - reel).total_seconds()
+    if reste < MARGE_MINUIT_S:
+        dormir(reste + 0.05)
+        return _instants_du_test(reel + timedelta(seconds=reste + 0.05), dormir)
+    return reel, demain
+
+
+@pytest.fixture(autouse=True)
+def horloge(monkeypatch):
+    maintenant, demain = _instants_du_test(datetime.now(timezone.utc))
+    monkeypatch.setattr(sys.modules[__name__], "MAINTENANT", maintenant)
+    monkeypatch.setattr(sys.modules[__name__], "DEMAIN", demain)
+    monkeypatch.setattr(limite_du_jour, "_maintenant", lambda: maintenant)
+
+
+def _bloc(org_id, sub="", scope="org", group_id=None, until=None, cause="daily_limit"):
     return {"org_id": org_id, "sub": sub, "scope": scope, "group_id": group_id,
-            "until": until, "cause": cause}
+            "until": DEMAIN if until is None else until, "cause": cause}
 
 
 @pytest.fixture
@@ -954,3 +978,18 @@ def test_le_commerce_lit_chaque_equipe_avec_tous_ses_membres(live):
     lu = cap.handler(ctx, cap.Input(org_id=org))
     assert [(x["name"], sorted(x["members"])) for x in lu["groups"]] == [
         ("Ventes", ["u-a", "u-b"])]
+
+
+def test_minuit_ne_tombe_pas_entre_deux_lectures_de_l_heure():
+    """Preuve : lancé à 23:59:59.9 UTC, le test attend minuit puis pose un « demain » à
+    24 h de là (avant : DEMAIN = dans 0,1 s, déjà passé à l'assertion). Lancé à midi : pas
+    d'attente."""
+    attentes = []
+    veille = datetime(2026, 6, 15, 23, 59, 59, 900000, tzinfo=timezone.utc)
+    m, d = _instants_du_test(veille, dormir=attentes.append)
+    assert len(attentes) == 1 and 0.1 <= attentes[0] < 0.2
+    assert m.day == 16 and d - m > timedelta(hours=23, minutes=59)
+    attentes.clear()
+    midi = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+    assert _instants_du_test(midi, dormir=attentes.append) == (midi, datetime(
+        2026, 6, 16, tzinfo=timezone.utc)) and attentes == []
