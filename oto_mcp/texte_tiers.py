@@ -82,11 +82,13 @@ def neutraliser(balise: str, texte: str) -> str:
 
 def epurer(texte: str) -> str:
     """`texte` hors des drapeaux gardés (`_DRAPEAUX`) sans les étiquettes ni les réservés
-    du plan 14 (U+E0000–U+E00FF, U+E01F0–U+E0FFF), une suite de sélecteurs de variante
-    réduite à son premier. Un sélecteur seul reste : U+FE0E / U+FE0F derrière un
-    caractère, un sélecteur d'idéogramme (U+E0100–U+E01EF) derrière un idéogramme."""
-    return _hors_drapeaux(texte, lambda m: _SELECTEURS_EN_SUITE.sub(
-        r"\1", _PLAN_14_SANS_RENDU.sub("", m)))
+    du plan 14 (U+E0000–U+E00FF, U+E01F0–U+E0FFF), et sans sélecteur de variante sauf
+    celui qui suit directement un caractère porteur — ni un blanc, ni un invisible ou un
+    caractère de format, ni un autre sélecteur : U+FE0E / U+FE0F derrière un caractère,
+    un sélecteur d'idéogramme (U+E0100–U+E01EF) derrière un idéogramme. Tous les autres
+    tombent, y compris celui qui suit un drapeau gardé."""
+    return _hors_drapeaux(texte, lambda m: _SELECTEURS_SANS_PORTEUR.sub(
+        lambda s: s.group(1) or "", _PLAN_14_SANS_RENDU.sub("", m)))
 
 
 def cloture(balise: str, texte: str, *, origine: str, lecture: str) -> str:
@@ -148,9 +150,11 @@ _DRAPEAUX = re.compile("\U0001F3F4\U000E0067\U000E0062(?:\U000E0065\U000E006E\U0
 _DRAPEAUX_ISOLES = re.compile(f"({_DRAPEAUX.pattern})")
 #: Les étiquettes et les réservés du plan 14 : sans rendu hors d'un drapeau.
 _PLAN_14_SANS_RENDU = re.compile("[\U000E0000-\U000E00FF\U000E01F0-\U000E0FFF]")
-#: Les sélecteurs de variante (mongols, U+FE00–U+FE0F, idéographiques) : un seul a un sens.
+#: Les sélecteurs de variante (mongols, U+FE00–U+FE0F, idéographiques) : un seul a un
+#: sens, directement derrière un caractère porteur (groupe 1) ; les autres tombent.
 _SELECTEUR = "[\u180B-\u180D\u180F\uFE00-\uFE0F\U000E0100-\U000E01EF]"
-_SELECTEURS_EN_SUITE = re.compile(f"({_SELECTEUR}){_SELECTEUR}+")
+_SELECTEURS_SANS_PORTEUR = re.compile(
+    f"(?<=[^\\s{_CLASSE_INVISIBLES}])({_SELECTEUR}){_SELECTEUR}*|{_SELECTEUR}+")
 
 _LIEN = re.compile(r"!?\[([^\]]*)\]\(([^)]*)\)")
 #: Le `<` d'une balise : suivi, après d'éventuels blancs ou invisibles (`_ENTRE`, comme
