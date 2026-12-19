@@ -154,3 +154,50 @@ def test_remove_se_declare_et_se_resserre_sans_jamais_s_elargir():
     assert problems == []
     assert R.resserrer(clean, "user")["tables"]["fiches"]["remove"] is False
     assert R.resserrer(clean, "admin")["tables"]["fiches"]["remove"] is True
+
+
+# ── Un seul périmètre par tableau, quel que soit l'alias ─────────────────────
+
+def _deux_alias(rows: dict, ordre=("fiches", "fiches2")) -> dict:
+    vue = {"table": "21", "fields": ["email", "team", "note"]}
+    return {"tables": {a: dict(vue) for a in ordre},
+            "roles": {"viewer": {"rows": rows}}, "default_role": "viewer"}
+
+
+def test_le_perimetre_d_un_alias_borne_le_tableau_sous_tous_ses_alias():
+    """Le rôle par défaut borné par `$email` sur « fiches », un second alias « fiches2 »
+    du même tableau et une portée posée sur le partage : le lecteur reste borné à ses
+    lignes, ET à la portée."""
+    m = _deux_alias({"fiches": {"email": "$email"}})
+    out = R.lignes_du_lecteur(m, "viewer", [{"21": {"team": "t1"}}], lambda: "a@x.io")
+    assert out == {"21": {"email": {"in": ["a@x.io"], "pose": "a@x.io"},
+                          "team": {"in": ["t1"], "pose": "t1"}}}
+
+
+def test_deux_alias_bornes_differemment_se_combinent_quel_que_soit_l_ordre():
+    rows = {"fiches": {"email": "$email"}, "fiches2": {"team": "$share"}}
+    portees = [{"21": {"team": "t1"}}]
+    attendu = {"21": {"email": {"in": ["a@x.io"], "pose": "a@x.io"},
+                      "team": {"in": ["t1"], "pose": "t1"}}}
+    for ordre in (("fiches", "fiches2"), ("fiches2", "fiches")):
+        for rows_ordre in (rows, dict(reversed(list(rows.items())))):
+            m = _deux_alias(rows_ordre, ordre)
+            assert R.lignes_du_lecteur(m, "viewer", portees, lambda: "a@x.io") == attendu
+
+
+def test_un_alias_sans_portee_resolue_ferme_tout_le_tableau():
+    m = _deux_alias({"fiches": {"email": "$email"}, "fiches2": {"team": "$share"}})
+    assert R.lignes_du_lecteur(m, "viewer", [], lambda: "a@x.io") == {"21": R.RIEN}
+
+
+def test_l_ecriture_refuse_la_colonne_du_perimetre_sous_l_autre_alias():
+    """`row_scope_field` suit le même périmètre : la colonne qui borne « fiches » ne
+    s'écrit pas non plus par « fiches2 » (même tableau)."""
+    import pytest
+    from oto_mcp.capabilities import apps_appel
+    from oto_mcp.capabilities._types import AuthzDenied
+    m = _deux_alias({"fiches": {"email": "$email"}})
+    app = {"row_scope": R.lignes_du_lecteur(m, "viewer", [], lambda: "a@x.io")}
+    with pytest.raises(AuthzDenied) as e:
+        apps_appel._dans_le_perimetre(None, app, "21", "r1", ["email"], None)
+    assert e.value.code == "row_scope_field"

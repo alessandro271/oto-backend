@@ -431,25 +431,29 @@ RIEN = None
 
 def lignes_du_lecteur(manifest: dict, role: Optional[str], portees: list[dict],
                       email) -> dict:
-    """Le périmètre de LIGNES de chaque tableau du manifeste RESSERRÉ (`resserrer`) :
-    `{numéro: {champ: {"in": [valeurs admises], "pose": valeur}} | RIEN}` ; un tableau
-    absent n'a aucun périmètre. `manifest` est le manifeste ENTIER (ses rôles), `email`
-    une fonction sans argument qui rend l'adresse vérifiée du lecteur, ou None — appelée
-    seulement si un rôle la demande.
+    """Le périmètre de LIGNES de chaque tableau du manifeste RESSERRÉ (`resserrer`), par
+    NUMÉRO : `{numéro: {champ: {"in": [valeurs admises], "pose": valeur}} | RIEN}` ; un
+    tableau absent n'a aucun périmètre.
+    `manifest` est le manifeste ENTIER (ses rôles), `email` une fonction sans argument qui
+    rend l'adresse vérifiée du lecteur, ou None — appelée seulement si un rôle la demande.
 
-    Chaque contrainte RESTREINT (ET) : la valeur que le rôle demande (`$email`,
-    `$share`) et chaque valeur posée sur un partage retenu. Deux valeurs différentes pour
-    un même champ = aucune ligne, jamais l'une ou l'autre."""
+    UN SEUL périmètre par tableau, quel que soit l'alias qui le déclare : les `rows` du
+    rôle sous TOUS les alias d'un même numéro et les valeurs posées sur chaque partage
+    retenu se combinent en ET, dans un même jeu de contraintes. Le résultat ne dépend
+    donc ni de l'alias par lequel on lit ni de l'ordre des clés du manifeste. Deux
+    valeurs différentes pour un même champ = aucune ligne, jamais l'une ou l'autre."""
     r = (manifest.get("roles") or {}).get(role) if role else None
     rows = (r or {}).get("rows") or {}
-    declares = manifest.get("tables") or {}
+    numeros: dict[str, list[str]] = {}
+    for alias, t in (manifest.get("tables") or {}).items():
+        if isinstance(t, dict) and str(t.get("table") or "").isdigit():
+            numeros.setdefault(str(t["table"]), []).append(alias)
+    # Les tableaux du manifeste RESSERRÉ (`resserrer`) : ceux que le rôle ouvre.
+    ouverts = set(numeros)
     if r is not None and "tables" in r:
-        declares = {a: declares[a] for a in r["tables"] if a in declares}
+        ouverts = {ns for ns, alias in numeros.items() if set(alias) & set(r["tables"])}
     out: dict = {}
-    for alias, t in declares.items():
-        if not isinstance(t, dict) or not str(t.get("table") or "").isdigit():
-            continue
-        ns = str(t["table"])
+    for ns in sorted(ouverts):
         champs: dict[str, dict] = {}
         rien = False
 
@@ -464,24 +468,25 @@ def lignes_du_lecteur(manifest: dict, role: Optional[str], portees: list[dict],
             else:
                 champs[champ] = {"in": list(admises), "pose": pose}
 
-        for champ, v in (rows.get(alias) or {}).items():
-            if v == EMAIL:
-                e = email()
-                if not e:
-                    rien = True
-                    continue
-                # L'égalité est exacte : l'adresse telle que l'annuaire la tient, et en
-                # minuscules (la forme qu'un tableau écrit le plus souvent).
-                restreindre(champ, list(dict.fromkeys([e, e.lower()])), e)
-            else:  # PARTAGE
-                vals = [p.get(ns, {}).get(champ) for p in portees]
-                if not vals or any(not _valeur_de_perimetre(x) for x in vals):
-                    rien = True
-                    continue
-                for x in vals:
-                    restreindre(champ, [x], x)
+        for alias in sorted(numeros[ns]):
+            for champ, v in sorted((rows.get(alias) or {}).items()):
+                if v == EMAIL:
+                    e = email()
+                    if not e:
+                        rien = True
+                        continue
+                    # L'égalité est exacte : l'adresse telle que l'annuaire la tient, et
+                    # en minuscules (la forme qu'un tableau écrit le plus souvent).
+                    restreindre(champ, list(dict.fromkeys([e, e.lower()])), e)
+                else:  # PARTAGE
+                    vals = [p.get(ns, {}).get(champ) for p in portees]
+                    if not vals or any(not _valeur_de_perimetre(x) for x in vals):
+                        rien = True
+                        continue
+                    for x in vals:
+                        restreindre(champ, [x], x)
         for p in portees:
-            for champ, x in (p.get(ns) or {}).items():
+            for champ, x in sorted((p.get(ns) or {}).items()):
                 if not _valeur_de_perimetre(x):
                     rien = True
                     continue
