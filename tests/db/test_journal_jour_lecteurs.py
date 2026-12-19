@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import random
+import time
 from datetime import datetime, timedelta, timezone
 
 import psycopg
@@ -40,9 +41,44 @@ def _c():
     return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, autocommit=True)
 
 
+MARGE_MINUIT_S = 30  # plus que la durée d'un test : aucun test n'enjambe minuit UTC
+
+
+def _attendre_minuit(reel: datetime, dormir=time.sleep) -> bool:
+    """Si `reel` est à moins de MARGE_MINUIT_S de minuit UTC, attend que minuit soit passé.
+    Rend True si on a attendu."""
+    demain = (reel + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    reste = (demain - reel).total_seconds()
+    if reste >= MARGE_MINUIT_S:
+        return False
+    dormir(reste + 0.5)
+    return True
+
+
+def _maintenant_base() -> datetime:
+    with _c() as c:
+        return c.execute("SELECT now() AS n").fetchone()["n"].astimezone(timezone.utc)
+
+
 @pytest.fixture(scope="module")
 def jeu(live):
-    """Le jeu de données, posé une fois pour le module. Rend les instants remarquables
+    return _semer()
+
+
+@pytest.fixture(autouse=True)
+def _meme_jour_que_le_jeu(jeu):
+    """Le jeu est posé relativement à « aujourd'hui » (base) et les lectures relisent
+    `now()` : si minuit UTC passe entre les deux, les bornes du jeu glissent d'un jour et
+    les deux lectures divergent (échec, puis succès à la relance). Chaque test attend donc
+    de ne plus être à moins de MARGE_MINUIT_S de minuit, puis repose le jeu si le jour a
+    changé depuis sa pose."""
+    _attendre_minuit(_maintenant_base())
+    if _maintenant_base().date() != jeu["minuit"].date():
+        jeu.update(_semer())
+
+
+def _semer():
+    """Le jeu de données. Rend les instants remarquables
     (ISO) dont les fenêtres de facturation se servent."""
     rnd = random.Random(1147)
     # Un tirage À PART pour les crédits du fournisseur : le jeu des autres colonnes reste
@@ -493,3 +529,14 @@ def test_le_banc_mord(jeu):
     assert db.billable_usage_by_tool_for_org(1)["tools"] != _ref_billable(1)["tools"]
     journal_jour.consolider_jour(jour)
     assert db.billable_usage_by_tool_for_org(1)["tools"] == _ref_billable(1)["tools"]
+
+
+def test_minuit_pendant_le_banc_ne_fausse_pas_les_lectures():
+    """Preuve : à 23:59:59.9 UTC, le test attend minuit (0,1 s + marge) avant de lire ;
+    à midi, il n'attend pas."""
+    attentes = []
+    assert _attendre_minuit(datetime(2026, 6, 15, 23, 59, 59, 900000, tzinfo=timezone.utc),
+                            dormir=attentes.append)
+    assert len(attentes) == 1 and 0.5 <= attentes[0] < 0.7
+    assert not _attendre_minuit(datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc),
+                                dormir=attentes.append) and len(attentes) == 1
