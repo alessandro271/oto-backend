@@ -565,8 +565,17 @@ def reconcile_pending(sub: str, account_id: "str | None" = None) -> dict:
         # healthy account stayed ignored (incident 2026-07-17). All probed, and no longer
         # only up to the first alive one: it is the NUMBER of alive ones that says whether
         # there is a choice to make (oto#247).
-        vivants = [(created, a, p) for created, a, p in cand
-                   if client.account_alive(a["id"])]
+        # A probe that could not tell (rate limit, provider down) is neither: it binds
+        # nothing, and is not told as dead.
+        vivants, sans_reponse = [], False
+        for created, a, p in cand:
+            try:
+                if client.account_alive(a["id"]):
+                    vivants.append((created, a, p))
+            except Exception as e:  # noqa: BLE001 — one probe never fails the status
+                sans_reponse = True
+                logger.warning("reconcile unipile: probe unavailable (%s) sub=%s "
+                               "account_id=%s", type(e).__name__, sub, a["id"])
         chosen, prov = (vivants[0][1], vivants[0][2]) if len(vivants) == 1 else (None, None)
         # PROOF REQUIRED: an account is bound only on the `account_id` of the return page
         # (it lands in the browser that went through the wizard, and nowhere else) or on
@@ -613,6 +622,15 @@ def reconcile_pending(sub: str, account_id: "str | None" = None) -> dict:
                            "`linkedin_unipile_account(op=\"status\", account_id=…)`). "
                            "Otherwise, restart the connection with a new link "
                            "(`op=connect`) in a few minutes."),
+            })
+            continue
+        if chosen is None and sans_reponse:
+            motifs.append({
+                "nonce": pend.get("nonce"), "provider": provider,
+                "reason": "provider_unreachable",
+                "detail": ("The provider could not say whether the account's session is "
+                           "alive (rate limit or outage): nothing was linked. Try again "
+                           "later — this is not a refusal, no need to redo the flow."),
             })
             continue
         if chosen is None:

@@ -199,6 +199,46 @@ def test_candidats_tous_morts_dit_quoi_refaire(monkeypatch):
     assert "final redirect" in out["detail"]
 
 
+def _sonde(reponses):
+    """`account_alive` par compte : un booléen, ou l'exception d'une sonde sans réponse."""
+    def alive(aid):
+        r = reponses[aid]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return alive
+
+
+def _setup_sonde(monkeypatch, accounts, reponses, **kw):
+    calls = _setup(monkeypatch, [_pend()], accounts, **kw)
+    import oto.tools.unipile as core
+    monkeypatch.setattr(core, "make_unipile_client",
+                        lambda **k: types.SimpleNamespace(
+                            list_accounts=lambda: accounts, account_alive=_sonde(reponses)))
+    return calls
+
+
+def test_sonde_sans_reponse_ne_lie_rien_et_ne_dit_pas_MORT(monkeypatch):
+    """Un compte sain mais bridé (429) n'est pas une session morte : rien ne se lie, la
+    demande reste, et la raison dit de réessayer — pas de refaire le parcours."""
+    calls = _setup_sonde(monkeypatch, [_acc("acc_new", "Me")],
+                         {"acc_new": RuntimeError("Unipile 429")})
+    out = uc.reconcile_pending("sub1", account_id="acc_new")
+    assert out["bound"] is False
+    assert out["reason"] == out["pendings"][0]["reason"] == "provider_unreachable"
+    assert calls == {"set": [], "resolved": []}
+
+
+def test_une_sonde_sans_reponse_n_empeche_pas_de_lier_mon_compte(monkeypatch):
+    accounts = [_acc("acc_mine", "Moi", created="2026-07-16 11:00:00+00"),
+                _acc("acc_new", "Autre")]
+    calls = _setup_sonde(monkeypatch, accounts,
+                         {"acc_mine": True, "acc_new": RuntimeError("Unipile 503")},
+                         bound={"acc_mine"}, dead={"acc_mine"})
+    assert uc.reconcile_pending("sub1")["accounts"][0]["account_id"] == "acc_mine"
+    assert calls["resolved"] == ["N"]
+
+
 def test_une_liaison_REUSSIE_ne_porte_aucune_raison(monkeypatch):
     """Pas d'écart, pas de bruit : le succès ne s'encombre pas d'un champ d'échec."""
     _setup(monkeypatch, [_pend()], [_acc("A", "bon")])
