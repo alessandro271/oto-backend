@@ -509,9 +509,10 @@ rien n'est écrit, le pending reste. Le front relit l'`account_id` au retour
 (`?unipile=connected&account_id=…`) et lie de lui-même ; un agent doit le faire repasser.
 
 Une sonde qui ne peut pas répondre (429 : `users/me` est décompté du quota journalier du
-compte ; panne amont) n'est pas une session morte : ce candidat n'est pas lié, et si aucun
-autre ne l'est, `reason: provider_unreachable` dit de réessayer — jamais `candidates_dead`,
-qui ferait refaire le parcours pour rien. Le pending reste.
+compte ; panne amont) n'est pas une session morte : tant qu'un candidat du canal est dans ce
+cas, rien n'y est lié et `reason: provider_unreachable` dit de réessayer — jamais
+`candidates_dead`, qui ferait refaire le parcours pour rien. Le pending reste ; les autres
+canaux se lient normalement.
 
 Plusieurs vivants sans indice rendent `reason: ambiguous_candidates`, n'écrit rien, journalise les candidats et **laisse le
 pending** : l'appel suivant porteur de l'`account_id` liera. Deux connexions simultanées
